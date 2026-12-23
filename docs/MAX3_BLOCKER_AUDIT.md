@@ -2,8 +2,8 @@
 
 Cet audit décrit les choix pour MAX3, sans modifier ni désactiver MAX2.
 Le runtime peut réserver une mission de la roadmap attribuée par MEL sous
-autorisation propriétaire. Il peut demander une proposition de petite tâche
-à Qwen via Companion, mais ne réalise pas encore la mission. Les décisions
+autorisation propriétaire. Il peut demander une proposition à Qwen via
+Companion, mais ne réalise pas encore la mission. Les décisions
 ci-dessous ne prouvent pas que le parcours final est implémenté.
 
 L'opt-in de réservation exige `MEL_AUTONOMY_ENGINE=MAX3_ONLY` et
@@ -18,7 +18,12 @@ runtime peut envoyer une question au modèle local `qwen2.5-coder:7b`. Son
 reçu est lié à la mission et contrôlé au claim et pendant l'exécution.
 La révocation et l'arrêt demandent l'annulation coopérative, sans prouver
 l'arrêt effectif d'Ollama. L'admission exacte du contexte et l'exécution de
-code ne sont pas encore qualifiées.
+code ne sont pas encore qualifiées. Pour `MEL-AUDIT-03`, le runtime lit le
+fichier sur le HEAD GitHub de la branche autorisée, demande la correction
+d'une ligne et conserve une proposition syntaxiquement bornée. Le SHA du
+worker et celui du fichier sont distincts. La proposition n'est ni appliquée
+ni testée, et un changement ultérieur de la branche devra être vérifié avant
+application ou commit.
 
 | Mécanisme MAX2 | Justification et impact observables | Décision MAX3 | Test ou travail restant |
 | --- | --- | --- | --- |

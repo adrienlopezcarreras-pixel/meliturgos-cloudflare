@@ -58,6 +58,10 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
         control.max_autonomy !== true || control.repair || control.repair_invalid ||
         control.owner_control_version !== assignment.owner_control_version ||
         (await readMaintenanceFence(db)).paused) return denied('MAX3_OWNER_STOPPED');
+    if (p.max3_base_sha !== undefined &&
+        (!/^[a-f0-9]{40}$/.test(p.max3_base_sha) || !/^[a-f0-9]{40}$/.test(p.max3_worker_sha || '') ||
+         p.max3_worker_sha !== control.launch_approved_sha))
+      return denied('MAX3_LAUNCH_CHANGED');
 
     const sql = ` AND EXISTS (SELECT 1 FROM dev_jobs j
       JOIN max3_authorizations a ON a.owner_id=?
@@ -80,14 +84,15 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
         AND json_extract(c.metadata_json,'$.max_autonomy')=1
         AND json_extract(c.metadata_json,'$.owner_control_version')=?
         AND json_extract(c.metadata_json,'$.repair') IS NULL
-        AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)
+        AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
+        ${p.max3_base_sha !== undefined ? "AND json_extract(c.metadata_json,'$.launch_approved_sha')=?" : ''})
       AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
       ${mode === 'result' ? '' : `AND ?>${nowSql}`}`;
     return { ok: true, required: true, sql, bindings: [
       owner, raw.id, raw.created_at, raw.updated_at, raw.goal, raw.optional_context, raw.result_json,
       assignment.authorization_id, row.device_id, assignment.repository, assignment.base_ref,
       task.roadmapId, task.contractRevision, p.required_compute_profile,
-      assignment.owner_control_version, MAINTENANCE_FENCE_ID,
+      assignment.owner_control_version, ...(p.max3_base_sha !== undefined ? [p.max3_worker_sha] : []), MAINTENANCE_FENCE_ID,
       ...(mode === 'result' ? [] : [p.owner_inference_deadline_ms]),
     ], raw, assignment, task };
   } catch {

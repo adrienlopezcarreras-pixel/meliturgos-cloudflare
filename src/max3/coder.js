@@ -2,9 +2,37 @@ import { createCompanionSovereigntyExecutor } from '../portability/companion-sov
 import { evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { readMax3CommandFence } from './command-authority.js';
+import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
+import { parse } from 'acorn';
 
 const model = 'qwen2.5-coder:7b';
 const wait = status => ({ status, advanced: false });
+const auditPath = 'src/diagnostics/domain-audit.js';
+const auditLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
+const correctedAuditLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
+const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }),
+  (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : value);
+const correctedAuditAst = ast(correctedAuditLine);
+
+async function prepareAuditPrompt(env, task, workerSha, fetchImpl) {
+  if (!/^[a-f0-9]{40}$/.test(String(workerSha || ''))) return wait('MAX3_CODER_LAUNCH_SHA_REQUIRED');
+  if (!task.files.includes(auditPath)) return wait('MAX3_CODER_SCOPE_INVALID');
+  const options = { repository: env.MEL_GITHUB_REPOSITORY,
+    branch: env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy',
+    token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl };
+  const branchReader = createGitHubCodeReader(options);
+  let source, head;
+  try {
+    head = await branchReader.head();
+    if (!head.remote_verified) return wait('MAX3_CODER_CANDIDATE_UNVERIFIED');
+    source = await createGitHubCodeReader({ ...options, pinnedSha: head.sha }).read(auditPath);
+    if ((await branchReader.head()).sha !== head.sha) return wait('MAX3_CODER_CANDIDATE_CHANGED');
+  }
+  catch (error) { return { ...wait('MAX3_CODER_SOURCE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
+  if (source.content.split(auditLine).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
+  return { content: `Corrige cette ligne JavaScript pour exclure aussi les événements futurs (created_at > now). Retourne uniquement la ligne corrigée, sans explication.\n${auditLine}`,
+    baseSha: head.sha, workerSha };
+}
 
 async function observe(env, receipt) {
   const db = env.DB;
@@ -23,6 +51,19 @@ async function observe(env, receipt) {
     const fence = await readMax3CommandFence({ env, row, plan, mode: 'result' });
     if (!fence.ok) return { ...wait('MAX3_CODER_RESULT_AUTHORITY_REQUIRED'), code: fence.code };
     const output = { command_id: row.id, text: result.outputs[0].text, context_admission_verified: false };
+    const baseSha = plan.steps[0].payload.max3_base_sha;
+    if (baseSha !== undefined) {
+      if (fence.task.roadmapId !== 'MEL-AUDIT-03' || !fence.task.files.includes(auditPath))
+        return wait('MAX3_CODER_EDIT_SCOPE_INVALID');
+      const text = output.text.trim();
+      const match = /^```(?:javascript|js)?\s*\n([\s\S]*?)\n```$/i.exec(text);
+      const line = match ? match[1].trim() : text;
+      let proposalAst;
+      try { proposalAst = ast(line); } catch { return wait('MAX3_CODER_EDIT_INVALID'); }
+      if (proposalAst !== correctedAuditAst)
+        return wait('MAX3_CODER_EDIT_INVALID');
+      output.proposal = { base_sha: baseSha, path: auditPath, before: auditLine, after: line };
+    }
     if (JSON.stringify(JSON.parse(fence.raw.result_json).max3_coder_result) !== JSON.stringify(output)) {
       const saved = await db.prepare(`UPDATE dev_jobs
         SET result_json=json_set(result_json,'$.max3_coder_result',json(?)),updated_at=?
@@ -41,7 +82,7 @@ async function observe(env, receipt) {
   }
 }
 
-export async function runMax3Coder(env, job, task) {
+export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch } = {}) {
   if (env.MAX3_CODER_ENABLED !== 'true') return wait('MAX3_ASSIGNED');
   if (job.result_json?.max3_coder) return observe(env, job.result_json.max3_coder);
   const digest = String(env.MAX3_QWEN_MODEL_DIGEST || '');
@@ -52,7 +93,15 @@ export async function runMax3Coder(env, job, task) {
   try { metadata = JSON.parse(device?.metadata || '{}'); } catch { return wait('MAX3_CODER_DEVICE_INVALID'); }
   const profile = metadata.local_compute_profile;
   if (!['light', 'balanced', 'performance'].includes(profile)) return wait('MAX3_CODER_PROFILE_REQUIRED');
-  const content = `Propose une petite tâche de développement pour cette mission, sans générer de code :\n${task.goal}`;
+  let content = `Propose une petite tâche de développement pour cette mission, sans générer de code :\n${task.goal}`;
+  let editBaseSha, editWorkerSha;
+  if (task.roadmapId === 'MEL-AUDIT-03') {
+    const prepared = await prepareAuditPrompt(env, task, workerSha, fetchImpl);
+    if (!prepared.content) return prepared;
+    content = prepared.content;
+    editBaseSha = prepared.baseSha;
+    editWorkerSha = prepared.workerSha;
+  }
   if (new TextEncoder().encode(content).length > 1200) return wait('MAX3_CODER_CONTEXT_TOO_LARGE');
   const execute = createCompanionSovereigntyExecutor(env, {
     deviceId, timeoutMs: 120000, originEngine: 'MAX3', bindReceiptToPlan: true,
@@ -80,7 +129,8 @@ export async function runMax3Coder(env, job, task) {
     },
   });
   const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload: {
-    max3_job_id: job.id, model, model_digest: digest, local_only: true,
+    max3_job_id: job.id, ...(editBaseSha ? { max3_base_sha: editBaseSha, max3_worker_sha: editWorkerSha } : {}),
+    model, model_digest: digest, local_only: true,
     required_compute_profile: profile, messages: [{ role: 'user', content }],
     temperature: 0, max_tokens: 256,
   } });

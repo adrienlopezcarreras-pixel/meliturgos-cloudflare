@@ -214,7 +214,7 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
   }
 }
 
-export async function runMax3RuntimeTick(env, { repository, onlyJobId = null } = {}) {
+export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fetchImpl = fetch } = {}) {
   if (!enabled(env)) return { status: 'MAX3_ASSIGNMENT_DISABLED', advanced: false };
   if (!env.DB || !repository) return { status: 'MAX3_STORAGE_UNAVAILABLE', advanced: false };
   const control = await getAutonomyControl(env.DB);
@@ -249,7 +249,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null } =
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
       const { runMax3Coder } = await import('./coder.js');
-      return runMax3Coder(env, job, task);
+      return runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
     }
     return { status: 'MAX3_ASSIGNED', advanced: false, task, device_id: assignment.device_id };
   }

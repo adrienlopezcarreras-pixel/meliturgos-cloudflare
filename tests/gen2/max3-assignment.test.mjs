@@ -9,6 +9,7 @@ import { runAutonomyRuntimeTick } from '../../src/evolution/autonomy-runtime.js'
 import { maybeHandleAutonomyApi } from '../../src/evolution/autonomy-api.js';
 import { maybeHandleComputerApi } from '../../src/devices/computer-companion-api.js';
 import { isMax2PinnedCommand, readMax2LocalCommandClaimFence } from '../../src/evolution/max2-local-command-fence.js';
+import { readFile } from 'node:fs/promises';
 
 function request(path, body, authenticated = true) {
   return new Request(`https://mel.test${path}`, {
@@ -19,7 +20,7 @@ function request(path, body, authenticated = true) {
   });
 }
 
-async function fixture(fn, { createJob = true } = {}) {
+async function fixture(fn, { createJob = true, roadmapId = 'MEL-LIFE-01' } = {}) {
   const db = sqliteD1();
   try {
     const env = { DB: db, MELITURGOS_USER: 'owner', MELITURGOS_PASSWORD: 'password',
@@ -37,7 +38,7 @@ async function fixture(fn, { createJob = true } = {}) {
     }), env);
     await db.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
       VALUES('pc-1','owner','hash',1,NULL)`).run();
-    const item = flattenRoadmap().find(row => row.id === 'MEL-LIFE-01');
+    const item = flattenRoadmap().find(row => row.id === roadmapId);
     const context = { roadmap_id: item.id, ...roadmapCodeMissionContext(item),
       work_mode: item.mode, required_proof: item.required_proof, source: 'autonomy-supervisor' };
     const job = createJob ? await repository.create({ id: 'max3-assignment-test', requested_by: 'mel-autonomy',
@@ -242,7 +243,7 @@ test('full Worker exposes authorization only to the primary owner', () => fixtur
   assert.equal((await worker.fetch(secondary, env, {})).status, 401);
 }));
 
-async function startCoder({ db, env, repository, authorize }) {
+async function startCoder({ db, env, repository, authorize }, { fetchImpl } = {}) {
   const token = 'max3-test-device-token';
   const digest = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex');
   const now = Date.now();
@@ -259,7 +260,7 @@ async function startCoder({ db, env, repository, authorize }) {
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
   env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
-  const tick = runAutonomyRuntimeTick(env, { repository });
+  const tick = runAutonomyRuntimeTick(env, { repository, fetchImpl });
   let command;
   for (let i = 0; i < 100; i++) {
     command = await db.prepare('SELECT * FROM computer_commands LIMIT 1').first();
@@ -275,6 +276,154 @@ async function startCoder({ db, env, repository, authorize }) {
   });
   return { tick, command, deviceRequest };
 }
+
+function auditSourceFetch(source, sha = 'c'.repeat(40)) {
+  return async url => {
+    const requested = new URL(url);
+    if (requested.pathname === '/repos/owner/repo/git/ref/heads/candidate/mel-clean-autonomy')
+      return Response.json({ object: { sha } });
+    assert.equal(requested.pathname, '/repos/owner/repo/contents/src/diagnostics/domain-audit.js');
+    assert.equal(requested.searchParams.get('ref'), sha);
+    return Response.json({ type: 'file', path: 'src/diagnostics/domain-audit.js',
+      encoding: 'base64', content: Buffer.from(source).toString('base64'), size: Buffer.byteLength(source) });
+  };
+}
+
+test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approved SHA', () => fixture(async context => {
+  const { db, env, repository } = context;
+  const sha = 'a'.repeat(40);
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind(sha).run();
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source);
+  const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
+  const plan = JSON.parse(command.plan_json);
+  const payload = plan.steps[0].payload;
+  assert.equal(payload.max3_base_sha, 'c'.repeat(40));
+  assert.equal(payload.max3_worker_sha, sha);
+  assert.match(payload.messages[0].content, /const week = events\.filter/);
+  assert.doesNotMatch(payload.messages[0].content, /sans générer de code/);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
+  const answer = '```js\nconst week=events.filter(row => time(row?.created_at)>=now-WEEK_MS && time(row?.created_at)<=now);\n```';
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: answer, network_scope: 'localhost-only', ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await tick).status, 'MAX3_CODER_ANSWERED');
+  const job = await repository.get('max3-assignment-test');
+  assert.equal(job.status, 'MAX3_ASSIGNED');
+  assert.equal(job.result_json.max3_coder_result.context_admission_verified, false);
+  assert.deepEqual(job.result_json.max3_coder_result.proposal, {
+    base_sha: 'c'.repeat(40), path: 'src/diagnostics/domain-audit.js',
+    before: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);',
+    after: answer.split('\n')[1],
+  });
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 rejects a scoped audit command if the approved launch changes before claim', () => fixture(async context => {
+  const { db, env } = context;
+  const sha = 'a'.repeat(40);
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind(sha).run();
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source);
+  const { tick, deviceRequest } = await startCoder(context, { fetchImpl });
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('b'.repeat(40)).run();
+  const claim = await maybeHandleComputerApi(deviceRequest('commands'), env);
+  assert.equal((await claim.json()).command, null);
+  await tick;
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 does not dispatch an audit edit without an approved launch SHA', () => fixture(async ({ db, env, repository, authorize }) => {
+  await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'")
+    .bind(JSON.stringify({ local_compute_profile: 'light' })).run();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED = 'true';
+  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_CODER_LAUNCH_SHA_REQUIRED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 does not dispatch when the pinned audit source cannot be read', () => fixture(async ({ db, env, repository, authorize }) => {
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'")
+    .bind(JSON.stringify({ local_compute_profile: 'light' })).run();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED = 'true';
+  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  const fetchImpl = async url => new URL(url).pathname.includes('/git/ref/heads/')
+    ? Response.json({ object: { sha: 'c'.repeat(40) } }) : new Response('', { status: 404 });
+  const result = await runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  assert.equal(result.status, 'MAX3_CODER_SOURCE_UNAVAILABLE');
+  assert.equal(result.code, 'CODE_READ_FAILED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 does not dispatch when the candidate branch advances during source preparation', () => fixture(async ({ db, env, repository, authorize }) => {
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'")
+    .bind(JSON.stringify({ local_compute_profile: 'light' })).run();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED = 'true';
+  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const sourceFetch = auditSourceFetch(source);
+  let headReads = 0;
+  const fetchImpl = async url => {
+    if (new URL(url).pathname.includes('/git/ref/heads/') && ++headReads === 2)
+      return Response.json({ object: { sha: 'd'.repeat(40) } });
+    return sourceFetch(url);
+  };
+  assert.equal((await runAutonomyRuntimeTick(env, { repository, fetchImpl })).status, 'MAX3_CODER_CANDIDATE_CHANGED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 rejects a Qwen edit containing extra code', () => fixture(async context => {
+  const { db, env, repository } = context;
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source);
+  const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now); extra();',
+      network_scope: 'localhost-only', ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await tick).status, 'MAX3_CODER_EDIT_INVALID');
+  assert.equal((await repository.get('max3-assignment-test')).result_json.max3_coder_result, undefined);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 does not publish an edit after the approved launch changes during inference', () => fixture(async context => {
+  const { db, env, repository } = context;
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source);
+  const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
+  const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+      model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
+      network_scope: 'localhost-only', ollama_cloud_disabled: true }],
+  } }), env);
+  assert.equal(response.status, 200);
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('b'.repeat(40)).run();
+  const result = await tick;
+  assert.equal(result.status, 'MAX3_CODER_RESULT_AUTHORITY_REQUIRED');
+  assert.equal(result.code, 'MAX3_LAUNCH_CHANGED');
+  assert.equal((await repository.get('max3-assignment-test')).result_json.max3_coder_result, undefined);
+}, { roadmapId: 'MEL-AUDIT-03' }));
 
 test('MAX3 dispatches one Qwen command through actual claim and records the answer without MAX2', () => fixture(async context => {
   const { db, env, repository } = context;
