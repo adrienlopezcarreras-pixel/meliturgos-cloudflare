@@ -67,6 +67,38 @@ qu'il ne contient pas de données personnelles. Signaler toute différence
 sans la corriger sur le PC. Aucune restauration n'est nécessaire : aucune
 installation n'a été tentée.
 
+## Observations physiques rapportées le 23 décembre 2026
+
+Le reçu Companion `85e72f4f-5bcf-4e81-b3a2-d26cc1c7232b` rapporte un
+Authenticode valide, signé Ollama Inc., pour `ollama.exe` (44 255 112 octets,
+SHA-256 `78b3535503c3a79d6b8cd6eb1ae5819497b31b4ce73eac458a7c0bb1be1130ff`)
+et `libllama.dll` (4 907 912 octets,
+SHA-256 `8f80c8718d043a112e12764414fb029e28d07d851f153950bff930e780f393f6`).
+Les `FileVersion` étaient nulles ; la version CLI/serveur `0.40.25` a été
+rapportée séparément.
+
+L'archive officielle GitHub `ollama-windows-amd64.zip` de la release
+`v0.40.25` a été téléchargée et son SHA-256
+`200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1`
+vérifié contre la release. Les empreintes et tailles des membres `ollama.exe`
+et `lib/ollama/libllama.dll` de cette archive correspondent aux valeurs
+rapportées ci-dessus. Cette comparaison ne vérifie pas l'état actuel du PC.
+
+Le contrôle `cd03c659-c1f7-4d02-b4b4-9e3d0a49bead` rapporte le tokenizer
+GGUF `gpt2`, la pré-tokenisation `qwen2` et un contexte déclaré de 32 768.
+Le SHA-256 physique du blob, calculé séparément, est
+`60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463`
+pour 4 683 074 048 octets. L'absence de modèle dans `/api/ps` lors de ce
+contrôle ne démontre aucune allocation.
+
+Lors d'un autre essai avec inférence, le reçu
+`bc95288a-b7a3-40e0-aac4-880b968a7917` rapporte une allocation de 16 384
+tokens, `prompt_eval_count=32` et `eval_count=1`, avec un seul modèle chargé.
+C'est une observation ponctuelle, ni un plafond universel ni une preuve
+d'admission préalable. Les exports DLL rapportés ne qualifient pas l'ABI.
+Le détail de ces observations figure dans le commentaire
+[#8007944036](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4399#issuecomment-8007944036).
+
 Restent notamment à qualifier séparément : distribution et rollback signés,
 verrouillage des fichiers, rendu effectif du template, fixtures 37 et 39
 tokens, allocation fraîche corrélée, admission sans inférence préalable,
