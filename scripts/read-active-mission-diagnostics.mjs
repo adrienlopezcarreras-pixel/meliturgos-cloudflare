@@ -152,7 +152,7 @@ const planCommandColumns = [0,1].map(i=>{
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
-const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','ARRAY_SYNTAX','ARRAY_INCOMPLETE','OBJECT_SYNTAX','OBJECT_INCOMPLETE','FENCE_INVALID','PROSE_PLUS_VALID_ARRAY','PROSE_PLUS_VALID_OBJECT','PROSE_WITH_FENCE','PROSE_WITH_ARRAY','PROSE_WITH_OBJECT','TEXT_NOT_JSON','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
+const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','ARRAY_SYNTAX','ARRAY_INCOMPLETE','OBJECT_SYNTAX','OBJECT_INCOMPLETE','FENCE_INVALID','PROSE_PLUS_VALID_ARRAY','PROSE_PLUS_VALID_OBJECT','PROSE_WITH_FENCE','PROSE_WITH_VALID_PAIR','PROSE_WITH_ARRAY','PROSE_WITH_OBJECT','TEXT_NOT_JSON','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
 // Only fixed shape labels leave D1; command contents and archive IDs do not.
 const codeOutputShape = `(SELECT CASE
  WHEN body IS NULL THEN 'MISSING_OUTPUT'
@@ -166,6 +166,14 @@ const codeOutputShape = `(SELECT CASE
  WHEN NOT json_valid(body) AND instr(body,'[')>1 AND json_valid(substr(body,instr(body,'['))) THEN 'PROSE_PLUS_VALID_ARRAY'
  WHEN NOT json_valid(body) AND instr(body,'{')>1 AND json_valid(substr(body,instr(body,'{'))) THEN 'PROSE_PLUS_VALID_OBJECT'
  WHEN NOT json_valid(body) AND instr(body,char(96,96,96))>0 THEN 'PROSE_WITH_FENCE'
+ WHEN NOT json_valid(body) AND format='pair-v3' AND instr(body,'[')>0 AND
+   instr(substr(body,instr(body,'[')),']')>0 AND
+   json_valid(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']'))) THEN
+   CASE WHEN json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')))='array'
+     AND json_array_length(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')))=2
+     AND json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')),'$[0]')='text'
+     AND json_type(substr(body,instr(body,'['),instr(substr(body,instr(body,'[')),']')),'$[1]')='object'
+   THEN 'PROSE_WITH_VALID_PAIR' ELSE 'PROSE_WITH_ARRAY' END
  WHEN NOT json_valid(body) AND instr(body,'[')>0 THEN 'PROSE_WITH_ARRAY'
  WHEN NOT json_valid(body) AND instr(body,'{')>0 THEN 'PROSE_WITH_OBJECT'
  WHEN NOT json_valid(body) THEN 'TEXT_NOT_JSON'
