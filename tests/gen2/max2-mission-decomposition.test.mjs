@@ -38,9 +38,10 @@ test('complexity uses distinct structural signals rather than prose length', () 
   assert.throws(() => assessMax2MissionComplexity({paths:'a'}), {code:'MAX2_COMPLEXITY_INPUT_INVALID'});
 });
 test('explicit objectives produce a deterministic sequential proposal', () => {
-  const input = [{goal:'A',acceptance:'Check A'},{goal:'B',acceptance:'Check B'}];
+  const input = [{goal:'A',acceptance:'Check A',paths:['src/a.js','tests/a.test.mjs']},{goal:'B',acceptance:'Check B',paths:['src/b.js','tests/b.test.mjs']}];
   const result = proposeMax2MissionDecomposition(input);
   assert.deepEqual(result.map(n=>[n.id,n.depends_on]), [['mission-1',[]],['mission-2',['mission-1']]]);
+  assert.deepEqual(result[0].paths,['src/a.js','tests/a.test.mjs']);
   assert.throws(()=>proposeMax2MissionDecomposition([input[0],input[0]]), {code:'MAX2_DECOMPOSITION_OBJECTIVES_INVALID'});
 });
 test('local decomposition prompt keeps mission data separate', () => {
