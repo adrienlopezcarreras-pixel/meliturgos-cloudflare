@@ -83,6 +83,50 @@ test('production provider rejects stale allocation and overflow decompose',async
  db.close();
 });
 
+test('preflight retries keep the original deadline and fail closed on changed plans',async()=>{
+ const db=sqliteD1();
+ let now=Date.now();
+ const provider=createMax2ProductionContextPreflight({env:{DB:db},now:()=>now});
+ const operation={operationId:'local-'+'a'.repeat(64),requestDigest:'b'.repeat(64),
+  deviceId:'pc-1',model:'qwen2.5-coder:7b',modelDigest:'c'.repeat(64)};
+ const inputs={messages:[{role:'user',content:'x'}],max_tokens:64};
+ const request={operation,inputs,profile:'light'};
+ const first=await provider(request);
+ const row=await db.prepare('SELECT plan_json,created_at FROM computer_commands WHERE id=?').bind(first.commandId).first();
+ assert.equal(JSON.parse(row.plan_json).steps[0].payload.owner_inference_deadline_ms,now+110000);
+ now+=5000;
+ const retry=await provider(request);
+ assert.equal(retry.code,'MAX2_CONTEXT_PREFLIGHT_PENDING');
+ assert.equal(retry.commandId,first.commandId);
+ const other=await provider({...request,operation:{...operation,operationId:'local-'+'d'.repeat(64)}});
+ assert.notEqual(other.commandId,first.commandId);
+ const changedModel=await provider({...request,operation:{...operation,modelDigest:'e'.repeat(64)}});
+ assert.equal(changedModel.code,'MAX2_CONTEXT_PREFLIGHT_CORRELATED');
+ const altered=JSON.parse(row.plan_json);
+ altered.steps[0].payload.owner_inference_deadline_ms+=1;
+ await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(JSON.stringify(altered),first.commandId).run();
+ assert.equal((await provider(request)).code,'MAX2_CONTEXT_PREFLIGHT_CORRELATED');
+ await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(row.plan_json,first.commandId).run();
+ now=row.created_at+110000;
+ assert.equal((await provider(request)).code,'MAX2_CONTEXT_PREFLIGHT_EXPIRED');
+ db.close();
+});
+
+test('concurrent retries converge on one preflight command with one deadline',async()=>{
+ const db=sqliteD1();
+ let clock=Date.now();
+ const provider=createMax2ProductionContextPreflight({env:{DB:db},now:()=>clock++});
+ const request={operation:{operationId:'local-'+'1'.repeat(64),requestDigest:'2'.repeat(64),
+  deviceId:'pc-1',model:'qwen2.5-coder:7b',modelDigest:'3'.repeat(64)},
+  inputs:{messages:[{role:'user',content:'same'}],max_tokens:64},profile:'light'};
+ const results=await Promise.all([provider(request),provider(request),provider(request)]);
+ assert.ok(results.every(result=>result.code==='MAX2_CONTEXT_PREFLIGHT_PENDING'));
+ assert.equal(new Set(results.map(result=>result.commandId)).size,1);
+ const count=await db.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+ assert.equal(count.count,1);
+ db.close();
+});
+
 test('Companion rejects unqualified context preflight before model bootstrap or inference',async()=>{
  for(const path of ['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1']){
   const source=await readFile(new URL('../../'+path,import.meta.url),'utf8');

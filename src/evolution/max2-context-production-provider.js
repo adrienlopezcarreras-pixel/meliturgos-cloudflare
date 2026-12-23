@@ -17,8 +17,10 @@ export function createMax2ProductionContextPreflight({env,now=Date.now,authority
    const preflightId=operation.operationId;
    const requestKey=await planSha256(JSON.stringify({preflightId,requestDigest:operation.requestDigest,profile,payload}));
    const commandId='max2ctx-'+requestKey;
-   const deadline=now()+110000;
-   const plan=JSON.stringify({
+   const createdAt=now();
+   if(!Number.isSafeInteger(createdAt)||createdAt<=0||!Number.isSafeInteger(createdAt+110000))
+    return wait('MAX2_CONTEXT_PREFLIGHT_CLOCK_INVALID');
+   const buildPlan=deadline=>JSON.stringify({
     schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
     steps:[{id:'context-preflight-1',action:'sovereignty.ai.context-preflight',
      payload:{preflight_id:preflightId,request_digest:operation.requestDigest,
@@ -26,17 +28,25 @@ export function createMax2ProductionContextPreflight({env,now=Date.now,authority
       profile,messages:payload.messages,max_tokens:payload.max_tokens,
       local_only:true,owner_inference_deadline_ms:deadline}}],
    });
+   const plan=buildPlan(createdAt+110000);
    await db.prepare(`INSERT OR IGNORE INTO computer_commands
     (id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code)
     VALUES(?,?,'',?, 'PENDING',?,NULL,NULL,NULL,NULL)`)
-    .bind(commandId,operation.deviceId,plan,now()).run();
+    .bind(commandId,operation.deviceId,plan,createdAt).run();
    const row=await db.prepare(`SELECT status,session_id,plan_json,result_json,error_code,
     created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=?`)
     .bind(commandId,operation.deviceId).first();
-   if(!row||typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==await planSha256(plan))
+   const checkedAt=now();
+   if(!row||typeof row.plan_json!=='string'||!Number.isSafeInteger(row.created_at)||
+      !Number.isSafeInteger(checkedAt)||checkedAt<createdAt||row.created_at<=0||
+      row.created_at>checkedAt||!Number.isSafeInteger(row.created_at+110000)||
+      await planSha256(row.plan_json)!==await planSha256(buildPlan(row.created_at+110000)))
     return wait('MAX2_CONTEXT_PREFLIGHT_CORRELATED');
-   if(row.status==='PENDING'||row.status==='RUNNING'||row.status==='CLAIMED')
+   if(row.status==='PENDING'||row.status==='RUNNING'||row.status==='CLAIMED'){
+    if(checkedAt>=row.created_at+110000)
+     return wait('MAX2_CONTEXT_PREFLIGHT_EXPIRED',{commandId});
     return wait('MAX2_CONTEXT_PREFLIGHT_PENDING',{commandId});
+   }
    if(row.status!=='SUCCEEDED'||typeof row.result_json!=='string')
     return wait(row.status==='FAILED'?'MAX2_CONTEXT_PREFLIGHT_FAILED':'MAX2_CONTEXT_PREFLIGHT_PENDING',{commandId});
    let result;
