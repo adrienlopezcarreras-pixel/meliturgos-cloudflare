@@ -84,3 +84,11 @@ test('allocation cancellation releases caller even when provider never responds'
  assert.equal(result.kind,'WAIT');
  assert.equal(result.code,'MAX2_CONTEXT_PREFLIGHT_ALLOCATION_TIMEOUT_OR_ABORT');
 });
+
+test('abort releases caller during unresponsive allocation verification',{timeout:2000},async()=>{
+ const controller=new AbortController();let entered;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const pending=prepare({...input,signal:controller.signal,verifyAllocation:()=>{entered();return new Promise(()=>{});}});
+ await started;controller.abort();
+ assert.equal((await pending).kind,'WAIT');
+});

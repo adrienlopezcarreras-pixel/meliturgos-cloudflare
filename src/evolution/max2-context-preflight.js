@@ -26,7 +26,6 @@ export async function prepareMax2ContextPreflight({request,readAllocation,tokeni
    verifyProvider,signal,now});
   if(tokenization.kind!=='EXACT_RENDERED_PROMPT')return tokenization;
   signal?.throwIfAborted();
-  if(await verifyAuthority(expected)!==true)return wait('MAX2_CONTEXT_PREFLIGHT_AUTHORITY_REVOKED');
   // Allocation is read after tokenization to minimize residency staleness.
   const controller=new AbortController();
   let resolveAbort;
@@ -37,18 +36,21 @@ export async function prepareMax2ContextPreflight({request,readAllocation,tokeni
   let timer,allocation;
   try{
    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null);},4000);});
+   const check=fn=>Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:fn()),aborted,timeout]);
+   if(await check(()=>verifyAuthority(expected,{signal:controller.signal}))!==true||controller.signal.aborted)
+    return wait('MAX2_CONTEXT_PREFLIGHT_AUTHORITY_REVOKED');
    const observed=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?null:
     readAllocation(expected,{signal:controller.signal})),aborted,timeout]);
    if(controller.signal.aborted||!observed)return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_TIMEOUT_OR_ABORT');
    allocation=structuredClone(observed);
-  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
   signal?.throwIfAborted();
-  if(await verifyAllocation(allocation,expected)!==true)
+  if(await check(()=>verifyAllocation(allocation,expected,{signal:controller.signal}))!==true||controller.signal.aborted)
    return wait('MAX2_CONTEXT_PREFLIGHT_ALLOCATION_UNVERIFIED');
-  if(await verifyAuthority(expected)!==true||await verifyProvider(expected)!==true||signal?.aborted)
+  if(await check(()=>verifyAuthority(expected,{signal:controller.signal}))!==true||await check(()=>verifyProvider(expected,{signal:controller.signal}))!==true||controller.signal.aborted||signal?.aborted)
    return wait('MAX2_CONTEXT_PREFLIGHT_AUTHORITY_REVOKED');
   const budget=evaluateMax2PreflightContextBudget({expected,allocation,tokenization,
    now:now(),outputTokens,overheadTokens,promptBytes:r.promptBytes,transportLimitBytes});
   return {...budget,admissionAuthorized:false};
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
  }catch{return wait('MAX2_CONTEXT_PREFLIGHT_UNAVAILABLE');}
 }
