@@ -16,10 +16,13 @@ jobs:
       - name: Compile Ollama-pinned native tokenizer probe
         shell: pwsh
         run: |
-          $result = & ./scripts/max2-build-native-tokenizer-probe.ps1 `
-            -OllamaTag v0.40.25 `
-            -OutputDirectory "$env:RUNNER_TEMP/max2-native-tokenizer-probe"
-          Write-Host $result
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "MSVC Build Tools unavailable" }
+          $devcmd = Join-Path $vs "Common7\Tools\VsDevCmd.bat"
+          $script = Resolve-Path "./scripts/max2-build-native-tokenizer-probe.ps1"
+          $output = Join-Path $env:RUNNER_TEMP "max2-native-tokenizer-probe"
+          cmd.exe /d /s /c "`"$devcmd`" -arch=x64 -host_arch=x64 && pwsh -NoLogo -NoProfile -Command `"& '$script' -OllamaTag v0.40.25 -OutputDirectory '$output'`""
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run tokenizer probe contract
         shell: pwsh

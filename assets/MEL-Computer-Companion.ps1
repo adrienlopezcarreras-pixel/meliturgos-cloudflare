@@ -4573,7 +4573,7 @@ function Perform-SovereigntyConsultation([string]$operation,$payload,[string]$co
     $edits=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
     $edit=$null
     foreach($candidate in $edits){
-      if($candidate.Current.IsPassword -or -not $candidate.Current.IsEnabled -or $candidate.Current.IsReadOnly){continue}
+      if($candidate.Current.IsPassword -or -not $candidate.Current.IsEnabled){continue}
       $valuePattern=$null
       if($candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern) -and
          -not $valuePattern.Current.IsReadOnly){$edit=$candidate;break}
@@ -4655,12 +4655,12 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       $threads=[Math]::Max(1,[Math]::Min(8,[int][Math]::Ceiling([Environment]::ProcessorCount*$profileThreadFraction)))
       $options=@{temperature=0;num_predict=0;num_ctx=$contextTokens;num_thread=$threads}
       $chat=@{model=[string]$state.model;messages=$messages;stream=$false;keep_alive=$(switch([string]$payload.profile){ "light"{"0s"}"balanced"{"20s"}default{"60s"}});options=$options}
+      $showRequestBody=[Text.UTF8Encoding]::new($false,$true).GetBytes((@{model=[string]$state.model}|ConvertTo-Json -Depth 3 -Compress))
       $showClient=New-Object System.Net.Http.HttpClient
       $showClient.Timeout=[TimeSpan]::FromSeconds(4)
       try{
-        $showBody=[Text.UTF8Encoding]::new($false,$true).GetBytes((@{model=[string]$state.model}|ConvertTo-Json -Depth 3 -Compress))
         $showRequest=New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Post,"http://127.0.0.1:11434/api/show")
-        $showRequest.Content=New-Object System.Net.Http.ByteArrayContent (,$showBody)
+        $showRequest.Content=New-Object System.Net.Http.ByteArrayContent (,$showRequestBody)
         $showRequest.Content.Headers.ContentType=[System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/json")
         $showReply=$showClient.SendAsync($showRequest).GetAwaiter().GetResult()
         if(-not $showReply.IsSuccessStatusCode){throw "MAX2_CONTEXT_TEMPLATE_UNAVAILABLE"}
