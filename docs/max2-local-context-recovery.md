@@ -14,3 +14,9 @@
 - [ ] Exact-head CI and runtime evidence before merge.
 
 Related: #4398. Keep this branch independent of the activity-panel repair.
+
+## MEL Windows-assisted GPT consultation
+- [ ] MEL can use authorized Windows Companion UI control to open or select a GPT chat, submit a scoped technical question and capture the answer with provenance.
+- [ ] Require explicit owner-enabled external consultation; never use GPT as a hidden fallback for MAX2 LOCAL_ONLY inference. Redact secrets and minimize shared code and data.
+- [ ] Correlate question, answer, mission and candidate SHA; treat GPT advice as untrusted until locally verified. Prevent duplicate sends, respect owner stop and handle timeout or unavailable UI without claiming success.
+- [ ] Test the actual Windows interaction and receipt path, including refusal, interruption and recovery.
