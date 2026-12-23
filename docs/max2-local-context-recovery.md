@@ -1,0 +1,16 @@
+# MAX2 local recovery — P0
+
+## Acceptance checklist
+- [ ] Measure effective model context and reserve output tokens; do not infer capacity from PC load.
+- [ ] Split oversized approved plans into bounded, dependency-aware tasks; retrieve only relevant code excerpts.
+- [ ] Preserve MAX2_ROADMAP_PLAN_CONTEXT guard; route overflow to bounded decomposition rather than repeating identical requests.
+- [ ] Persist checkpoints, validated diffs and receipts; resume idempotently after interruptions.
+- [ ] Detect repeated failures and switch strategy with bounded retry/backoff; honor owner stop.
+- [ ] Validate GitHub response schema, distinguish transient/permanent failures, reconcile uncertain writes before replay.
+- [ ] Require actual diff and correlated candidate SHA before claiming code written.
+- [ ] Analyze technical receipts automatically within existing permissions, with secret redaction.
+- [ ] Integrate with real MAX2 runtime and MEL CORE; no simulated success.
+- [ ] Regression tests for 7B context overflow, repeated failures, restart, GitHub malformed responses, no-op packages, owner stop.
+- [ ] Exact-head CI and runtime evidence before merge.
+
+Related: #4398. Keep this branch independent of the activity-panel repair.
