@@ -1,0 +1,81 @@
+const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const missionSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const wait = code => ({kind:'WAIT',code,consultationSent:false,releaseAuthorized:false});
+
+export function redactMax2TechnicalReceipt(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/(?:authorization|bearer)\s*[:=]\s*[A-Za-z0-9._~+\/=-]+/ig,'$1: [REDACTED]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,'[REDACTED_GITHUB_TOKEN]')
+    .replace(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g,'[REDACTED_PRIVATE_KEY]')
+    .replace(/([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY))=.{1,200}/g,'$1=[REDACTED]')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^@\s]+@/g,'$1[REDACTED]@');
+}
+
+export function ingestMax2AuthorizedTechnicalReceipt({authorized=false,missionSha,candidateSha,text,source='technical-receipt'}={}) {
+  if (!authorized || !missionSha || !missionSha.match(/^[A-Za-z0-9_.:-]{1,180}$/) ||
+      !candidateSha || !missionSha?.length)
+    return wait('MAX2_TECHNICAL_RECEIPT_AUTHORIZATION_REQUIRED');
+  if (!missionSha || !candidateSha) return wait('MAX2_TECHNICAL_RECEIPT_CORRELATION_REQUIRED');
+  if (typeof text!=='string'||!text.trim()||typeof source!=='string'||!source)
+    return wait('MAX2_TECHNICAL_RECEIPT_INVALID');
+  return {kind:'MAX2_TECHNICAL_RECEIPT_INGESTED',redacted:redactMax2TechnicalReceipt(text),
+    source,missionSha,candidateSha,releaseAuthorized:false};
+}
+
+export function feedMax2VerifiedLessons(history=[],verifiedLessons=[]){
+  if(!Array.isArray(history)||!Array.isArray(verifiedLessons))
+    return wait('MAX2_LESSON_HISTORY_INVALID');
+  const byFingerprint=new Map();
+  for(const lesson of verifiedLessons){
+    if(!lesson||typeof lesson.fingerprint!=='string'||!lesson.fingerprint)continue;
+    byFingerprint.set(lesson.fingerprint,lesson);
+  }
+  const failures=history.filter(row=>row?.verified===true&&typeof row?.code==='string');
+  return {kind:'MAX2_VERIFIED_LESSONS_READY',lessons:failures.map(row=>({
+    fingerprint:row.fingerprint||row.code,
+    code:row.code,
+    strategy:byFingerprint.get(row.fingerprint||row.code)?.strategy||null,
+  })),releaseAuthorized:false};
+}
+
+export function evaluateMax2ConsultationPolicy({ownerEnabled=false,localOnly=true,ownerStopped=false,scopeAuthorized=false}={}){
+  if(ownerStopped) return wait('MAX2_OWNER_STOP');
+  if(ownerEnabled!==true||scopeAuthorized!==true)
+    return wait('MAX2_EXTERNAL_CONSULTATION_NOT_AUTHORIZED');
+  if(localOnly!==false)
+    return wait('MAX2_EXTERNAL_CONSULTATION_LOCAL_ONLY_UNAVAILABLE');
+  return {kind:'MAX2_EXTERNAL_CONSULTATION_AUTHORIZED',consultationSent:false,releaseAuthorized:false};
+}
+
+export function enqueueMax2Consultation({queue=[],jobId,candidateSha,question,ownerEnabled=false,ownerStopped=false}={}){
+  if(!jobId||!candidateSha||!question||typeof question!=='string'||ownerStopped)
+    return wait(ownerStopped?'MAX2_OWNER_STOP':'MAX2_CONSULTATION_QUEUE_INVALID');
+  const policy=evaluateMax2ConsultationPolicy({ownerEnabled,localOnly:false,ownerStopped,scopeAuthorized:true});
+  if(policy.kind==='WAIT') return policy;
+  if(!Array.isArray(queue)) return wait('MAX2_CONSULTATION_QUEUE_INVALID');
+  const fingerprint=[jobId,candidateSha,question.trim()].join(':');
+  if(queue.some(item=>item?.fingerprint===fingerprint))
+    return {kind:'MAX2_CONSULTATION_DEDUPLICATED',fingerprint,consultationSent:false,releaseAuthorized:false};
+  return {kind:'MAX2_CONSULTATION_ENQUEUED',item:{jobId,candidateSha,question:question.trim(),fingerprint,
+    status:'PENDING'},consultationSent:false,releaseAuthorized:false};
+}
+
+export function resumeMax2ConsultationQueue({queue=[],inFlight=null}={}){
+  if(!Array.isArray(queue)) return wait('MAX2_CONSULTATION_QUEUE_INVALID');
+  if(inFlight && queue.some(item=>item.status==='SENT'&&item.fingerprint===inFlight.fingerprint))
+    return {kind:'MAX2_CONSULTATION_RECONCILED',replay:false,consultationSent:false,releaseAuthorized:false};
+  const pending=queue.filter(item=>item?.status==='PENDING');
+  return pending.length
+    ? {kind:'MAX2_CONSULTATION_PENDING',item:{...pending[0]},consultationSent:false,releaseAuthorized:false}
+    : {kind:'MAX2_CONSULTATION_QUEUE_EMPTY',consultationSent:false,releaseAuthorized:false};
+}
+
+export function verifyMax2ExternalAdvice({advice,missionSha,candidateSha,independentlyVerified=false}={}){
+  if(!advice||typeof advice!=='string'||!missionSha||!candidateSha)
+    return wait('MAX2_EXTERNAL_ADVICE_INVALID');
+  if(independentlyVerified!==true)
+    return wait('MAX2_EXTERNAL_ADVICE_UNVERIFIED');
+  return {kind:'MAX2_EXTERNAL_ADVICE_VERIFIED',advice:redactMax2TechnicalReceipt(advice),
+    missionSha,candidateSha,releaseAuthorized:false};
+}
