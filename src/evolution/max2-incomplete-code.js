@@ -170,10 +170,10 @@ function emptyControlFailure(x,r){
   x.created_at<=x.claimed_at&&x.claimed_at<=x.finished_at&&x.finished_at<=Date.now()&&
   x.finished_at<r.deadlineAt&&r.deadlineAt<=x.created_at+120000;
 }
-async function liveAfterInterruption(env,job,row,last,end,policy){
+async function liveAfterInterruption(env,job,row,last,end,policy,intent=null){
  const db=env.DB;
- const auth=await max2OwnerCutoverFromRow(row,job,{required:true});
- if(!auth.allowed||auth.grant.localPublication!==true)return null;
+ const auth=intent?null:await max2OwnerCutoverFromRow(row,job,{required:true});
+ if(!intent&&(!auth.allowed||auth.grant.localPublication!==true))return null;
  const device=await readMax2PinnedDevice(db,last.deviceId);
  if(device?.platform!=='windows'||device.halted!==0)return null;
  const meta=JSON.parse(device.metadata),profile=JSON.parse(end.plan_json).steps[0].payload.required_compute_profile;
@@ -201,7 +201,7 @@ async function liveAfterInterruption(env,job,row,last,end,policy){
   prior={...priorIsolationMutationFence({isolation,created,revision:job.updated_at,now,
    terminalCommand:last.commandId,slotRaw:raw.state_json}),commandId:active.results[0].id};
  }
- return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,auth.grant.expiresAt,last.deviceId,
+ return {bindings:[last.deviceId,device.metadata,meta.engine_heartbeat_at,intent?.expiresAt??auth.grant.expiresAt,last.deviceId,
    ...(prior?[prior.commandId]:[])],prior};
 }
 const liveGuard=prior=>" AND EXISTS(SELECT 1 FROM computer_devices WHERE id=? AND platform='windows' AND halted=0 AND metadata=?)"+
@@ -255,13 +255,17 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const needsPrior=!park&&(defer||planning&&count>0);
  const prior=needsPrior?await priorFailure(db,job,planning):null;
  if(needsPrior&&!prior)return null;
- if(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion)return null;
+ const rotatedInterruption=interruptedPlan&&!c.max2_cutover&&!c.max2_one_click_review&&
+  a.ownerControlVersion<scope.ownerControlVersion&&
+  max2OneClickIntentMatches(c.max2_one_click_intent,c,policy);
+ if(!rotatedInterruption&&(a.ownerControlVersion<scope.decisionAt||a.ownerControlVersion>scope.ownerControlVersion))return null;
  if(c.max2_cutover){
   if(c.max2_cutover.ownerControlVersion!==a.ownerControlVersion||
      !await signedPackageReviewMatches(env,c,c.max2_cutover,job))return null;
  }else if(c.max2_one_click_review||a.ownerControlVersion>=scope.ownerControlVersion||
   !max2OneClickIntentMatches(c.max2_one_click_intent,c,policy))return null;
- const live=park?await liveAfterInterruption(env,job,row,last,end,policy):null;
+ const live=park?await liveAfterInterruption(env,job,row,last,end,policy,
+  rotatedInterruption?c.max2_one_click_intent:null):null;
  if(park&&!live)return null;
  const snapshot={};
  if(!await verifyMax2LocalTeacherApprovalReceipt({env,job,policy,intent:a,snapshot}))return null;
@@ -273,13 +277,12 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  const next={...c,updated_at:now};
  delete next.max2_cutover;
  delete next.max2_one_click_review;
- next.max2_one_click_intent=makeMax2OneClickIntent(policy,next,now);
+ next.max2_one_click_intent=rotatedInterruption?c.max2_one_click_intent:makeMax2OneClickIntent(policy,next,now);
  if(!next.max2_one_click_intent||signal?.aborted)return null;
- // First failure gets a fresh review immediately. Repeated failure yields
- // to first-pass work. A resumed second pass keeps the original budget.
- // As in the canonical queue, a spent round is retained, never auto-claimed.
- const status=defer?'QUEUED':'PLANNING';
- const queue=defer?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
+ // A rotated mandate resumes this mission directly after preserving evidence.
+ // Other interrupted or repeated failures still yield their queue slot.
+ const status=defer&&!rotatedInterruption?'QUEUED':'PLANNING';
+ const queue=defer&&!rotatedInterruption?{passive:true,round:exhausted?3:2,deferred_at:now,previous_status:job.status}:pass;
  // Keep independent failure histories. A planning error must not reset
  // the coding strategy, and a code retry must keep its corrected format.
  const result=JSON.stringify(park?{
@@ -314,8 +317,8 @@ async function recoverBeforePackage({env,job,runtimeLeaseOwner:owner,signal},pla
  if(signal?.aborted)return null;
  const written=await db.batch([archiveRow,reopen,release]);
  if(written.length!==3||!written.every(x=>x.meta?.changes===1))return null;
- if(park)return {handled:true,kind:'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
-  advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+ if(park)return {handled:true,kind:rotatedInterruption?'LOCAL_TEACHER_STALE_ARCHIVED':'LOCAL_TEACHER_PARKED',code:'MAX2_LOCAL_CONTROL_INTERRUPTED',
+  advanced:rotatedInterruption,releaseAuthorized:false,cloudFallbackAllowed:false};
  if(planning)return {handled:true,kind:defer?'LOCAL_TEACHER_PARKED':'LOCAL_PLAN_REJECTION_ARCHIVED',
   code:defer?(exhausted?'MAX2_LOCAL_PLAN_RETRY_LIMIT':'MAX2_LOCAL_PLAN_DEFERRED'):'MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED',
   advanced:!defer,releaseAuthorized:false,cloudFallbackAllowed:false};

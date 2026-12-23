@@ -33,7 +33,7 @@ function planningReply(n,mode){
  if(n===11||n===8&&mode==='plan valid')return {check:'env.history?.length > 0',fixture:{history:[1]}};
 }
 export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
- for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
+ for(const mode of ['in place','after release','yield','interrupt','exhausted','plan pair','plan native','plan valid','plan repeat','plan switch','learned','control first','control second','control coder','control unavailable first','control unavailable second','control unavailable coder','control isolated first','control rotated isolated first','control release isolated first',...Object.keys(interruptions)])test('V7 code rejection reopens only a confirmed invalid proposal '+mode,()=>fixture(async f=>{
   const rotate=mode==='after release'||mode==='unclaimed'||mode==='cancelledAfterRelease';
   const {db,env,control,canonical,job}=f;
   let head=sha;
@@ -51,7 +51,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
   control.max2_continuity={schema:'mel.max2.continuity/v1',ownerVersion:control.owner_control_version,
    decisionAt:control.owner_control_version,deliveryRun:17,policy:f.policy};
   await write(control);
-  if(mode==='control isolated first')await oldIsolatedReview(f);
+  if(mode.includes('isolated first'))await oldIsolatedReview(f);
   const paths=new Set(item.code_paths.flatMap(file=>proofImports(readFileSync(file,'utf8')).map(
    dep=>posix.join(posix.dirname(file),dep))));
   const tree=[...paths].map(path=>({path,type:'blob',mode:'100644',sha:'a'.repeat(40),size:statSync(path).size}));
@@ -113,10 +113,44 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    const attempt=()=> (turn===4?recoverIncompleteCode:parkInterruptedPlan)({env,job:before,runtimeLeaseOwner:f.lease});
    const current=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
    await new Promise(resolve=>setTimeout(resolve,5));
+   if(mode==='control rotated isolated first'||mode==='control release isolated first'){
+    delete current.max2_cutover;delete current.max2_one_click_review;
+    current.owner_control_version=Math.max(current.owner_control_version+1,Date.now());
+    current.updated_at=current.owner_control_version;
+    if(mode==='control release isolated first'){
+     head='5'.repeat(40);
+     current.launch_approved_sha=head;
+     Object.assign(env,{MEL_DEPLOYED_GIT_SHA:head,MEL_CANONICAL_CANDIDATE_SHA:head});
+    }
+    current.max2_continuity={...current.max2_continuity,ownerVersion:current.owner_control_version,decisionAt:current.owner_control_version};
+    current.max2_one_click_intent=makeMax2OneClickIntent(f.policy,current,current.updated_at);
+   }
    await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_heartbeat_at',?)").bind(Date.now()).run();
    await write({...current,paused:true,owner_stopped:true});
    assert.equal(await attempt(),null);
    await write(current);
+   if(mode==='control rotated isolated first'||mode==='control release isolated first'){
+    const intent=current.max2_one_click_intent;
+    const expiredAt=Date.now()-1000;
+    for(const invalid of [
+     null,
+     {...intent,workerSha:'6'.repeat(40)},
+     {...intent,ownerControlVersion:intent.ownerControlVersion+1},
+     {...intent,issuedAt:expiredAt-86400000,expiresAt:expiredAt}
+    ]){
+     await write({...current,max2_one_click_intent:invalid});
+     assert.equal(await attempt(),null);
+    }
+    await write(current);
+    let raced=false;
+    db.batch=async commands=>{
+     if(commands.length===3){raced=true;await write({...current,paused:true,owner_stopped:true});}
+     return batch.call(db,commands);
+    };
+    try{assert.equal(await attempt(),null);assert.ok(raced);}
+    finally{db.batch=batch;await write(current);}
+    assert.deepEqual(await read(),before);
+   }
    const alter=(code,body)=>db.prepare("UPDATE computer_commands SET error_code=?,result_json=? WHERE id=?").bind(code,body,id).run();
    await alter('SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED',null);assert.equal(await attempt(),null);
    await alter(failure,'{"outputs":[{}]}');assert.equal(await attempt(),null);
@@ -125,7 +159,7 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
    await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.active_jobs',1) WHERE id='pc-1'").run();
    assert.equal(await attempt(),null);
    await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'").bind(device.metadata).run();
-   if(mode==='control isolated first'){
+   if(mode.includes('isolated first')){
     const archive=await db.prepare("SELECT id,state_json FROM mel_sovereignty_runtime_state WHERE id GLOB 'max2:inference-isolated:*'").first();
     await db.prepare("UPDATE mel_sovereignty_runtime_state SET state_json=json_set(state_json,'$.replay_safe',json('true')) WHERE id=?").bind(archive.id).run();
     assert.equal(await attempt(),null);
@@ -199,17 +233,31 @@ export function registerCodeRejection({fixture,sha,oldIsolatedReview}){
     assert.equal(out.progress.active_jobs,0);
    }
    const parked=await read();
-   assert.equal(parked.status,'QUEUED');
-   assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
+   const direct=mode==='control rotated isolated first'||mode==='control release isolated first';
+   assert.equal(parked.status,direct?'PLANNING':'QUEUED');
+   if(direct)assert.deepEqual(parked.result_json.autonomy_queue_pass,before.result_json.autonomy_queue_pass);
+   else assert.equal(parked.result_json.autonomy_queue_pass.passive,true);
    const ref=parked.result_json.max2_control_interruption;
    assert.equal(ref.replaySafe,false);
    const saved=await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=? AND status='INTERRUPTED'").bind(ref.archive).first();
    const archive=JSON.parse(saved.metadata_json);
    assert.deepEqual(archive.job.result_json,before.result_json);
    assert.equal(archive.reason,failure);
+   if(direct){
+    const savedControl=JSON.parse((await db.prepare("SELECT metadata_json FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'").first()).metadata_json);
+    assert.deepEqual(savedControl.max2_one_click_intent,current.max2_one_click_intent);
+   }
    assert.equal(await attempt(),null);
    assert.deepEqual(await rows(),old);
    const other=proofRecipeRoadmapItem({id:'GEN2-16',title:'Module Lab',priority:'P0'});
+   if(direct){
+    for(let n=0;n<8&&f.dispatches()===turn;n++)last=await tick([item,other]);
+    assert.ok(f.dispatches()>turn,JSON.stringify(last.max2||last.progress));
+    const resumed=await read();
+    assert.ok(resumed.result_json.teacher_bridge?.request?.request_id);
+    assert.notEqual(resumed.result_json.teacher_bridge.request.request_id,before.result_json.teacher_bridge.request.request_id);
+    return;
+   }
    assert.equal((await tick([item,other])).job?.roadmap_id,other.id);
    assert.equal(f.dispatches(),turn);
    return;
