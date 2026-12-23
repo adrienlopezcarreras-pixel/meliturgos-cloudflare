@@ -575,3 +575,15 @@ test('MEL-UI-AUDIT-03 retains the entire 40-entry server ledger on desktop and m
   const html=render({ok:true,jobs:[],timeline});
   for(const {evolution_id} of timeline)assert.equal(html.split(evolution_id).length,2,evolution_id);
 });
+
+test('MEL-UI-AUDIT-03 rejects a second active mission after refresh without limiting the passive queue', async()=>{
+  const {activityJourneyReceipt:receipt}=await import('../scripts/ui-production-audit.mjs');
+  const frame=()=>({
+    api:{ok:true,jobs:[{id:'one',roadmap_id:'R1',queue_state:'ACTIVE',status:'PLANNING'},{id:'two',roadmap_id:'R2',queue_state:'WAITING',status:'QUEUED'}],counts:{active:1,waiting:1},timeline:[{stage_text:'event',evolution_id:'e1',status:'OK'}]},
+    dom:{active:1,waiting:1,activeRows:['R1 · PLANNING'],waitingRows:['R2 · QUEUED'],jobs:['one'],events:['event · OK · e1'],separate:true,stale:false}
+  });
+  const journey={first:frame(),second:frame(),steps:{folded:true,expanded:true,scrolled:true,closed:true,reopened:true,refreshed:true}};
+  assert.equal(receipt(journey).status,'PASS');
+  journey.second.dom.active=2;
+  assert.equal(receipt(journey).status,'FAIL');
+});

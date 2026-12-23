@@ -78,7 +78,7 @@ export function canonicalProofResponse(raw,spec){
 // Only the selected plan is converted. Receipts and digests always use the raw output.
 export function localPlanText(raw, version, files, spec){
  if(version===undefined||version===2)return raw;
- if(![3,4,5,6,7].includes(version)||(version===6&&(!Array.isArray(files)||files.length!==2)))throw new Error('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
+ if(![3,4,5,6,7,8].includes(version)||([6,8].includes(version)&&(!Array.isArray(files)||files.length!==2)))throw new Error('MAX2_LOCAL_PLANNING_PROMPT_VERSION_INVALID');
  return decodeMax2LocalPlanJson(raw,version,files,spec);
 }
 
@@ -105,13 +105,13 @@ export function decodeMax2LocalPlanJson(raw,version,files,spec){
  const keys=[...source.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)].map(m=>JSON.parse(m[0].replace(/\s*:$/,'')));
  if(keys.length!==fields.length||new Set(keys).size!==fields.length)fail();
  // V5 and later commit to string-only fields. Historical arrays remain readable.
- if(version===5||version===6||version===7){
+ if(version===5||version===6||version===7||version===8){
   const schema=createMax2LocalPlanSchema();
   if(schema.required.some(k=>typeof value[k]!==schema.properties[k].type))fail();
   if(value.DECISION==='IMPLEMENT'&&value.LIVE_CHECKS!=='')fail();
   const paths=new Set(value.FICHIERS.split(/[\s,;]+/));
   if(!Array.isArray(files)||!files.some(f=>f?.path&&paths.has(f.path)))fail();
-  if(version===6&&(files.length!==2||[...paths].some(path=>path&&!files.some(f=>f?.path===path))))fail();
+  if((version===6||version===8)&&(files.length!==2||[...paths].some(path=>path&&!files.some(f=>f?.path===path))))fail();
   if(version===7){
    const shape=createMax2BoundedImplementSchema();
    if(value.DECISION!=='IMPLEMENT'||!files.some(f=>f?.path===value.FICHIERS))fail();
@@ -123,7 +123,7 @@ export function decodeMax2LocalPlanJson(raw,version,files,spec){
     if(sizes.some(n=>n>96)||sizes.reduce((a,b)=>a+b,0)>288)fail();
    }else if(shape.required.some(k=>shape.properties[k].maxLength!==undefined&&Array.from(value[k]).length>shape.properties[k].maxLength))fail();
   }
-  if(version===6||version===7){
+  if(version===6||version===7||version===8){
    const actions=[value.CHANGEMENTS,value.REUTILISATION,value.TESTS,value.CRITERES_DE_FIN];
    if(actions.some(weakensExistingTests)||actions.some(t=>/^(?:\.{2,}|…)$/.test(t.trim())))fail();
    if(files.some(f=>f?.path===value.TESTS.trim()))fail();
