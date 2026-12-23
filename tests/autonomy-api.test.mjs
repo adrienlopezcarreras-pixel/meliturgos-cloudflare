@@ -335,7 +335,7 @@ test('owner-cancelled roadmap missions remain excluded after the activity epoch 
   assert.equal((await repository.listOwnerCancelledAutonomyJobs()).length, 1);
 });
 
-test('owner cannot defer a mission while Companion execution is active or autonomy is paused', async () => {
+test('owner cannot defer a mission while Companion execution is active', async () => {
   const f = fixture();
   const created = await f.repository.create({
     id: 'autonomy-next-mission-running',
@@ -377,8 +377,65 @@ test('owner cannot defer a mission while Companion execution is active or autono
     autonomyControlState: { control: { paused: true, max_autonomy: false, owner_stopped: true } },
   });
   assert.equal(paused.status, 409);
-  assert.equal((await paused.json()).code, 'AUTONOMY_PAUSED');
+  assert.equal((await paused.json()).code, 'AUTONOMY_MISSION_NOT_SAFE_TO_SKIP');
   assert.equal((await f.repository.get(created.id)).status, 'PLANNING');
+});
+
+for (const [action, expectedStatus, marker] of [
+  ['delete-mission', 'CANCELLED', 'autonomy_owner_cancel'],
+  ['next-mission', 'QUEUED', 'autonomy_owner_skip'],
+]) test(`owner can ${action} an inactive mission while paused without starting another`, async () => {
+  const f = fixture();
+  const job = await f.repository.create({
+    id: 'paused-mission', requested_by: 'mel-autonomy', goal: 'fixture',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  await f.repository.update(job.id, {
+    status: 'TEACHER_APPROVED', result_json: { preserved_receipt: 'fixture', teacher_bridge: { status: 'ANSWERED' } },
+  }, { expected: job });
+  const autonomyControlState = { control: { paused: true, max_autonomy: false, owner_stopped: true } };
+  const response = await maybeHandleAutonomyApi(
+    new Request(`http://mel/api/gen2/autonomy/${action}`, {
+      method: 'POST', headers: { authorization: authHeader() },
+    }), f.env, { repository: f.repository, roadmap: TEST_ROADMAP, autonomyControlState },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const saved = await f.repository.get(job.id);
+  assert.equal(saved.status, expectedStatus);
+  assert.ok(saved.result_json[marker]);
+  assert.equal(saved.result_json.preserved_receipt, 'fixture');
+  assert.equal(body.tick.next_job_id, null);
+  assert.equal((await f.repository.list()).length, 1);
+  assert.equal(autonomyControlState.control.paused, true);
+  assert.equal(f.aiCalls.length, 0);
+});
+
+test('owner cancellation while stopped persists in D1 without clearing the stop', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const { setAutonomyControl, getAutonomyControl } = await import('../src/evolution/autonomy-control.js');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const f = fixture();
+  f.env.DB = db;
+  f.repository = new D1DevJobRepository(db);
+  const job = await f.repository.create({
+    id: 'paused-d1-mission', requested_by: 'mel-autonomy', goal: 'fixture',
+    optional_context: { roadmap_id: 'TEST-API-01' },
+  });
+  await f.repository.update(job.id, {
+    status: 'TEACHER_APPROVED', result_json: { teacher_bridge: { status: 'ANSWERED' } },
+  }, { expected: job });
+  await setAutonomyControl(db, { paused: true, max_autonomy: false, source: 'owner-ui', reason: 'owner-stop' });
+  const response = await maybeHandleAutonomyApi(
+    new Request('http://mel/api/gen2/autonomy/delete-mission', {
+      method: 'POST', headers: { authorization: authHeader() },
+    }), f.env, { repository: f.repository, roadmap: TEST_ROADMAP },
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await f.repository.get(job.id)).status, 'CANCELLED');
+  assert.equal((await getAutonomyControl(db)).paused, true);
+  assert.equal((await f.repository.list()).length, 1);
 });
 
 test('owner mission actions preserve MAX2 receipts instead of requeueing or cancelling local work', async () => {

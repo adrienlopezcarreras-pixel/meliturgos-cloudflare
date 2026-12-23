@@ -392,14 +392,14 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
     const repo = repository || new D1DevJobRepository(env.DB);
     const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
-    if (control.paused !== false || isOwnerAutonomyStop(control))
-      return Response.json({ ok: false, code: 'AUTONOMY_PAUSED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
 
     const jobs = typeof repo.listActiveAutonomyJobs === 'function'
       ? await repo.listActiveAutonomyJobs()
       : await repo.list({ full: true });
     const current = activeAutonomyMission(jobs);
     if (!current && isNextMission) {
+      if (control.paused !== false || isOwnerAutonomyStop(control))
+        return Response.json({ ok: false, code: 'AUTONOMY_PAUSED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
       const tick = await runAutonomyRuntimeTick(env, {
         repository: repo, fetchImpl, autonomyControlState, roadmap, ownerLeaseWaitMs: 90_000,
       });
@@ -479,7 +479,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const timestampName = isDeleteMission ? 'cancelled_at' : 'skipped_at';
     if (updatedMission?.status !== nextStatus || updatedMission.result_json?.[markerName]?.[timestampName] !== changedAt)
       return Response.json({ ok: false, code: 'AUTONOMY_MISSION_CHANGED' }, { status: 409, headers: { 'cache-control': 'no-store' } });
-    const ensured = await new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) }).ensureNextJob();
+    const latestControl = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    const ensured = latestControl.paused === false && !isOwnerAutonomyStop(latestControl)
+      ? await new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) }).ensureNextJob()
+      : {};
     const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
     return Response.json({
       ok: true,
