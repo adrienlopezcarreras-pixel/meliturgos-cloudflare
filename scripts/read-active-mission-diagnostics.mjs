@@ -152,13 +152,18 @@ const planCommandColumns = [0,1].map(i=>{
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
-const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','JSON_INVALID','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
+const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','ARRAY_SYNTAX','ARRAY_INCOMPLETE','OBJECT_SYNTAX','OBJECT_INCOMPLETE','FENCE_INVALID','TEXT_NOT_JSON','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
 // Only fixed shape labels leave D1; command contents and archive IDs do not.
 const codeOutputShape = `(SELECT CASE
  WHEN body IS NULL THEN 'MISSING_OUTPUT'
  WHEN length(body)>4096 THEN 'TOO_LONG'
  WHEN format NOT IN ('pair-v3','check-fixture-v2','handler-fixture-v1') OR format IS NULL THEN 'FORMAT_UNKNOWN'
- WHEN NOT json_valid(body) THEN 'JSON_INVALID'
+ WHEN NOT json_valid(body) AND substr(body,1,1)='[' THEN
+   CASE WHEN substr(body,-1)=']' THEN 'ARRAY_SYNTAX' ELSE 'ARRAY_INCOMPLETE' END
+ WHEN NOT json_valid(body) AND substr(body,1,1)='{' THEN
+   CASE WHEN substr(body,-1)='}' THEN 'OBJECT_SYNTAX' ELSE 'OBJECT_INCOMPLETE' END
+ WHEN NOT json_valid(body) AND substr(body,1,3)=char(96,96,96) THEN 'FENCE_INVALID'
+ WHEN NOT json_valid(body) THEN 'TEXT_NOT_JSON'
  WHEN format='pair-v3' AND (json_type(body)<>'array' OR json_array_length(body)<>2) THEN 'ROOT_INVALID'
  WHEN format<>'pair-v3' AND json_type(body)<>'object' THEN 'ROOT_INVALID'
  WHEN format<>'pair-v3' AND (SELECT count(*) FROM json_each(body))<>2 THEN 'FIELDS_INVALID'
