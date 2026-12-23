@@ -5,12 +5,15 @@ import {redactMax2TechnicalReceipt,ingestMax2AuthorizedTechnicalReceipt,feedMax2
  verifyMax2ExternalAdvice} from '../../src/evolution/max2-consultation.js';
 
 test('C34-C36 ingest authorized receipts, redact secrets and feed verified lessons',()=>{
-  const redacted=redactMax2TechnicalReceipt('Authorization: Bearer abc.def ghp_123456789012345678901234');
+  const redacted=redactMax2TechnicalReceipt('Authorization: Bearer abc.def ghp_123456789012345678901234 github_pat_123456789012345678901234');
   assert.match(redacted,/REDACTED/);
+  assert.doesNotMatch(redacted,/abc\.def|ghp_|github_pat_/);
   const receipt=ingestMax2AuthorizedTechnicalReceipt({authorized:true,missionSha:'mission-1',
     candidateSha:'a'.repeat(40),text:'error ghp_123456789012345678901234',source:'ci-log'});
   assert.equal(receipt.kind,'MAX2_TECHNICAL_RECEIPT_INGESTED');
   assert.doesNotMatch(receipt.redacted,/ghp_/);
+  assert.equal(ingestMax2AuthorizedTechnicalReceipt({authorized:true,missionSha:'mission-1',
+    candidateSha:'not-a-sha',text:'error'}).kind,'WAIT');
   assert.equal(feedMax2VerifiedLessons([{code:'MAX2_TIMEOUT',verified:true,fingerprint:'fp'}],
     [{fingerprint:'fp',strategy:'BOUNDED_RETRY'}]).lessons[0].strategy,'BOUNDED_RETRY');
 });
@@ -29,4 +32,6 @@ test('C37-C44 enforce policy, deduplicate, resume and verify external advice',()
     independentlyVerified:false}).code,'MAX2_EXTERNAL_ADVICE_UNVERIFIED');
   assert.equal(verifyMax2ExternalAdvice({advice:'Use bounded retry',missionSha:'mission',candidateSha:'a'.repeat(40),
     independentlyVerified:true}).kind,'MAX2_EXTERNAL_ADVICE_VERIFIED');
+  assert.equal(verifyMax2ExternalAdvice({advice:'Use bounded retry',missionSha:'mission',candidateSha:'invalid',
+    independentlyVerified:true}).code,'MAX2_EXTERNAL_ADVICE_INVALID');
 });

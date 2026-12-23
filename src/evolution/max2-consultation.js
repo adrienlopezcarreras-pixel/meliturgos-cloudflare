@@ -5,18 +5,21 @@ const wait = code => ({kind:'WAIT',code,consultationSent:false,releaseAuthorized
 export function redactMax2TechnicalReceipt(text) {
   if (typeof text !== 'string') return '';
   return text
-    .replace(/(?:authorization|bearer)\s*[:=]\s*[A-Za-z0-9._~+\/=-]+/ig,'$1: [REDACTED]')
+    .replace(/(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+/ig,'$1[REDACTED]')
+    .replace(/\bbearer\s+[A-Za-z0-9._~+\/=-]+/ig,'Bearer [REDACTED]')
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,'[REDACTED_GITHUB_TOKEN]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,'[REDACTED_GITHUB_TOKEN]')
     .replace(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g,'[REDACTED_PRIVATE_KEY]')
     .replace(/([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY))=.{1,200}/g,'$1=[REDACTED]')
     .replace(/(https?:\/\/)[^/\s:@]+:[^@\s]+@/g,'$1[REDACTED]@');
 }
 
 export function ingestMax2AuthorizedTechnicalReceipt({authorized=false,missionSha,candidateSha,text,source='technical-receipt'}={}) {
-  if (!authorized || !missionSha || !missionSha.match(/^[A-Za-z0-9_.:-]{1,180}$/) ||
-      !candidateSha || !missionSha?.length)
+  if (!authorized)
     return wait('MAX2_TECHNICAL_RECEIPT_AUTHORIZATION_REQUIRED');
-  if (!missionSha || !candidateSha) return wait('MAX2_TECHNICAL_RECEIPT_CORRELATION_REQUIRED');
+  if (typeof missionSha!=='string' || !/^[A-Za-z0-9_.:-]{1,180}$/.test(missionSha) ||
+      typeof candidateSha!=='string' || !/^[a-f0-9]{40}$/.test(candidateSha))
+    return wait('MAX2_TECHNICAL_RECEIPT_CORRELATION_REQUIRED');
   if (typeof text!=='string'||!text.trim()||typeof source!=='string'||!source)
     return wait('MAX2_TECHNICAL_RECEIPT_INVALID');
   return {kind:'MAX2_TECHNICAL_RECEIPT_INGESTED',redacted:redactMax2TechnicalReceipt(text),
@@ -72,7 +75,9 @@ export function resumeMax2ConsultationQueue({queue=[],inFlight=null}={}){
 }
 
 export function verifyMax2ExternalAdvice({advice,missionSha,candidateSha,independentlyVerified=false}={}){
-  if(!advice||typeof advice!=='string'||!missionSha||!candidateSha)
+  if(!advice||typeof advice!=='string'||typeof missionSha!=='string'||
+     !/^[A-Za-z0-9_.:-]{1,180}$/.test(missionSha)||
+     typeof candidateSha!=='string'||!/^[a-f0-9]{40}$/.test(candidateSha))
     return wait('MAX2_EXTERNAL_ADVICE_INVALID');
   if(independentlyVerified!==true)
     return wait('MAX2_EXTERNAL_ADVICE_UNVERIFIED');
