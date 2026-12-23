@@ -2246,7 +2246,8 @@ const nextMission=qs('#melFullNextMission'),deleteMission=qs('#melFullDeleteMiss
 const missionMobile=window.matchMedia('(max-width:960px)');
 function placeNextMission(){
   const anchor=qs(missionMobile.matches?'#mobileClearActivity':'#melClearActivity');
-  if(nextMission&&anchor)anchor.before(nextMission);
+  if(anchor&&nextMission)anchor.before(nextMission);
+  if(anchor&&deleteMission)anchor.before(deleteMission);
 }
 placeNextMission();
 if(missionMobile.addEventListener)missionMobile.addEventListener('change',placeNextMission);
@@ -2255,7 +2256,7 @@ else missionMobile.addListener(placeNextMission);
 if(mobilePause)mobilePause.onclick=()=>autonomyAction(mobilePause,autonomyControl.paused===true?'/api/gen2/autonomy/resume':'/api/gen2/autonomy/pause',autonomyControl.paused===true?{}:{reason:'owner-mobile-standby'},autonomyControl.paused===true?'Reprise de MEL':'Mise en pause').catch(()=>{});
 if(mobileStart)mobileStart.onclick=()=>autonomyAction(mobileStart,'/api/gen2/autonomy/tick',{},'Cycle MEL').catch(()=>{});
 if(nextMission)nextMission.onclick=()=>autonomyAction(nextMission,'/api/gen2/autonomy/next-mission',{},'Mission suivante',qs(missionMobile.matches?'#mobileAutonomyFeedback':'#activityResetResult')).catch(()=>{});
-if(deleteMission)deleteMission.onclick=()=>{if(!window.confirm('Annuler définitivement cette mission et la retirer de la file ? Sa trace d’audit sera conservée.'))return;return autonomyAction(deleteMission,'/api/gen2/autonomy/delete-mission',{},'Suppression de la mission',qs('#nextMissionFeedback')).catch(()=>{})};
+if(deleteMission)deleteMission.onclick=()=>{if(!window.confirm('Annuler définitivement cette mission et la retirer de la file ? Sa trace d’audit sera conservée.'))return;return autonomyAction(deleteMission,'/api/gen2/autonomy/delete-mission',{},'Suppression de la mission',qs(missionMobile.matches?'#mobileAutonomyFeedback':'#activityResetResult')).catch(()=>{})};
 if(mobileActivity)mobileActivity.onclick=async()=>{const panel=qs('#mobileActivityPanel');if(!panel)return;if(!panel.hidden){panel.hidden=true;return}panel.hidden=false;await showActivity(panel)};
 const topMax=qs('#melFullMax'),topCycle=qs('#melFullCycle'),topPause=qs('#melFullStop'),desktopPanel=qs('#desktopActivityPanel');
 let max2LaunchInFlight=false;

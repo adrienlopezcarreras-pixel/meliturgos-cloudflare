@@ -142,12 +142,13 @@ test('owner UI keeps event wiring out of inline HTML attributes', () => {
   assert.equal(/<button\b[^>]*\bonclick\s*=/.test(source), false);
 });
 
-test('next mission control follows the activity cancellation button on desktop and mobile', async () => {
+test('mission controls stay together before activity cancellation on desktop and mobile', async () => {
   const { runInNewContext } = await import('node:vm');
   const start = source.indexOf('function placeNextMission()');
   const end = source.indexOf('\nplaceNextMission();', start);
   assert.ok(start >= 0 && end > start);
   const nextMission = {};
+  const deleteMission = {};
   const placements = [];
   const missionMobile = { matches: false };
   const anchors = {
@@ -155,13 +156,14 @@ test('next mission control follows the activity cancellation button on desktop a
     '#mobileClearActivity': { before: button => placements.push(['mobile', button]) },
   };
   const place = runInNewContext(source.slice(start, end) + '\nplaceNextMission',
-    { nextMission, missionMobile, qs: selector => anchors[selector] });
+    { nextMission, deleteMission, missionMobile, qs: selector => anchors[selector] });
   place();
   missionMobile.matches = true;
   place();
-  assert.deepEqual(placements, [['desktop', nextMission], ['mobile', nextMission]]);
+  assert.deepEqual(placements, [['desktop', nextMission], ['desktop', deleteMission],
+    ['mobile', nextMission], ['mobile', deleteMission]]);
   assert.match(source, /missionMobile\.addEventListener\('change',placeNextMission\)/);
-  assert.ok(source.includes("qs(missionMobile.matches?'#mobileAutonomyFeedback':'#activityResetResult')"));
+  assert.equal((source.match(/qs\(missionMobile\.matches\?'#mobileAutonomyFeedback':'#activityResetResult'\)/g) || []).length, 2);
 });
 
 test('cloud quota banner does not describe a pause of local MAX', async () => {
