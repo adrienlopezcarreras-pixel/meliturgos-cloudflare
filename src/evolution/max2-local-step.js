@@ -17,6 +17,24 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 import {councilIndex} from './max2-validation-council.js';
 const modelDigestValid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
+// Called only after the canonical command, device and result proof checks.
+export function normalizeMax2ContextEvidence(raw, op, row, commandId, profile){
+ if(!modelDigestValid(op?.modelDigest)||!id(op.deviceId)||!id(commandId))return null;
+ const requested={light:1024,balanced:2048,performance:4096}[profile];
+ if(!requested)return null;
+ const base={deviceId:op.deviceId,commandId,model:op.model,modelDigest:op.modelDigest,
+  requestedContextTokens:requested,observedContextTokens:null,observedAt:null,status:'UNKNOWN'};
+ if(!raw||raw.status!=='OBSERVED'||raw.source!=='ollama-localhost/api/ps'||
+    raw.model!==op.model||raw.model_digest!==op.modelDigest||raw.requested_context_tokens!==requested||
+    !Number.isSafeInteger(raw.observed_context_tokens)||raw.observed_context_tokens<=0||
+    typeof raw.observed_at!=='string'||raw.observed_at.length>40)return base;
+ const at=Date.parse(raw.observed_at);
+ if(!Number.isSafeInteger(at)||!Number.isSafeInteger(row?.claimed_at)||
+    !Number.isSafeInteger(row?.finished_at)||at<row.claimed_at||at>row.finished_at)return base;
+ return {...base,observedContextTokens:raw.observed_context_tokens,observedAt:at,
+  source:raw.source,status:'OBSERVED'};
+}
+
 export async function createMax2LocalOperation(args={}){
  const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest}=args;
  // Clone only the operation payload, never runtime bindings or callbacks.
@@ -126,10 +144,12 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
    const performance=normalizeOllamaPerformanceEvidence(result.outputs[0].inference_metrics);
+   const contextEvidence=normalizeMax2ContextEvidence(result.outputs[0].context_evidence,op,row,record.commandId,plan.steps[0].payload.required_compute_profile);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
     requestDigest:op.requestDigest,planDigest:record.planDigest,resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
     ...(performance?{performance}:{}),
+    ...(contextEvidence?{contextEvidence}:{}),
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
