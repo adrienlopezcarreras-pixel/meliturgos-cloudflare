@@ -797,8 +797,8 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [[false,false],[true,false],[true,true],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true],[true,false,7,false,false,false,true],[true,false,7,false,true,false,true],
- [true,false,7,false,true,false,'long-fields'],[true,false,7,false,false,false,'guided'],[true,false,7,false,true,false,'mixed'],[true,false,7,false,false,false,'keys']])test(typeof shortProof==='string'?'V7 text recovery '+shortProof:shortProof?'V7 short fields preserve original receipts through '+(invalidCode?'rejection':'package verification'):wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [[false,false],[true,false],[true,true],[true,true,8],[true,false,3],[true,false,4],[true,false,5],[true,true,5,true],[true,true,5,true,true],[true,false,7],[true,false,7,false,true],[true,false,7,false,false,true],[true,false,7,false,false,false,true],[true,false,7,false,true,false,true],
+ [true,false,7,false,true,false,'long-fields'],[true,false,7,false,false,false,'guided'],[true,false,7,false,true,false,'mixed'],[true,false,7,false,false,false,'keys'  ]])test(typeof shortProof==='string'?'V7 text recovery '+shortProof:shortProof?'V7 short fields preserve original receipts through '+(invalidCode?'rejection':'package verification'):wide?'V7 transports an accented plan for a registered parent and verifies all four output files':invalidCode&&version===7?'V7 guided proof rejects both incomplete plans, retains receipts and never executes the coder':invalidCode?'MAX2 local validation failure teaches once, never retries the same command or builds a package':'MAX2 LOCAL_ONLY '+(version?'V'+version+' ':'')+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using '+(version===8?'one planning and one implementation receipt':'three durable local receipts')+', never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -811,7 +811,9 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
   const sourceLine='export function candidateRuntime(){ return true; }';
-  const testLine=paired?'import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; assert.equal(typeof actual,"function");':'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
+  const testLine=paired?'import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; assert.equal(typeof actual,"function");':
+   version===8?'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>{assert.equal(typeof actual,"function");});':
+    'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
   const padding=Array.from({length:100},(_,i)=>'// untouched padding '+i).join('\n');
   const sourceFiles={[codePath]:padding+'\n'+sourceLine+'\n// preserve hidden tail\n',
     [testPath]:padding+'\n'+testLine+'\n'};
@@ -820,7 +822,11 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     {path:testPath,startLine:101,endLine:101,excerptSha256:await planSha256(testLine)}]}:null;
   const teacher=structuredClone(initial.result_json.teacher_bridge);
   if(version)teacher.request.spec={...teacher.request.spec,local_planning_prompt_version:version};
-  if(focused){teacher.request.spec={local_focus:localFocus,...(paired?{local_coder_prompt_version:2,local_planning_prompt_version:5}:{})};teacher.evidence.inspection_files=[codePath,testPath];}
+  if(version===8){
+   teacher.request.spec={local_focus:localFocus,local_coder_prompt_version:2,local_planning_prompt_version:8};
+   teacher.evidence.inspection_files=[codePath,testPath];
+  }
+  else if(focused){teacher.request.spec={local_focus:localFocus,...(paired?{local_coder_prompt_version:2,local_planning_prompt_version:5}:{})};teacher.evidence.inspection_files=[codePath,testPath];}
   let proofContext,proofGoal,readProofFile;
   if(proof){
    const {proofRecipeRoadmapItem}=await import('../src/roadmap/proof-recipe-contracts.js');
@@ -905,7 +911,8 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     assert.ok(expectedPin,'command must use an approved model');
     assert.equal(payload.model_digest,expectedPin.modelDigest);
     assert.equal(row.device_id,expectedPin.deviceId);
-    const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    const isCoder=proof?payload.messages.some(m=>m.content.includes('name.verify')):paired?payload.messages.length===1:
+     version===8?payload.messages.some(m=>m.content.includes('Fix JavaScript and add a new assertion')):payload.messages[0].content.includes('PLAN APPROUVÉ:');
     if(adaptiveFixture&&isCoder){
      assert.equal(payload.model,implementationSpec.model,'adaptive implementation dispatch must retain the grant pin');
      assert.equal(payload.model_digest,implementationSpec.modelDigest);
@@ -931,7 +938,7 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
     }
     if(focused){
      assert.ok(!payload.messages[0].content.includes('untouched padding')&&!payload.messages[0].content.includes('preserve hidden tail'));
-     if(paired)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
+     if(paired||version===8)assert.ok(payload.messages.at(-1).content.includes(sourceLine)&&payload.messages.at(-1).content.includes(testLine));
      else assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
     }
     const text=shortProof==='long-fields'&&!isCoder?JSON.stringify({
@@ -946,12 +953,16 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
       handler:"async input=>{if(!env?.MEDIA_FIXTURE)throw Error('MISSING');return {ok:true};}",
       test:`import test from 'node:test';import assert from 'node:assert/strict';import {createDefaultCapabilityBus} from '../src/capabilities/default-bus.js';
 test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equal((await createDefaultCapabilityBus({env:{MEDIA_FIXTURE:true}}).execute(id,{})).ok,true);await assert.rejects(createDefaultCapabilityBus({env:{}}).execute(id,{}));});`
-     }):(isCoder&&paired)?JSON.stringify({find:'return true;',replace:invalidCode?'return + ;':'return false;',add:'assert.equal(actual(),false);'}):
+     }):
+     (isCoder&&(paired||version===8))?JSON.stringify({find:'return true;',replace:invalidCode?'return + ;':'return false;',add:'assert.equal(actual(),false);'}):
      isCoder?JSON.stringify({summary:'Fix boolean',edits:[
       {path:codePath,find:'return true;',replace:'return false;'},
       ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
        [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
      ],tests:['test']}):
+     version===8&&!isCoder?JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:codePath,CHANGEMENTS:'Correct boolean return',
+      REUTILISATION:'Keep candidateRuntime',TESTS:'Check false return',RISQUES:'Caller assumes true',
+      ROLLBACK:'Restore previous return value',CRITERES_DE_FIN:'Boolean regression passes',LIVE_CHECKS:''}):
      version?(payload.model===a.model&&!(proof&&invalidCode)?'{}':JSON.stringify({
       DECISION:'IMPLEMENT',FICHIERS:proof?codePath:codePath+', '+testPath,CHANGEMENTS:proof&&invalidCode?(payload.model===a.model?'':'x'.repeat(49)):'Correct boolean return',
       REUTILISATION:'Keep candidateRuntime',TESTS:'Check false return',RISQUES:'Caller assumes true',
@@ -1009,7 +1020,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
     assert.equal(rejected.result_json.max2_local_journal.length,2);
     assert.equal(rejected.result_json.implementation_proposal,undefined);
     assert.equal(rejected.result_json.bridge_preparation,undefined);
-    assert.deepEqual(calls,[a.model,b.model]);assert.equal(cloudCalls,0);
+    assert.deepEqual(calls,version===8?[a.model]:[a.model,b.model]);assert.equal(cloudCalls,0);
     return;
    }
    if(invalidCode&&done.code==='MENTOR_CODE_SYNTAX_INVALID')break;
@@ -1033,23 +1044,23 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
     assert.equal((await run()).code,done.code);
     assert.equal((await rows()).results.length,1);
     assert.equal((await f.repository.get(job.id)).result_json.bridge_preparation,undefined);
-    assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+    assert.deepEqual(calls,version===8?[a.model,a.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
     return;
    }
    assert.equal(issue,null);
    assert.equal(data.issue,'PARSED');
   }
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
-  assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+  assert.deepEqual(calls,version===8?[a.model,a.model]:[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
-  assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,2);
+  assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,version===8?1:2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
   if(version){
-   assert.equal(p.selected.model,b.model);
+   assert.equal(p.selected.model,version===8?a.model:b.model);
    assert.match(p.selected.text,/^DECISION: IMPLEMENT\n/);
-   const id=p.max2_receipt_proof.receipts[1].commandId;
+   const id=p.max2_receipt_proof.receipts[version===8?0:1].commandId;
    const raw=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(id).first();
-   assert.equal(await planSha256(raw.result_json),p.max2_receipt_proof.receipts[1].resultDigest);
+   assert.equal(await planSha256(raw.result_json),p.max2_receipt_proof.receipts[version===8?0:1].resultDigest);
    const stored=JSON.parse(JSON.parse(raw.result_json).outputs[0].text);
    if(shortProof){
     assert.equal(stored.rollback,'Revert change');
@@ -1065,13 +1076,15 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   if(focused){
    assert.deepEqual(p.max2_local_focus,localFocus);
    assert.equal(terminal.files_json.find(x=>x.path===codePath).content,sourceFiles[codePath].replace('return true;','return false;'));
-   const expectedTest=paired?sourceFiles[testPath].replace(testLine,testLine+'\nassert.equal(actual(),false);'):sourceFiles[testPath].replace('actual(),true','actual(),false');
+   const expectedTest=paired?sourceFiles[testPath].replace(testLine,testLine+'\nassert.equal(actual(),false);'):
+    version===8?sourceFiles[testPath].replace('assert.equal(typeof actual,"function");','assert.equal(typeof actual,"function");\nassert.equal(actual(),false);'):
+     sourceFiles[testPath].replace('actual(),true','actual(),false');
    assert.equal(terminal.files_json.find(x=>x.path===testPath).content,expectedTest);
   }
   assert.equal(terminal.result_json.max2_provider_journal,undefined);
-  assert.equal(terminal.result_json.max2_local_journal.length,3);
+  assert.equal(terminal.result_json.max2_local_journal.length,version===8?2:3);
   if(adaptiveFixture){
-   const receipt=terminal.result_json.max2_local_journal[2];
+   const receipt=terminal.result_json.max2_local_journal[version===8?1:2];
    assert.equal(receipt.deviceId,implementationSpec.deviceId);
    assert.match(receipt.operationId,/^local-[a-f0-9]{64}$/);
    const command=await db.prepare('SELECT device_id,plan_json,result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
@@ -1122,18 +1135,18 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   }
   const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
   assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
-  assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+  assert.equal(calls.length,version===8?2:3);assert.equal(cloudCalls,0);
   if(runtimePilot){
    assert.equal(await f.repository.claimPrepared(job.id),null);
    for(const [index,entry] of terminal.result_json.max2_local_journal.entries()){
     await db.prepare('UPDATE computer_commands SET claimed_at=NULL WHERE id=?').bind(entry.commandId).run();
     const missing=await verifyMax2BridgeAuthorization(db,terminal);
-    assert.equal(missing.code,index===2?'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID':'MAX2_LOCAL_PLANNING_RECEIPT_INVALID');
+    assert.equal(missing.code,index===(version===8?1:2)?'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID':'MAX2_LOCAL_PLANNING_RECEIPT_INVALID');
     assert.equal(missing.localProofVerified,undefined);
     await db.prepare('UPDATE computer_commands SET claimed_at=created_at WHERE id=?').bind(entry.commandId).run();
    }
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
-   const receipt=terminal.result_json.max2_local_journal[2];
+   const receipt=terminal.result_json.max2_local_journal[version===8?1:2];
    const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
    if(adaptiveFixture){
     for(const patch of [{model:b.model},{model_digest:b.modelDigest}]){
@@ -1326,7 +1339,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal(repairWait.code,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
    assert.deepEqual(repairWait.repairEvidence,evidence);
    assert.deepEqual(await f.repository.get(job.id),failed);
-   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+   assert.equal(calls.length,version===8?2:3);assert.equal(cloudCalls,0);
    const stop=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await run()).kind,'WAIT');
    const stagedArgs={...stageArgs,confirmation:{...stageArgs.confirmation,ownerControlVersion:stop.owner_control_version}};
@@ -1412,7 +1425,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
    assert.equal(blocked.code,'MAX2_REPAIR_RUNTIME_DISABLED');
    await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await readMax2OwnerCutover(db,next)).allowed,false);
-   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+   assert.equal(calls.length,version===8?2:3);assert.equal(cloudCalls,0);
   }
  }finally{db.close();}
 });

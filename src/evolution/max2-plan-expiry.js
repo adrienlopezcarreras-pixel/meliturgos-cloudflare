@@ -39,7 +39,7 @@ export function deadlinePlanStep(row,record,dag,version,now=Date.now()){
 }
 
 function hasPlanHistory(row,record,dag,version){
- if(![5,6,7].includes(version)||!Array.isArray(dag?.audit))return false;
+ if(![5,6,7,8].includes(version)||!Array.isArray(dag?.audit))return false;
  const a=dag.audit, start=a[0],last=a.at(-1),second=record.nodeId==='max2-plan-2';
  if(second){
   if(![4,5].includes(a.length)||a[1]?.event!=='WORK_NODE_STARTED'||a[1].node_id!=='max2-plan-1'||a[1].attempt!==1||
