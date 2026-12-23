@@ -10,7 +10,19 @@ export function normalizeOllamaPerformanceEvidence(raw){
   const tps=typeof raw.tokens_per_second==='number'&&Number.isFinite(raw.tokens_per_second)&&raw.tokens_per_second>=0&&raw.tokens_per_second<=1e6?raw.tokens_per_second:null;
   const gpu_evidence=raw.gpu_evidence==='OLLAMA_VRAM_RESIDENCY_REPORTED'&&gpu_vram_bytes>0
     ?'OLLAMA_VRAM_RESIDENCY_REPORTED':'UNVERIFIED';
+  // Preserve old receipt shape when no prompt counters were supplied.
+  // Evaluated tokens may reflect truncation/caching and never authorize admission.
+  const hasPromptEvidence=['evaluated_prompt_tokens','prompt_eval_duration_ns','prompt_token_evidence']
+    .some(key=>Object.prototype.hasOwnProperty.call(raw,key));
+  const promptCount=safeInteger(raw.evaluated_prompt_tokens);
+  const promptObserved=raw.prompt_token_evidence==='OLLAMA_POST_INFERENCE_EVAL_COUNT'&&promptCount!==null;
+  const promptEvidence=hasPromptEvidence?{
+    evaluated_prompt_tokens:promptObserved?promptCount:null,
+    prompt_eval_duration_ns:promptObserved?safeInteger(raw.prompt_eval_duration_ns):null,
+    prompt_token_evidence:promptObserved?'OLLAMA_POST_INFERENCE_EVAL_COUNT':'UNKNOWN'
+  }:{};
   return {output_tokens,eval_duration_ns,tokens_per_second:tps,
+    ...promptEvidence,
     gpu_vram_bytes:gpu_evidence==='OLLAMA_VRAM_RESIDENCY_REPORTED'?gpu_vram_bytes:null,
     gpu_evidence};
 }
