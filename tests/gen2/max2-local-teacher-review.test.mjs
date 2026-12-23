@@ -6,6 +6,7 @@ import {registerTeacherExpiryTests} from '../helpers/max2-teacher-expiry.mjs';
 import {registerTeacherClaimTests} from '../helpers/max2-teacher-claims.mjs';
 import {registerTeacherProofTurnTests} from '../helpers/max2-teacher-proof-turn.mjs';
 import {registerTeacherDecisionTests} from '../helpers/max2-teacher-decision.mjs';
+import {max2ContextualTeacherReply as teacherReply} from '../helpers/max2-context-evidence.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTeacherReviewRequest} from '../../src/teachers/teacher-request.js';
@@ -233,8 +234,7 @@ async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null
      const claim=await db.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'"+fence.sql)
       .bind(row.id,row.device_id,...fence.bindings).first();
      assert.equal(claim?.id,row.id);
-     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text:typeof reply==='string'?reply:JSON.stringify(reply)}]};
+     const result={outputs:[teacherReply(payload,typeof reply==='string'?reply:JSON.stringify(reply))]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
       .bind(JSON.stringify(result),Date.now(),row.id).run();
      continue;
@@ -259,8 +259,7 @@ async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null
       replace:"row.claimed_at<=row.finished_at&&row.finished_at<=record.deadlineAt",
       add:"assert.equal(failed.replayAllowed,false);"
      });
-     const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
+     const answer={outputs:[teacherReply(payload,text)]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
       .bind(JSON.stringify(answer),Date.now(),row.id).run();
      continue;
@@ -311,8 +310,7 @@ async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null
       ...(repeated&&dispatches===9?{RISQUES:'<specific risk>'}:{}),
       ...(throughCode&&dispatches===6?{DECISION:'VERIFY_EXISTING',CHANGEMENTS:'Change this'}:{}),
       ...(badPlan==='TEMPLATE'&&(dispatches===7||!throughCode&&dispatches===6)?{CHANGEMENTS:'<fix cause>',TESTS:'<input expected>'}:{})});
-     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-      ollama_cloud_disabled:true,model:payload.model,model_digest:payload.model_digest,text}]};
+     const result={outputs:[teacherReply(payload,text)]};
      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
       .bind(JSON.stringify(result),Date.now(),row.id).run();
      continue;
@@ -339,10 +337,10 @@ async function fixture(fn,{replyToCode=null,manualClaims=false,ownerProfile=null
       .bind(Date.now(),'MAX2_LOCAL_TEACHER_CLAIM_REVOKED',row.id).run();
      continue;
     }
-    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(badPlan==='ASK'&&dispatches===1?{verdict:'NEEDS_CHANGES',feedback:'Explain the cause and specify the regression input and expected result.'}:response),...outputFields}]};
-    await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
-      .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
+    const output={outputs:[teacherReply(plan.steps[0].payload,JSON.stringify(badPlan==='ASK'&&dispatches===1?{verdict:'NEEDS_CHANGES',feedback:'Explain the cause and specify the regression input and expected result.'}:response),outputFields)]};
+    const status=firstFailure&&dispatches===1?'FAILED':terminalStatus;
+    await db.prepare("UPDATE computer_commands SET status=?,result_json=?,claimed_at=CASE WHEN ?='SUCCEEDED' THEN created_at ELSE claimed_at END,finished_at=? WHERE id=?")
+      .bind(status,JSON.stringify(output),status,Date.now(),row.id).run();
     if(pinnedIncomplete||(badPlan?.startsWith('EXHAUST')&&(dispatches<=3||badPlan==='EXHAUST_AGAIN')))await db.prepare("UPDATE computer_commands SET status='FAILED',claimed_at=created_at,result_json='null',error_code=? WHERE id=?")
       .bind('SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE',row.id).run();
     if(badPlan==='EXHAUST_CPU_TICKS'&&dispatches<=3)

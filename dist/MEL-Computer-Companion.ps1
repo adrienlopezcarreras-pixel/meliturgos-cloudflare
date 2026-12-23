@@ -4568,6 +4568,99 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         network_scope="localhost-only"
       }
     }
+    "context-preflight" {
+      if ([string]$payload.profile -cnotin @("light","balanced","performance") -or
+          [string]$payload.preflight_id -notmatch '^[A-Za-z0-9_.:-]{1,180}$' -or
+          [string]$payload.request_digest -cnotmatch '^[a-f0-9]{64}$') {
+        throw "MAX2_CONTEXT_PREFLIGHT_REQUEST_INVALID"
+      }
+      $messages=@()
+      $totalChars=0
+      foreach($raw in @($payload.messages)){
+        $role=([string]$raw.role).Trim().ToLowerInvariant()
+        if(@("system","user","assistant")-notcontains $role){throw "MAX2_CONTEXT_PREFLIGHT_ROLE_INVALID"}
+        $content=[string]$raw.content
+        if($content.Length -le 0 -or $content.Length -gt 12000){throw "MAX2_CONTEXT_PREFLIGHT_MESSAGE_INVALID"}
+        $totalChars+=$content.Length
+        if($totalChars-gt 32000){throw "MAX2_CONTEXT_PREFLIGHT_INPUT_TOO_LARGE"}
+        $messages+=,@{role=$role;content=$content}
+      }
+      if($messages.Count-lt 1){throw "MAX2_CONTEXT_PREFLIGHT_INPUT_REQUIRED"}
+      $contextTokens=switch([string]$payload.profile){ "light"{1024}"balanced"{2048}default{4096}}
+      $profileThreadFraction=switch([string]$payload.profile){ "light"{0.15}"balanced"{0.35}default{0.60}}
+      $threads=[Math]::Max(1,[Math]::Min(8,[int][Math]::Ceiling([Environment]::ProcessorCount*$profileThreadFraction)))
+      $options=@{temperature=0;num_predict=0;num_ctx=$contextTokens;num_thread=$threads}
+      $chat=@{model=[string]$state.model;messages=$messages;stream=$false;keep_alive=$(switch([string]$payload.profile){ "light"{"0s"}"balanced"{"20s"}default{"60s"}});options=$options}
+      $showRequestBody=[Text.UTF8Encoding]::new($false,$true).GetBytes((@{model=[string]$state.model}|ConvertTo-Json -Depth 3 -Compress))
+      $showClient=New-Object System.Net.Http.HttpClient
+      $showClient.Timeout=[TimeSpan]::FromSeconds(4)
+      try{
+        $showRequest=New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Post,"http://127.0.0.1:11434/api/show")
+        $showRequest.Content=New-Object System.Net.Http.ByteArrayContent (,$showRequestBody)
+        $showRequest.Content.Headers.ContentType=[System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/json")
+        $showReply=$showClient.SendAsync($showRequest).GetAwaiter().GetResult()
+        if(-not $showReply.IsSuccessStatusCode){throw "MAX2_CONTEXT_TEMPLATE_UNAVAILABLE"}
+        $show=ConvertFrom-Json -InputObject ($showReply.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+      }finally{$showClient.Dispose()}
+      $template=[string]$show.template
+      if([string]::IsNullOrWhiteSpace($template)){throw "MAX2_CONTEXT_TEMPLATE_UNAVAILABLE"}
+      $hashText={param([string]$Text)
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{return [BitConverter]::ToString($sha.ComputeHash([Text.UTF8Encoding]::new($false,$true).GetBytes($Text))).Replace("-","").ToLowerInvariant()}
+        finally{$sha.Dispose()}
+      }
+      $templateDigest=& $hashText $template
+      $optionsJson=$options|ConvertTo-Json -Depth 5 -Compress
+      $optionsDigest=& $hashText $optionsJson
+      $promptMaterial=@{preflight_id=[string]$payload.preflight_id;request_digest=[string]$payload.request_digest;
+        model=[string]$state.model;model_digest=[string]$pinnedDigest;template=$template;
+        options=$options;messages=$messages;profile=[string]$payload.profile}
+      $promptJson=$promptMaterial|ConvertTo-Json -Depth 10 -Compress
+      $promptDigest=& $hashText $promptJson
+      $promptBytes=[Text.UTF8Encoding]::new($false,$true).GetByteCount($promptJson)
+      $chatJson=$chat|ConvertTo-Json -Depth 10 -Compress
+      $preflightResponse=Invoke-OllamaWithCooperativeCancel -uri "http://127.0.0.1:11434/api/chat" -json $chatJson `
+        -timeoutSec 35 -profile ([string]$payload.profile) -gpuConsent $(Get-LocalGpuConsent) `
+        -deadlineMs ([long]$payload.owner_inference_deadline_ms) -strictLocal $strictLocal `
+        -commandId $(if($pinnedDigest){$commandId}else{""}) -guardLightCpu:([string]$payload.profile -eq "light")
+      $promptTokens=$preflightResponse.prompt_eval_count
+      if(($promptTokens -isnot [int]-and $promptTokens -isnot [long])-or $promptTokens-lt 1-or $promptTokens-gt 9007199254740991L){
+        throw "MAX2_CONTEXT_PREFLIGHT_TOKEN_COUNT_UNAVAILABLE"
+      }
+      $observedContextTokens=$null
+      $observedAt=$null
+      try{
+        $resident=Get-StrictLocalOllamaJson -Route "ps"
+        $rows=@($resident.models|Where-Object{[string]$_.name-ceq $pinnedModel-or [string]$_.model-ceq $pinnedModel})
+        if($rows.Count-eq 1){
+          $row=$rows[0]
+          $digestNow=([string]$row.digest)-creplace '^sha256:',''
+          $length=$row.context_length
+          if($digestNow-ceq $pinnedDigest-and [string]$row.name-ceq $pinnedModel-and
+             ($null-eq $row.model-or [string]$row.model-ceq $pinnedModel)-and
+             ($length-is [int]-or $length-is [long])-and $length-gt 0){
+            $observedContextTokens=[long]$length
+            $observedAt=[DateTime]::UtcNow.ToString("o")
+          }
+        }
+      }catch{}
+      if($null-eq $observedContextTokens){throw "MAX2_CONTEXT_ALLOCATION_UNVERIFIED"}
+      Assert-OllamaCloudDisabled
+      $allocation=@{
+        status="OBSERVED";source="ollama-localhost/api/ps";model=[string]$pinnedModel;
+        model_digest=[string]$pinnedDigest;requested_context_tokens=$contextTokens;
+        observed_context_tokens=$observedContextTokens;observed_at=$observedAt
+      }
+      return @{
+        action="sovereignty.ai.context-preflight";backend="ollama-localhost";network_scope="localhost-only";
+        ollama_cloud_disabled=$strictLocal;preflight_id=[string]$payload.preflight_id;
+        request_digest=[string]$payload.request_digest;device_id=[string]$payload.device_id;
+        model=[string]$pinnedModel;model_digest=[string]$pinnedDigest;profile=[string]$payload.profile;
+        template_digest=$templateDigest;options_digest=$optionsDigest;prompt_digest=$promptDigest;
+        prompt_bytes=[long]$promptBytes;prompt_tokens=[long]$promptTokens;observed_at=$observedAt;
+        pre_inference_context_evidence=$allocation
+      }
+    }
     "invoke" {
       $messages = @()
       $totalChars = 0

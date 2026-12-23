@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { prepareApprovedImplementationProposal, inspectionGoalTerms } from '../src/evolution/autonomy-implementation-planner.js';
 import { standardRegistry } from '../src/models/ModelRegistry.js';
+import {max2ContextualTeacherReply} from './helpers/max2-context-evidence.mjs';
 
 const HEAD_SHA = '1111111111111111111111111111111111111111';
 const NEW_HEAD_SHA = '2222222222222222222222222222222222222222';
@@ -971,8 +972,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
         .map((key,i)=>[key,'case '+i+' '+'é'.repeat(41)])):{})
      })):
      'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
-    const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
-     model:payload.model,model_digest:payload.model_digest,text}]};
+    const result={outputs:[max2ContextualTeacherReply(payload,text)]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=created_at,result_json=?,finished_at=? WHERE id=?")
      .bind(JSON.stringify(result),Date.now(),row.id).run();
    }

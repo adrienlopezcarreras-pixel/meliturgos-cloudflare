@@ -608,11 +608,11 @@ export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchI
 // Single candidate tick across planning and prepared-only Bridge. The
 // scheduler, dispatch, claim, CI and release remain the existing MEL paths.
 // This is deliberately not registered as a production entry point.
-export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec=null,fetchImpl=fetch}={}){
+export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec=null,fetchImpl=fetch,contextPreflight=null}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   const {runApprovedMax2PlanningTick}=await import('./autonomy-implementation-planner.js');
-  const plan=await runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl,persistProposal:true});
+  const plan=await runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl,persistProposal:true,contextPreflight});
   if(plan.kind!=='MAX2_PLANNING_QUALITY_VALIDATED'||plan.proposalPersisted!==true)return plan;
   // Verification-only decisions must not turn into a code package.
   if(plan.proposal?.status==='VERIFY_EXISTING')return fail('MAX2_EXISTING_IMPLEMENTATION_EVIDENCE_REQUIRED');

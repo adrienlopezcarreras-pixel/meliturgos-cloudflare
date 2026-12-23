@@ -253,6 +253,7 @@ export async function fullTeacherHistory({f,approved,control,tick,opts,scenario}
 
 import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-command-fence.js';
 import {retireStaleMax2LocalTeacherApproval} from '../../src/evolution/max2-local-teacher-review.js';
+import {max2ContextualTeacherReply} from './max2-context-evidence.mjs';
 
 export const pairCases=['RESUME','STOP','SAME','OLD','LATE','LATE_HISTORY','LATE_REVIEW','RUNNING','OUTPUT','SESSION','ERROR','LEDGER',
  ...['INCOMPLETE','TEMPLATE','BUSY','STOP','CONTENT','GRANT','ALTERNATIVE','LEDGER_RACE','SNAPSHOT_RACE','RACE_0','RACE_1','RACE_2','RACE_3','RACE_4','RACE_5','RACE_6','RACE_7'].map(k=>'YIELD_'+k)]
@@ -281,8 +282,7 @@ export async function pairReply({env,db,row,plan,dispatches,badPlan,job}){
  const text=JSON.stringify({DECISION:'IMPLEMENT',FICHIERS:source,CHANGEMENTS:dispatches<4||refused||alternate&&dispatches===7?'<fix cause>':'Detect stale receipts',
   REUTILISATION:'Reuse admission checks',TESTS:'Reject stale receipts',RISQUES:'Stale plan',ROLLBACK:'Revert change',
   CRITERES_DE_FIN:'Regression passes',LIVE_CHECKS:''});
- const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-  ollama_cloud_disabled:true,model:p.model,model_digest:p.model_digest,text}]};
+ const output={outputs:[max2ContextualTeacherReply(p,text)]};
  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=created_at,finished_at=?,result_json=? WHERE id=?")
   .bind(Date.now(),JSON.stringify(output),row.id).run();
 }

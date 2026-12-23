@@ -26,6 +26,9 @@ Related: #4398. Keep this branch independent of the activity-panel repair.
 
 ## Final integration evidence
 
+- C45.1–C45.5 add a Companion `sovereignty.ai.context-preflight` action, Ollama `/api/show` and `/api/chat` template/model evidence, and an exact worker/D1 correlation path. The preflight call measures `prompt_eval_count` from the pinned chat template with `num_predict=0`; it does not infer exactness from PC CPU load or post-inference output alone.
+- C45.6 preserves historical two-model fixtures and V8 single-coder fixtures; synthetic local replies now carry correlated context evidence rather than weakening context budgets.
+- C45.7 requires one authorized Windows/Ollama execution on `qwen2.5-coder:7b` with the complete manifest digest and a real `context_length`/`prompt_eval_count` result. No physical qualification is claimed until that evidence is attached.
 - C45–C48 add a fail-closed production integration/status surface; no module grants merge or deployment.
 - C49 requires replaying this branch against the existing MAX2 runtime suite and checking PR #4398 compatibility.
 - C50–C51 remain unverified until exact-head CI and an authorized Windows runtime qualification exist.

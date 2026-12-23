@@ -9,6 +9,7 @@ import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-
 import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
 import {createMax2LocalOperation,runMax2LocalCandidateStep} from '../../src/evolution/max2-local-step.js';
 import {evaluateQueuedOptionalComputeClaim} from '../../src/devices/companion-compute-admission.js';
+import {max2ContextualTeacherReply} from '../helpers/max2-context-evidence.mjs';
 const workerSha='a'.repeat(40),candidateSha='b'.repeat(40),model='qwen2.5:1.5b';
 const inputs={messages:[{role:'user',content:'isolated test'}],max_tokens:64};
 async function fixture(fn){
@@ -20,14 +21,14 @@ async function fixture(fn){
   const approved=await repository.update(job.id,{status:'TEACHER_APPROVED',result_json:{teacher_bridge:{status:'ANSWERED',
    request:{request_id:'teacher-1',candidate:{branch:'candidate/mel-clean-autonomy',sha:candidateSha}},
    review:{request_id:'teacher-1',development_allowed:true,verdict:'APPROVE_PLAN'}}}});
-  const args={jobId:job.id,nodeId:'plan-1',candidateSha,ownerControlVersion:1,phase:'PLAN',policy:'LOCAL_ONLY',jobRevision:approved.updated_at,workerSha,teacherRequestId:'teacher-1',deviceId:'pc-1',model,inputs};
+  const args={jobId:job.id,nodeId:'plan-1',candidateSha,ownerControlVersion:1,phase:'PLAN',policy:'LOCAL_ONLY',jobRevision:approved.updated_at,workerSha,teacherRequestId:'teacher-1',deviceId:'pc-1',model,modelDigest:'d'.repeat(64),inputs};
   const operation=await createMax2LocalOperation(args);
   await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
     .bind('mel-autonomy-control',now,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'local-test',now})).acquired,true);
   await ensureCompanionSovereigntyTables(db);
   const telemetry={observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0};
-  const metadata={engine_heartbeat_at:now,engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',remote_access_enabled:true,local_only_ollama_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
+  const metadata={engine_heartbeat_at:now,engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',remote_access_enabled:true,local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .bind('pc-1','fixture','pc','windows','[]','[]',0,now,now,JSON.stringify(metadata)).run();
   let dispatches=0;
@@ -45,7 +46,7 @@ async function fixture(fn){
     assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
     const persisted=await repository.get(job.id);
     assert.equal(persisted.result_json.max2_local_journal.filter(receipt=>receipt.commandId===row.id).length,1);
-    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model:plan.steps[0].payload.model,...(plan.steps[0].payload.model_digest!==undefined?{model_digest:plan.steps[0].payload.model_digest}:{}),text:'fixture answer'}]};
+    const output={outputs:[max2ContextualTeacherReply(plan.steps[0].payload,'fixture answer')]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=created_at,result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
@@ -245,6 +246,8 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
  assert.notEqual(pinned.operationId,other.operationId);
  assert.notEqual(pinned.requestDigest,other.requestDigest);
  await assert.rejects(createMax2LocalOperation({...args,modelDigest:'unverified'}),/MAX2_LOCAL_OPERATION_INVALID/);
+ delete metadata.local_only_model_digest_contract;
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMPUTE_WAIT');
  assert.equal(dispatches(),0);
  // A digest-capable old engine still must not start MAX2 without the CPU guard.
@@ -654,10 +657,10 @@ test('pinned implementation in progress cannot be replaced by a different model 
 
 test('verified local receipt exposes only normalized inference metrics',()=>fixture(async({run,db,dispatches})=>{
  const initial=await run();assert.equal(initial.kind,'MAX2_LOCAL_RESULT_OBSERVED');
- assert.equal(initial.performance,undefined);
+ assert.equal(initial.performance.prompt_token_evidence,'OLLAMA_POST_INFERENCE_EVAL_COUNT');
  const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(initial.commandId).first();
  const value=JSON.parse(row.result_json);
- value.outputs[0].inference_metrics={output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'OLLAMA_VRAM_RESIDENCY_REPORTED',gpu_vram_bytes:2147483648};
+ value.outputs[0].inference_metrics={evaluated_prompt_tokens:100,prompt_eval_duration_ns:1000,prompt_token_evidence:'OLLAMA_POST_INFERENCE_EVAL_COUNT',output_tokens:24,eval_duration_ns:1200000000,tokens_per_second:20,gpu_evidence:'OLLAMA_VRAM_RESIDENCY_REPORTED',gpu_vram_bytes:2147483648};
  const update=()=>db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),initial.commandId).run();
  await update();
  const observed=await run();assert.equal(observed.kind,'MAX2_LOCAL_RESULT_OBSERVED');

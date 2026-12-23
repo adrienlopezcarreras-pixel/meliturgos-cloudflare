@@ -160,9 +160,12 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  }
  // The default local pilot is evidence-only. Explicit local publication
  // can prepare candidate bytes but never claim, apply or deploy them.
+ const contextPreflight=env.MEL_MAX2_CONTEXT_PRODUCTION_PROVIDER==='true'
+  ?(await import('./max2-context-production-provider.js')).createMax2ProductionContextPreflight({env,repository,now:Date.now,authority})
+  :null;
  const result=localGrant&&!localPublication?await (await import('./autonomy-implementation-planner.js')).runApprovedMax2PlanningTick({
-   env,job:before,authority,modelSpecs:grant.modelSpecs,fetchImpl,persistProposal:false
- }):await runApprovedMax2MissionTick({env,job:before,authority,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec,fetchImpl});
+   env,job:before,authority,modelSpecs:grant.modelSpecs,fetchImpl,persistProposal:false,contextPreflight
+ }):await runApprovedMax2MissionTick({env,job:before,authority,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec,fetchImpl,contextPreflight});
  const after=await repository.get(job.id);
  // A release can also move after consumption. Only classify a wait
  // before any plan or command, with the exact same job and authority.

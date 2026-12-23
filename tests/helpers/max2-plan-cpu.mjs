@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {max2ContextualTeacherReply} from './max2-context-evidence.mjs';
 
 export async function finishPlanAttempt({env,db,row,plan,delivery,incomplete,expiry,deadline,dispatches,readMax2LocalCommandClaimFence}){
  const p=plan.steps[0].payload;
@@ -35,8 +36,7 @@ export async function finishPlanAttempt({env,db,row,plan,delivery,incomplete,exp
  if(delivery&&dispatches>6)assert.match(p.messages[0].content,/MAX2 local Council/);
  const text=delivery&&dispatches>6?'REGRESSION':JSON.stringify(dispatches===4?{decision:'IMPLEMENT'}:delivery&&dispatches===6?
   {find:'blocked === true',replace:'blocked === true || blocked === 1',add:"assert.equal(receipt({blocked:1}).status,'BLOCKED');"}:answer);
- const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-  ollama_cloud_disabled:true,model:p.model,model_digest:p.model_digest,text}]};
+ const result={outputs:[max2ContextualTeacherReply(p,text)]};
  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,claimed_at=created_at,finished_at=? WHERE id=?")
   .bind(JSON.stringify(result),Date.now(),row.id).run();
 }

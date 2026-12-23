@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
 import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
+import {max2ContextualTeacherReply} from './max2-context-evidence.mjs';
 
 export async function inspectControlHistory(f,prior,read){
  const {inspectInterruptedPlan}=await import('../../src/evolution/max2-local-teacher-review.js');
@@ -86,9 +87,9 @@ async function completedPlans(f,j,variant){
    local_only:true,temperature:0,required_compute_profile:'light',owner_inference_deadline_ms:deadline,...shape};
   const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
    steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload}]});
-  const result=JSON.stringify({outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-   ollama_cloud_disabled:true,model:op.model,model_digest:op.modelDigest,text:Array.isArray(variant)?variant[i]:'synthetic local response '+i,
-   done_reason:variant==='truncated'&&i===1?'length':'stop'}]});
+  const reply=max2ContextualTeacherReply(payload,Array.isArray(variant)?variant[i]:'synthetic local response '+i,
+   {done_reason:variant==='truncated'&&i===1?'length':'stop'});
+  const result=JSON.stringify({outputs:[reply]});
   const resultDigest=await planSha256(result);
   await f.db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json) VALUES(?,?,?,?,?,?,?,?,?)')
    .bind(commandId,deviceId,sessionId,plan,variant==='running'&&i===1?'RUNNING':'SUCCEEDED',created,created+10,created+1000,
