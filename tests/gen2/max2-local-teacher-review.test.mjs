@@ -1135,7 +1135,7 @@ test('no change to a completed plan on STOP, current version, unbound evidence, 
 
 // Run the scheduler across real SQLite claims and simulated isolated local reviews.
 // A second owner launch may invalidate an approval before the first PLAN is sent.
-for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery-incomplete','cpu-delivery-incomplete-release','cpu-delivery','cpu-delivery-heartbeat','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
+for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-plan','cpu-expiry','cpu-expiry-race','cpu-deadline','cpu-deadline-race','cpu-deadline-stop','cpu-delivery-incomplete','cpu-delivery-incomplete-release','cpu-delivery','cpu-delivery-heartbeat','cpu-delivery-legacy','cpu-stop','cpu-race','tampered','stop','failed-then-planned','failed-tampered','mixed-planned','mixed-tampered'])test('second-pass Teacher reinspection after a release: '+stage,()=>fixture(async f=>{
  const cpu=stage.startsWith('cpu-');
  const {readFileSync}=await import('node:fs');
  const {currentRoadmap}=await import('../../src/evolution/autonomy-supervisor.js');
@@ -1241,7 +1241,7 @@ for(const stage of ['approved','planned','resumed-expiry','roadmap-goal','cpu-pl
   const {checkIncomplete}=await import('../helpers/max2-incomplete-code.mjs');
   return checkIncomplete({f,tick,read,stage,move:sha=>{head=sha;}});
  }
- if(stage.startsWith('cpu-delivery'))return checkTestBridge({f,tick,read,heartbeat:stage.endsWith('heartbeat')?
+ if(stage.startsWith('cpu-delivery'))return checkTestBridge({f,tick,read,legacy:stage.endsWith('legacy'),heartbeat:stage.endsWith('heartbeat')?
   async()=>{const {runAutonomyRuntimeTick:heartbeat}=await import('../../src/evolution/autonomy-runtime.js');
    return heartbeat(f.env,{repository:f.canonical,epochMs:0,fetchImpl,roadmap});}:null});
  if(cpu)await checkCpuPlanRecovery({f,tick,read,stage});

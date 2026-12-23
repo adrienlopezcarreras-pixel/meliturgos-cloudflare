@@ -100,8 +100,9 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    const index=councilIndex(record.nodeId);
    const messages=localCritique(job,JSON.parse(control.metadata_json),index);
    if(!messages||JSON.stringify(p.messages)!==JSON.stringify(messages)||p.schema_mode!==undefined||
-      p.temperature!==0||dag.status!=='COMPLETED'||records[index]!==record)return reject();
-   spec=g.modelSpecs[index];phase='PLAN';
+      p.temperature!==0||dag.status!=='COMPLETED'||(index!==2&&records[index]!==record))return reject();
+   spec=index===2?g.implementationSpec:g.modelSpecs[index];phase='PLAN';
+   if(!spec)return reject();
    requestDigest=(await createMax2LocalOperation({jobId:g.jobId,nodeId:record.nodeId,candidateSha:g.candidateSha,
     ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
     workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,

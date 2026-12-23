@@ -147,9 +147,9 @@ rule('FOLLOW_COMMAND', false, 'J’ai remis la même demande en attente de Teach
   'MAX2_TEACHER_PROOF_TURN_RETURNED');
 rule('FOLLOW_COMMAND', false, 'Le paquet local est prêt. Le pont doit appliquer les changements sur la candidate et vérifier les tests avant toute livraison.',
   'MAX2_LOCAL_BRIDGE_VALIDATION_PENDING');
-rule('FOLLOW_COMMAND', false, 'Un test a échoué. Les modèles du Council local examinent la cause. Le paquet refusé reste hors production.',
+rule('FOLLOW_COMMAND', false, 'Un test a échoué. Le codeur local examine la cause. Le paquet refusé reste hors production.',
   'MAX2_LOCAL_COUNCIL_WAIT');
-rule('FOLLOW_COMMAND', false, 'Le Council local a rendu ses avis. Je reprends la même mission avec une nouvelle revue Teacher et de nouveaux tests.',
+rule('FOLLOW_COMMAND', false, 'Le codeur local a rendu son avis. Je reprends la même mission avec une nouvelle revue Teacher et de nouveaux tests.',
   'MAX2_LOCAL_COUNCIL_REVIEWED');
 rule('FOLLOW_COMMAND', false, 'Le PC a interrompu Teacher pour protéger le processeur. J’attends une nouvelle mesure après une à deux minutes de repos avant de vérifier le mandat et les tentatives restantes.',
   'MAX2_LOCAL_TEACHER_CPU_COOLDOWN');

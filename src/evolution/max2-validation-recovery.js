@@ -18,9 +18,11 @@ export async function reopenAfterTestFailure({env,job,owner,selection,evidence,s
     !Number.isSafeInteger(count)||count<0||count>=MAX_AUTONOMOUS_REPAIR_ATTEMPTS||
     evidence.run!==failed.run||!isCoderFeedback(evidence.feedback)||
     evidence.failureDigest!==await planSha256(JSON.stringify(j.dev_bridge))||
-    j.max2_council_journal?.length!==2||evidence.replies?.length!==2)return false;
+    !Array.isArray(j.max2_council_journal)||evidence.replies?.length!==1)return false;
  const proof=[];
- for(const [i,r] of j.max2_council_journal.entries()){
+ const reviews=j.max2_council_journal.filter(r=>r?.nodeId==='max2-council-code-1');
+ if(reviews.length!==1)return false;
+ for(const [i,r] of reviews.entries()){
   const x=await db.prepare("SELECT plan_json,result_json FROM computer_commands WHERE id=? AND device_id=? AND session_id=? AND status='SUCCEEDED'")
     .bind(r.commandId,r.deviceId,r.sessionId).first();
   if(!x||await planSha256(x.plan_json)!==r.planDigest||await planSha256(x.result_json)!==evidence.replies[i].digest)return false;
@@ -40,7 +42,7 @@ export async function reopenAfterTestFailure({env,job,owner,selection,evidence,s
    " AND json(optional_context) IS json(?) AND json(plan_json) IS json(?) AND json(patch_json) IS json(?)"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=?)"+
    " AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
-   " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+cmp+cmp;
+   " AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(upper(status),'') NOT IN ('CLEAR','RUNNING'))"+cmp;
  const bindings=[job.id,job.updated_at,job.goal,JSON.stringify(j),JSON.stringify(job.files_json),JSON.stringify(job.tests_json),
   ...[job.optional_context,job.plan_json,job.patch_json].map(v=>v==null?null:JSON.stringify(v)),row.status,row.last_seen,row.metadata_json,
   AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+owner,now,MAINTENANCE_FENCE_ID,...proof];
