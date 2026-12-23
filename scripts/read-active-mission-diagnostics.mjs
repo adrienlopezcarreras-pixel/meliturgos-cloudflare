@@ -154,6 +154,7 @@ const planCommandColumns = [0,1].map(i=>{
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
 const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','ARRAY_SYNTAX','ARRAY_INCOMPLETE','OBJECT_SYNTAX','OBJECT_INCOMPLETE','FENCE_INVALID','PROSE_PLUS_VALID_ARRAY','PROSE_PLUS_VALID_OBJECT','PROSE_WITH_FENCE','PROSE_WITH_VALID_PAIR','PROSE_WITH_ARRAY','PROSE_WITH_OBJECT','TEXT_NOT_JSON','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
 const codeFormats = new Set(['pair-v3','check-fixture-v2','handler-fixture-v1']);
+const archiveMeta = "CASE WHEN json_valid(s.metadata_json) THEN s.metadata_json ELSE '{}' END";
 // Only fixed shape labels leave D1; command contents and archive IDs do not.
 const codeOutputShape = `(SELECT CASE
  WHEN body IS NULL THEN 'MISSING_OUTPUT'
@@ -193,14 +194,14 @@ const codeOutputShape = `(SELECT CASE
      THEN trim(substr(trim(json_extract(c.result_json,'$.outputs[0].text')),8,
        length(trim(json_extract(c.result_json,'$.outputs[0].text')))-10))
      ELSE trim(json_extract(c.result_json,'$.outputs[0].text')) END END AS body,
-   json_extract(s.metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_code') AS format
+   json_extract(${archiveMeta},'$.job.result_json.teacher_bridge.request.spec.local_proof_code') AS format
   FROM dev_bridge_state s JOIN computer_commands c
-   ON c.id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].commandId')
-   AND c.device_id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].deviceId')
-   AND c.session_id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].sessionId')
+   ON c.id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].commandId')
+   AND c.device_id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].deviceId')
+   AND c.session_id=json_extract(${archiveMeta},'$.job.result_json.max2_local_journal[#-1].sessionId')
   WHERE s.bridge_id=json_extract(dev_jobs.result_json,'$.max2_code_recovery.archive')
-   AND s.status='REJECTED' AND json_extract(s.metadata_json,'$.reason')='MAX2_PROOF_EDITS_INVALID'
-   AND json_extract(s.metadata_json,'$.job.id')=dev_jobs.id AND c.status='SUCCEEDED' LIMIT 1))`;
+   AND s.status='REJECTED' AND json_extract(${archiveMeta},'$.reason')='MAX2_PROOF_EDITS_INVALID'
+   AND json_extract(${archiveMeta},'$.job.id')=dev_jobs.id AND c.status='SUCCEEDED' LIMIT 1))`;
 // The journal disappears on a new review. Project the last rejection
 // separately for each phase, even on a passive job. Never export arbitrary
 // row values, previous requests, archive keys or response bytes.
@@ -355,11 +356,11 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_extract(result_json,'$.implementation_proposal.status') AS proposal_status,
  json_extract(result_json,'$.bridge_preparation.status') AS package_status,
  ${codeOutputShape} AS code_output_shape,
- (SELECT CASE json_extract(s.metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_code')
+ (SELECT CASE json_extract(${archiveMeta},'$.job.result_json.teacher_bridge.request.spec.local_proof_code')
    WHEN 'pair-v3' THEN 'pair-v3' WHEN 'check-fixture-v2' THEN 'check-fixture-v2'
    WHEN 'handler-fixture-v1' THEN 'handler-fixture-v1' END
   FROM dev_bridge_state s WHERE s.bridge_id=json_extract(dev_jobs.result_json,'$.max2_code_recovery.archive')
-   AND s.status='REJECTED' AND json_extract(s.metadata_json,'$.job.id')=dev_jobs.id LIMIT 1) AS code_output_format,
+   AND s.status='REJECTED' AND json_extract(${archiveMeta},'$.job.id')=dev_jobs.id LIMIT 1) AS code_output_format,
  (SELECT json_group_array(json_object('code',json_extract(value,'$.code'),'stage',json_extract(value,'$.stage')))
   FROM (SELECT value FROM json_each(dev_jobs.result_json,'$.bridge_preparation_diagnostic.mentor_failure_codes')
         WHERE json_valid(value) LIMIT 8)) AS mentor_failures,

@@ -152,6 +152,9 @@ test('rejected coder diagnostics expose only a bounded JSON shape, never model o
  assert.equal(await shape('["PRIVATE",{}]'), 'FIXTURE_INVALID');
  assert.equal(await shape('["PRIVATE",{"PRIVATE":true}]'), 'STRUCTURE_ACCEPTED');
  assert.equal(sanitizeActiveMissions([{code_output_shape:'PRIVATE'}]).jobs[0].code_output_shape,null);
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json='PRIVATE malformed'").run();
+ const [row]=(await db.prepare(ACTIVE_MISSION_DIAGNOSTIC_SQL).all()).results;
+ assert.equal(sanitizeActiveMissions([row]).jobs[0].code_output_shape,null);
 });
 
 test('Teacher diagnostic limits retry reasons to the current review and never returns archived content',async t=>{
