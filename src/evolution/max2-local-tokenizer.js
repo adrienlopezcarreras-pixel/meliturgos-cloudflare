@@ -26,8 +26,6 @@ export async function acquireMax2LocalTokenization({request,tokenize,verifyAutho
   const identity=Object.freeze({preflightId:r.preflightId,deviceId:r.deviceId,model:r.model,
    modelDigest:r.modelDigest,templateDigest:r.templateDigest,optionsDigest:r.optionsDigest,
    promptDigest:r.promptDigest,promptBytes:r.promptBytes});
-  if(await verifyAuthority(identity)!==true||await verifyProvider(identity)!==true)
-   return wait('MAX2_LOCAL_TOKENIZER_UNVERIFIED');
   const controller=new AbortController();
   let resolveAbort;
   const aborted=new Promise(resolve=>{resolveAbort=resolve;});
@@ -37,7 +35,9 @@ export async function acquireMax2LocalTokenization({request,tokenize,verifyAutho
   let timer;
   try{
    const timeout=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null);},TIMEOUT_MS);});
-   if(controller.signal.aborted)return wait('MAX2_LOCAL_TOKENIZER_TIMEOUT_OR_ABORT');
+   const check=fn=>Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:fn(identity,{signal:controller.signal})),timeout,aborted]);
+   if(await check(verifyAuthority)!==true||await check(verifyProvider)!==true||controller.signal.aborted)
+    return wait(controller.signal.aborted?'MAX2_LOCAL_TOKENIZER_TIMEOUT_OR_ABORT':'MAX2_LOCAL_TOKENIZER_UNVERIFIED');
    const result=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?null:tokenize({...identity,
     renderedPrompt:r.renderedPrompt,signal:controller.signal})),timeout,aborted]);
    if(controller.signal.aborted||signal?.aborted||!result)
@@ -48,7 +48,7 @@ export async function acquireMax2LocalTokenization({request,tokenize,verifyAutho
     return wait('MAX2_LOCAL_TOKENIZER_RESULT_UNVERIFIED');
    const observedAt=now();
    if(!Number.isSafeInteger(observedAt)||observedAt<=0||
-      await verifyAuthority(identity)!==true||await verifyProvider(identity)!==true||signal?.aborted)
+      await check(verifyAuthority)!==true||await check(verifyProvider)!==true||controller.signal.aborted||signal?.aborted)
     return wait('MAX2_LOCAL_TOKENIZER_UNVERIFIED');
    return {...identity,kind:'EXACT_RENDERED_PROMPT',phase:'PREFLIGHT',
     promptTokens:result.promptTokens,observedAt,admissionAuthorized:false};

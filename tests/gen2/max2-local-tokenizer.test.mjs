@@ -79,3 +79,18 @@ test('provider exception is a bounded unavailable result',async()=>{
  assert.equal(result.kind,'WAIT');
  assert.equal(result.admissionAuthorized,false);
 });
+
+test('abort releases caller during an unresponsive authority check',{timeout:2000},async()=>{
+ const controller=new AbortController();let entered,calls=0;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const pending=acquire({...input,signal:controller.signal,verifyAuthority:()=>{entered();return new Promise(()=>{});},tokenize:async args=>{calls++;return response(args);}});
+ await started;controller.abort();
+ assert.equal((await pending).kind,'WAIT');assert.equal(calls,0);
+});
+test('abort releases caller during final provider verification',{timeout:2000},async()=>{
+ const controller=new AbortController();let entered,checks=0;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const pending=acquire({...input,signal:controller.signal,verifyProvider:()=>{if(++checks===1)return true;entered();return new Promise(()=>{});}});
+ await started;controller.abort();
+ assert.equal((await pending).kind,'WAIT');
+});
