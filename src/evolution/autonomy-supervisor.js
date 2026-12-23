@@ -309,14 +309,16 @@ export function manifestObjective(roadmap = flattenRoadmap()) {
     .slice(0, 900);
 }
 
-export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], quickWinsFirst = false, skipRuntimeRecertification = false } = {}) {
+export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], blockedIds = [], activeIds = [], failedAttempts = {}, quickWinsFirst = false, skipRuntimeRecertification = false } = {}) {
   const completed = new Set(completedIds);
   const blocked = new Set(blockedIds);
   const active = new Set(activeIds);
   const unmet = createSoftwarePrerequisiteChecker(roadmap, verifiedIds);
   // First-pass admission only: never pre-empt the current job or promote a
   // second-pass QUEUED mission. All existing proof/dependency gates still run.
-  const rank = (a, b) => Number(a.mode !== 'VERIFY_RUNTIME') - Number(b.mode !== 'VERIFY_RUNTIME')
+  const failures = item => Number.isSafeInteger(failedAttempts[item.id]) && failedAttempts[item.id] > 0 ? failedAttempts[item.id] : 0;
+  const rank = (a, b) => failures(a) - failures(b)
+    || Number(a.mode !== 'VERIFY_RUNTIME') - Number(b.mode !== 'VERIFY_RUNTIME')
     || (quickWinsFirst ? Number(!isMaxQuickWin(a)) - Number(!isMaxQuickWin(b)) : 0)
     || score(a) - score(b) || String(a.id).localeCompare(String(b.id));
   const open = roadmap
@@ -500,12 +502,14 @@ export class AutonomySupervisor {
       verifiedIds: verifiedDependencyIds,
       blockedIds,
       activeIds: selectionActiveIds,
+      failedAttempts: Object.fromEntries(failedAttemptsByRoadmap),
       quickWinsFirst: this.quickWinsFirst,
       skipRuntimeRecertification: this.skipRuntimeRecertification,
     });
     if (!next && this.evolutionLoader && this.roadmap.every(row => verifiedRoadmapIds.has(row.id))) {
       const items = evolutionItems === null ? await readEvolution() : approvedEvolutionRoadmap(evolutionItems);
-      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds: selectionActiveIds });
+      next = selectNextAutonomyItem({ roadmap: items, completedIds, blockedIds, activeIds: selectionActiveIds,
+        failedAttempts: Object.fromEntries(failedAttemptsByRoadmap) });
     }
     return { evolution,
       jobs,
