@@ -857,11 +857,11 @@ for(const [runtimePilot,focused,version,paired,invalidCode,wide,shortProof] of [
   const adaptiveFixture=runtimePilot&&!focused&&!version;
   const {LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL}=await import('../src/models/local-pc-model.js');
   const a={model:adaptiveFixture?LOCAL_PC_MODEL:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
-  const b={...a,model:adaptiveFixture?LOCAL_PC_CODER_MODEL:'local-b:1b',modelDigest:'e'.repeat(64)};
+  const b={...a,model:adaptiveFixture||version===8?LOCAL_PC_CODER_MODEL:'local-b:1b',modelDigest:'e'.repeat(64)};
   const modelSpecs=[a,b];
   let implementationSpec=a;
   if(version===8){
-   implementationSpec={...a,model:LOCAL_PC_CODER_MODEL,modelDigest:'e'.repeat(64)};
+   implementationSpec=b;
   }
   if(adaptiveFixture){
    const {recommendPinnedAdaptiveModel}=await import('../src/evolution/max2-adaptive-model-selector.js');
@@ -1065,7 +1065,7 @@ test('media.fixture.verify',async()=>{const id='media.fixture.verify';assert.equ
   assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,version===8?1:2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
   if(version){
-   assert.equal(p.selected.model,version===8?a.model:b.model);
+   assert.equal(p.selected.model,version===8?implementationSpec.model:b.model);
    assert.match(p.selected.text,/^DECISION: IMPLEMENT\n/);
    const id=p.max2_receipt_proof.receipts[version===8?0:1].commandId;
    const raw=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(id).first();
