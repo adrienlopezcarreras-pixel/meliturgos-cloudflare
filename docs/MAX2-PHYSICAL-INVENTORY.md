@@ -91,3 +91,9 @@ paquet. Ce contrat n'est pas intégré au circuit de signature Authenticode,
 à l'installeur ou au runtime ; aucune clé de confiance de production ni
 qualification générale n'est fournie. Il ne prévient pas une substitution
 des fichiers après validation.
+
+Le build du probe à partir des sources distantes exige désormais les commits
+exacts `ExpectedOllamaCommit` et `ExpectedLlamaCommit` et refuse un répertoire
+`_source` préexistant. Le workflow épingle ces valeurs pour sa version
+d'Ollama ; une nouvelle version exige de nouvelles références vérifiées. Ces
+contrôles ne signent ni ne qualifient le binaire produit.

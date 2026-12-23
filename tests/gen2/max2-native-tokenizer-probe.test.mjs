@@ -16,6 +16,12 @@ test('native tokenizer probe is pinned to Ollama b13494 and reads binary UTF-8 s
  assert.match(build,/v0\.40\.25/);
  assert.match(build,/LLAMA_CPP_VERSION/);
  assert.match(build,/001-llama-cpp-hooks\.patch/);
+ assert.match(build,/MAX2_PROBE_SOURCE_COMMITS_REQUIRED/);
+ assert.match(build,/MAX2_PROBE_SOURCE_DIRECTORY_EXISTS/);
+ assert.match(build,/MAX2_PROBE_OLLAMA_COMMIT_MISMATCH/);
+ assert.match(build,/MAX2_PROBE_LLAMA_COMMIT_MISMATCH/);
+ assert.match(build,/MAX2_PROBE_OLLAMA_SOURCE_DIRTY/);
+ assert.match(build,/MAX2_PROBE_LLAMA_SOURCE_DIRTY/);
  assert.match(build,/abiQualified=\$false/);
  assert.match(build,/vocabularyOnlyQualified=\$false/);
 });
@@ -26,4 +32,6 @@ test('workflow compiles the pinned probe on Windows without claiming runtime qua
  assert.match(workflow,/v0\.40\.25/);
  assert.match(workflow,/max2-build-native-tokenizer-probe\.ps1/);
  assert.match(workflow,/max2-native-tokenizer-probe\.test\.mjs/);
+ assert.match(workflow,/-ExpectedOllamaCommit 8a71c43b48a2f3adc89651b62d0ee95060f08cea/);
+ assert.match(workflow,/-ExpectedLlamaCommit 22089e2be17c78565b3a63f3d3a2285ff008f83e/);
 });

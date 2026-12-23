@@ -23,7 +23,7 @@ jobs:
           Write-Host "Using VsDevCmd: $devcmd"
           $script = Resolve-Path "./scripts/max2-build-native-tokenizer-probe.ps1"
           $output = Join-Path $env:RUNNER_TEMP "max2-native-tokenizer-probe"
-          $cmd = "`"$devcmd`" -arch=x64 -host_arch=x64 && pwsh -NoLogo -NoProfile -File `"$script`" -OllamaTag v0.40.25 -OutputDirectory `"$output`""
+          $cmd = "`"$devcmd`" -arch=x64 -host_arch=x64 && pwsh -NoLogo -NoProfile -File `"$script`" -OllamaTag v0.40.25 -ExpectedOllamaCommit 8a71c43b48a2f3adc89651b62d0ee95060f08cea -ExpectedLlamaCommit 22089e2be17c78565b3a63f3d3a2285ff008f83e -OutputDirectory `"$output`""
           Write-Host "Running: cmd.exe /d /s /c $cmd"
           cmd.exe /d /s /c $cmd
           if ($LASTEXITCODE -ne 0) { 

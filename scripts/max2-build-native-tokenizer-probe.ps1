@@ -1,4 +1,4 @@
-# Build and qualify the native tokenizer probe against Ollama 0.40.25's pinned
+# Build the unqualified native tokenizer probe against Ollama's pinned
 # llama.cpp source. No arbitrary upstream master headers or libraries are accepted.
 [CmdletBinding()]
 param(
@@ -9,7 +9,9 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedDllSha256='',
   [string]$OutputDirectory=(Join-Path $env:TEMP 'max2-native-tokenizer-probe'),
   [string]$OllamaTag='v0.40.25',
-  [string]$LlamaCppRef=''
+  [string]$LlamaCppRef='',
+  [string]$ExpectedOllamaCommit='',
+  [string]$ExpectedLlamaCommit=''
 )
 $ErrorActionPreference='Stop'
 $compiler=(Get-Command cl.exe -ErrorAction Stop).Source
@@ -20,23 +22,30 @@ $materializedGgml=''
 $materializedLlamaSource=''
 
 if ([string]::IsNullOrWhiteSpace($IncludeDirectory)) {
+  if ($ExpectedOllamaCommit -cnotmatch '^[0-9a-f]{40}$' -or
+      $ExpectedLlamaCommit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'MAX2_PROBE_SOURCE_COMMITS_REQUIRED'
+  }
   $root=Join-Path $OutputDirectory '_source'
+  if (Test-Path -LiteralPath $root) { throw 'MAX2_PROBE_SOURCE_DIRECTORY_EXISTS' }
   New-Item -ItemType Directory -Path $root -Force | Out-Null
   $ollamaRoot=Join-Path $root 'ollama'
   $llamaRoot=Join-Path $root 'llama.cpp'
-  if (!(Test-Path -LiteralPath $ollamaRoot)) {
-    & $git clone --depth 1 --branch $OllamaTag https://github.com/ollama/ollama.git $ollamaRoot
-    if ($LASTEXITCODE -ne 0){throw "Ollama source checkout failed"}
-  }
-  $ollamaCommit=(& $git -C $ollamaRoot rev-parse HEAD | Select-Object -First 1).Trim()
+  & $git clone --depth 1 --branch $OllamaTag https://github.com/ollama/ollama.git $ollamaRoot
+  if ($LASTEXITCODE -ne 0){throw "Ollama source checkout failed"}
+  $ollamaCommit=([string](& $git -C $ollamaRoot rev-parse HEAD)).Trim()
+  if ($LASTEXITCODE -ne 0 -or $ollamaCommit -cne $ExpectedOllamaCommit) { throw 'MAX2_PROBE_OLLAMA_COMMIT_MISMATCH' }
+  $ollamaStatus=@(& $git -C $ollamaRoot status --porcelain --untracked-files=all)
+  if ($LASTEXITCODE -ne 0 -or $ollamaStatus.Count -ne 0) { throw 'MAX2_PROBE_OLLAMA_SOURCE_DIRTY' }
   $pinned=([string](Get-Content -LiteralPath (Join-Path $ollamaRoot 'LLAMA_CPP_VERSION') -Raw)).Trim()
   if ([string]::IsNullOrWhiteSpace($LlamaCppRef)){$LlamaCppRef=$pinned}
   if ($LlamaCppRef -ne $pinned){throw "llama.cpp ref mismatch: $LlamaCppRef != $pinned"}
-  if (!(Test-Path -LiteralPath $llamaRoot)) {
-    & $git clone --depth 1 --branch $LlamaCppRef https://github.com/ggml-org/llama.cpp.git $llamaRoot
-    if ($LASTEXITCODE -ne 0){throw "llama.cpp source checkout failed"}
-  }
+  & $git clone --depth 1 --branch $LlamaCppRef https://github.com/ggml-org/llama.cpp.git $llamaRoot
+  if ($LASTEXITCODE -ne 0){throw "llama.cpp source checkout failed"}
   $llamaCommit=([string](& $git -C $llamaRoot rev-parse HEAD)).Trim()
+  if ($LASTEXITCODE -ne 0 -or $llamaCommit -cne $ExpectedLlamaCommit) { throw 'MAX2_PROBE_LLAMA_COMMIT_MISMATCH' }
+  $llamaStatus=@(& $git -C $llamaRoot status --porcelain --untracked-files=all)
+  if ($LASTEXITCODE -ne 0 -or $llamaStatus.Count -ne 0) { throw 'MAX2_PROBE_LLAMA_SOURCE_DIRTY' }
   & $git -C $llamaRoot apply (Join-Path $ollamaRoot 'llama\compat\001-llama-cpp-hooks.patch')
   if ($LASTEXITCODE -ne 0){throw "Ollama llama.cpp compatibility patch failed"}
 
