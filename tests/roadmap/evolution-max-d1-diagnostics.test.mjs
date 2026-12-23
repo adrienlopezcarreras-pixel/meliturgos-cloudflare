@@ -7,6 +7,8 @@ test('MAX D1 forensic workflow never modifies data or prints mission payloads', 
   assert.match(source, /workflow_dispatch:/);
   assert.match(source, /paths:/);
   assert.match(source, /max-d1-readonly-diagnostics\.yml/);
+  assert.match(source, /'scripts\/read-active-mission-diagnostics\.mjs'/);
+  assert.match(source, /node --test[^\n]*tests\/active-mission-diagnostics\.test\.mjs/);
   assert.match(source, /wrangler d1 execute DB --remote --config wrangler\.jsonc/);
   assert.match(source, /WHERE requested_by='mel-autonomy'/);
   assert.match(source, /GROUP BY status,block_code,phase/);

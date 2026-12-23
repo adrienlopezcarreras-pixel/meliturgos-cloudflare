@@ -6,11 +6,15 @@ on:
     paths:
       - '.github/workflows/max-d1-readonly-diagnostics.yml'
       - 'scripts/read-gen2-42-handoff-diagnostics.mjs'
+      - 'scripts/read-active-mission-diagnostics.mjs'
       - 'tests/gen2-42-readonly-handoff-diagnostics.test.mjs'
+      - 'tests/active-mission-diagnostics.test.mjs'
   push:
     branches: [main]
     paths:
       - 'scripts/read-gen2-42-handoff-diagnostics.mjs'
+      - 'scripts/read-active-mission-diagnostics.mjs'
+      - 'tests/active-mission-diagnostics.test.mjs'
       - '.github/workflows/max-d1-readonly-diagnostics.yml'
 
 permissions:
@@ -35,7 +39,8 @@ jobs:
       - name: Verify read-only GEN2-42 SQL diagnostics and privacy invariants
         run: |
           node --check scripts/read-gen2-42-handoff-diagnostics.mjs
-          node --test tests/gen2-42-readonly-handoff-diagnostics.test.mjs
+          node --check scripts/read-active-mission-diagnostics.mjs
+          node --test tests/gen2-42-readonly-handoff-diagnostics.test.mjs tests/active-mission-diagnostics.test.mjs
       # Manual production diagnostics are read-only, not a release qualification.
       # Keep the focused SQL/privacy tests and runtime security gate on every run.
       # Full regression remains mandatory on code changes and in full-candidate-ci.
