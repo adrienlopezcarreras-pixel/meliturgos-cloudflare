@@ -486,7 +486,7 @@ test('Windows release preserves provenance and signing checks without requiring 
   const upload = workflow.indexOf('name: Upload Windows release artifacts');
   assert.ok(provenance >= 0 && upload > provenance);
   assert.match(workflow, /name: Verify Authenticode for signed release/);
-  assert.doesNotMatch(workflow, /scan-release-defender\.ps1|name: Ensure Windows Defender real-time protection is operational/);
+  assert.doesNotMatch(workflow, /name: Scan exact Windows release with operational Defender|name: Ensure Windows Defender real-time protection is operational/);
 });
 
 test('Defender release scanner retries only transient provider-load failures without weakening its gates', async () => {
