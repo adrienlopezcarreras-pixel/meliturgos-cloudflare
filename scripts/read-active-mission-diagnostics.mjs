@@ -152,6 +152,36 @@ const planCommandColumns = [0,1].map(i=>{
 // never sends response bytes, field values, command ids or session ids.
 // This projection explains likely causes. Only the runtime validates plans.
 const shapes = new Set(['FORMAT','FIELDS','DECISION','PATH','BLANK','LENGTH','PLACEHOLDER','MULTILINE','TEMPLATE','MARKUP','REVIEW','TEXT']);
+const codeShapes = new Set(['MISSING_OUTPUT','TOO_LONG','JSON_INVALID','ROOT_INVALID','FIELDS_INVALID','CHECK_INVALID','FIXTURE_INVALID','STRUCTURE_ACCEPTED','FORMAT_UNKNOWN']);
+// Only fixed shape labels leave D1; command contents and archive IDs do not.
+const codeOutputShape = `(SELECT CASE
+ WHEN body IS NULL THEN 'MISSING_OUTPUT'
+ WHEN length(body)>4096 THEN 'TOO_LONG'
+ WHEN format NOT IN ('pair-v3','check-fixture-v2','handler-fixture-v1') OR format IS NULL THEN 'FORMAT_UNKNOWN'
+ WHEN NOT json_valid(body) THEN 'JSON_INVALID'
+ WHEN format='pair-v3' AND (json_type(body)<>'array' OR json_array_length(body)<>2) THEN 'ROOT_INVALID'
+ WHEN format<>'pair-v3' AND json_type(body)<>'object' THEN 'ROOT_INVALID'
+ WHEN format<>'pair-v3' AND (SELECT count(*) FROM json_each(body))<>2 THEN 'FIELDS_INVALID'
+ WHEN format='pair-v3' AND json_type(body,'$[0]') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='check-fixture-v2' AND json_type(body,'$.check') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='handler-fixture-v1' AND json_type(body,'$.handler') IS NOT 'text' THEN 'CHECK_INVALID'
+ WHEN format='pair-v3' AND (json_type(body,'$[1]') IS NOT 'object' OR (SELECT count(*) FROM json_each(body,'$[1]'))=0) THEN 'FIXTURE_INVALID'
+ WHEN format<>'pair-v3' AND (json_type(body,'$.fixture') IS NOT 'object' OR (SELECT count(*) FROM json_each(body,'$.fixture'))=0) THEN 'FIXTURE_INVALID'
+ ELSE 'STRUCTURE_ACCEPTED' END
+ FROM (SELECT CASE WHEN json_valid(c.result_json) THEN
+   CASE WHEN lower(substr(trim(json_extract(c.result_json,'$.outputs[0].text')),1,7))=char(96,96,96)||'json'
+     AND substr(trim(json_extract(c.result_json,'$.outputs[0].text')),-3)=char(96,96,96)
+     THEN trim(substr(trim(json_extract(c.result_json,'$.outputs[0].text')),8,
+       length(trim(json_extract(c.result_json,'$.outputs[0].text')))-10))
+     ELSE trim(json_extract(c.result_json,'$.outputs[0].text')) END END AS body,
+   json_extract(s.metadata_json,'$.job.result_json.teacher_bridge.request.spec.local_proof_code') AS format
+  FROM dev_bridge_state s JOIN computer_commands c
+   ON c.id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].commandId')
+   AND c.device_id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].deviceId')
+   AND c.session_id=json_extract(s.metadata_json,'$.job.result_json.max2_local_journal[#-1].sessionId')
+  WHERE s.bridge_id=json_extract(dev_jobs.result_json,'$.max2_code_recovery.archive')
+   AND s.status='REJECTED' AND json_extract(s.metadata_json,'$.reason')='MAX2_PROOF_EDITS_INVALID'
+   AND json_extract(s.metadata_json,'$.job.id')=dev_jobs.id AND c.status='SUCCEEDED' LIMIT 1))`;
 // The journal disappears on a new review. Project the last rejection
 // separately for each phase, even on a passive job. Never export arbitrary
 // row values, previous requests, archive keys or response bytes.
@@ -305,6 +335,7 @@ export const ACTIVE_MISSION_DIAGNOSTIC_SQL = `SELECT status,
  json_extract(result_json,'$.dev_bridge.status') AS bridge_status,
  json_extract(result_json,'$.implementation_proposal.status') AS proposal_status,
  json_extract(result_json,'$.bridge_preparation.status') AS package_status,
+ ${codeOutputShape} AS code_output_shape,
  (SELECT json_group_array(json_object('code',json_extract(value,'$.code'),'stage',json_extract(value,'$.stage')))
   FROM (SELECT value FROM json_each(dev_jobs.result_json,'$.bridge_preparation_diagnostic.mentor_failure_codes')
         WHERE json_valid(value) LIMIT 8)) AS mentor_failures,
@@ -335,6 +366,7 @@ export function sanitizeActiveMissions(rows) {
       mentor_failures: failures(row.mentor_failures),
       teacher_last_retry:['TERMINAL_FAILURE','INVALID_VERDICT','NOT_SUBMITTED'].includes(row.teacher_last_retry)
         ? row.teacher_last_retry : null,
+      code_output_shape:codeShapes.has(row.code_output_shape)?row.code_output_shape:null,
       ...Object.fromEntries(['plan_command_1','plan_command_2'].map(key=>[key,
         row.status==='TEACHER_APPROVED'&&['RUNNING','COMPLETED','FAILED','BLOCKED'].includes(row.plan_status)&&
           observedPlanStates.has(row[key])?row[key]:null])),
