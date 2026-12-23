@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
+import { Max3MissionJournal } from '../../src/max3/mission-journal.js';
 
 function request(path, body, authenticated = true) {
   return new Request(`https://mel.test${path}`, {
@@ -66,13 +67,56 @@ test('one owner authorization allows MEL to assign a real roadmap contract and r
   const tick = await runAutonomyRuntimeTick(env, { repository: new D1DevJobRepository(db) });
   assert.equal(tick.status, 'MAX3_ASSIGNED');
   assert.equal(tick.task.jobId, job.id);
+  const journal = new Max3MissionJournal(db);
+  const assignedMission = await journal.get(job.id);
+  assert.equal(assignedMission.state, 'PLANNING');
+  assert.deepEqual(assignedMission.history.map(event => event.to), ['VALIDATING', 'PLANNING']);
   const replay = await (await authorize()).json();
   assert.equal(replay.authorization_id, first.authorization_id);
   assert.equal(replay.replayed, true);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).advanced, false);
+  assert.deepEqual(await journal.get(job.id), assignedMission);
   const audit = await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_JOB_ASSIGNED'").first();
   assert.equal(audit.n, 1);
   assert.equal((await runAutonomyRuntimeTick({ ...env, MEL_AUTONOMY_ENGINE: '' }, { repository })).status, 'MAX3_ASSIGNMENT_ACTIVE');
+}));
+
+test('an interrupted journal initialization is reconciled without a second assignment', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  await db.prepare('DELETE FROM max3_missions WHERE id=?').bind(job.id).run();
+  assert.equal((await runAutonomyRuntimeTick(env, { repository: new D1DevJobRepository(db) })).status, 'MAX3_ASSIGNED');
+  assert.equal((await new Max3MissionJournal(db).get(job.id)).state, 'PLANNING');
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_JOB_ASSIGNED'").first()).n, 1);
+}));
+
+test('concurrent ticks reconcile one journal without duplicating its transitions', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  await db.prepare('DELETE FROM max3_missions WHERE id=?').bind(job.id).run();
+  const ticks = await Promise.all([runAutonomyRuntimeTick(env, { repository }), runAutonomyRuntimeTick(env, { repository })]);
+  assert.deepEqual(ticks.map(tick => tick.status), ['MAX3_ASSIGNED', 'MAX3_ASSIGNED']);
+  const mission = await new Max3MissionJournal(db).get(job.id);
+  assert.equal(mission.state, 'PLANNING');
+  assert.equal(mission.history.length, 2);
+}));
+
+test('a journal for a different mission contract cannot trigger the coder', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  await db.prepare("UPDATE max3_missions SET document=json_set(document,'$.goal','different') WHERE id=?").bind(job.id).run();
+  env.MAX3_CODER_ENABLED = 'true';
+  await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_ASSIGNMENT_MISMATCH' });
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
+}));
+
+test('a tampered journal history cannot trigger the coder', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  await db.prepare("UPDATE max3_missions SET document=json_set(document,'$.history[0].reason','altered') WHERE id=?").bind(job.id).run();
+  env.MAX3_CODER_ENABLED = 'true';
+  await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_RECONCILIATION_REQUIRED' });
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
 }));
 
 test('MEL supervisor creates and assigns a scoped roadmap mission without another owner request', () => fixture(async ({ env, repository, item, authorize }) => {
@@ -322,6 +366,7 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   } }), env);
   assert.equal(response.status, 200);
   assert.equal((await tick).status, 'MAX3_CODER_ANSWERED');
+  assert.equal((await new Max3MissionJournal(db).get('max3-assignment-test')).state, 'CODING');
   const job = await repository.get('max3-assignment-test');
   assert.equal(job.status, 'MAX3_ASSIGNED');
   assert.equal(job.result_json.max3_coder_result.context_admission_verified, false);
@@ -330,6 +375,12 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
     before: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);',
     after: answer.split('\n')[1],
   });
+  await db.prepare(`UPDATE max3_missions SET version=2,
+    document=json_set(json_remove(document,'$.history[3]','$.history[2]','$.evidence[0]'),
+      '$.version',2,'$.state','PLANNING') WHERE id=?`).bind(job.id).run();
+  assert.equal((await runAutonomyRuntimeTick(env, { repository, fetchImpl })).status, 'MAX3_GIT_ENGINE_UPDATE_REQUIRED');
+  assert.equal((await new Max3MissionJournal(db).get(job.id)).state, 'CODING');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 1);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
 async function prepareAuditGit(context, { source, sha, beforeGit } = {}) {
@@ -377,9 +428,17 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   const finished = await gitTick;
   assert.equal(finished.status, 'MAX3_GIT_COMMITTED');
   assert.equal(finished.ci_verified, false);
+  const journal = new Max3MissionJournal(db);
+  const mission = await journal.get('max3-assignment-test');
+  assert.equal(mission.state, 'COMMITTING');
+  assert.equal(mission.result, null);
+  assert.equal(mission.history.at(-1).evidence, `command:${gitCommand.id}`);
   const job = await repository.get('max3-assignment-test');
   assert.equal(job.status, 'MAX3_ASSIGNED');
   assert.equal(job.result_json.max3_git_result.commit_sha, 'd'.repeat(40));
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
+  assert.deepEqual(await journal.get('max3-assignment-test'), mission);
+  env.MAX3_QWEN_MODEL_DIGEST = 'b'.repeat(64);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
 }, { roadmapId: 'MEL-AUDIT-03' }));

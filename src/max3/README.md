@@ -12,10 +12,15 @@ modifié ou périmé. Le runtime utilise ce contrat pour réserver une mission
 autorisée par le propriétaire.
 
 Le journal **ne vérifie pas l'autorité** et ne valide pas les preuves qu'il
-enregistre. Le runtime peut mettre en file une question de décomposition
-Qwen via Companion lorsque `MAX3_CODER_ENABLED=true` et
-`MAX3_QWEN_MODEL_DIGEST` contient l'empreinte du modèle local autorisé.
-L'admission exacte du contexte n'est pas encore prouvée : la réponse est
-indicative, jamais une modification de code ni une mission accomplie.
-L'exécuteur de code, les tests, le commit et la qualification Windows restent
-à réaliser.
+enregistre. Le runtime crée et réconcilie le journal après une affectation
+autorisée ; il y consigne les étapes observées et les identifiants des reçus
+Companion. Il réconcilie le reçu du codeur si le journal est incomplet ; les
+contrôles d'autorité Git restent indépendants du journal. Le budget actuel est
+d'une tentative et il n'existe pas encore de boucle de correction.
+
+Avec `MAX3_CODER_ENABLED=true` et `MAX3_QWEN_MODEL_DIGEST` défini, le runtime
+peut interroger `qwen2.5-coder:7b`. Pour `MEL-AUDIT-03` uniquement, une
+proposition précise peut être appliquée dans un worktree, testée et commitée
+localement par Companion. Ces étapes ont été exercées avec une réponse Qwen
+simulée ; l'admission exacte du contexte, la CI du commit et la qualification
+physique restent à prouver. Un reçu Git ne clôt pas la mission.

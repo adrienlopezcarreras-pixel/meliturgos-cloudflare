@@ -6,6 +6,7 @@ import { flattenRoadmap, isClosedRoadmapStatus } from '../roadmap/master-roadmap
 import { AutonomySupervisor, currentRoadmap } from '../evolution/autonomy-supervisor.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../evolution/autonomy-runtime-lease.js';
 import { prepareRoadmapTask } from './roadmap-task.js';
+import { Max3MissionJournal } from './mission-journal.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const activeControl = control => control && !control.paused && !control.owner_stopped &&
@@ -18,6 +19,72 @@ const configuredBase = env => String(env?.MEL_GITHUB_BRANCH || 'candidate/mel-cl
 const deviceAllowed = (env, owner, deviceId) =>
   owner === String(env?.MEL_PERMISSION_OWNER_ID || env?.MELITURGOS_USER || '') &&
   permissionBrokerDeviceAllowed(env, { owner, actor: String(env?.MELITURGOS_USER || '') }, deviceId);
+
+const journalSteps = [
+  { to: 'VALIDATING', reason: 'MEL assignment received' },
+  { to: 'PLANNING', reason: 'Authorized roadmap contract validated' },
+  { to: 'READING_CONTEXT', reason: 'Mission context supplied to the coder' },
+  { to: 'CODING', reason: 'Companion coder result verified', evidence: 'coder' },
+  { to: 'APPLYING', reason: 'Companion reported the scoped edit' },
+  { to: 'TESTING', reason: 'Companion reported the scoped tests' },
+  { to: 'COMMITTING', reason: 'Companion commit receipt verified', evidence: 'git' },
+];
+
+async function syncMissionJournal(db, job, task, authorization, target, receipts = {}) {
+  const journal = new Max3MissionJournal(db);
+  await journal.initialize();
+  const authority = JSON.stringify({ owner: authorization.owner_id, authorization_id: authorization.authorization_id,
+    device_id: authorization.device_id, job_created_at: job.created_at, contract_revision: task.contractRevision });
+  const expected = { authority, goal: task.goal, repository: authorization.repository, branch: authorization.base_ref,
+    paths: task.files, successCriteria: task.acceptance };
+  let mission = await journal.get(job.id);
+  if (!mission) {
+    try { mission = await journal.create({ id: job.id, ...expected, maxAttempts: 1 }); }
+    catch (error) {
+      if (error?.code !== 'MAX3_MISSION_ALREADY_EXISTS') throw error;
+      mission = await journal.get(job.id);
+    }
+  }
+  if (!mission || Object.entries(expected).some(([key, value]) => JSON.stringify(mission[key]) !== JSON.stringify(value)))
+    fail('MAX3_JOURNAL_ASSIGNMENT_MISMATCH');
+  const targetIndex = journalSteps.findIndex(step => step.to === target);
+  if (targetIndex < 0) fail('MAX3_JOURNAL_TARGET_INVALID');
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const index = mission.state === 'RECEIVED' ? -1 : journalSteps.findIndex(step => step.to === mission.state);
+    if ((index === -1 && mission.state !== 'RECEIVED') || mission.version !== index + 1 ||
+        mission.history.length !== mission.version ||
+        Object.entries(expected).some(([key, value]) => JSON.stringify(mission[key]) !== JSON.stringify(value)))
+      fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
+    const recordedEvidence = [];
+    for (let i = 0; i <= index; i++) {
+      const step = journalSteps[i], event = mission.history[i];
+      if (!event || event.id !== `runtime-${step.to.toLowerCase()}` ||
+          event.from !== (i === 0 ? 'RECEIVED' : journalSteps[i - 1].to) ||
+          event.to !== step.to || event.version !== i + 1 || event.reason !== step.reason ||
+          event.result !== null || (step.evidence
+            ? !/^command:[0-9a-f-]{36}$/.test(event.evidence || '') ||
+              (receipts[step.evidence] && receipts[step.evidence] !== event.evidence)
+            : event.evidence !== null))
+        fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
+      if (event.evidence) recordedEvidence.push(event.evidence);
+    }
+    if (JSON.stringify(mission.evidence) !== JSON.stringify(recordedEvidence))
+      fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
+    if (index >= targetIndex) return mission;
+    const step = journalSteps[index + 1];
+    const evidence = step.evidence ? receipts[step.evidence] : null;
+    if (step.evidence && !evidence) fail('MAX3_JOURNAL_EVIDENCE_REQUIRED');
+    try {
+      ({ mission } = await journal.transition({ id: job.id, expectedVersion: mission.version,
+        eventId: `runtime-${step.to.toLowerCase()}`, to: step.to, reason: step.reason, evidence }));
+    } catch (error) {
+      if (error?.code !== 'MAX3_VERSION_CONFLICT') throw error;
+      mission = await journal.get(job.id);
+      if (!mission) fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
+    }
+  }
+  fail('MAX3_JOURNAL_CONCURRENT_UPDATE');
+}
 
 export async function ensureMax3AuthorizationTable(db) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS max3_authorizations (
@@ -242,6 +309,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
     if (authorization.scope[task.roadmapId] !== task.contractRevision ||
         JSON.stringify(task) !== JSON.stringify(assignment.task))
       return { status: 'MAX3_ASSIGNMENT_STALE', advanced: false };
+    const mission = await syncMissionJournal(env.DB, job, task, authorization, 'PLANNING');
     if (assignment.owner_control_version !== control.owner_control_version) {
       if (!await resumeUnstartedAssignment(env, job, authorization, control))
         return { status: 'MAX3_ASSIGNMENT_RECONCILIATION_REQUIRED', advanced: false };
@@ -249,11 +317,24 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
       if (job.result_json?.max3_coder_result?.proposal) {
+        if (['RECEIVED', 'VALIDATING', 'PLANNING', 'READING_CONTEXT'].includes(mission.state)) {
+          const { runMax3Coder } = await import('./coder.js');
+          const coder = await runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
+          if (coder.status !== 'MAX3_CODER_ANSWERED') return coder;
+          await syncMissionJournal(env.DB, job, task, authorization, 'CODING', { coder: `command:${coder.command_id}` });
+        }
         const { runMax3Git } = await import('./git-runner.js');
-        return runMax3Git(env, job, { workerSha: control.launch_approved_sha, fetchImpl });
+        const result = await runMax3Git(env, job, { workerSha: control.launch_approved_sha, fetchImpl });
+        if (result.status === 'MAX3_GIT_COMMITTED')
+          await syncMissionJournal(env.DB, job, task, authorization, 'COMMITTING',
+            { git: `command:${result.command_id}` });
+        return result;
       }
       const { runMax3Coder } = await import('./coder.js');
-      return runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
+      const result = await runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
+      if (result.status === 'MAX3_CODER_ANSWERED')
+        await syncMissionJournal(env.DB, job, task, authorization, 'CODING', { coder: `command:${result.command_id}` });
+      return result;
     }
     return { status: 'MAX3_ASSIGNED', advanced: false, task, device_id: assignment.device_id };
   }
@@ -293,8 +374,10 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         continue;
       }
       if (authorization.scope[task.roadmapId] !== task.contractRevision) continue;
-      if (await assignMax3Mission(env, job, task, authorization, currentControl, lease))
+      if (await assignMax3Mission(env, job, task, authorization, currentControl, lease)) {
+        await syncMissionJournal(env.DB, job, task, authorization, 'PLANNING');
         return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: authorization.device_id };
+      }
       return { status: 'MAX3_ASSIGNMENT_CONFLICT', advanced: false };
     }
     return { status: 'MAX3_WAITING_ASSIGNMENT', advanced: false };
