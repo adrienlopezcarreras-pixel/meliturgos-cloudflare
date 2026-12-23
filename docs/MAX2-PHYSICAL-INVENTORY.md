@@ -72,3 +72,22 @@ verrouillage des fichiers, rendu effectif du template, fixtures 37 et 39
 tokens, allocation fraîche corrélée, admission sans inférence préalable,
 reprise et consultation GPT explicitement autorisée. Ce protocole ne
 remplace pas ces essais et ne doit pas servir à activer le preflight.
+
+## Contrat logiciel de confiance, non déployé
+
+Le validateur Node `validateMax2TrustedTokenizerArtifact` accepte un
+enregistrement JSON canonique UTF-8 `mel.max2.tokenizer-trust/v2`. Celui-ci
+contient `reference`, `qualification`, `manifestSha256`, `notBefore` et
+`notAfter`. Il exige deux signatures Ed25519 détachées et deux clés publiques
+distinctes : la signature de publication porte sur les octets exacts de
+l'enregistrement ; la signature de qualification porte sur les octets UTF-8
+`mel.max2.tokenizer-qualification/v2`, suivis d'un octet nul puis de ces mêmes
+octets d'enregistrement. L'empreinte signée du manifeste est comparée aux
+octets effectivement analysés.
+
+Des clés distinctes ne prouvent pas à elles seules l'indépendance des
+signataires. Leurs identités et leurs rôles doivent être établis hors du
+paquet. Ce contrat n'est pas intégré au circuit de signature Authenticode,
+à l'installeur ou au runtime ; aucune clé de confiance de production ni
+qualification générale n'est fournie. Il ne prévient pas une substitution
+des fichiers après validation.

@@ -60,7 +60,7 @@ async function openRegularFile(path, kind) {
  }
 }
 
-async function readManifest(path) {
+async function readManifest(path, expectedHash) {
  const file = await openRegularFile(path, 'MANIFEST');
  try {
   const stat = await file.stat();
@@ -74,6 +74,8 @@ async function readManifest(path) {
   }
   if (length > 16384) fail('MANIFEST_TOO_LARGE', 'Manifest exceeds 16384 bytes');
   const bytes = buffer.subarray(0, length);
+  if (expectedHash && createHash('sha256').update(bytes).digest('hex') !== expectedHash)
+   fail('MANIFEST_HASH_MISMATCH', 'Manifest bytes differ from the trusted reference');
   let value;
   try {
    const json = new TextDecoder('utf-8', {fatal:true}).decode(bytes).replace(/^\uFEFF/, '');
@@ -115,15 +117,17 @@ async function hashFile(path, kind) {
  * A result is a snapshot, not protection against subsequent file replacement.
  */
 export async function validateMax2NativeTokenizerManifest({
- manifestPath, executablePath, dllPath, reference, qualification, requireQualification = false,
+ manifestPath, executablePath, dllPath, reference, qualification, requireQualification = false, expectedManifestSha256,
 } = {}) {
  if (!fields(reference, identityFields) || !validIdentity(reference))
   fail('TRUST_REFERENCE_INVALID', 'An independently trusted artifact and DLL reference is required');
  if (typeof requireQualification !== 'boolean')
   fail('QUALIFICATION_POLICY_INVALID', 'requireQualification must be a boolean');
+ if (expectedManifestSha256 !== undefined && !sha256(expectedManifestSha256))
+  fail('TRUST_REFERENCE_INVALID', 'Manifest hash must be a SHA-256 digest');
  reference = {...reference};
  if (qualification !== undefined && qualification !== null) qualification = {...qualification};
- const manifest = await readManifest(manifestPath);
+ const manifest = await readManifest(manifestPath, expectedManifestSha256);
  if (manifest.ollamaTag !== reference.ollamaTag)
   fail('OLLAMA_VERSION_MISMATCH', 'Ollama version differs from the trusted reference');
  if (manifest.sourceSha !== reference.sourceSha || manifest.runId !== reference.runId)
