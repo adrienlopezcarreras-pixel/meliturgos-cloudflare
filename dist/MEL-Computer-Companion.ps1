@@ -4671,9 +4671,26 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       # proof of GPU compute utilization and can be absent after keep_alive=0.
       $gpuVramBytes = 0L
       $gpuEvidence = "UNVERIFIED"
+      $observedContextTokens = $null
+      $contextObservedAt = $null
       try {
         $resident = if ($strictLocal) { Get-StrictLocalOllamaJson -Route "ps" } else {
           Invoke-RestMethod -Uri ($state.endpoint + "/api/ps") -Method "GET" -TimeoutSec 3 -ErrorAction Stop
+        }
+        if ($strictLocal -and $pinnedDigest) {
+          $contextRows = @($resident.models | Where-Object { [string]$_.name -ceq $pinnedModel -or [string]$_.model -ceq $pinnedModel })
+          if ($contextRows.Count -eq 1) {
+            $contextRow = $contextRows[0]
+            $contextDigest = ([string]$contextRow.digest) -creplace '^sha256:',''
+            $contextLength = $contextRow.context_length
+            if ($contextDigest -ceq $pinnedDigest -and
+                [string]$contextRow.name -ceq $pinnedModel -and
+                ($null -eq $contextRow.model -or [string]$contextRow.model -ceq $pinnedModel) -and
+                ($contextLength -is [int] -or $contextLength -is [long]) -and $contextLength -gt 0) {
+              $observedContextTokens = [long]$contextLength
+              $contextObservedAt = [DateTime]::UtcNow.ToString("o")
+            }
+          }
         }
         foreach ($modelRow in @($resident.models)) {
           if ([string]$modelRow.name -eq [string]$state.model) {
@@ -4706,6 +4723,15 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
         if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
         $result.model_digest = $pinnedDigest
+        $result.context_evidence = @{
+          requested_context_tokens=$contextTokens
+          observed_context_tokens=$observedContextTokens
+          observed_at=$contextObservedAt
+          model_digest=$pinnedDigest
+          model=$pinnedModel
+          source="ollama-localhost/api/ps"
+          status=$(if ($null -ne $observedContextTokens) { "OBSERVED" } else { "UNKNOWN" })
+        }
       }
       return $result
     }
