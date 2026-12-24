@@ -133,6 +133,9 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   assert.doesNotMatch(noLease, /Invoke-MelJson -Path "\/api\/computer\/v1\/commands"/,
     'an unacquired native lane must never reach command queue read/claim');
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
+  assert.match(poll, /^function Poll-SignedProposalOnce\([^)]*\)\s*\{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ return \}\s*try \{/);
+  assert.match(loop, /if \(-not \$genericReceiptReady -or -not \$signedReceiptReady\) \{[\s\S]*?\bcontinue\b\s*\}/);
+  assert.match(loop, /if \(-not \$script:CompanionContext\.IsLaboratory -and -not \(Flush-SignedProposalReceipt\)\) \{[\s\S]*?\bcontinue\b\s*\}/);
   assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
 
