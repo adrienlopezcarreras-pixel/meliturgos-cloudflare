@@ -1,9 +1,8 @@
 # Copilot Companion — qualification progressive proposée
 
-**Brouillon : non implémenté et non autorisé en production.** Le serveur de
-la PR #4407 ne permet actuellement à Copilot que `mel_companion_status`. Ce
-document ne modifie ni les droits, ni les secrets, ni la configuration MCP
-effective. Il ne prouve aucune qualification Windows.
+**Brouillon : aucune activation ni qualification Windows en production.**
+Ce document ne modifie ni les droits, ni les secrets, ni la configuration MCP
+effective. Les sondes décrites ci-dessous sont distinctes des outils complets.
 
 ## Contrat à implémenter avant activation
 
@@ -32,7 +31,15 @@ distinct, lié au PC et au SHA exact, limité à une heure et révocable. Elle e
 désactivée par défaut ; elle ne lit que le reçu d'une commande préexistante
 `Write-Output MEL_COPILOT_PROBE`, sans retourner sa sortie brute. Un grant
 PowerShell existant, le consentement local et STOP restent contrôlés. Cette
-sonde ne permet ni l'exécution Copilot ni la lecture générale des résultats.
+sonde ne permet pas la lecture générale des résultats. Une seconde sonde
+`mel_companion_powershell_exec`, désactivée par défaut, ne peut soumettre que
+la commande exacte `Write-Output MEL_COPILOT_PROBE`, avec succès obligatoire et
+délai maximal de 30 secondes. Son grant Broker distinct est recontrôlé au
+claim, au contrôle d'exécution et à l'enregistrement du résultat ; une
+révocation refuse également les résultats en échec. La sonde exige un
+identifiant Copilot doté d'un `credential_id` ; les anciens identifiants
+restent valides pour les fonctions précédemment autorisées mais pas pour cette
+exécution. Une mise en file ne prouve pas une exécution physique.
 Les autres outils ne possèdent pas encore ce garde persistant. Les
 adaptateurs PowerShell complets revérifient le jeton OAuth : leur donner
 simplement le scope Copilot ne suffit pas et contourner cette vérification sans
@@ -48,6 +55,16 @@ entre 60 et 3600. Un SHA différent, une durée permanente, un wildcard ou une
 configuration absente est refusé. Le SHA doit être compilé dans le Worker ;
 une variable d'environnement seule ne suffit pas. Cette activation limitée ne constitue pas
 une approbation des opérations sensibles ni une preuve physique.
+
+Pour la seule sonde d'exécution, après les mêmes approbations, activer
+séparément `COPILOT_MCP_GUARDED_EXEC_ENABLED=true` et créer un grant
+`companion:copilot:exec-probe:<SHA_DEPLOYE>` pour le même PC exact, borné à
+60–3600 secondes. Le grant PowerShell existant et les consentements locaux
+restent obligatoires. La lecture exige en outre son propre grant wait ; la
+révocation du grant exec interdit aussi la lecture de cette sonde. Un nouvel
+identifiant dédié avec `credential_id` nécessite un provisionnement autorisé ;
+ne pas publier ni communiquer son secret. Aucun de ces grants n'autorise une
+commande PowerShell générale.
 
 ## JSON MCP cible — ne pas installer avant qualification
 
@@ -93,10 +110,12 @@ un contrôle pour réussir une sonde. Si l'état est inconnu ou hors ligne, arr�
    observé sans publier de contenu privé. Refus attendu pour un autre PC ou
    après STOP/révocation.
 2. `mel_companion_powershell_exec` : demander uniquement
-   `Write-Output 'MEL_COPILOT_PROBE'` avec une clé d'idempotence unique et
-   stable. L'acceptation en file n'est pas une preuve d'exécution.
+   `Write-Output MEL_COPILOT_PROBE` avec `require_success_exit: true`,
+   `timeout_ms: 30000` et une clé d'idempotence unique et stable. L'acceptation
+   en file n'est pas une preuve d'exécution.
 3. `mel_companion_powershell_wait` : consulter la même clé, sans soumettre une
-   nouvelle commande. Vérifier le reçu terminal et la sortie attendue ; tester
+   nouvelle commande. Vérifier le reçu terminal et `probe_matched: true` ;
+   aucune sortie brute n'est retournée. Tester
    aussi la non-divulgation après révocation du Broker ou STOP. Une absence de
    reçu n'autorise jamais une nouvelle clé ni une relance.
 4. `mel_act` : avec l'accord local, activer une fenêtre de test déjà ouverte,

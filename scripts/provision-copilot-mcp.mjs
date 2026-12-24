@@ -1,4 +1,4 @@
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
@@ -26,7 +26,8 @@ const record = {
   audience,
   scope: 'companion:status',
   expires_at: action === 'create' ? Math.floor(Date.now() / 1000) + Number(hoursArg) * 3600 : 0,
-  sha256: action === 'create' ? createHash('sha256').update(token).digest('hex') : '0'.repeat(64)
+  sha256: action === 'create' ? createHash('sha256').update(token).digest('hex') : '0'.repeat(64),
+  ...(action === 'create' ? { credential_id: randomUUID() } : {})
 };
 try {
   setSecret('COPILOT_MCP_CREDENTIAL', 'actions', JSON.stringify(record));

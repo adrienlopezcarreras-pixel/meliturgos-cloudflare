@@ -1,6 +1,6 @@
 import { configuredPowerShellPrincipal, POWERSHELL_SCOPE, POWERSHELL_RESOURCE } from '../companion-auth/powershell-scope.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
-import { submitPowerShellForMcp, lookupPowerShellForMcp, lookupCopilotPowerShellProbeForMcp } from './computer-companion-api.js';
+import { submitPowerShellForMcp, lookupPowerShellForMcp, submitCopilotPowerShellProbeForMcp, lookupCopilotPowerShellProbeForMcp } from './computer-companion-api.js';
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { isCopilotCredential, verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
@@ -12,7 +12,7 @@ import {
   haltCompanionForMcp
 } from './companion-mcp-control.js';
 import { dispatchMelCapabilityMcp, MEL_CAPABILITY_MCP_SCOPE } from './mel-capability-mcp.js';
-import { copilotPowerShellProbeWaitScope } from '../security/permission-broker.js';
+import { copilotPowerShellProbeScope } from '../security/permission-broker.js';
 
 /**
  * The sole public-facing MCP surface for the existing Windows Companion.
@@ -72,7 +72,10 @@ export async function handleAuthenticatedCompanionMcp(
   const powerShellAuthorized = verified && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
     identity.scopes?.includes('companion:powershell') && !!identity.powerShellPrincipal;
   const powerShellProbeWaitAuthorized = verified && copilotCredential &&
-    request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeWaitScope(env) &&
+    request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeScope(env, 'wait') &&
+    !!configuredPowerShellPrincipal(env);
+  const powerShellProbeExecAuthorized = verified && copilotCredential && !!identity.credentialId &&
+    request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeScope(env, 'exec') &&
     !!configuredPowerShellPrincipal(env);
   // Never challenge ordinary requests for optional privileges. Only a denied
   // explicit call can signal insufficient_scope to a step-up capable client.
@@ -89,12 +92,14 @@ export async function handleAuthenticatedCompanionMcp(
     controlAuthorized,
     powerShellAuthorized,
     powerShellProbeWaitAuthorized,
+    powerShellProbeExecAuthorized,
     ...(powerShellAuthorized ? {
       powerShellExec: args => submitPowerShellForMcp(request,env,args),
       powerShellWait: args => lookupPowerShellForMcp(request,env,args)
-    } : powerShellProbeWaitAuthorized ? {
-      powerShellWait: args => lookupCopilotPowerShellProbeForMcp(request,env,args)
-    } : {}),
+    } : {
+      ...(powerShellProbeExecAuthorized ? { powerShellExec: args => submitCopilotPowerShellProbeForMcp(request,env,args) } : {}),
+      ...(powerShellProbeWaitAuthorized ? { powerShellWait: args => lookupCopilotPowerShellProbeForMcp(request,env,args) } : {})
+    }),
     readStatus: () => readCompanionStatusFromD1(env),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
     ...(controlAuthorized ? {

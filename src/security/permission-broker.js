@@ -16,22 +16,24 @@ const SCOPES = new Set([
 const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
-export function copilotPowerShellProbeWaitScope(env) {
-  if (env?.COPILOT_MCP_GUARDED_WAIT_ENABLED !== 'true') return null;
+export function copilotPowerShellProbeScope(env, tool) {
+  if (!['exec', 'wait'].includes(tool) ||
+      env?.[tool === 'exec' ? 'COPILOT_MCP_GUARDED_EXEC_ENABLED' : 'COPILOT_MCP_GUARDED_WAIT_ENABLED'] !== 'true') return null;
   const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') : '';
-  return /^[a-f0-9]{40}$/.test(sha) ? `companion:copilot:wait-probe:${sha}` : null;
+  return /^[a-f0-9]{40}$/.test(sha) ? `companion:copilot:${tool}-probe:${sha}` : null;
 }
-function isProbeWaitScope(scope) {
-  return /^companion:copilot:wait-probe:[a-f0-9]{40}$/.test(scope);
+function probeTool(scope) {
+  return /^companion:copilot:(exec|wait)-probe:[a-f0-9]{40}$/.exec(scope)?.[1] || null;
 }
 function scopeAllowed(scope) {
-  return SCOPES.has(scope) || isProbeWaitScope(scope);
+  return SCOPES.has(scope) || !!probeTool(scope);
 }
 function scopeImplemented(env, scope) {
-  return IMPLEMENTED_SCOPES.has(scope) || (isProbeWaitScope(scope) && scope === copilotPowerShellProbeWaitScope(env));
+  const tool = probeTool(scope);
+  return IMPLEMENTED_SCOPES.has(scope) || (!!tool && scope === copilotPowerShellProbeScope(env, tool));
 }
 function requiresExactDevice(scope) {
-  return ['companion:powershell', 'mel:execute'].includes(scope) || isProbeWaitScope(scope);
+  return ['companion:powershell', 'mel:execute'].includes(scope) || !!probeTool(scope);
 }
 
 function json(body, status = 200) {
@@ -155,7 +157,7 @@ async function handleCreate(request, env, principal, now) {
   if (Object.hasOwn(body, 'until_revoked') && body.until_revoked !== true) return fail('PERMISSION_DURATION_INVALID');
   if (permanent && Object.hasOwn(body, 'ttl_seconds')) return fail('PERMISSION_DURATION_INVALID');
   if (!permanent && (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
-  if (isProbeWaitScope(scope) && (permanent || ttl > 3600)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if (probeTool(scope) && (permanent || ttl > 3600)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ...(permanent ? { until_revoked: true } : { ttl_seconds: ttl }) }));
   const existing = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')

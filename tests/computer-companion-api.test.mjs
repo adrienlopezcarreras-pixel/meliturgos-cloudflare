@@ -1461,6 +1461,165 @@ test('Copilot probe wait requires an exact SHA and device grant without exposing
  }
 });
 
+test('Copilot probe execution is independently granted and fenced through claim, control and receipt',async()=>{
+ const DB=sqliteD1(),{timingSafeEqual}=await import('node:crypto');
+ const previous=crypto.subtle.timingSafeEqual,previousSha=globalThis.MEL_DEPLOYED_GIT_SHA;
+ crypto.subtle.timingSafeEqual=(a,b)=>timingSafeEqual(Buffer.from(a),Buffer.from(b));
+ try{
+  const id='pc-copilot-exec-probe',resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const token='melcp_'+'D'.repeat(43),sha='a'.repeat(40),subject='github%3Afixture';
+  const credentialId='12345678-1234-4234-8234-123456789abc';
+  globalThis.MEL_DEPLOYED_GIT_SHA=sha;
+  const digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  const record={sha256:digest,audience:resource,scope:'companion:status',credential_id:credentialId,
+   expires_at:Math.floor(Date.now()/1000)+120,enabled:true,revoked:false};
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test',
+   COPILOT_MCP_GUARDED_WAIT_ENABLED:'true',COPILOT_MCP_GUARDED_EXEC_ENABLED:'true',
+   COMPANION_MCP_POWERSHELL_ENABLED:'true',MCP_OAUTH_VALIDATION_MODE:'service-binding',MCP_RESOURCE_URL:resource,
+   MCP_OAUTH_ISSUER:'https://issuer.test',MCP_OAUTH_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_OWNER_SUB:subject,
+   MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'adrien',AUTH_SERVER:{validateToken:async()=>null},
+   COPILOT_MCP_CREDENTIAL:JSON.stringify(record)};
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',
+   headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:id,platform:'windows'})}),env);
+  const paired=await pair.json();
+  const now=Date.now();
+  await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=?,allowed_apps=? WHERE id=?')
+   .bind(now,JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:now}),JSON.stringify(['powershell']),id).run();
+  const deviceRequest=(path,method='GET',body)=>new Request('https://mel.test'+path,{method,
+   headers:{authorization:'Bearer '+paired.token,'x-mel-computer-id':id,...(body?{'content-type':'application/json'}:{})},
+   ...(body?{body:JSON.stringify(body)}:{})});
+  let grantNo=0;
+  const grant=async scope=>{
+   const response=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+    method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-exec-grant-'+String(++grantNo).padStart(6,'0')},
+    body:JSON.stringify({scope,resource:id,device_id:id,ttl_seconds:3600})}),env);
+   assert.equal(response.status,201);
+   return (await response.json()).grant.id;
+  };
+  const revoke=async grantId=>assert.equal((await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env)).status,200);
+  const legacy=await grant('companion:powershell');
+  const execScope='companion:copilot:exec-probe:'+sha,waitScope='companion:copilot:wait-probe:'+sha;
+  const waitGrant=await grant(waitScope);
+  const {handleAuthenticatedCompanionMcp}=await import('../src/devices/companion-mcp-integration.js');
+  const rpc=async (settings,method,params={})=>handleAuthenticatedCompanionMcp(new Request(resource,{method:'POST',
+   headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),settings);
+  const submit=async (key,settings=env,overrides={})=>{
+   const response=await rpc(settings,'tools/call',{name:'mel_companion_powershell_exec',
+    arguments:{computer_id:id,idempotency_key:key,command:'Write-Output MEL_COPILOT_PROBE',require_success_exit:true,...overrides}});
+   const body=await response.json();
+   return body.result?.content?.[0]?.text?JSON.parse(body.result.content[0].text):body;
+  };
+  const wait=async key=>{
+   const body=await (await rpc(env,'tools/call',{name:'mel_companion_powershell_wait',
+    arguments:{computer_id:id,request_key:key}})).json();
+   return JSON.parse(body.result.content[0].text);
+  };
+  const execArgs={name:'mel_companion_powershell_exec',arguments:{computer_id:id,
+   idempotency_key:'copilot-exec-disabled-0001',command:'Write-Output MEL_COPILOT_PROBE',require_success_exit:true}};
+  const disabled={...env,COPILOT_MCP_GUARDED_EXEC_ENABLED:'false'};
+  assert.equal((await rpc(disabled,'tools/call',execArgs)).status,403);
+  assert.equal((await submit('copilot-exec-no-grant-0001')).code,'PERMISSION_GRANT_REQUIRED');
+  const execGrant=await grant(execScope);
+  assert.equal((await submit('copilot-exec-wrong-command-0001',env,{command:'Get-Process'})).code,'COPILOT_PROBE_COMMAND_INVALID');
+  assert.equal((await submit('copilot-exec-no-success-0001',env,{require_success_exit:false})).code,'COPILOT_PROBE_COMMAND_INVALID');
+  assert.equal((await submit('copilot-exec-long-timeout-0001',env,{timeout_ms:30001})).code,'COPILOT_PROBE_COMMAND_INVALID');
+  const noId={...record};delete noId.credential_id;
+  const legacyTools=(await (await rpc({...env,COPILOT_MCP_CREDENTIAL:JSON.stringify(noId)},'tools/list')).json()).result.tools.map(tool=>tool.name);
+  assert.equal(legacyTools.includes('mel_companion_powershell_exec'),false);
+  assert.equal((await rpc({...env,COPILOT_MCP_CREDENTIAL:JSON.stringify(noId)},'tools/call',execArgs)).status,403);
+  const first=await submit('copilot-exec-first-0001');
+  assert.equal(first.ok,true);
+  assert.equal((await submit('copilot-exec-first-0001')).command_id,first.command_id);
+  const queuedPlan=JSON.parse((await DB.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(first.command_id).first()).plan_json);
+  assert.equal(queuedPlan.copilot_probe.grant_id,execGrant);
+  assert.equal(queuedPlan.copilot_probe.credential_id,credentialId);
+  await revoke(execGrant);
+  const denied=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
+  assert.equal(denied.command,null);
+  assert.equal(denied.blocked_command.id,first.command_id);
+  const newExecGrant=await grant(execScope);
+  const second=await submit('copilot-exec-second-0001');
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,second.command_id);
+  const rotated={...env,COPILOT_MCP_CREDENTIAL:JSON.stringify({...record,credential_id:'87654321-4321-4321-8321-cba987654321'})};
+  const state=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+second.command_id),rotated)).json();
+  assert.equal(state.permitted,false);
+  assert.equal(state.code,'COPILOT_PROBE_AUTH_REVOKED');
+  const third=await submit('copilot-exec-third-0001');
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,third.command_id);
+  const output={outputs:[{action:'system.exec',exit_code:0,stdout:'MEL_COPILOT_PROBE\n',stderr:''}]};
+  assert.equal((await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+   command_id:third.command_id,ok:true,result:output}),env)).status,200);
+  const receipt=await wait('copilot-exec-third-0001');
+  assert.equal(receipt.probe_matched,true);
+  assert.equal(Object.hasOwn(receipt,'stdout'),false);
+  await revoke(newExecGrant);
+  assert.equal((await wait('copilot-exec-third-0001')).code,'POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY');
+  for(const ok of [true,false]){
+   const raceGrant=await grant(execScope);
+   const command=await submit('copilot-exec-race-'+String(ok)+'-0001');
+   assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,command.command_id);
+   const originalPrepare=DB.prepare.bind(DB);
+   let injected=false;
+   DB.prepare=sql=>{
+    const statement=originalPrepare(sql);
+    if(sql.startsWith('UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=?')){
+     const run=statement.run.bind(statement);
+     statement.run=async()=>{
+      if(!injected){injected=true;await revoke(raceGrant)}
+      return run();
+     };
+    }
+    return statement;
+   };
+   try{
+    const response=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+     command_id:command.command_id,ok,result:{outputs:[{action:'system.exec',stdout:'PRIVATE_LATE_OUTPUT'}]}
+    }),env);
+    assert.equal(injected,true);
+    assert.equal(response.status,409);
+    const row=await DB.prepare('SELECT status,result_json FROM computer_commands WHERE id=?').bind(command.command_id).first();
+    assert.equal(row.status,'FAILED');
+    assert.equal(row.result_json,null);
+   }finally{DB.prepare=originalPrepare}
+  }
+  const claimGrant=await grant(execScope);
+  const raceCommand=await submit('copilot-exec-claim-race-0001');
+  const originalPrepare=DB.prepare.bind(DB);
+  let claimInjected=false;
+  DB.prepare=sql=>{
+   const statement=originalPrepare(sql);
+   if(sql.startsWith('UPDATE computer_commands SET status=?,claimed_at=? WHERE')){
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+     if(!claimInjected){claimInjected=true;await revoke(claimGrant)}
+     return run();
+    };
+   }
+   return statement;
+  };
+  try{
+   const claim=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
+   assert.equal(claimInjected,true);
+   assert.equal(claim.command,null);
+   assert.equal(claim.blocked_command.id,raceCommand.command_id);
+  }finally{DB.prepare=originalPrepare}
+  await grant(execScope);
+  const expired=await submit('copilot-exec-expired-credential-0001');
+  const expiredEnv={...env,COPILOT_MCP_CREDENTIAL:JSON.stringify({...record,expires_at:Math.floor(Date.now()/1000)-1})};
+  const expiredClaim=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),expiredEnv)).json();
+  assert.equal(expiredClaim.command,null);
+  assert.equal(expiredClaim.blocked_command.id,expired.command_id);
+  assert.equal(expiredClaim.blocked_command.code,'COPILOT_PROBE_AUTH_REVOKED');
+  assert.ok(legacy&&waitGrant);
+ }finally{
+  if(previous===undefined)delete crypto.subtle.timingSafeEqual;else crypto.subtle.timingSafeEqual=previous;
+  if(previousSha===undefined)delete globalThis.MEL_DEPLOYED_GIT_SHA;else globalThis.MEL_DEPLOYED_GIT_SHA=previousSha;
+  DB.close();
+ }
+});
+
 test('terminal receipt quarantine is explicit, device-bound, immutable and never a success proof',async()=>{
  const DB=sqliteD1();
  try{

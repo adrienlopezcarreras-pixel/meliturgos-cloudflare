@@ -37,6 +37,7 @@ if (args[2] === 'COPILOT_MCP_CREDENTIAL' && args[4] === 'actions') {
   assert.equal(record.sha256, readFileSync(agentDigestFile, 'utf8'));
   assert.equal(record.enabled, true);
   assert.equal(record.revoked, false);
+  assert.match(record.credential_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.doesNotMatch(created.stdout + created.stderr, /melcp_[A-Za-z0-9_-]{43}/);
   const revoked = run('revoke', '--owner-approved');
   assert.equal(revoked.status, 0, revoked.stderr);

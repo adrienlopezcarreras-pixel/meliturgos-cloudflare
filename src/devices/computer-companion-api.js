@@ -35,9 +35,9 @@ import { androidMaintenancePcCommand } from "./android-maintenance-companion.js"
 import { androidStagePcCommand } from "./android-apk-stage-companion.js";
 import { readAndroidTriadActivityForCompanion } from "./triad-activity-readonly.js";
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
-import { assertPermissionGrant, copilotPowerShellProbeWaitScope } from '../security/permission-broker.js';
+import { assertPermissionGrant, copilotPowerShellProbeScope } from '../security/permission-broker.js';
 import { verifyCompanionCloudflareOAuthOwner } from './companion-mcp-oauth.js';
-import { verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
+import { verifyCopilotCredential, activeCopilotCredentialId } from './companion-mcp-copilot-auth.js';
 import { configuredPowerShellPrincipal } from '../companion-auth/powershell-scope.js';
 
 // [Codex] Cloud relay is independent from Companion/Node presence. Expose no
@@ -143,6 +143,7 @@ function authenticatedPrimaryPowerShellOwner(request,env){
 }
 // Claim and successful result must use the same atomic grant fence.
 const POWER_SHELL_GRANT_FENCE=" AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell' AND pg.resource=? AND pg.device_id=? AND pg.status='ACTIVE' AND pg.expires_at>?)";
+const COPILOT_PROBE_GRANT_FENCE=" AND EXISTS (SELECT 1 FROM permission_grants cg WHERE cg.grant_id=? AND cg.owner_id=? AND cg.scope=? AND cg.resource=? AND cg.device_id=? AND cg.status='ACTIVE' AND cg.expires_at>?)";
 function requiresPowerShellPermission(plan){
  return Array.isArray(plan?.steps)&&plan.steps.some(step=>String(step?.action||"")==="system.exec");
 }
@@ -160,9 +161,18 @@ async function checkPowerShellGrant(env,deviceId,plan){
  if(!grantId)return {ok:false,code:"PERMISSION_GRANT_ID_MISSING"};
  try{
   const verdict=await assertPermissionGrant(env,{owner,scope:"companion:powershell",resource:deviceId,deviceId,grantId});
-  return !verdict.ok&&verdict.code==="PERMISSION_GRANT_REQUIRED"
-   ?{ok:false,code:"PERMISSION_GRANT_REVOKED"}
-   :verdict;
+  if(!verdict.ok)return verdict.code==="PERMISSION_GRANT_REQUIRED"
+   ?{ok:false,code:"PERMISSION_GRANT_REVOKED"}:verdict;
+  if(Object.hasOwn(plan,"copilot_probe")){
+   const probe=plan.copilot_probe,scope=copilotPowerShellProbeScope(env,'exec');
+   if(!probe||typeof probe!=="object"||!scope||probe.scope!==scope||
+      typeof probe.grant_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(probe.grant_id))||
+      !probe.credential_id||activeCopilotCredentialId(env)!==probe.credential_id)
+    return {ok:false,code:"COPILOT_PROBE_AUTH_REVOKED"};
+   const probeGrant=await assertPermissionGrant(env,{owner,scope,resource:deviceId,deviceId,grantId:probe.grant_id});
+   if(!probeGrant.ok)return {ok:false,code:probeGrant.code||"PERMISSION_GRANT_REQUIRED"};
+  }
+  return verdict;
  }catch{return {ok:false,code:"PERMISSION_BROKER_UNAVAILABLE",unavailable:true};}
 }
 async function failComputerCommand(env,id,deviceId,expectedStatus,code){
@@ -797,11 +807,11 @@ export function validMcpPowerShellLookup(args){
   Object.keys(args).sort().join(",")==="computer_id,request_key"&&
   mcpPowerShellId(args.computer_id)&&mcpPowerShellKey(args.request_key);
 }
-export async function submitPowerShellForMcp(request,env,args){
+async function submitPowerShellForMcpInternal(request,env,args,copilotProbe){
  if(!validMcpPowerShellSubmit(args))return {ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"};
  const uncertain={ok:false,code:"MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY",computer_id:args.computer_id,request_key:args.idempotency_key,executed:null,verified:false};
  try{
-  const response=await ownerPcControl(request,env,{requireIdempotency:true,mcpPowerShellArgs:args});
+  const response=await ownerPcControl(request,env,{requireIdempotency:true,mcpPowerShellArgs:args,copilotProbe});
   const data=await response.json();
   if(!response.ok){
    if([400,401,403,404,409,410,422].includes(response.status)&&data?.ok===false&&typeof data.code==="string"&&/^[A-Z0-9_]{1,100}$/.test(data.code))
@@ -812,6 +822,12 @@ export async function submitPowerShellForMcp(request,env,args){
      typeof data.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.command_id))||typeof data.replayed!=="boolean")return uncertain;
   return {ok:true,computer_id:args.computer_id,request_key:args.idempotency_key,command_id:data.command_id,status:data.status,replayed:data.replayed,executed:null,verified:false};
  }catch{return uncertain;}
+}
+export async function submitPowerShellForMcp(request,env,args){
+ return submitPowerShellForMcpInternal(request,env,args,false);
+}
+export async function submitCopilotPowerShellProbeForMcp(request,env,args){
+ return submitPowerShellForMcpInternal(request,env,args,true);
 }
 // A one-shot, exact request-key read. The durable ledger binds the owner and
 // device; a missing record never authorizes resubmission. Never return plans.
@@ -850,7 +866,7 @@ export async function lookupPowerShellForMcp(request,env,args){
 // The two grants and STOP are checked in the same read as the receipt.
 export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
  if(!validMcpPowerShellLookup(args))return {ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"};
- const scope=copilotPowerShellProbeWaitScope(env);
+ const scope=copilotPowerShellProbeScope(env,'wait');
  if(!scope||request.url!==env?.MCP_RESOURCE_URL)return {ok:false,code:"COPILOT_PROBE_NOT_ENABLED"};
  const identity=await verifyCopilotCredential(request,env);
  const principal=configuredPowerShellPrincipal(env);
@@ -862,6 +878,8 @@ export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
   const grant=await assertPermissionGrant(env,{owner:principal.owner,scope,resource:args.computer_id,deviceId:args.computer_id});
   if(!grant.ok)return {ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"};
   const now=Date.now();
+  const ledgerOwner=identity.credentialId?principal.owner+":copilot:"+identity.credentialId:principal.owner;
+  const execScope=copilotPowerShellProbeScope(env,'exec');
   const row=await env.DB.prepare(`SELECT p.command_id,c.status,c.plan_json,c.result_json,c.finished_at,d.metadata,d.allowed_apps
    FROM computer_powershell_requests p
    JOIN computer_commands c ON c.id=p.command_id AND c.device_id=p.device_id
@@ -871,9 +889,14 @@ export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
      AND g.resource=? AND g.device_id=? AND g.status='ACTIVE' AND g.expires_at>?)
    AND EXISTS (SELECT 1 FROM permission_grants g WHERE g.grant_id=json_extract(c.plan_json,'$.permission_grant_id')
      AND g.owner_id=? AND g.scope='companion:powershell' AND g.resource=? AND g.device_id=?
-     AND g.status='ACTIVE' AND g.expires_at>?) LIMIT 1`)
-   .bind(principal.owner,args.request_key,args.computer_id,grant.grant_id,principal.owner,scope,
-    args.computer_id,args.computer_id,now,principal.owner,args.computer_id,args.computer_id,now).first();
+     AND g.status='ACTIVE' AND g.expires_at>?)
+   AND (json_extract(c.plan_json,'$.copilot_probe.grant_id') IS NULL OR EXISTS
+    (SELECT 1 FROM permission_grants g WHERE g.grant_id=json_extract(c.plan_json,'$.copilot_probe.grant_id')
+     AND g.owner_id=? AND g.scope=? AND g.resource=? AND g.device_id=?
+     AND g.status='ACTIVE' AND g.expires_at>?)) LIMIT 1`)
+   .bind(ledgerOwner,args.request_key,args.computer_id,grant.grant_id,principal.owner,scope,
+    args.computer_id,args.computer_id,now,principal.owner,args.computer_id,args.computer_id,now,
+    principal.owner,execScope,args.computer_id,args.computer_id,now).first();
   if(!row)return {ok:false,code:"POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY"};
   const plan=parse(row.plan_json,{}),metadata=parse(row.metadata,{});
   const apps=parse(row.allowed_apps,null);
@@ -885,6 +908,9 @@ export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
      plan.steps[0]?.payload?.command!=="Write-Output MEL_COPILOT_PROBE"||
      plan.steps[0]?.payload?.require_local_powershell_permission!==true)
    return {ok:false,code:"COPILOT_PROBE_COMMAND_MISMATCH"};
+  if(Object.hasOwn(plan,"copilot_probe")&&(!plan.copilot_probe||
+     plan.copilot_probe.credential_id!==identity.credentialId||!execScope||plan.copilot_probe.scope!==execScope))
+   return {ok:false,code:"COPILOT_PROBE_AUTH_REVOKED"};
   if(!["PENDING","RUNNING","SUCCEEDED","FAILED"].includes(row.status)||
      typeof row.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.command_id)))
    return {ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY"};
@@ -900,11 +926,28 @@ export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
  }catch{return {ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY"};}
 }
 
-async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null}={}){
+async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null,copilotProbe=false}={}){
  // Includes MCP PowerShell: never bypass exclusive mission admission via legacy control.
  if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const mcpCall=mcpPowerShellArgs!==null;
- const principal=mcpCall?await authenticatedMcpPowerShellPrincipal(request,env):null;
+ let probeContext=null;
+ let principal=null;
+ if(mcpCall&&copilotProbe){
+  if(!validMcpPowerShellSubmit(mcpPowerShellArgs)||mcpPowerShellArgs.command!=="Write-Output MEL_COPILOT_PROBE"||
+     mcpPowerShellArgs.require_success_exit!==true||
+     (mcpPowerShellArgs.timeout_ms!==undefined&&mcpPowerShellArgs.timeout_ms>30000))
+   return json({ok:false,code:"COPILOT_PROBE_COMMAND_INVALID"},400);
+  const scope=copilotPowerShellProbeScope(env,'exec');
+  const identity=await verifyCopilotCredential(request,env);
+  principal=configuredPowerShellPrincipal(env);
+  if(!scope||request.url!==env.MCP_RESOURCE_URL||identity?.authenticated!==true||!identity.credentialId||!principal)
+   return json({ok:false,code:"COPILOT_PROBE_AUTH_REQUIRED"},403);
+  if(!permissionBrokerDeviceAllowed(env,principal,mcpPowerShellArgs.computer_id))
+   return json({ok:false,code:"POWERSHELL_OWNER_DEVICE_MISMATCH"},403);
+  const grant=await assertPermissionGrant(env,{owner:principal.owner,scope,resource:mcpPowerShellArgs.computer_id,deviceId:mcpPowerShellArgs.computer_id});
+  if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
+  probeContext={scope,grant_id:grant.grant_id,credential_id:identity.credentialId};
+ }else if(mcpCall)principal=await authenticatedMcpPowerShellPrincipal(request,env);
  if(mcpCall&&!principal)return json({ok:false,code:"POWERSHELL_OAUTH_SCOPE_REQUIRED"},403);
  if(mcpCall&&!validMcpPowerShellSubmit(mcpPowerShellArgs))return json({ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"},400);
  const b=mcpCall?{computer_id:mcpPowerShellArgs.computer_id,action:"system.exec",payload:{
@@ -1084,10 +1127,11 @@ async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShel
  }
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
- const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId,permission_owner_id:permissionOwnerId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
+ const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId,permission_owner_id:permissionOwnerId}:{}),...(probeContext?{copilot_probe:probeContext}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
  if(action==="system.exec"&&requestKey!==null){
   if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
-  return enqueueIdempotentPowerShell(env,{owner:permissionOwnerId,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
+  const ledgerOwner=probeContext?permissionOwnerId+":copilot:"+probeContext.credential_id:permissionOwnerId;
+  return enqueueIdempotentPowerShell(env,{owner:ledgerOwner,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
  }
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
   .bind(cid,device.id,session,JSON.stringify(plan),"PENDING",Date.now()).run();
@@ -1637,11 +1681,13 @@ async function claim(env,a){
  // The authenticated device snapshot is not a lock: owner STOP may race
  // between the initial SELECT and the final claim.
  const grantFence=needsPowerShell?POWER_SHELL_GRANT_FENCE:"";
+ const copilotFence=needsPowerShell&&Object.hasOwn(plan,"copilot_probe")?COPILOT_PROBE_GRANT_FENCE:"";
  const claimBindings=["RUNNING",Date.now(),r.id,a.device.id,"PENDING",a.device.id];
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql+historical.sql)
+ if(copilotFence)claimBindings.push(plan.copilot_probe.grant_id,plan.permission_owner_id,plan.copilot_probe.scope,a.device.id,a.device.id,Date.now());
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+copilotFence+max2Claim.sql+historical.sql)
   .bind(...claimBindings,...max2Claim.bindings).run();
  if(!update || update.success===false || Number(update.meta?.changes)!==1){
   if(needsPowerShell){
@@ -1741,6 +1787,21 @@ async function result(request,env,a){
  if(typeof b.ok==="boolean"&&mayDiscardExpiredObservationReceipt(saved))
   return json({ok:true,command_id:id,disposition:"discarded_expired_observation",executed:null});
  let resultPermissionPlan=null;
+ if(b.ok!==true&&saved?.status==="RUNNING"){
+  const plan=parse(saved.plan_json,{});
+  if(Object.hasOwn(plan,"copilot_probe")){
+   const grant=await checkPowerShellGrant(env,a.device.id,plan);
+   if(!grant.ok){
+    const code=grant.code||"PERMISSION_GRANT_REVOKED";
+    try{
+     if(!await failComputerCommand(env,id,a.device.id,COMPUTER_COMMAND_STATUS.RUNNING,code))
+      return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
+    }catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
+    return json({ok:false,code},409);
+   }
+   resultPermissionPlan=plan;
+  }
+ }
  if(b.ok===true){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
   if(!current||current.status!=="RUNNING")return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
@@ -1827,7 +1888,9 @@ async function result(request,env,a){
  const resultBindings=[b.ok===true?COMPUTER_COMMAND_STATUS.SUCCEEDED:COMPUTER_COMMAND_STATUS.FAILED,finishedAt,JSON.stringify(b.result??null),b.error_code?safe(b.error_code):null,id,a.device.id,"RUNNING",a.device.id];
  if(resultPermissionPlan)
   resultBindings.push(resultPermissionPlan.permission_grant_id,resultPermissionPlan.permission_owner_id,a.device.id,a.device.id,finishedAt);
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+(resultPermissionPlan?POWER_SHELL_GRANT_FENCE:""))
+ const resultCopilotFence=resultPermissionPlan&&Object.hasOwn(resultPermissionPlan,"copilot_probe")?COPILOT_PROBE_GRANT_FENCE:"";
+ if(resultCopilotFence)resultBindings.push(resultPermissionPlan.copilot_probe.grant_id,resultPermissionPlan.permission_owner_id,resultPermissionPlan.copilot_probe.scope,a.device.id,a.device.id,finishedAt);
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+(resultPermissionPlan?POWER_SHELL_GRANT_FENCE:"")+resultCopilotFence)
   .bind(...resultBindings).run();
  if(!update||update.success===false||Number(update.meta?.changes)!==1){
   if(resultPermissionPlan){
