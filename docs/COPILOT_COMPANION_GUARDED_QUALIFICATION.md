@@ -61,8 +61,8 @@ séparément `COPILOT_MCP_GUARDED_EXEC_ENABLED=true` et créer un grant
 `companion:copilot:exec-probe:<SHA_DEPLOYE>` pour le même PC exact, borné à
 60–3600 secondes. Enregistrer aussi une seule fois dans le Broker, avec
 l'identité propriétaire primaire, un grant `companion:copilot:credential` dont
-`resource` et `device_id` sont tous deux le `credential_id` exact du secret
-Copilot actif. Sa durée est bornée à 30 jours et ne confère pas d'accès à un
+`resource` et `device_id` sont tous deux le `credential_id` exact de
+l'identifiant Copilot actif, statique ou D1. Sa durée est bornée à 30 jours et ne confère pas d'accès à un
 PC : elle rend la révocation de cet identifiant commune aux instances via D1.
 Sa révocation est définitive pour cet identifiant, même avec une nouvelle clé
 d'idempotence ; une nouvelle identité est nécessaire. Le grant PowerShell
@@ -83,7 +83,7 @@ Les Workers exécutant une ancienne version sans ces contrôles ne sont pas
 protégés par ce registre : leur drainage et une validation de release restent
 indispensables avant toute activation.
 
-## Identifiant D1 renouvelable pour le statut uniquement
+## Identifiant D1 renouvelable
 
 Après release et approbation explicites, `COPILOT_MCP_D1_CREDENTIALS_ENABLED=true`
 autorise le propriétaire primaire à appeler `POST
@@ -99,8 +99,11 @@ jeton précédent reste actif. `POST
 explicitement l'identifiant ; la révocation reste possible si le flag est
 ensuite désactivé.
 
-Ces jetons ne disposent que de `mel_companion_status`, pas des sondes ni des
-outils opérationnels. Leur rotation ne révoque pas l'ancien secret statique :
+Ces jetons disposent de `mel_companion_status` et peuvent aussi utiliser les
+sondes PowerShell uniquement si leurs flags et grants distincts sont
+explicitement activés. La rotation D1 invalide les demandes en attente et les
+contrôles ultérieurs des sondes liées à l'ancien identifiant ; elle ne confère
+aucun droit opérationnel. Leur rotation ne révoque pas l'ancien secret statique :
 il doit être retiré séparément par le parcours autorisé. Une fois la release
 initiale déployée et le flag approuvé, les rotations D1 ne demandent pas de
 nouvelle release.

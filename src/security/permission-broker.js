@@ -1,5 +1,5 @@
 import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed, unauthorizedResponse, rejectCrossSiteMutation } from '../core/security.js';
-import { activeCopilotCredentialId } from '../devices/companion-mcp-copilot-auth.js';
+import { activeCopilotCredentialId, activeD1CopilotCredential } from '../devices/companion-mcp-copilot-auth.js';
 
 const API = '/api/permissions/v1';
 const UI = '/permission-center';
@@ -166,7 +166,7 @@ async function handleCreate(request, env, principal, now) {
   if (scope === COPILOT_CREDENTIAL_SCOPE &&
       (actor !== String(env.MELITURGOS_USER || '') ||
        owner !== String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '') ||
-       resource !== activeCopilotCredentialId(env)))
+       (resource !== activeCopilotCredentialId(env) && !await activeD1CopilotCredential(env, owner, resource))))
     return fail('COPILOT_CREDENTIAL_ENROLLMENT_DENIED', 403);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');

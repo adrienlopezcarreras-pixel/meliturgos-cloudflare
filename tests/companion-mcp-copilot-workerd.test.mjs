@@ -13,7 +13,7 @@ test('workerd verifies the dedicated credential using its native timing-safe pri
     sha256: createHash('sha256').update(token).digest('hex')
   });
 
-  test('workerd reads and revokes a D1 status credential without a Worker restart', async t => {
+  await t.test('workerd reads and revokes a D1 status credential without a Worker restart', async t => {
     const token = 'melcp_' + 'C'.repeat(43), audience = 'https://mel.example/mcp';
     const source = readFileSync(new URL('../src/devices/companion-mcp-copilot-auth.js', import.meta.url), 'utf8');
     const mf = new Miniflare(convertV4MiniflareOptions({
@@ -31,9 +31,9 @@ test('workerd verifies the dedicated credential using its native timing-safe pri
     t.after(() => mf.dispose());
     const db = await mf.getD1Database('DB');
     await db.prepare(`CREATE TABLE copilot_status_credentials
-      (owner_id TEXT,audience TEXT,digest TEXT,status TEXT,expires_at INTEGER)`).run();
-    await db.prepare('INSERT INTO copilot_status_credentials VALUES(?,?,?,?,?)').bind(
-      'owner', audience, createHash('sha256').update(token).digest('hex'), 'ACTIVE', Date.now() + 60000
+      (credential_id TEXT,owner_id TEXT,audience TEXT,digest TEXT,status TEXT,expires_at INTEGER)`).run();
+    await db.prepare('INSERT INTO copilot_status_credentials VALUES(?,?,?,?,?,?)').bind(
+      '12345678-1234-4234-8234-123456789abc', 'owner', audience, createHash('sha256').update(token).digest('hex'), 'ACTIVE', Date.now() + 60000
     ).run();
     const read = async () => (await (await mf.dispatchFetch(audience, {
       headers: { authorization: 'Bearer ' + token }

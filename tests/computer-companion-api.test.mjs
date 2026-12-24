@@ -1502,18 +1502,18 @@ test('Copilot probe execution is independently granted and fenced through claim,
   const execScope='companion:copilot:exec-probe:'+sha,waitScope='companion:copilot:wait-probe:'+sha;
   const waitGrant=await grant(waitScope);
   const {handleAuthenticatedCompanionMcp}=await import('../src/devices/companion-mcp-integration.js');
-  const rpc=async (settings,method,params={})=>handleAuthenticatedCompanionMcp(new Request(resource,{method:'POST',
-   headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+  const rpc=async (settings,method,params={},bearer=token)=>handleAuthenticatedCompanionMcp(new Request(resource,{method:'POST',
+   headers:{authorization:'Bearer '+bearer,'content-type':'application/json'},
    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),settings);
-  const submit=async (key,settings=env,overrides={})=>{
+  const submit=async (key,settings=env,overrides={},bearer=token)=>{
    const response=await rpc(settings,'tools/call',{name:'mel_companion_powershell_exec',
-    arguments:{computer_id:id,idempotency_key:key,command:'Write-Output MEL_COPILOT_PROBE',require_success_exit:true,...overrides}});
+    arguments:{computer_id:id,idempotency_key:key,command:'Write-Output MEL_COPILOT_PROBE',require_success_exit:true,...overrides}},bearer);
    const body=await response.json();
    return body.result?.content?.[0]?.text?JSON.parse(body.result.content[0].text):body;
   };
-  const wait=async key=>{
+  const wait=async (key,bearer=token)=>{
    const body=await (await rpc(env,'tools/call',{name:'mel_companion_powershell_wait',
-    arguments:{computer_id:id,request_key:key}})).json();
+    arguments:{computer_id:id,request_key:key}},bearer)).json();
    return JSON.parse(body.result.content[0].text);
   };
   const execArgs={name:'mel_companion_powershell_exec',arguments:{computer_id:id,
@@ -1691,6 +1691,57 @@ test('Copilot probe execution is independently granted and fenced through claim,
    body:JSON.stringify({scope:'companion:copilot:credential',resource:credentialId,device_id:credentialId,ttl_seconds:3600})}),env);
   assert.equal(reenroll.status,409);
   assert.equal((await reenroll.json()).code,'COPILOT_CREDENTIAL_ALREADY_ENROLLED');
+  env.COPILOT_MCP_D1_CREDENTIALS_ENABLED='true';
+  const rotate=async()=>{
+   const response=await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/copilot-credentials/rotate','POST',{ttl_seconds:86400}),env);
+   assert.equal(response.status,201);
+   return response.json();
+  };
+  const dynamic=await rotate();
+  assert.equal((await submit('copilot-d1-no-grant-0001',env,{},dynamic.token)).code,'COPILOT_PROBE_AUTH_REVOKED');
+  await grant('companion:copilot:credential',dynamic.credential_id);
+  const dynamicDone=await submit('copilot-d1-confirmed-0001',env,{},dynamic.token);
+  assert.equal(dynamicDone.ok,true);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,dynamicDone.command_id);
+  assert.equal((await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+   command_id:dynamicDone.command_id,ok:true,result:output}),env)).status,200);
+  assert.equal((await wait('copilot-d1-confirmed-0001',dynamic.token)).probe_matched,true);
+  const dynamicRunning=await submit('copilot-d1-running-0001',env,{},dynamic.token);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,dynamicRunning.command_id);
+  const dynamicPending=await submit('copilot-d1-pending-0001',env,{},dynamic.token);
+  const renewed=await rotate();
+  const stateAfterRotation=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+dynamicRunning.command_id),env)).json();
+  assert.equal(stateAfterRotation.permitted,false);
+  assert.equal(stateAfterRotation.code,'COPILOT_PROBE_AUTH_REVOKED');
+  const pendingAfterRotation=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
+  assert.equal(pendingAfterRotation.command,null);
+  assert.equal(pendingAfterRotation.blocked_command.id,dynamicPending.command_id);
+  assert.equal(pendingAfterRotation.blocked_command.code,'COPILOT_PROBE_AUTH_REVOKED');
+  assert.equal((await rpc(env,'tools/list',{},dynamic.token)).status,401);
+  assert.equal((await rpc(env,'tools/list',{},renewed.token)).status,200);
+  await grant('companion:copilot:credential',renewed.credential_id);
+  const d1Race=await submit('copilot-d1-result-race-0001',env,{},renewed.token);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,d1Race.command_id);
+  let d1RaceInjected=false;
+  DB.prepare=sql=>{
+   const statement=originalPrepare(sql);
+   if(sql.startsWith('UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=?')){
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+     if(!d1RaceInjected){d1RaceInjected=true;await rotate()}
+     return run();
+    };
+   }
+   return statement;
+  };
+  try{
+   const response=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+    command_id:d1Race.command_id,ok:true,result:{outputs:[{action:'system.exec',stdout:'PRIVATE_LATE_OUTPUT'}]}
+   }),env);
+   assert.equal(d1RaceInjected,true);
+   assert.equal(response.status,409);
+   assert.equal((await DB.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(d1Race.command_id).first()).result_json,null);
+  }finally{DB.prepare=originalPrepare}
   assert.ok(legacy&&waitGrant);
  }finally{
   if(previous===undefined)delete crypto.subtle.timingSafeEqual;else crypto.subtle.timingSafeEqual=previous;

@@ -34,6 +34,15 @@ export function activeCopilotCredentialId(env) {
   return activeCredential(env)?.credential_id || null;
 }
 
+export async function activeD1CopilotCredential(env, owner, id) {
+  if (env?.COPILOT_MCP_D1_CREDENTIALS_ENABLED !== 'true' ||
+      typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
+    return false;
+  const record = await env.DB.prepare("SELECT credential_id FROM copilot_status_credentials WHERE credential_id=? AND owner_id=? AND audience=? AND status='ACTIVE' AND expires_at>? LIMIT 1")
+    .bind(id, owner, env.MCP_RESOURCE_URL, Date.now()).first();
+  return record?.credential_id === id;
+}
+
 export async function verifyCopilotCredential(request, env) {
   const authorization = request.headers.get('authorization') || '';
   const match = TOKEN.exec(authorization);
@@ -51,12 +60,14 @@ export async function verifyCopilotCredential(request, env) {
   const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
   if (!owner || owner !== owner.trim() || owner.length > 80 || /[\x00-\x1f\x7f]/.test(owner)) return DENY;
   try {
-    const record = await env.DB.prepare("SELECT digest FROM copilot_status_credentials WHERE owner_id=? AND audience=? AND status='ACTIVE' AND expires_at>? LIMIT 1")
+    const record = await env.DB.prepare("SELECT credential_id,digest FROM copilot_status_credentials WHERE owner_id=? AND audience=? AND status='ACTIVE' AND expires_at>? LIMIT 1")
       .bind(owner, request.url, Date.now()).first();
-    if (typeof record?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return DENY;
+    if (typeof record?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest) ||
+        typeof record.credential_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(record.credential_id)) return DENY;
     const expected = Uint8Array.from(record.digest.match(/../g), byte => parseInt(byte, 16));
     if (!crypto.subtle.timingSafeEqual(actual, expected)) return DENY;
-    return { authenticated: true, owner: true, scopes: ['companion:status'] };
+    return { authenticated: true, owner: true, scopes: ['companion:status'],
+      credentialId: record.credential_id, credentialSource: 'd1' };
   } catch {
     return DENY;
   }
