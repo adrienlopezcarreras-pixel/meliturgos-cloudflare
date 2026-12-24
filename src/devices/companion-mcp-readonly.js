@@ -139,10 +139,17 @@ const POWERSHELL_WAIT_TOOL = {
   request_key:{type:"string",pattern:"^[A-Za-z0-9._:-]{8,128}$"}
  }}
 };
+const POWERSHELL_PROBE_WAIT_TOOL = {
+ ...POWERSHELL_WAIT_TOOL,
+ description:"Qualification only: inspect the existing exact MEL_COPILOT_PROBE request on the approved device. Returns a match indicator, never command output. Requires an active SHA-bound probe grant and the existing PowerShell grant."
+};
 function powerShellAvailable(deps){
  return deps.powerShellAuthorized===true&&typeof deps.powerShellExec==="function"&&typeof deps.powerShellWait==="function";
 }
-function serverVersion(deps){return powerShellAvailable(deps)?"0.4.0":SERVER_VERSION;}
+function probeWaitAvailable(deps){
+ return deps.powerShellProbeWaitAuthorized===true&&typeof deps.powerShellWait==="function";
+}
+function serverVersion(deps){return powerShellAvailable(deps)||probeWaitAvailable(deps)?"0.4.0":SERVER_VERSION;}
 
 
 const response = (data, status = 200) => Response.json(data, {
@@ -349,7 +356,7 @@ function availableTools(deps) {
   const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
   const complete = deps.controlAuthorized === true &&
     ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
-  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])]
+  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:probeWaitAvailable(deps)?[POWERSHELL_PROBE_WAIT_TOOL]:[])]
     .filter(tool => toolAllowed(deps, tool.name));
 }
 
@@ -454,7 +461,7 @@ export async function handleCompanionMcp(request, deps) {
         }));
       }
       if(name===POWERSHELL_EXEC_TOOL.name||name===POWERSHELL_WAIT_TOOL.name){
-        if(!powerShellAvailable(deps)){
+        if(!powerShellAvailable(deps)&&!(name===POWERSHELL_WAIT_TOOL.name&&probeWaitAvailable(deps))){
           const denied=response(error(id,-32602,"POWERSHELL_OAUTH_SCOPE_REQUIRED"),403);
           if(deps.powerShellChallenge)denied.headers.set("WWW-Authenticate",deps.powerShellChallenge());
           return denied;

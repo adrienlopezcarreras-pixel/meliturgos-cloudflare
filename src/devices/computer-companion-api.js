@@ -35,8 +35,10 @@ import { androidMaintenancePcCommand } from "./android-maintenance-companion.js"
 import { androidStagePcCommand } from "./android-apk-stage-companion.js";
 import { readAndroidTriadActivityForCompanion } from "./triad-activity-readonly.js";
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
-import { assertPermissionGrant } from '../security/permission-broker.js';
+import { assertPermissionGrant, copilotPowerShellProbeWaitScope } from '../security/permission-broker.js';
 import { verifyCompanionCloudflareOAuthOwner } from './companion-mcp-oauth.js';
+import { verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
+import { configuredPowerShellPrincipal } from '../companion-auth/powershell-scope.js';
 
 // [Codex] Cloud relay is independent from Companion/Node presence. Expose no
 // relay metadata, queued work, credentials or inferred execution success.
@@ -842,6 +844,60 @@ export async function lookupPowerShellForMcp(request,env,args){
   if(outputs.length!==1||!Number.isSafeInteger(output.exit_code)||typeof output.stdout!=="string"||typeof output.stderr!=="string")return unavailable;
   return {...receipt,executed:true,device_reported:true,exit_code:output.exit_code,stdout:output.stdout.slice(0,65536),stderr:output.stderr.slice(0,32768),finished_at:Number.isSafeInteger(row.finished_at)?row.finished_at:null};
  }catch{return unavailable;}
+}
+
+// This probe can only inspect a pre-existing, exact non-destructive command.
+// The two grants and STOP are checked in the same read as the receipt.
+export async function lookupCopilotPowerShellProbeForMcp(request,env,args){
+ if(!validMcpPowerShellLookup(args))return {ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"};
+ const scope=copilotPowerShellProbeWaitScope(env);
+ if(!scope||request.url!==env?.MCP_RESOURCE_URL)return {ok:false,code:"COPILOT_PROBE_NOT_ENABLED"};
+ const identity=await verifyCopilotCredential(request,env);
+ const principal=configuredPowerShellPrincipal(env);
+ if(identity?.authenticated!==true||identity.owner!==true||!principal)
+  return {ok:false,code:"COPILOT_PROBE_AUTH_REQUIRED"};
+ if(!permissionBrokerDeviceAllowed(env,principal,args.computer_id))
+  return {ok:false,code:"POWERSHELL_OWNER_DEVICE_MISMATCH"};
+ try{
+  const grant=await assertPermissionGrant(env,{owner:principal.owner,scope,resource:args.computer_id,deviceId:args.computer_id});
+  if(!grant.ok)return {ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"};
+  const now=Date.now();
+  const row=await env.DB.prepare(`SELECT p.command_id,c.status,c.plan_json,c.result_json,c.finished_at,d.metadata,d.allowed_apps
+   FROM computer_powershell_requests p
+   JOIN computer_commands c ON c.id=p.command_id AND c.device_id=p.device_id
+   JOIN computer_devices d ON d.id=p.device_id AND d.halted=0
+   WHERE p.owner_id=? AND p.request_key=? AND p.device_id=?
+   AND EXISTS (SELECT 1 FROM permission_grants g WHERE g.grant_id=? AND g.owner_id=? AND g.scope=?
+     AND g.resource=? AND g.device_id=? AND g.status='ACTIVE' AND g.expires_at>?)
+   AND EXISTS (SELECT 1 FROM permission_grants g WHERE g.grant_id=json_extract(c.plan_json,'$.permission_grant_id')
+     AND g.owner_id=? AND g.scope='companion:powershell' AND g.resource=? AND g.device_id=?
+     AND g.status='ACTIVE' AND g.expires_at>?) LIMIT 1`)
+   .bind(principal.owner,args.request_key,args.computer_id,grant.grant_id,principal.owner,scope,
+    args.computer_id,args.computer_id,now,principal.owner,args.computer_id,args.computer_id,now).first();
+  if(!row)return {ok:false,code:"POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY"};
+  const plan=parse(row.plan_json,{}),metadata=parse(row.metadata,{});
+  const apps=parse(row.allowed_apps,null);
+  if(metadata.association_archived_at||metadata.remote_access_enabled!==true||
+     !Array.isArray(apps)||!apps.includes("powershell"))
+   return {ok:false,code:"COPILOT_PROBE_LOCAL_PERMISSION_REQUIRED"};
+  if(plan?.schema!=="mel.devices.pc-control.v1"||plan.permission_owner_id!==principal.owner||
+     !Array.isArray(plan.steps)||plan.steps.length!==1||plan.steps[0]?.action!=="system.exec"||
+     plan.steps[0]?.payload?.command!=="Write-Output MEL_COPILOT_PROBE"||
+     plan.steps[0]?.payload?.require_local_powershell_permission!==true)
+   return {ok:false,code:"COPILOT_PROBE_COMMAND_MISMATCH"};
+  if(!["PENDING","RUNNING","SUCCEEDED","FAILED"].includes(row.status)||
+     typeof row.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.command_id)))
+   return {ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY"};
+  const receipt={ok:true,computer_id:args.computer_id,request_key:args.request_key,command_id:row.command_id,status:row.status,executed:null,verified:false};
+  if(!["SUCCEEDED","FAILED"].includes(row.status))return receipt;
+  const result=parse(row.result_json,null);
+  const outputs=Array.isArray(result?.outputs)?result.outputs:[];
+  const output=outputs[0];
+  return {...receipt,device_reported:outputs.length===1&&output?.action==="system.exec",
+   probe_matched:row.status==="SUCCEEDED"&&outputs.length===1&&output?.action==="system.exec"&&
+    output.exit_code===0&&typeof output.stdout==="string"&&/^MEL_COPILOT_PROBE(?:\r?\n)?$/.test(output.stdout)&&output.stderr==="",
+   finished_at:Number.isSafeInteger(row.finished_at)?row.finished_at:null};
+ }catch{return {ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY"};}
 }
 
 async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null}={}){

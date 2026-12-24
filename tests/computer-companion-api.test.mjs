@@ -1331,6 +1331,136 @@ test('scoped HTTP MCP PowerShell uses the existing exact owner ledger and never 
  }finally{DB.close();}
 });
 
+test('Copilot probe wait requires an exact SHA and device grant without exposing other command output',async()=>{
+ const DB=sqliteD1();
+ const {timingSafeEqual}=await import('node:crypto');
+ const previous=crypto.subtle.timingSafeEqual;
+ const previousSha=globalThis.MEL_DEPLOYED_GIT_SHA;
+ crypto.subtle.timingSafeEqual=(a,b)=>timingSafeEqual(Buffer.from(a),Buffer.from(b));
+ try{
+  const id='pc-copilot-probe',resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const token='melcp_'+'C'.repeat(43),sha='a'.repeat(40),subject='github%3Afixture';
+  globalThis.MEL_DEPLOYED_GIT_SHA=sha;
+  const digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+  const now=Date.now();
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test',MEL_DEPLOYED_GIT_SHA:sha,
+   COPILOT_MCP_GUARDED_WAIT_ENABLED:'true',COMPANION_MCP_POWERSHELL_ENABLED:'true',
+   MCP_OAUTH_VALIDATION_MODE:'service-binding',MCP_RESOURCE_URL:resource,MCP_OAUTH_ISSUER:'https://issuer.test',
+   MCP_OAUTH_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'adrien',
+   AUTH_SERVER:{validateToken:async(a,b)=>a===resource&&b==='valid-token'
+    ?{audience:resource,userId:subject,expiresAt:Math.floor(now/1000)+120,scope:['companion:status','companion:powershell']}:null},
+   COPILOT_MCP_CREDENTIAL:JSON.stringify({sha256:digest,audience:resource,scope:'companion:status',
+    expires_at:Math.floor(now/1000)+120,enabled:true,revoked:false})};
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  assert.equal((await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',
+   headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:id,platform:'windows'})}),env)).status,200);
+  const metadata={remote_access_enabled:true,engine_heartbeat_at:now};
+  await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=?,allowed_apps=? WHERE id=?')
+   .bind(now,JSON.stringify(metadata),JSON.stringify(['powershell']),id).run();
+  const createGrant=async (scope,device,key,extra={})=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+   method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':key},
+   body:JSON.stringify({scope,resource:device,device_id:device,ttl_seconds:3600,...extra})}),env);
+  const legacy=await createGrant('companion:powershell',id,'copilot-probe-legacy-grant-0001');
+  assert.equal(legacy.status,201);
+  const legacyGrant=(await legacy.json()).grant;
+  const oauthRequest=new Request(resource,{method:'POST',headers:{authorization:'Bearer valid-token'}});
+  const submit=async (key,command)=>submitPowerShellForMcp(oauthRequest,env,{computer_id:id,idempotency_key:key,command});
+  const probe=await submit('copilot-probe-request-0001','Write-Output MEL_COPILOT_PROBE');
+  const other=await submit('copilot-other-request-0001','Write-Output private');
+  assert.equal(probe.ok,true);
+  assert.equal(other.ok,true);
+  const rpc=async (settings,method,params={})=>{
+   const {handleAuthenticatedCompanionMcp}=await import('../src/devices/companion-mcp-integration.js');
+   return handleAuthenticatedCompanionMcp(new Request(resource,{method:'POST',
+    headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),settings);
+  };
+  const wait='mel_companion_powershell_wait';
+  const list=async settings=>(await (await rpc(settings,'tools/list')).json()).result.tools.map(tool=>tool.name);
+  const call=async (key,settings=env,device=id)=>(await (await rpc(settings,'tools/call',{
+   name:wait,arguments:{computer_id:device,request_key:key}})).json()).result;
+  assert.deepEqual(await list({...env,COPILOT_MCP_GUARDED_WAIT_ENABLED:'false'}),['mel_companion_status']);
+  assert.deepEqual(await list(env),['mel_companion_status',wait]);
+  assert.equal((await rpc(env,'tools/call',{name:'mel_companion_powershell_exec',arguments:{}})).status,403);
+  assert.equal((await rpc(env,'tools/call',{name:'mel_act',arguments:{}})).status,403);
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/PERMISSION_GRANT_REQUIRED/);
+  const scope='companion:copilot:wait-probe:'+sha;
+  const disabledGrant=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+   method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-probe-disabled-grant-0001'},
+   body:JSON.stringify({scope,resource:id,device_id:id,ttl_seconds:3600})}),{...env,COPILOT_MCP_GUARDED_WAIT_ENABLED:'false'});
+  assert.equal(disabledGrant.status,501);
+  assert.equal((await createGrant('companion:copilot:wait-probe:'+'b'.repeat(40),id,'copilot-probe-wrong-sha-0001')).status,501);
+  assert.equal((await createGrant(scope,id,'copilot-probe-too-long-0001',{ttl_seconds:3601})).status,400);
+  assert.equal((await createGrant(scope,id,'copilot-probe-permanent-0001',{ttl_seconds:undefined,until_revoked:true})).status,400);
+  const wildcard=await createGrant(scope,'*','copilot-probe-wildcard-0001');
+  assert.equal(wildcard.status,400);
+  const granted=await createGrant(scope,id,'copilot-probe-wait-grant-0001');
+  assert.equal(granted.status,201);
+  const grant=(await granted.json()).grant;
+  assert.equal(grant.device_id,id);
+  assert.equal(JSON.parse((await call('copilot-probe-request-0001')).content[0].text).status,'PENDING');
+  assert.match((await call('copilot-other-request-0001')).content[0].text,/COPILOT_PROBE_COMMAND_MISMATCH/);
+  assert.match((await call('copilot-probe-request-0001',env,'other-pc')).content[0].text,/PERMISSION_GRANT_REQUIRED/);
+  const result={outputs:[{action:'system.exec',exit_code:0,stdout:'MEL_COPILOT_PROBE\r\n',stderr:''}]};
+  await DB.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+   .bind(JSON.stringify(result),Date.now(),probe.command_id).run();
+  const receipt=JSON.parse((await call('copilot-probe-request-0001')).content[0].text);
+  assert.equal(receipt.probe_matched,true);
+  assert.equal(receipt.verified,false);
+  assert.equal(Object.hasOwn(receipt,'stdout'),false);
+  globalThis.MEL_DEPLOYED_GIT_SHA='b'.repeat(40);
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/PERMISSION_GRANT_REQUIRED/);
+  globalThis.MEL_DEPLOYED_GIT_SHA=sha;
+  const invalidCredential={...JSON.parse(env.COPILOT_MCP_CREDENTIAL),revoked:true};
+  assert.equal((await rpc({...env,COPILOT_MCP_CREDENTIAL:JSON.stringify(invalidCredential)},'tools/list')).status,401);
+  const expiredCredential={...invalidCredential,revoked:false,expires_at:Math.floor(Date.now()/1000)-1};
+  assert.equal((await rpc({...env,COPILOT_MCP_CREDENTIAL:JSON.stringify(expiredCredential)},'tools/list')).status,401);
+  const brokenDb={prepare(){throw new Error('D1 unavailable');}};
+  assert.match((await call('copilot-probe-request-0001',{...env,DB:brokenDb})).content[0].text,/POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY/);
+  assert.match((await call('copilot-probe-request-0001',{...env,MEL_PERMISSION_SECONDARY_DEVICE_IDS:id})).content[0].text,/POWERSHELL_OWNER_DEVICE_MISMATCH/);
+  const racedDb={
+   prepare(sql){
+    const statement=DB.prepare(sql);
+    if(!sql.startsWith('SELECT p.command_id,c.status,c.plan_json,c.result_json,c.finished_at,d.metadata,d.allowed_apps'))return statement;
+    return {bind(...params){
+     const bound=statement.bind(...params);
+     return {async first(){
+      await DB.prepare("UPDATE permission_grants SET status='REVOKED' WHERE grant_id=?").bind(grant.id).run();
+      return bound.first();
+     }};
+    }};
+   }
+  };
+  assert.match((await call('copilot-probe-request-0001',{...env,DB:racedDb})).content[0].text,/POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY/);
+  await DB.prepare("UPDATE permission_grants SET status='ACTIVE' WHERE grant_id=?").bind(grant.id).run();
+  result.outputs[0].stdout='sensitive extra output';
+  await DB.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(result),probe.command_id).run();
+  const sanitized=JSON.parse((await call('copilot-probe-request-0001')).content[0].text);
+  assert.equal(sanitized.probe_matched,false);
+  assert.equal(JSON.stringify(sanitized).includes('sensitive extra output'),false);
+  await DB.prepare("UPDATE permission_grants SET status='REVOKED' WHERE grant_id=?").bind(legacyGrant.id).run();
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY/);
+  await DB.prepare("UPDATE permission_grants SET status='ACTIVE' WHERE grant_id=?").bind(legacyGrant.id).run();
+  await DB.prepare('UPDATE computer_devices SET halted=1 WHERE id=?').bind(id).run();
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY/);
+  await DB.prepare('UPDATE computer_devices SET halted=0 WHERE id=?').bind(id).run();
+  await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,remote_access_enabled:false}),id).run();
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/COPILOT_PROBE_LOCAL_PERMISSION_REQUIRED/);
+  await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),id).run();
+  await DB.prepare('UPDATE permission_grants SET expires_at=? WHERE grant_id=?').bind(Date.now()-1,grant.id).run();
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/PERMISSION_GRANT_REQUIRED/);
+  await DB.prepare('UPDATE permission_grants SET expires_at=? WHERE grant_id=?').bind(Date.now()+60_000,grant.id).run();
+  assert.equal((await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),env)).status,200);
+  assert.match((await call('copilot-probe-request-0001')).content[0].text,/PERMISSION_GRANT_REQUIRED/);
+  delete globalThis.MEL_DEPLOYED_GIT_SHA;
+  assert.deepEqual(await list(env),['mel_companion_status']);
+ }finally{
+  if(previous===undefined)delete crypto.subtle.timingSafeEqual;else crypto.subtle.timingSafeEqual=previous;
+  if(previousSha===undefined)delete globalThis.MEL_DEPLOYED_GIT_SHA;else globalThis.MEL_DEPLOYED_GIT_SHA=previousSha;
+  DB.close();
+ }
+});
+
 test('terminal receipt quarantine is explicit, device-bound, immutable and never a success proof',async()=>{
  const DB=sqliteD1();
  try{

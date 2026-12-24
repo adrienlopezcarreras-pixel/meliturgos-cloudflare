@@ -16,6 +16,24 @@ const SCOPES = new Set([
 const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
+export function copilotPowerShellProbeWaitScope(env) {
+  if (env?.COPILOT_MCP_GUARDED_WAIT_ENABLED !== 'true') return null;
+  const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') : '';
+  return /^[a-f0-9]{40}$/.test(sha) ? `companion:copilot:wait-probe:${sha}` : null;
+}
+function isProbeWaitScope(scope) {
+  return /^companion:copilot:wait-probe:[a-f0-9]{40}$/.test(scope);
+}
+function scopeAllowed(scope) {
+  return SCOPES.has(scope) || isProbeWaitScope(scope);
+}
+function scopeImplemented(env, scope) {
+  return IMPLEMENTED_SCOPES.has(scope) || (isProbeWaitScope(scope) && scope === copilotPowerShellProbeWaitScope(env));
+}
+function requiresExactDevice(scope) {
+  return ['companion:powershell', 'mel:execute'].includes(scope) || isProbeWaitScope(scope);
+}
+
 function json(body, status = 200) {
   return Response.json(body, { status, headers: NO_STORE });
 }
@@ -127,16 +145,17 @@ async function handleCreate(request, env, principal, now) {
   const ttl = Number(body?.ttl_seconds);
   const permanent = body?.until_revoked === true;
   const idem = request.headers.get('idempotency-key') || '';
-  if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
-  if (scope === 'mel:execute' || !IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
+  if (!scopeAllowed(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (scope === 'mel:execute' || !scopeImplemented(env, scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
-  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail(scope === 'companion:powershell' ? 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' : 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (requiresExactDevice(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail(scope === 'companion:powershell' ? 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' : 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   if (Object.hasOwn(body, 'until_revoked') && body.until_revoked !== true) return fail('PERMISSION_DURATION_INVALID');
   if (permanent && Object.hasOwn(body, 'ttl_seconds')) return fail('PERMISSION_DURATION_INVALID');
   if (!permanent && (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if (isProbeWaitScope(scope) && (permanent || ttl > 3600)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ...(permanent ? { until_revoked: true } : { ttl_seconds: ttl }) }));
   const existing = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
@@ -196,16 +215,16 @@ async function handleAuthorize(request, env, principal, now) {
   const resource = typeof body?.resource === 'string' ? body.resource : '';
   const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
   const owner = principal.owner;
-  if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
-  if (scope === 'mel:execute' || !IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
+  if (!scopeAllowed(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (scope === 'mel:execute' || !scopeImplemented(env, scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
-  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId))
+  if (requiresExactDevice(scope) && (!deviceId || resource === '*' || resource !== deviceId))
     return fail(scope === 'companion:powershell' ? 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' : 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   // PowerShell is always bound to one exact device. Do not let a legacy
   // wildcard row authorize it, even if such a row predates V1 validation.
-  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  const exactExecution = requiresExactDevice(scope);
   const sql = exactExecution
     ? `SELECT * FROM permission_grants
        WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
@@ -340,13 +359,13 @@ refresh().catch(e=>{msg.textContent='Échec du chargement : '+e.message});
 
 export async function assertPermissionGrant(env, { owner, scope, resource, deviceId = '', grantId = null } = {}, now = Date.now()) {
   await ensureTables(env?.DB);
-  if (!owner || !SCOPES.has(scope) || typeof resource !== 'string' || !resource.trim())
+  if (!owner || !scopeAllowed(scope) || typeof resource !== 'string' || !resource.trim())
     return { ok: false, code: 'PERMISSION_CONTEXT_INVALID' };
-  if (!IMPLEMENTED_SCOPES.has(scope))
+  if (!scopeImplemented(env, scope))
     return { ok: false, code: 'PERMISSION_SCOPE_NOT_IMPLEMENTED' };
   if (resource !== '*' && !safeId(resource)) return { ok: false, code: 'PERMISSION_RESOURCE_INVALID' };
   const powershell = scope === 'companion:powershell';
-  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  const exactExecution = requiresExactDevice(scope);
   if (exactExecution && (!deviceId || resource === '*' || resource !== deviceId))
     return { ok: false, code: powershell ? 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' : 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE' };
   if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))

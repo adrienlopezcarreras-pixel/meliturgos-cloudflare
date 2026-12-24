@@ -27,12 +27,27 @@ effective. Il ne prouve aucune qualification Windows.
 
 Le transport MCP sait désormais appliquer une liste interne d'outils aussi bien
 à la découverte qu'aux appels directs ; cela ne constitue pas un droit Copilot.
-Le code ne possède pas encore le garde persistant par outil et appareil. Les
-adaptateurs PowerShell revérifient aujourd'hui le jeton OAuth : leur donner
+Une sonde de lecture `mel_companion_powershell_wait` dispose d'un droit Broker
+distinct, lié au PC et au SHA exact, limité à une heure et révocable. Elle est
+désactivée par défaut ; elle ne lit que le reçu d'une commande préexistante
+`Write-Output MEL_COPILOT_PROBE`, sans retourner sa sortie brute. Un grant
+PowerShell existant, le consentement local et STOP restent contrôlés. Cette
+sonde ne permet ni l'exécution Copilot ni la lecture générale des résultats.
+Les autres outils ne possèdent pas encore ce garde persistant. Les
+adaptateurs PowerShell complets revérifient le jeton OAuth : leur donner
 simplement le scope Copilot ne suffit pas et contourner cette vérification sans
 remplacement équivalent est interdit. La découverte actuelle regroupe également
 plusieurs outils desktop sous un même scope ; elle doit devenir granulaire sans
 affaiblir les droits ChatGPT ni exposer d'outil non approuvé.
+
+Pour une qualification de la seule lecture après release explicitement
+approuvée, activer séparément `COPILOT_MCP_GUARDED_WAIT_ENABLED=true` et créer
+par le Broker un grant owner `companion:copilot:wait-probe:<SHA_DEPLOYE>` avec
+`resource` et `device_id` égaux à l'identifiant exact du PC et `ttl_seconds`
+entre 60 et 3600. Un SHA différent, une durée permanente, un wildcard ou une
+configuration absente est refusé. Le SHA doit être compilé dans le Worker ;
+une variable d'environnement seule ne suffit pas. Cette activation limitée ne constitue pas
+une approbation des opérations sensibles ni une preuve physique.
 
 ## JSON MCP cible — ne pas installer avant qualification
 

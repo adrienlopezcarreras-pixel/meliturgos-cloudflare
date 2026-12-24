@@ -1,6 +1,6 @@
 import { configuredPowerShellPrincipal, POWERSHELL_SCOPE, POWERSHELL_RESOURCE } from '../companion-auth/powershell-scope.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
-import { submitPowerShellForMcp, lookupPowerShellForMcp } from './computer-companion-api.js';
+import { submitPowerShellForMcp, lookupPowerShellForMcp, lookupCopilotPowerShellProbeForMcp } from './computer-companion-api.js';
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { isCopilotCredential, verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
@@ -12,6 +12,7 @@ import {
   haltCompanionForMcp
 } from './companion-mcp-control.js';
 import { dispatchMelCapabilityMcp, MEL_CAPABILITY_MCP_SCOPE } from './mel-capability-mcp.js';
+import { copilotPowerShellProbeWaitScope } from '../security/permission-broker.js';
 
 /**
  * The sole public-facing MCP surface for the existing Windows Companion.
@@ -70,6 +71,9 @@ export async function handleAuthenticatedCompanionMcp(
   // Match the exact resource required by the command and result adapters.
   const powerShellAuthorized = verified && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
     identity.scopes?.includes('companion:powershell') && !!identity.powerShellPrincipal;
+  const powerShellProbeWaitAuthorized = verified && copilotCredential &&
+    request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeWaitScope(env) &&
+    !!configuredPowerShellPrincipal(env);
   // Never challenge ordinary requests for optional privileges. Only a denied
   // explicit call can signal insufficient_scope to a step-up capable client.
   const challengeAllowed = !powerShellAuthorized && request.url === POWERSHELL_RESOURCE &&
@@ -84,9 +88,12 @@ export async function handleAuthenticatedCompanionMcp(
     authorizedOwner: true,
     controlAuthorized,
     powerShellAuthorized,
+    powerShellProbeWaitAuthorized,
     ...(powerShellAuthorized ? {
       powerShellExec: args => submitPowerShellForMcp(request,env,args),
       powerShellWait: args => lookupPowerShellForMcp(request,env,args)
+    } : powerShellProbeWaitAuthorized ? {
+      powerShellWait: args => lookupCopilotPowerShellProbeForMcp(request,env,args)
     } : {}),
     readStatus: () => readCompanionStatusFromD1(env),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
