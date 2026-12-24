@@ -340,17 +340,11 @@ function canRequestConsent(deps){
   return deps.controlAuthorized===true && !powerShellAvailable(deps) && typeof deps.powerShellChallenge==="function";
 }
 
-function toolAllowed(deps, name) {
-  return !Object.hasOwn(deps, "allowedToolNames") ||
-    (Array.isArray(deps.allowedToolNames) && deps.allowedToolNames.includes(name));
-}
-
 function availableTools(deps) {
   const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
   const complete = deps.controlAuthorized === true &&
     ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
-  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])]
-    .filter(tool => toolAllowed(deps, tool.name));
+  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])];
 }
 
 async function toolInventory(deps) {
@@ -433,7 +427,6 @@ export async function handleCompanionMcp(request, deps) {
     case "tools/call": {
       const name = body.params?.name;
       const args = body.params?.arguments ?? {};
-      if (!toolAllowed(deps, name)) return response(error(id, -32602, "TOOL_NOT_AUTHORIZED"), 403);
       if (name === STATUS_TOOL.name && typeof deps.readStatus === "function") {
         if (!exactKeys(args, [])) return response(error(id, -32602, "Invalid arguments"), 400);
         try {
@@ -511,8 +504,6 @@ export async function handleCompanionMcp(request, deps) {
       if (name === ACT_TOOL.name) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
-        if (args.observe_after === true && !toolAllowed(deps, OBSERVE_TOOL.name))
-          return response(error(id, -32602, "TOOL_NOT_AUTHORIZED"), 403);
         try {
           const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
           const enqueueStarted = performance.now();
@@ -595,8 +586,6 @@ export async function handleCompanionMcp(request, deps) {
       if (name === AWAIT_TOOL.name) {
         if (!validAwait(args) || typeof deps.awaitProposal !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
-        if (args.observe_after === true && !toolAllowed(deps, OBSERVE_TOOL.name))
-          return response(error(id, -32602, "TOOL_NOT_AUTHORIZED"), 403);
         try {
           const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, ...receiptArgs } = args;
           const receiptStarted = performance.now();
