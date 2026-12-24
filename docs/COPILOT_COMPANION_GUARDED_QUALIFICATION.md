@@ -1,8 +1,8 @@
 # Copilot Companion — qualification progressive proposée
 
-**Brouillon : aucune activation ni qualification Windows en production.**
-Ce document ne modifie ni les droits, ni les secrets, ni la configuration MCP
-effective. Les sondes décrites ci-dessous sont distinctes des outils complets.
+**Aucune activation ni qualification Windows en production.** Ce document ne
+modifie ni les droits, ni les secrets, ni la configuration MCP effective. Les
+sondes décrites ci-dessous sont distinctes des outils complets.
 
 ## Contrat à implémenter avant activation
 
@@ -26,6 +26,15 @@ effective. Les sondes décrites ci-dessous sont distinctes des outils complets.
 
 Le transport MCP sait désormais appliquer une liste interne d'outils aussi bien
 à la découverte qu'aux appels directs ; cela ne constitue pas un droit Copilot.
+Une première tranche serveur de `mel_observe` est maintenant implémentée :
+lecture des seuls événements foreground/focus déjà présents dans le heartbeat
+Express, sans commande PC, capture, titre ou contenu UIA. Elle exige le flag
+`COPILOT_MCP_GUARDED_OBSERVE_ENABLED=true`, un grant Broker
+`companion:copilot:observe:<SHA_COMPILE>` exact-PC, et un grant D1 actif
+`companion:copilot:credential` sur l'identifiant Copilot. La durée du grant
+observe est bornée à 30 jours et il reste révocable. Le code et les tests sont
+locaux ; la qualification physique, le flag de production et le grant n'ont
+pas été activés.
 Une sonde de lecture `mel_companion_powershell_wait` dispose d'un droit Broker
 distinct, lié au PC et au SHA exact, limité à une heure et révocable. Elle est
 désactivée par défaut ; elle ne lit que le reçu d'une commande préexistante
@@ -73,11 +82,12 @@ identifiant dédié avec `credential_id` nécessite un provisionnement autorisé
 ne pas publier ni communiquer son secret. Aucun de ces grants n'autorise une
 commande PowerShell générale.
 
-Le registre D1 ci-dessus protège uniquement les sondes d'exécution Copilot
-portant un `credential_id` et leur lecture. Les anciens identifiants de statut
-et la lecture de sonde OAuth préexistante gardent leur fonctionnement initial ;
-leur révocation dépend encore de la configuration du secret. Les autorisations
-opérationnelles et les autres outils restent à implémenter. Le PC recontrôle le droit avant lancement et pendant l'exécution :
+Le registre D1 ci-dessus protège les sondes d'exécution Copilot portant un
+`credential_id`, leur lecture et l'observation heartbeat décrite plus haut.
+Les anciens identifiants de statut et la lecture de sonde OAuth préexistante
+gardent leur fonctionnement initial ; leur révocation dépend encore de la
+configuration du secret. L'observation générale, les autorisations
+opérationnelles et `mel_act` restent à implémenter. Le PC recontrôle le droit avant lancement et pendant l'exécution :
 une révocation ne peut annuler rétroactivement une action déjà commencée.
 Les Workers exécutant une ancienne version sans ces contrôles ne sont pas
 protégés par ce registre : leur drainage et une validation de release restent
@@ -147,10 +157,14 @@ validée, consentements locaux et Broker actifs sur le PC concerné. Suivre auss
 `docs/WORKERS_AI_DEPRECATION_20261106.md`. Ne pas démarrer MAX3 ni désactiver
 un contrôle pour réussir une sonde. Si l'état est inconnu ou hors ligne, arrêter.
 
-1. `mel_observe` : sur le PC approuvé, demander une observation texte avec
-   `include_screenshot: false`. Vérifier l'identité de l'appareil et l'état
-   observé sans publier de contenu privé. Refus attendu pour un autre PC ou
-   après STOP/révocation.
+1. `mel_observe` : après approbation propriétaire, activer uniquement le flag
+   heartbeat et créer les grants ci-dessus. Appeler avec
+   `{"computer_id":"<PC_EXACT>","observation_surface":"express","event_source":"heartbeat","include_screenshot":false}`.
+   Vérifier qu'un résultat ne contient que les événements `foreground`/`focus`
+   et un curseur ; aucun titre, texte, capture, ou contenu privé ne doit être
+   renvoyé. Tester le refus pour un autre PC, un SHA différent, après STOP et
+   après révocation de chacun des grants. Ce test n'établit pas la qualification
+   de l'observation générale avec capture/UIA.
 2. `mel_companion_powershell_exec` : demander uniquement
    `Write-Output MEL_COPILOT_PROBE` avec `require_success_exit: true`,
    `timeout_ms: 30000` et une clé d'idempotence unique et stable. L'acceptation

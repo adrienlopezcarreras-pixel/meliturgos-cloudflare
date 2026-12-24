@@ -13,7 +13,7 @@ const SCOPES = new Set([
   'media:read', 'files:read', 'files:write',
 ]);
 // A scope is grantable only after its consumer enforces it at every execution
-// boundary. The V1 implementation currently wires only Windows PowerShell.
+// boundary. New Companion scopes remain opt-in and fail closed by default.
 const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
 export const COPILOT_CREDENTIAL_SCOPE = 'companion:copilot:credential';
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -24,20 +24,32 @@ export function copilotPowerShellProbeScope(env, tool) {
   const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') : '';
   return /^[a-f0-9]{40}$/.test(sha) ? `companion:copilot:${tool}-probe:${sha}` : null;
 }
+export function copilotCompanionToolScope(env, tool) {
+  if (tool !== 'observe' || env?.COPILOT_MCP_GUARDED_OBSERVE_ENABLED !== 'true') return null;
+  const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') : '';
+  return /^[a-f0-9]{40}$/.test(sha) ? `companion:copilot:${tool}:${sha}` : null;
+}
 function probeTool(scope) {
   return /^companion:copilot:(exec|wait)-probe:[a-f0-9]{40}$/.exec(scope)?.[1] || null;
 }
+function companionTool(scope) {
+  return /^companion:copilot:(observe):[a-f0-9]{40}$/.exec(scope)?.[1] || null;
+}
 function scopeAllowed(scope) {
-  return SCOPES.has(scope) || scope === COPILOT_CREDENTIAL_SCOPE || !!probeTool(scope);
+  return SCOPES.has(scope) || scope === COPILOT_CREDENTIAL_SCOPE || !!probeTool(scope) || !!companionTool(scope);
 }
 function scopeImplemented(env, scope) {
   const tool = probeTool(scope);
+  const companion = companionTool(scope);
   return IMPLEMENTED_SCOPES.has(scope) ||
-    (scope === COPILOT_CREDENTIAL_SCOPE && !!copilotPowerShellProbeScope(env, 'exec')) ||
-    (!!tool && scope === copilotPowerShellProbeScope(env, tool));
+    (scope === COPILOT_CREDENTIAL_SCOPE &&
+      (!!copilotPowerShellProbeScope(env, 'exec') || !!copilotCompanionToolScope(env, 'observe'))) ||
+    (!!tool && scope === copilotPowerShellProbeScope(env, tool)) ||
+    (!!companion && scope === copilotCompanionToolScope(env, companion));
 }
 function requiresExactDevice(scope) {
-  return ['companion:powershell', 'mel:execute', COPILOT_CREDENTIAL_SCOPE].includes(scope) || !!probeTool(scope);
+  return ['companion:powershell', 'mel:execute', COPILOT_CREDENTIAL_SCOPE].includes(scope) ||
+    !!probeTool(scope) || !!companionTool(scope);
 }
 
 function json(body, status = 200) {
@@ -176,7 +188,8 @@ async function handleCreate(request, env, principal, now) {
   if (Object.hasOwn(body, 'until_revoked') && body.until_revoked !== true) return fail('PERMISSION_DURATION_INVALID');
   if (permanent && Object.hasOwn(body, 'ttl_seconds')) return fail('PERMISSION_DURATION_INVALID');
   if (!permanent && (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
-  if (probeTool(scope) && (permanent || ttl > 3600)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if ((probeTool(scope) && (permanent || ttl > 3600)) || (companionTool(scope) && permanent))
+    return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (scope === COPILOT_CREDENTIAL_SCOPE && permanent) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ...(permanent ? { until_revoked: true } : { ttl_seconds: ttl }) }));

@@ -3,8 +3,10 @@
 **Statut : code à qualifier et déployer après revue ; aucune connexion Copilot réelle
 n'est établie par cette PR.** ChatGPT conserve son OAuth et ses identifiants.
 Copilot reçoit un jeton distinct, limité côté serveur à `mel_companion_status`.
-Son accès est désactivé tant que la configuration dédiée n'est pas installée et
-activée. Le jeton expire, est lié à l'URL exacte et peut être révoqué ; seul son
+Une lecture heartbeat `mel_observe` peut être activée séparément avec un flag et
+des grants D1 exact-PC/SHA ; elle est désactivée par défaut. L'accès de base est
+désactivé tant que la configuration dédiée n'est pas installée et activée. Le
+jeton expire, est lié à l'URL exacte et peut être révoqué ; seul son
 empreinte SHA-256 est stockée côté Worker. Le journal d'authentification contient
 uniquement l'événement et `accepted`/`denied`, jamais le jeton.
 
@@ -153,5 +155,24 @@ et `mel_act`. Chaque appel devra être autorisé côté serveur, pas seulement c
 dans `tools/list` : préserver les contrôles Broker, consentement local par
 appareil, STOP, propositions signées, anti-rejeu et audit. Qualifier séparément
 les refus, l'expiration, la révocation, l'isolation OAuth et le comportement sur
-un appareil réel avant tout élargissement de la liste GitHub. Les scopes actuels
-ne donnent aucune de ces permissions et ne permettent pas de contrôler MAX3.
+un appareil réel avant tout élargissement de la liste GitHub.
+
+Une première tranche de `mel_observe` peut être qualifiée indépendamment :
+quand `COPILOT_MCP_GUARDED_OBSERVE_ENABLED=true`, le serveur peut exposer
+uniquement les événements foreground/focus déjà reçus dans le heartbeat
+Express. L'autorisation est un grant distinct
+`companion:copilot:observe:<SHA_COMPILE>`, lié au PC exact, expirant au plus
+tard dans 30 jours et révocable. Elle exige aussi le grant D1 actif
+`companion:copilot:credential` lié au `credential_id` Copilot. La révocation
+des grants est relue lors de chaque appel et dans la requête D1 qui lit le
+heartbeat ; STOP et l'accès distant désactivé refusent la lecture. Le SHA vient
+du pin compilé `MEL_DEPLOYED_GIT_SHA`, jamais d'un paramètre ou d'une variable
+de requête.
+
+Cette tranche ne met pas en file d'observation et ne renvoie ni contenu de
+fenêtre/UIA, ni titre, ni capture d'écran. Elle ne donne aucun droit `mel_act`,
+PowerShell ou `mel_await`; le jeton Copilot ne peut pas emprunter `companion:control`
+ni le scope OAuth PowerShell. Le flag reste absent/désactivé par défaut. Les
+tests locaux ne qualifient pas le PC physique : seule cette recette indépendante
+peut établir sa qualification. Les autres capacités de la liste cible restent
+non implémentées ou non autorisées.

@@ -6,13 +6,16 @@ import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { isCopilotCredential, verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
 import {
-  observeCompanionForMcp,
+  observeCompanionForMcp, observeCopilotHeartbeatForMcp,
   proposeCompanionActionForMcp,
   awaitCompanionProposalForMcp,
   haltCompanionForMcp
 } from './companion-mcp-control.js';
 import { dispatchMelCapabilityMcp, MEL_CAPABILITY_MCP_SCOPE } from './mel-capability-mcp.js';
-import { copilotPowerShellProbeScope } from '../security/permission-broker.js';
+import {
+  assertPermissionGrant, COPILOT_CREDENTIAL_SCOPE,
+  copilotCompanionToolScope, copilotPowerShellProbeScope
+} from '../security/permission-broker.js';
 
 /**
  * The sole public-facing MCP surface for the existing Windows Companion.
@@ -47,6 +50,7 @@ export async function handleAuthenticatedCompanionMcp(
   // The preview can expose status and discovery, but must never advertise
   // desktop input tools even when the GitHub owner has the control scope.
   const controlAuthorized = verified &&
+    !copilotCredential &&
     env?.COMPANION_MCP_DESKTOP_ENABLED !== 'false' &&
     Array.isArray(identity?.scopes) &&
     identity.scopes.includes('companion:control');
@@ -69,7 +73,7 @@ export async function handleAuthenticatedCompanionMcp(
   }
 
   // Match the exact resource required by the command and result adapters.
-  const powerShellAuthorized = verified && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
+  const powerShellAuthorized = verified && !copilotCredential && request.url === env?.MCP_RESOURCE_URL && env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' &&
     identity.scopes?.includes('companion:powershell') && !!identity.powerShellPrincipal;
   const powerShellProbeWaitAuthorized = verified && copilotCredential &&
     request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeScope(env, 'wait') &&
@@ -77,9 +81,42 @@ export async function handleAuthenticatedCompanionMcp(
   const powerShellProbeExecAuthorized = verified && copilotCredential && !!identity.credentialId &&
     request.url === env?.MCP_RESOURCE_URL && !!copilotPowerShellProbeScope(env, 'exec') &&
     !!configuredPowerShellPrincipal(env);
+  const copilotObserveScope = copilotCompanionToolScope(env, 'observe');
+  const copilotObserveAuthorized = verified && copilotCredential && !!identity.credentialId &&
+    request.url === env?.MCP_RESOURCE_URL && !!copilotObserveScope &&
+    env?.COMPANION_MCP_DESKTOP_ENABLED !== 'false';
+  const observeCopilotHeartbeat = async args => {
+    const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+    if (!copilotObserveAuthorized || !owner || !copilotObserveScope) {
+      throw Object.assign(new Error('COPILOT_OBSERVE_NOT_AUTHORIZED'), { code: 'COPILOT_OBSERVE_NOT_AUTHORIZED' });
+    }
+    const grant = await assertPermissionGrant(env, {
+      owner, scope: copilotObserveScope, resource: args.computer_id, deviceId: args.computer_id
+    });
+    if (!grant.ok) {
+      throw Object.assign(new Error('COPILOT_OBSERVE_NOT_AUTHORIZED'), { code: 'COPILOT_OBSERVE_NOT_AUTHORIZED' });
+    }
+    const credentialGrant = await assertPermissionGrant(env, {
+      owner, scope: COPILOT_CREDENTIAL_SCOPE,
+      resource: identity.credentialId, deviceId: identity.credentialId
+    });
+    if (!credentialGrant.ok) {
+      throw Object.assign(new Error('COPILOT_OBSERVE_NOT_AUTHORIZED'), { code: 'COPILOT_OBSERVE_NOT_AUTHORIZED' });
+    }
+    return observeCopilotHeartbeatForMcp(env, {
+      computer_id: args.computer_id,
+      event_cursor: args.event_cursor,
+      owner_id: owner,
+      credential_id: identity.credentialId,
+      credential_source: identity.credentialSource || '',
+      scope: copilotObserveScope,
+      grant_id: grant.grant_id,
+      credential_grant_id: credentialGrant.grant_id
+    });
+  };
   // Never challenge ordinary requests for optional privileges. Only a denied
   // explicit call can signal insufficient_scope to a step-up capable client.
-  const challengeAllowed = !powerShellAuthorized && request.url === POWERSHELL_RESOURCE &&
+  const challengeAllowed = !copilotCredential && !powerShellAuthorized && request.url === POWERSHELL_RESOURCE &&
     Array.isArray(identity.scopes) && identity.scopes.includes('companion:status') &&
     !identity.scopes.includes(POWERSHELL_SCOPE) && configuredPowerShellPrincipal(env);
   const handlers = {
@@ -90,6 +127,7 @@ export async function handleAuthenticatedCompanionMcp(
     } : undefined,
     authorizedOwner: true,
     controlAuthorized,
+    copilotObserveAuthorized,
     powerShellAuthorized,
     powerShellProbeWaitAuthorized,
     powerShellProbeExecAuthorized,
@@ -102,6 +140,9 @@ export async function handleAuthenticatedCompanionMcp(
     }),
     readStatus: () => readCompanionStatusFromD1(env),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
+    ...(copilotObserveAuthorized && !controlAuthorized ? {
+      observe: args => observeCopilotHeartbeat(args)
+    } : {}),
     ...(controlAuthorized ? {
       observe: callbacks.observe || (args => observeCompanionForMcp(env, args)),
       act: callbacks.act || (args => proposeCompanionActionForMcp(env, args)),

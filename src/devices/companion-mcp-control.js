@@ -251,6 +251,66 @@ export function resumeExpressEvents(snapshot, previous) {
   return { status: "continuous", cursor, events: pending };
 }
 
+export async function observeCopilotHeartbeatForMcp(env, {
+  computer_id = "", event_cursor, owner_id = "", credential_id = "",
+  credential_source = "", scope = "", grant_id = "", credential_grant_id = ""
+} = {}) {
+  const now = Date.now();
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!env?.DB?.prepare || !/^[A-Za-z0-9._:-]{1,128}$/.test(computer_id) ||
+      !safeText(owner_id, 80) || !uuid.test(credential_id) || !uuid.test(grant_id) ||
+      !uuid.test(credential_grant_id) || !/^companion:copilot:observe:[a-f0-9]{40}$/.test(scope) ||
+      !["", "d1"].includes(credential_source) ||
+      (event_cursor !== undefined && (!event_cursor || !/^[a-f0-9]{32}$/.test(event_cursor.epoch || "") ||
+        !Number.isSafeInteger(event_cursor.sequence) || event_cursor.sequence < 0))) {
+    throw fail("COPILOT_OBSERVE_ARGUMENTS_INVALID");
+  }
+  const identityFence = credential_source === "d1"
+    ? `AND EXISTS (SELECT 1 FROM copilot_status_credentials cd
+        WHERE cd.credential_id=? AND cd.owner_id=? AND cd.audience=?
+          AND cd.status='ACTIVE' AND cd.expires_at>?)`
+    : "";
+  const bindings = [
+    computer_id, now - DEVICE_ONLINE_MAX_AGE_MS, now,
+    grant_id, owner_id, scope, now,
+    credential_grant_id, owner_id, credential_id, now
+  ];
+  if (credential_source === "d1") bindings.push(credential_id, owner_id, env.MCP_RESOURCE_URL, now);
+  let row;
+  try {
+    row = await env.DB.prepare(`SELECT d.* FROM computer_devices d
+      WHERE d.id=? AND d.platform='windows' AND d.halted=0
+        AND d.last_seen_at>? AND d.last_seen_at<=?
+        AND json_extract(d.metadata,'$.remote_access_enabled')=1
+        AND EXISTS (SELECT 1 FROM permission_grants g
+          WHERE g.grant_id=? AND g.owner_id=? AND g.scope=?
+            AND g.resource=d.id AND g.device_id=d.id
+            AND g.status='ACTIVE' AND g.expires_at>?)
+        AND EXISTS (SELECT 1 FROM permission_grants cg
+          WHERE cg.grant_id=? AND cg.owner_id=? AND cg.scope='companion:copilot:credential'
+            AND cg.resource=? AND cg.device_id=cg.resource
+            AND cg.status='ACTIVE' AND cg.expires_at>?)
+        ${identityFence}
+      LIMIT 1`).bind(...bindings).first();
+  } catch {
+    throw fail("COPILOT_OBSERVE_UNAVAILABLE");
+  }
+  if (!row) throw fail("COPILOT_OBSERVE_NOT_AUTHORIZED");
+  const device = rowToDevice(row, now);
+  const history = device.ui_event_history;
+  const receivedAt = history?.received_at;
+  const snapshot = receivedAt > 0 && receivedAt <= now && now - receivedAt < HEARTBEAT_MAX_AGE_MS
+    ? safeSnapshot({ ...history, observation_surface: "express" }) : {};
+  return {
+    computer_id: device.id,
+    observation_surface: "express",
+    event_source: "heartbeat",
+    snapshot: {},
+    event_history: resumeExpressEvents(snapshot, event_cursor),
+    ...(snapshot.ui_events ? { event_received_at: receivedAt } : {})
+  };
+}
+
 // Preserve the two safe, server-side queue phases. Never include a command
 // payload, device identifier, timestamps or raw diagnostic objects in MCP errors.
 export function observationFailureCode(command) {

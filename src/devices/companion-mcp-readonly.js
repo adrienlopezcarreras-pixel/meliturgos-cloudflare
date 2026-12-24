@@ -50,6 +50,26 @@ const OBSERVE_TOOL = {
     additionalProperties: false
   }
 };
+const COPILOT_OBSERVE_TOOL = {
+  ...OBSERVE_TOOL,
+  description: "Read only the recent foreground/focus heartbeat events already reported by the exact authorized Windows Companion. Does not queue a command, expose window content, or capture a screenshot.",
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      computer_id: ID,
+      observation_surface: { type: "string", enum: ["express"] },
+      event_source: { type: "string", enum: ["heartbeat"] },
+      include_screenshot: { type: "boolean", enum: [false] },
+      event_cursor: {
+        type: "object", additionalProperties: false, required: ["epoch", "sequence"],
+        properties: { epoch: { type: "string", pattern: "^[a-f0-9]{32}$" }, sequence: { type: "integer", minimum: 0 } }
+      }
+    },
+    required: ["computer_id", "observation_surface", "event_source", "include_screenshot"],
+    additionalProperties: false
+  }
+};
 
 const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E","CTRL+L","CTRL+T","CTRL+W","CTRL+TAB","CTRL+SHIFT+TAB","ALT+TAB","ALT+LEFT","ALT+RIGHT","ALT+UP","F5","SHIFT+F10","F2","F3","SHIFT+F3","CTRL+G","CTRL+SHIFT+G","CTRL+J","CTRL+H","CTRL+SHIFT+T","CTRL+X","CTRL+Z","CTRL+Y","SHIFT+LEFT","SHIFT+RIGHT","SHIFT+HOME","SHIFT+END","CTRL+HOME","CTRL+END"]);
 const ACTION_RECEIPT_WAIT_MS = 8000;
@@ -213,6 +233,17 @@ function validObserve(args) {
       (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu", "context_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
+function validCopilotObserve(args) {
+  const keys = ["computer_id", "observation_surface", "event_source", "include_screenshot"];
+  if (args && Object.hasOwn(args, "event_cursor")) keys.push("event_cursor");
+  return exactKeys(args, keys) && validId(args.computer_id) &&
+    args.observation_surface === "express" && args.event_source === "heartbeat" &&
+    args.include_screenshot === false &&
+    (args.event_cursor === undefined ||
+      (exactKeys(args.event_cursor, ["epoch", "sequence"]) &&
+       typeof args.event_cursor.epoch === "string" && /^[a-f0-9]{32}$/.test(args.event_cursor.epoch) &&
+       Number.isSafeInteger(args.event_cursor.sequence) && args.event_cursor.sequence >= 0));
+}
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
   for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window", "expected_input_context"]) {
@@ -363,7 +394,8 @@ function availableTools(deps) {
   const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
   const complete = deps.controlAuthorized === true &&
     ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
-  return [...statusTools,...(complete?TOOLS:[]),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),
+  const copilotObserve = deps.copilotObserveAuthorized === true && typeof deps.observe === "function";
+  return [...statusTools,...(complete?TOOLS:(copilotObserve?[COPILOT_OBSERVE_TOOL]:[])),...(canRequestConsent(deps)?[CONSENT_TOOL]:[]),
     ...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:
       [...(probeExecAvailable(deps)?[POWERSHELL_PROBE_EXEC_TOOL]:[]),...(probeWaitAvailable(deps)?[POWERSHELL_PROBE_WAIT_TOOL]:[])])]
     .filter(tool => toolAllowed(deps, tool.name));
@@ -383,7 +415,7 @@ function validHalt(args) {
 
 /**
  * @param {Request} request
- * @param {{ authorizedOwner: boolean, controlAuthorized: boolean,
+ * @param {{ authorizedOwner: boolean, controlAuthorized: boolean, copilotObserveAuthorized?: boolean,
  * observe?: Function, act?: Function, awaitProposal?: Function, halt?: Function }} deps
  */
 export async function handleCompanionMcp(request, deps) {
@@ -486,9 +518,12 @@ export async function handleCompanionMcp(request, deps) {
           return toolError(id,JSON.stringify({ok:false,code:submit?"MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY":"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY",computer_id:args.computer_id,request_key:submit?args.idempotency_key:args.request_key,executed:null,verified:false}));
         }
       }
-      if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
       if (name === OBSERVE_TOOL.name) {
-        if (!validObserve(args) || typeof deps.observe !== "function")
+        const restrictedCopilot = deps.copilotObserveAuthorized === true && deps.controlAuthorized !== true;
+        if (!restrictedCopilot && deps.controlAuthorized !== true)
+          return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
+        if (!(restrictedCopilot ? validCopilotObserve(args) : validObserve(args)) ||
+            typeof deps.observe !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         if (args.event_stream_batches !== undefined) {
           const token = body.params?._meta?.progressToken;
@@ -525,6 +560,7 @@ export async function handleCompanionMcp(request, deps) {
           return toolError(id, code);
         }
       }
+      if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
       if (name === ACT_TOOL.name) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
