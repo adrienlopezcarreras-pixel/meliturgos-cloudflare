@@ -628,7 +628,7 @@ jobs:
       - name: Exercise restricted Windows token primitive without creating accounts
         if: needs.contract.outputs.package == 'true'
         shell: powershell
-        run: .\tests\windows\companion-restricted-identity-tests.ps1
+        run: .\tests\windows\companion-restricted-identity-tests.ps1 -DiagnoseInitialization
 
       - name: Prove PNG screenshot upload is a raw byte array
         if: needs.contract.outputs.package == 'true'

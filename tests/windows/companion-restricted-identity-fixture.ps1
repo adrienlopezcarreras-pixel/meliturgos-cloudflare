@@ -50,6 +50,21 @@ public static class ViaRestrictedIdentityFixture
     static extern bool GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, out uint exitCode);
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint exitCode);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
+    static extern System.IntPtr GetProcessWindowStation();
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
+    static extern System.IntPtr GetThreadDesktop(uint threadId);
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
+    static extern bool GetUserObjectSecurity(System.IntPtr handle, ref uint requested, System.IntPtr descriptor,
+        uint length, out uint needed);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct GenericMapping { public uint Read, Write, Execute, All; }
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool AccessCheck(System.IntPtr descriptor, Microsoft.Win32.SafeHandles.SafeFileHandle token,
+        uint desired, ref GenericMapping mapping, System.IntPtr privileges, ref uint privilegeLength,
+        out uint granted, out bool access);
 
     static void Check(bool value, string error) { if (!value) throw new System.InvalidOperationException(error); }
     static void Reject(System.Action action, string error)
@@ -69,10 +84,78 @@ public static class ViaRestrictedIdentityFixture
         Check(method != null, "LAB_LAUNCHER_MISSING");
         try {
             return method.Invoke(null, new object[] { token, executable, command,
-                System.Environment.SystemDirectory, timeout, authorized });
+                System.Environment.SystemDirectory, timeout, authorized, new ViaLocalRevocationFence() });
         } catch (System.Reflection.TargetInvocationException ex) {
             throw ex.InnerException;
         }
+    }
+
+    public static void TestLocalRevocationFence()
+    {
+        var revokedFirst = new ViaLocalRevocationFence();
+        revokedFirst.Revoke();
+        bool denied = false;
+        try { revokedFirst.Admit(() => { throw new System.Exception("UNEXPECTED_START"); }, () => { }); }
+        catch (System.OperationCanceledException) { denied = true; }
+        Check(denied, "LAB_FENCE_REVOKED_ADMISSION");
+
+        var fence = new ViaLocalRevocationFence();
+        var entered = new System.Threading.ManualResetEventSlim(false);
+        var release = new System.Threading.ManualResetEventSlim(false);
+        var revokeEntered = new System.Threading.ManualResetEventSlim(false);
+        int started = 0, stopped = 0;
+        var startTask = System.Threading.Tasks.Task.Run(() => fence.Admit(
+            () => { entered.Set(); if (!release.Wait(5000)) throw new System.TimeoutException("LAB_FENCE_RELEASE_TIMEOUT"); started++; },
+            () => { stopped++; }));
+        Check(entered.Wait(5000), "LAB_FENCE_START_NOT_ENTERED");
+        var revokeTask = System.Threading.Tasks.Task.Run(() => { revokeEntered.Set(); fence.Revoke(); });
+        try {
+            Check(revokeEntered.Wait(5000), "LAB_FENCE_REVOKE_NOT_ENTERED");
+            Check(!revokeTask.Wait(100), "LAB_FENCE_REVOKE_RACED_START");
+        } finally { release.Set(); }
+        Check(startTask.Wait(5000) && revokeTask.Wait(5000), "LAB_FENCE_TASK_TIMEOUT");
+        Check(started == 1 && stopped == 1, "LAB_FENCE_STOP_NOT_CONFIRMED");
+        startTask.Result.Dispose();
+        fence.Revoke();
+        Check(stopped == 1, "LAB_FENCE_STOP_REPEATED");
+
+        var cleanupFence = new ViaLocalRevocationFence();
+        int cleanup = 0;
+        try { cleanupFence.Admit(() => { throw new System.InvalidOperationException("LAB_START_FAILURE"); }, () => { cleanup++; }); }
+        catch (System.InvalidOperationException ex) { Check(ex.Message == "LAB_START_FAILURE", "LAB_FENCE_WRONG_START_ERROR"); }
+        Check(cleanup == 1, "LAB_FENCE_START_CLEANUP_MISSING");
+        var failedCleanup = new ViaLocalRevocationFence();
+        int cleanupAttempts = 0;
+        bool bothErrors = false;
+        try {
+            failedCleanup.Admit(() => { throw new System.InvalidOperationException("LAB_START_FAILURE"); },
+                () => { if (++cleanupAttempts == 1) throw new System.InvalidOperationException("LAB_STOP_FAILURE"); });
+        } catch (System.AggregateException ex) { bothErrors = ex.InnerExceptions.Count == 2; }
+        Check(bothErrors, "LAB_FENCE_CLEANUP_FAILURE_HIDDEN");
+        failedCleanup.Revoke();
+        Check(cleanupAttempts == 2, "LAB_FENCE_FAILED_CLEANUP_NOT_RETRIED");
+
+        var failedStop = new ViaLocalRevocationFence();
+        int attempts = 0, otherStopped = 0;
+        failedStop.Admit(() => { }, () => { if (++attempts == 1) throw new System.InvalidOperationException("LAB_STOP_FAILURE"); });
+        failedStop.Admit(() => { }, () => { otherStopped++; });
+        bool surfaced = false;
+        try { failedStop.Revoke(); }
+        catch (System.AggregateException ex) { surfaced = ex.Message.StartsWith("LOCAL_FENCE_STOP_FAILED", System.StringComparison.Ordinal); }
+        Check(surfaced && otherStopped == 1, "LAB_FENCE_STOP_FAILURE_HIDDEN");
+        denied = false;
+        try { failedStop.Admit(() => { }, () => { }); }
+        catch (System.OperationCanceledException) { denied = true; }
+        Check(denied, "LAB_FENCE_REOPENED_AFTER_FAILURE");
+        failedStop.Revoke();
+        Check(attempts == 2, "LAB_FENCE_STOP_NOT_RETRIED");
+
+        var recursive = new ViaLocalRevocationFence();
+        int recursiveCleanup = 0;
+        bool rejected = false;
+        try { recursive.Admit(() => recursive.Revoke(), () => { recursiveCleanup++; }); }
+        catch (System.InvalidOperationException ex) { rejected = ex.Message == "LOCAL_FENCE_REENTRANT"; }
+        Check(rejected && recursiveCleanup == 1, "LAB_FENCE_REENTRANCY_NOT_REJECTED");
     }
 
     static string DiagnosticLaunch(Microsoft.Win32.SafeHandles.SafeFileHandle token, bool minimalEnvironment)
@@ -127,8 +210,62 @@ public static class ViaRestrictedIdentityFixture
                 }) {
                     System.Console.WriteLine("LAB_INIT_DIAGNOSTIC token=" + pair.Key + " env=empty no_job=" + DiagnosticLaunch(pair.Value, false));
                     System.Console.WriteLine("LAB_INIT_DIAGNOSTIC token=" + pair.Key + " env=systemroot no_job=" + DiagnosticLaunch(pair.Value, true));
+                    System.Console.WriteLine("LAB_ACCESS_DIAGNOSTIC token=" + pair.Key + " file=cmd read=" + DiagnosticFileAccess(pair.Value, "cmd.exe"));
+                    System.Console.WriteLine("LAB_ACCESS_DIAGNOSTIC token=" + pair.Key + " file=ntdll read=" + DiagnosticFileAccess(pair.Value, "ntdll.dll"));
+                    System.Console.WriteLine("LAB_ACCESS_DIAGNOSTIC token=" + pair.Key + " file=kernel32 read=" + DiagnosticFileAccess(pair.Value, "kernel32.dll"));
+                    System.Console.WriteLine("LAB_ACCESS_DIAGNOSTIC token=" + pair.Key + " object=windowstation access=" +
+                        DiagnosticUserObjectAccess(pair.Value, GetProcessWindowStation(), 0x23));
+                    System.Console.WriteLine("LAB_ACCESS_DIAGNOSTIC token=" + pair.Key + " object=desktop access=" +
+                        DiagnosticUserObjectAccess(pair.Value, GetThreadDesktop(GetCurrentThreadId()), 0x83));
                 }
             }
+        }
+    }
+
+    static string DiagnosticFileAccess(Microsoft.Win32.SafeHandles.SafeFileHandle token, string name)
+    {
+        Microsoft.Win32.SafeHandles.SafeFileHandle impersonation;
+        if (!DuplicateTokenEx(token.DangerousGetHandle(), 0x000c, System.IntPtr.Zero, 2, 2, out impersonation))
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "LAB_DIAGNOSTIC_TOKEN_FAILED");
+        using (impersonation) {
+            if (!ImpersonateLoggedOnUser(impersonation.DangerousGetHandle()))
+                throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "LAB_DIAGNOSTIC_IMPERSONATION_FAILED");
+            try {
+                try {
+                    using (var stream = System.IO.File.OpenRead(System.IO.Path.Combine(System.Environment.SystemDirectory, name)))
+                        return "ALLOW";
+                } catch (System.UnauthorizedAccessException) { return "DENIED"; }
+            } finally {
+                if (!RevertToSelf()) System.Environment.FailFast("LAB_DIAGNOSTIC_REVERT_FAILED");
+            }
+        }
+    }
+
+    static string DiagnosticUserObjectAccess(Microsoft.Win32.SafeHandles.SafeFileHandle token, System.IntPtr handle, uint desired)
+    {
+        if (handle == System.IntPtr.Zero) return "NO_HANDLE";
+        uint requested = 7, size;
+        GetUserObjectSecurity(handle, ref requested, System.IntPtr.Zero, 0, out size);
+        if (size == 0 || size > 65536) return "DESCRIPTOR_ERROR_" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        System.IntPtr descriptor = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)size);
+        System.IntPtr privileges = System.Runtime.InteropServices.Marshal.AllocHGlobal(1024);
+        try {
+            if (!GetUserObjectSecurity(handle, ref requested, descriptor, size, out size))
+                return "DESCRIPTOR_ERROR_" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            Microsoft.Win32.SafeHandles.SafeFileHandle impersonation;
+            if (!DuplicateTokenEx(token.DangerousGetHandle(), 0x000c, System.IntPtr.Zero, 2, 2, out impersonation))
+                return "TOKEN_ERROR_" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            using (impersonation) {
+                var mapping = new GenericMapping();
+                uint length = 1024, granted;
+                bool access;
+                if (!AccessCheck(descriptor, impersonation, desired, ref mapping, privileges, ref length, out granted, out access))
+                    return "ACCESS_CHECK_ERROR_" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return access ? "ALLOW" : "DENIED";
+            }
+        } finally {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(privileges);
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(descriptor);
         }
     }
 
@@ -150,12 +287,12 @@ public static class ViaRestrictedIdentityFixture
             Check(exitCode == 17, "LAB_LAUNCHER_EXIT_INVALID_0x" + exitCode.ToString("X8"));
             int calls = 0;
             denied = false;
-            try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => ++calls == 1); }
+            try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => ++calls < 3); }
             catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_DENIED"; }
-            Check(denied && calls == 2, "LAB_LAUNCHER_PRE_RESUME_NOT_DENIED");
+            Check(denied && calls == 3, "LAB_LAUNCHER_PRE_RESUME_NOT_DENIED");
             calls = 0;
             denied = false;
-            try { InvokeLauncher(fixtureToken, cmd, loop, 5000, () => ++calls < 5); }
+            try { InvokeLauncher(fixtureToken, cmd, loop, 5000, () => ++calls < 6); }
             catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_REVOKED"; }
             Check(denied, "LAB_LAUNCHER_REVOCATION_NOT_ENFORCED");
             bool timedOut = false;

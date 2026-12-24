@@ -31,6 +31,11 @@ internal static class ViaIsolatedProcess
         public IoCounters Io;
         public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicAccounting {
+        public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+        public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct StartupInfo {
         public int Size;
@@ -43,6 +48,14 @@ internal static class ViaIsolatedProcess
     struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }
     [StructLayout(LayoutKind.Sequential)]
     struct ProcessInformation { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+    sealed class ChildHandles : IDisposable {
+        internal readonly SafeFileHandle Process, Thread;
+        internal ChildHandles(ProcessInformation value) {
+            Process = new SafeFileHandle(value.Process, true);
+            Thread = new SafeFileHandle(value.Thread, true);
+        }
+        public void Dispose() { Thread.Dispose(); Process.Dispose(); }
+    }
 
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
@@ -69,6 +82,9 @@ internal static class ViaIsolatedProcess
     static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(SafeFileHandle job, int type,
+        out BasicAccounting info, uint length, IntPtr returned);
 
     static Win32Exception Failure(string code)
     {
@@ -78,7 +94,11 @@ internal static class ViaIsolatedProcess
     static SafeFileHandle NewJob()
     {
         SafeFileHandle job = CreateJobObject(IntPtr.Zero, null);
-        if (job.IsInvalid) { job.Dispose(); throw Failure("ISOLATED_JOB_CREATE_FAILED"); }
+        if (job.IsInvalid) {
+            Win32Exception error = Failure("ISOLATED_JOB_CREATE_FAILED");
+            job.Dispose();
+            throw error;
+        }
         IntPtr data = IntPtr.Zero;
         try {
             var limits = new ExtendedLimits();
@@ -95,14 +115,15 @@ internal static class ViaIsolatedProcess
 
     // Both SIDs and executable inputs must be selected by trusted local policy.
     internal static uint Run(IntPtr source, string expectedSid, string ownerSid, string executable,
-        string commandLine, string directory, int timeoutMilliseconds, Func<bool> stillAuthorized)
+        string commandLine, string directory, int timeoutMilliseconds, Func<bool> stillAuthorized,
+        ViaLocalRevocationFence fence)
     {
         using (SafeFileHandle token = ViaRestrictedIdentity.CreateForDistinctIdentity(source, expectedSid, ownerSid))
-            return RunRestricted(token, executable, commandLine, directory, timeoutMilliseconds, stillAuthorized);
+            return RunRestricted(token, executable, commandLine, directory, timeoutMilliseconds, stillAuthorized, fence);
     }
 
     static uint RunRestricted(SafeFileHandle token, string executable, string commandLine,
-        string directory, int timeoutMilliseconds, Func<bool> stillAuthorized)
+        string directory, int timeoutMilliseconds, Func<bool> stillAuthorized, ViaLocalRevocationFence fence)
     {
         if (token == null || token.IsInvalid || token.IsClosed) throw new ArgumentException("ISOLATED_TOKEN_REQUIRED");
         if (String.IsNullOrEmpty(executable) || !Path.IsPathRooted(executable) ||
@@ -113,78 +134,124 @@ internal static class ViaIsolatedProcess
         if (timeoutMilliseconds < 1 || timeoutMilliseconds > 600000)
             throw new ArgumentOutOfRangeException("timeoutMilliseconds");
         if (stillAuthorized == null) throw new ArgumentNullException("stillAuthorized");
-        if (!stillAuthorized()) throw new OperationCanceledException("ISOLATED_AUTHORIZATION_DENIED");
+        if (fence == null) throw new ArgumentNullException("fence");
+        fence.ThrowIfRevoked();
+        if (!stillAuthorized()) {
+            fence.Revoke();
+            throw new OperationCanceledException("ISOLATED_AUTHORIZATION_DENIED");
+        }
 
-        using (SafeFileHandle job = NewJob()) {
-            IntPtr attributes = IntPtr.Zero, jobs = IntPtr.Zero, environment = IntPtr.Zero;
-            bool initialized = false;
-            ProcessInformation created = new ProcessInformation();
+        SafeFileHandle job = NewJob();
+        bool ownedByFence = false;
+        try {
+            ChildHandles child = null;
             try {
-                UIntPtr bytes = UIntPtr.Zero;
-                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref bytes);
-                ulong size = bytes.ToUInt64();
-                if (size == 0 || size > 65536) throw new InvalidOperationException("ISOLATED_ATTRIBUTES_SIZE");
-                attributes = Marshal.AllocHGlobal((int)size);
-                if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref bytes))
-                    throw Failure("ISOLATED_ATTRIBUTES_INIT_FAILED");
-                initialized = true;
-                jobs = Marshal.AllocHGlobal(IntPtr.Size);
-                Marshal.WriteIntPtr(jobs, job.DangerousGetHandle());
-                if (!UpdateProcThreadAttribute(attributes, 0, JobListAttribute, jobs,
-                    (UIntPtr)(uint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
-                    throw Failure("ISOLATED_JOB_ATTRIBUTE_FAILED");
-                environment = Marshal.AllocHGlobal(4);
-                Marshal.WriteInt32(environment, 0);
-                var startup = new StartupInfoEx();
-                startup.Startup.Size = Marshal.SizeOf(typeof(StartupInfoEx));
-                startup.Attributes = attributes;
-                if (!CreateProcessAsUser(token, executable, new StringBuilder(commandLine), IntPtr.Zero,
-                    IntPtr.Zero, false, CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfoPresent |
-                    CreateNoWindow, environment, directory, ref startup, out created))
-                    throw Failure("ISOLATED_PROCESS_CREATE_FAILED");
-            } finally {
-                if (initialized) DeleteProcThreadAttributeList(attributes);
-                if (attributes != IntPtr.Zero) Marshal.FreeHGlobal(attributes);
-                if (jobs != IntPtr.Zero) Marshal.FreeHGlobal(jobs);
-                if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
-            }
-
-            using (var process = new SafeFileHandle(created.Process, true))
-            using (var thread = new SafeFileHandle(created.Thread, true)) {
-                bool inJob;
-                if (!IsProcessInJob(process, job, out inJob)) throw Failure("ISOLATED_JOB_QUERY_FAILED");
-                if (!inJob) throw new InvalidOperationException("ISOLATED_JOB_MISSING");
-                if (!stillAuthorized()) throw new OperationCanceledException("ISOLATED_AUTHORIZATION_DENIED");
-                uint previous = ResumeThread(thread);
-                if (previous == UInt32.MaxValue) throw Failure("ISOLATED_RESUME_FAILED");
-                if (previous != 1) throw new InvalidOperationException("ISOLATED_SUSPEND_COUNT_INVALID");
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                while (true) {
-                    if (!stillAuthorized()) {
-                        Stop(job, process);
-                        throw new OperationCanceledException("ISOLATED_AUTHORIZATION_REVOKED");
+                try {
+                    using (fence.Admit(() => {
+                        ownedByFence = true;
+                        if (!stillAuthorized()) throw new OperationCanceledException("ISOLATED_AUTHORIZATION_DENIED");
+                        child = StartSuspended(token, job, executable, commandLine, directory);
+                        bool inJob;
+                        if (!IsProcessInJob(child.Process, job, out inJob)) throw Failure("ISOLATED_JOB_QUERY_FAILED");
+                        if (!inJob) throw new InvalidOperationException("ISOLATED_JOB_MISSING");
+                        if (!stillAuthorized()) throw new OperationCanceledException("ISOLATED_AUTHORIZATION_DENIED");
+                        uint previous = ResumeThread(child.Thread);
+                        if (previous == UInt32.MaxValue) throw Failure("ISOLATED_RESUME_FAILED");
+                        if (previous != 1) throw new InvalidOperationException("ISOLATED_SUSPEND_COUNT_INVALID");
+                    }, () => {
+                        if (child != null) Stop(job, child.Process);
+                        if (child != null) child.Dispose();
+                        job.Dispose();
+                        ownedByFence = false;
+                    })) {
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (true) {
+                            fence.ThrowIfRevoked();
+                            if (!stillAuthorized()) {
+                                fence.Revoke();
+                                throw new OperationCanceledException("ISOLATED_AUTHORIZATION_REVOKED");
+                            }
+                            long remaining = timeoutMilliseconds - clock.ElapsedMilliseconds;
+                            if (remaining <= 0) throw new TimeoutException("ISOLATED_PROCESS_TIMEOUT");
+                            uint state = WaitForSingleObject(child.Process, (uint)Math.Min(remaining, 100));
+                            if (state == 0) break;
+                            if (state != 0x102) throw Failure("ISOLATED_WAIT_FAILED");
+                        }
+                        fence.ThrowIfRevoked();
+                        if (!stillAuthorized()) {
+                            fence.Revoke();
+                            throw new OperationCanceledException("ISOLATED_AUTHORIZATION_REVOKED");
+                        }
+                        uint exitCode;
+                        if (!GetExitCodeProcess(child.Process, out exitCode)) throw Failure("ISOLATED_EXIT_CODE_FAILED");
+                        return exitCode;
                     }
-                    long remaining = timeoutMilliseconds - clock.ElapsedMilliseconds;
-                    if (remaining <= 0) {
-                        Stop(job, process);
-                        throw new TimeoutException("ISOLATED_PROCESS_TIMEOUT");
-                    }
-                    uint state = WaitForSingleObject(process, (uint)Math.Min(remaining, 100));
-                    if (state == 0) break;
-                    if (state != 0x102) throw Failure("ISOLATED_WAIT_FAILED");
+                } catch (OperationCanceledException) {
+                    fence.Revoke();
+                    throw;
+                } catch (ObjectDisposedException) {
+                    fence.ThrowIfRevoked();
+                    throw;
                 }
-                if (!stillAuthorized()) throw new OperationCanceledException("ISOLATED_AUTHORIZATION_REVOKED");
-                uint exitCode;
-                if (!GetExitCodeProcess(process, out exitCode)) throw Failure("ISOLATED_EXIT_CODE_FAILED");
-                return exitCode;
+            } finally {
+                if (!ownedByFence && child != null) child.Dispose();
             }
+        } finally {
+            if (!ownedByFence) job.Dispose();
+        }
+    }
+
+    static ChildHandles StartSuspended(SafeFileHandle token, SafeFileHandle job, string executable,
+        string commandLine, string directory)
+    {
+        IntPtr attributes = IntPtr.Zero, jobs = IntPtr.Zero, environment = IntPtr.Zero;
+        bool initialized = false;
+        try {
+            UIntPtr bytes = UIntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref bytes);
+            ulong size = bytes.ToUInt64();
+            if (size == 0 || size > 65536) throw new InvalidOperationException("ISOLATED_ATTRIBUTES_SIZE");
+            attributes = Marshal.AllocHGlobal((int)size);
+            if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref bytes))
+                throw Failure("ISOLATED_ATTRIBUTES_INIT_FAILED");
+            initialized = true;
+            jobs = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobs, job.DangerousGetHandle());
+            if (!UpdateProcThreadAttribute(attributes, 0, JobListAttribute, jobs,
+                (UIntPtr)(uint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                throw Failure("ISOLATED_JOB_ATTRIBUTE_FAILED");
+            environment = Marshal.AllocHGlobal(4);
+            Marshal.WriteInt32(environment, 0);
+            var startup = new StartupInfoEx();
+            startup.Startup.Size = Marshal.SizeOf(typeof(StartupInfoEx));
+            startup.Attributes = attributes;
+            ProcessInformation created;
+            if (!CreateProcessAsUser(token, executable, new StringBuilder(commandLine), IntPtr.Zero,
+                IntPtr.Zero, false, CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfoPresent |
+                CreateNoWindow, environment, directory, ref startup, out created))
+                throw Failure("ISOLATED_PROCESS_CREATE_FAILED");
+            return new ChildHandles(created);
+        } finally {
+            if (initialized) DeleteProcThreadAttributeList(attributes);
+            if (attributes != IntPtr.Zero) Marshal.FreeHGlobal(attributes);
+            if (jobs != IntPtr.Zero) Marshal.FreeHGlobal(jobs);
+            if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
         }
     }
 
     static void Stop(SafeFileHandle job, SafeFileHandle process)
     {
         if (!TerminateJobObject(job, 1)) throw Failure("ISOLATED_JOB_TERMINATE_FAILED");
-        if (WaitForSingleObject(process, 5000) != 0)
-            throw new InvalidOperationException("ISOLATED_PROCESS_STOP_UNCONFIRMED");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true) {
+            BasicAccounting accounting;
+            if (!QueryInformationJobObject(job, 1, out accounting,
+                (uint)Marshal.SizeOf(typeof(BasicAccounting)), IntPtr.Zero))
+                throw Failure("ISOLATED_JOB_ACCOUNTING_FAILED");
+            if (accounting.ActiveProcesses == 0 && WaitForSingleObject(process, 0) == 0) return;
+            if (clock.ElapsedMilliseconds >= 5000)
+                throw new InvalidOperationException("ISOLATED_JOB_STOP_UNCONFIRMED");
+            System.Threading.Thread.Sleep(20);
+        }
     }
 }

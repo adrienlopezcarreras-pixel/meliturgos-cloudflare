@@ -295,6 +295,15 @@ intervalles n'est pas une clôture atomique de la course entre révocation et
 reprise. Le Job Object ne bloque pas la création indirecte via WMI ni d'autres
 services. Ne pas activer ce lanceur sur cette base.
 
+`windows-companion/ViaLocalRevocationFence.cs` fournit une barrière **locale,
+reliée uniquement au lanceur candidat** : l'admission et la révocation sont
+sérialisées, la révocation refuse toute admission ultérieure et appelle
+l'arrêt de chaque opération suivie. Un échec d'arrêt est remonté et reste
+réessayable ; les callbacks doivent être bornés et l'arrêt doit confirmer
+lui-même la terminaison. Le candidat interroge le nombre de processus actifs
+du job après arrêt. Les tests de concurrence ne prouvent ni cet arrêt réel,
+ni une révocation atomique distribuée D1/Worker/Windows.
+
 La qualification du lancement distinct exige une VM jetable, un compte factice
 distinct autorisé et préprovisionné, des ACL factices spécifiques et une
 autorité de test contrôlée. Les droits système nécessaires à
@@ -302,6 +311,21 @@ autorité de test contrôlée. Les droits système nécessaires à
 restreint doivent être établis par l'administrateur de la VM, sans modifier
 les ACL système ni des ressources réelles par ces scripts. Aucun script de ce
 lot ne qualifie encore le lancement sous identité distincte.
+
+Au SHA `adba6c0`, le diagnostic natif CI a exécuté `cmd /c exit 17` sans Job
+Object et sans transmettre l'environnement du parent. Avec le jeton courant,
+la sortie vaut `17`, avec environnement vide comme avec `SystemRoot`/`windir`.
+Avec les jetons restreints de fixture, les sorties sont respectivement
+`0xC0000142` (SID restrictif Everyone) et `0xC0000022` (SID utilisateur),
+dans les deux environnements. Cela relie l'échec au contexte du jeton dans ce
+test, mais ne désigne pas encore la ressource ou DLL inaccessible ; aucun
+profil distinct n'a été chargé ni testé. Ne pas élargir les SID ou les ACL
+système pour faire passer la CI. Prouver séparément les droits de session,
+station, bureau, exécutables et dépendances dans la VM factice.
+La matrice peut être reproduite dans cette VM, sans journaliser de secret, par
+`.\tests\windows\companion-restricted-identity-tests.ps1 -DiagnoseInitialization` ;
+elle démarre des processus locaux factices sous le compte courant et ne qualifie
+pas une identité distincte.
 
 #### Qualification du jeton avec un compte factice distinct
 
