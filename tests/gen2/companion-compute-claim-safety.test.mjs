@@ -66,7 +66,7 @@ function hasClaimFence(s){
   && /status=\?/.test(guard)
   && /COMPUTER_COMMAND_STATUS\.FAILED/.test(guard)
   && /status=\? AND EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0\)/.test(sql)
-  && /\+grantFence\+max2Claim\.sql/.test(sql)
+  && /\+grantFence\+copilotFence\+max2Claim\.sql/.test(sql)
   && /\.bind\(\.\.\.claimBindings,\.\.\.max2Claim\.bindings\)/.test(sql);
 }
 test('claim endpoint revalidates before atomic PENDING to RUNNING update',async()=>{
@@ -86,8 +86,12 @@ test('claim endpoint revalidates before atomic PENDING to RUNNING update',async(
     "if(false)"
   ],
   [
-    "+grantFence+max2Claim.sql",
-    "+grantFence"
+    "+grantFence+copilotFence+max2Claim.sql",
+    "+grantFence+copilotFence"
+  ],
+  [
+    "+grantFence+copilotFence+max2Claim.sql",
+    "+grantFence+max2Claim.sql"
   ],
   [
     "...claimBindings,...max2Claim.bindings",
