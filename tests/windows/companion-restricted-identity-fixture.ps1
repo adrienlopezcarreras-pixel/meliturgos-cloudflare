@@ -29,6 +29,27 @@ public static class ViaRestrictedIdentityFixture
     static extern bool CreateRestrictedToken(System.IntPtr token, uint flags, uint disableCount,
         System.IntPtr disabled, uint privilegeCount, System.IntPtr privileges, uint restrictedCount,
         System.IntPtr restricted, out Microsoft.Win32.SafeHandles.SafeFileHandle result);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    struct DiagnosticStartup {
+        public int Size;
+        public string Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XCount, YCount, Fill, Flags;
+        public ushort Show, ReservedSize;
+        public System.IntPtr Reserved2, StdInput, StdOutput, StdError;
+    }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct DiagnosticProcess { public System.IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateProcessAsUser(Microsoft.Win32.SafeHandles.SafeFileHandle token, string app,
+        System.Text.StringBuilder command, System.IntPtr processAttributes, System.IntPtr threadAttributes,
+        bool inherit, uint flags, System.IntPtr environment, string directory,
+        ref DiagnosticStartup startup, out DiagnosticProcess process);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint milliseconds);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, out uint exitCode);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint exitCode);
 
     static void Check(bool value, string error) { if (!value) throw new System.InvalidOperationException(error); }
     static void Reject(System.Action action, string error)
@@ -51,6 +72,63 @@ public static class ViaRestrictedIdentityFixture
                 System.Environment.SystemDirectory, timeout, authorized });
         } catch (System.Reflection.TargetInvocationException ex) {
             throw ex.InnerException;
+        }
+    }
+
+    static string DiagnosticLaunch(Microsoft.Win32.SafeHandles.SafeFileHandle token, bool minimalEnvironment)
+    {
+        string cmd = System.IO.Path.Combine(System.Environment.SystemDirectory, "cmd.exe");
+        string windows = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Windows);
+        if (System.String.IsNullOrEmpty(windows)) throw new System.InvalidOperationException("LAB_WINDOWS_DIRECTORY_MISSING");
+        string block = minimalEnvironment ? "SystemRoot=" + windows + "\0windir=" + windows + "\0\0" : "\0\0";
+        byte[] bytes = System.Text.Encoding.Unicode.GetBytes(block);
+        System.IntPtr environment = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes.Length);
+        try {
+            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, environment, bytes.Length);
+            var startup = new DiagnosticStartup();
+            startup.Size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(DiagnosticStartup));
+            DiagnosticProcess created;
+            if (!CreateProcessAsUser(token, cmd, new System.Text.StringBuilder("\"" + cmd + "\" /d /c exit 17"),
+                System.IntPtr.Zero, System.IntPtr.Zero, false, 0x08000400, environment,
+                System.Environment.SystemDirectory, ref startup, out created))
+                return "CREATE_ERROR_" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            using (var process = new Microsoft.Win32.SafeHandles.SafeFileHandle(created.Process, true))
+            using (var thread = new Microsoft.Win32.SafeHandles.SafeFileHandle(created.Thread, true)) {
+                uint wait = WaitForSingleObject(process, 5000);
+                if (wait == 0x102) {
+                    if (!TerminateProcess(process, 1) || WaitForSingleObject(process, 5000) != 0)
+                        throw new System.InvalidOperationException("LAB_DIAGNOSTIC_STOP_FAILED");
+                    return "TIMEOUT";
+                }
+                if (wait != 0) throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "LAB_DIAGNOSTIC_WAIT_FAILED");
+                uint exitCode;
+                if (!GetExitCodeProcess(process, out exitCode))
+                    throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "LAB_DIAGNOSTIC_EXIT_FAILED");
+                return "EXIT_0x" + exitCode.ToString("X8");
+            }
+        } finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(environment); }
+    }
+
+    public static void DiagnoseLauncherInitialization()
+    {
+        Microsoft.Win32.SafeHandles.SafeFileHandle source;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0b, out source))
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        using (source)
+        using (var world = CreateLauncherFixtureToken(source)) {
+            var method = typeof(ViaRestrictedIdentity).GetMethod("RestrictToken",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Check(method != null, "RESTRICTED_TOKEN_FIXTURE_METHOD_MISSING");
+            using (var user = (Microsoft.Win32.SafeHandles.SafeFileHandle)method.Invoke(null, new object[] { source.DangerousGetHandle() })) {
+                foreach (var pair in new[] {
+                    new System.Collections.Generic.KeyValuePair<string, Microsoft.Win32.SafeHandles.SafeFileHandle>("current", source),
+                    new System.Collections.Generic.KeyValuePair<string, Microsoft.Win32.SafeHandles.SafeFileHandle>("world", world),
+                    new System.Collections.Generic.KeyValuePair<string, Microsoft.Win32.SafeHandles.SafeFileHandle>("user", user)
+                }) {
+                    System.Console.WriteLine("LAB_INIT_DIAGNOSTIC token=" + pair.Key + " env=empty no_job=" + DiagnosticLaunch(pair.Value, false));
+                    System.Console.WriteLine("LAB_INIT_DIAGNOSTIC token=" + pair.Key + " env=systemroot no_job=" + DiagnosticLaunch(pair.Value, true));
+                }
+            }
         }
     }
 

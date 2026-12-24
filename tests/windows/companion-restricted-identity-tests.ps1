@@ -10,6 +10,7 @@ $fixtureRoot = & (Join-Path $PSScriptRoot 'companion-isolation-lab-prepare.ps1')
 try {
   Set-RestrictedFixtureAcl $fixtureRoot ([Security.Principal.WindowsIdentity]::GetCurrent().User)
   [ViaRestrictedIdentityFixture]::TestCurrentIdentity($fixtureRoot)
+  [ViaRestrictedIdentityFixture]::DiagnoseLauncherInitialization()
   [ViaRestrictedIdentityFixture]::TestLauncherLifecycle()
 } finally {
   & (Join-Path $PSScriptRoot 'companion-isolation-lab-cleanup.ps1') -FixtureRoot $fixtureRoot -DisposableVmConfirmed
