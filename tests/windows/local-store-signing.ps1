@@ -9,6 +9,23 @@ $root = Join-Path $env:RUNNER_TEMP ('local-sign-fixture-' + [Guid]::NewGuid().To
 $stage = Join-Path $root 'stage'
 $proofPath = Join-Path $root 'external-signing-stage.json'
 $signer = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'scripts/sign-windows-release.ps1'
+# Disposable fixture approvals: the signer refuses local key use without one single-use approval.
+$approvalRoot = Join-Path $env:RUNNER_TEMP ('local-sign-approval-' + [Guid]::NewGuid().ToString('N'))
+function New-FixtureApproval([string]$Proof,[string]$Pin) {
+  $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+  New-Item -ItemType Directory -Path $approvalRoot -Force | Out-Null
+  $id = [Guid]::NewGuid().ToString('N')
+  $keyFile = Join-Path $approvalRoot "$id.key"; $approvalFile = Join-Path $approvalRoot "$id.json"
+  $key = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+  Set-Content -LiteralPath $keyFile -Value $key -Encoding ASCII
+  $mod = ([Uri](Join-Path $repo 'scripts/ci/windows-signing-approval.mjs')).AbsoluteUri
+  $keyPath = $keyFile.Replace('\','/')
+  $code = "import {issueApproval} from '$mod';import {readFileSync} from 'node:fs';console.log(JSON.stringify(issueApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$('c'*40)',nonce:'$id'},Buffer.from(readFileSync('$keyPath','utf8').trim(),'hex'))))"
+  $json = & node --input-type=module -e $code
+  if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_APPROVAL_FAILED' }
+  Set-Content -LiteralPath $approvalFile -Value $json -Encoding ASCII
+  return @{ OperationApprovalFile = $approvalFile; OperationApprovalKeyFile = $keyFile; OperationApprovalLedgerDir = (Join-Path $approvalRoot 'ledger'); OperationSourceSha = ('c'*40) }
+}
 $cert = $null
 $trust = @()
 try {
@@ -62,7 +79,8 @@ try {
   }
   Write-Host 'WINDOWS_LOCAL_SIGN_PRESERVE_WRONG_PIN_REFUSED=PASS'
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_PACKAGE_SIGNING'
-  & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash
+  $approval = New-FixtureApproval $proofHash $pin
+  & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @approval
   foreach ($target in @($engine,$updater,$exe)) {
     $sig = Get-AuthenticodeSignature -LiteralPath $target
     if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -cne $pin) {
@@ -251,7 +269,8 @@ try {
       throw "WINDOWS_LOCAL_SIGN_ENGINE_FIRST_NEGATIVE_FAILED:$caught"
     }
   }
-  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash
+  $approval = New-FixtureApproval $chainProofHash $pin
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash @approval
   $sig = Get-AuthenticodeSignature -LiteralPath $chainEngine
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $pin) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
   foreach ($record in @($releaseProof.files)) {
@@ -280,7 +299,8 @@ try {
     }
   } finally { $sha256.Dispose() }
   $chainEngineHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
-  & $signer -StageDir $chainStage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash -ExpectedSignedEngineSha256 $chainEngineHash
+  $approval = New-FixtureApproval $chainProofHash $pin
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash -ExpectedSignedEngineSha256 $chainEngineHash @approval
   $chainOutput = Join-Path $chainRoot 'artifacts/windows'
   if (Test-Path -LiteralPath $chainOutput) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_OUTPUT_ALREADY_EXISTS' }
   & (Join-Path $chainScripts 'build-windows-release.ps1') -Version $releaseVersion -SourceSha $releaseSha -FinalizeExternalSigning -ExpectedSignerThumbprint $pin

@@ -12,7 +12,11 @@ param(
   [switch]$ViaInitialPackageEngine,
   [string]$ViaSignedReviewHost = "",
   [string]$ViaIndependentApproval = "",
-  [string]$ExpectedViaApprovalSha256 = ""
+  [string]$ExpectedViaApprovalSha256 = "",
+  [string]$OperationApprovalFile = "",
+  [string]$OperationApprovalKeyFile = "",
+  [string]$OperationApprovalLedgerDir = "",
+  [string]$OperationSourceSha = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -272,6 +276,19 @@ try {
   $purposes = @(([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$eku[0]).EnhancedKeyUsages |
     ForEach-Object { $_.Value })
   if ($purposes -notcontains '1.3.6.1.5.5.7.3.3') { throw 'WINDOWS_SIGN_CODE_SIGNING_EKU_REQUIRED' }
+  # Local key use requires one single-use approval bound to the stage proof, the
+  # pinned signer and the source SHA, consumed atomically before the key is used.
+  # There is no mode, switch or environment variable that skips this check.
+  if ($UseCurrentUserCertificate) {
+    if (-not $OperationApprovalFile -or -not $OperationApprovalKeyFile -or -not $OperationApprovalLedgerDir -or
+        $OperationSourceSha -cnotmatch '\A[0-9a-f]{40}\z') {
+      throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REQUIRED'
+    }
+    $gate = Join-Path $PSScriptRoot 'ci\windows-signing-gate.mjs'
+    $null = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
+      --artifact-sha256 $ExpectedStageProofSha256 --thumbprint $ExpectedSignerThumbprint --source-sha $OperationSourceSha
+    if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
+  }
   foreach ($file in $targets) {
     if ($PreserveSignedEngine -and $file.Name -ceq $engineName) { continue }
     if ($UseCurrentUserCertificate -and $EngineOnly) {
