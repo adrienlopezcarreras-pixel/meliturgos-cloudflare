@@ -596,6 +596,9 @@ jobs:
             'tests/windows/companion-isolation-lab-qualify.ps1',
             'tests/windows/companion-isolation-lab-cleanup.ps1',
             'tests/windows/companion-isolation-lab-tests.ps1',
+            'tests/windows/companion-restricted-identity-tests.ps1',
+            'tests/windows/companion-restricted-identity-physical.ps1',
+            'tests/windows/companion-restricted-identity-fixture.ps1',
             'scripts/companion-historical-evidence-copy.ps1',
             'scripts/companion-historical-preparation-journal.ps1',
             'tests/windows/companion-historical-evidence-copy.ps1',
@@ -622,6 +625,10 @@ jobs:
         if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: .\tests\windows\companion-isolation-lab-tests.ps1 -DisposableVmConfirmed
+      - name: Exercise restricted Windows token primitive without creating accounts
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-restricted-identity-tests.ps1
 
       - name: Prove PNG screenshot upload is a raw byte array
         if: needs.contract.outputs.package == 'true'

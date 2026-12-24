@@ -260,6 +260,70 @@ même compte ne suffit pas à démontrer l'absence d'accès à la clé. Voir les
 et les [droits d'accès des processus](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights).
 La création du compte, les ACL, l'IPC, l'héritage effectif et la recette restent
 à implémenter et tester sur le PC autorisé ; aucun exécuteur isolé n'est livré ici.
+Microsoft précise également que les processus créés par
+[`Win32_Process.Create`](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+ne sont pas automatiquement associés au Job Object : le futur confinement doit
+empêcher ou contrôler cette voie indirecte, puis la tester. La simple fermeture
+du job ne prouve donc pas l'arrêt de tous les processus possibles.
+
+### Primitive de jeton distinct — candidate non raccordée
+
+`windows-companion/ViaRestrictedIdentity.cs` crée un jeton Windows primaire
+restreint à partir d'un jeton fourni : comparaison aux SID de l'identité
+attendue, du propriétaire interactif et du processus hôte ; refus des jetons
+élevés, à intégrité supérieure à medium, sandbox-inert ou de groupes privilégiés
+identifiés ; copie du jeton avant contrôle ; suppression des privilèges sauf
+`SeChangeNotifyPrivilege` et SID restrictif propre à l'identité. Le SID attendu
+et le SID propriétaire doivent provenir d'une configuration locale de confiance,
+jamais de la requête distante.
+
+Ce composant ne démarre aucun processus et n'est pas intégré à Companion. Les
+ACL doivent être explicitement préparées pour le SID restrictif ; rien ne
+modifie les ACL système. Le lancement suspendu, l'association au job avant
+reprise, la capture bornée, l'IPC authentifié et les contrôles STOP/révocation
+restent à implémenter. Un jeton ainsi restreint ne prouve pas l'absence de droits
+via d'autres groupes, services, IPC ou WMI et ne permet aucune activation.
+
+#### Qualification du jeton avec un compte factice distinct
+
+Uniquement dans une VM jetable sans données ni certificats réels, utiliser un
+compte local de test déjà provisionné par un administrateur **après autorisation
+expresse du propriétaire**, distinct du compte qui exécute la commande. Aucun
+script de ce lot ne crée ou modifie ce compte. Son nom doit suivre le format
+`mel-lab-` suivi de huit caractères hexadécimaux minuscules ; l'exemple ci-dessous
+doit être remplacé par le nom de la fixture approuvée. La connexion locale
+interactive de ce seul compte factice doit être autorisée par la stratégie de
+la VM. Une vérification administrateur en lecture seule peut être exécutée ainsi :
+
+```powershell
+$labUser = Get-LocalUser -Name 'mel-lab-0123abcd' -ErrorAction Stop
+if (-not $labUser.Enabled) { throw 'LAB_ACCOUNT_DISABLED' }
+$admins = Get-LocalGroupMember -SID ([Security.Principal.SecurityIdentifier]'S-1-5-32-544')
+if (@($admins | Where-Object { $_.SID -eq $labUser.SID }).Count -ne 0) { throw 'LAB_ACCOUNT_IS_ADMIN' }
+'LAB_ACCOUNT_INSPECTION_PASS'
+```
+
+Cette vérification ne suffit pas à exclure des groupes imbriqués ni des ACL
+dangereuses ; examiner les droits de la VM avant l'essai. Ensuite, dans une
+session ordinaire à la racine du dépôt exact, le propriétaire saisit **lui-même**
+le mot de passe factice dans la fenêtre locale ; ne jamais le transmettre à
+ChatGPT, au dépôt, aux journaux ou à GitHub :
+
+```powershell
+$labCredential = Get-Credential -UserName '.\mel-lab-0123abcd' -Message 'Compte factice de la VM uniquement'
+if ($null -eq $labCredential) { throw 'LAB_CREDENTIAL_CANCELLED' }
+try {
+  & .\tests\windows\companion-restricted-identity-physical.ps1 -Credential $labCredential -DisposableVmConfirmed
+} finally {
+  Remove-Variable labCredential
+}
+```
+
+Le résultat attendu est `LAB_DISTINCT_RESTRICTED_TOKEN_PASS`, suivi de
+`LAB_NOT_PROOF_OF_EXECUTION_OR_ISOLATION`. La fixture ne charge pas de profil,
+ne démarre pas de processus et efface son tampon de mot de passe non managé.
+Tout refus ou erreur reste un blocage. Cette étape ne teste ni les ACL sur les
+clés, ni les descendants, ni la révocation ou STOP réels.
 
 ### Laboratoire reproductible à données factices
 

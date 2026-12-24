@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'copilot-windows-job-wmi-boundary-20261224',
+    source: 'copilot',
+    domain: 'security',
+    task: 'Qualifier les limites réelles de confinement des descendants Windows.',
+    input: 'Les enfants créés par CreateProcess héritent normalement du job, mais ceux créés par Win32_Process.Create ne lui sont pas automatiquement associés.',
+    before: 'Déduire que la fermeture du Job Object termine nécessairement tout processus lancé indirectement.',
+    after: 'Identifier et fermer ou contrôler les voies indirectes comme WMI, puis tester séparément leur refus et l’arrêt des descendants avant d’autoriser une exécution générale.',
+    rationale: 'Un Job Object gère les processus associés ; il ne constitue ni une frontière de sécurité ni une garantie de confinement de tous les lancements.',
+    tests: ['https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects', 'tests/windows/companion-system-exec-liveness-smoke.ps1 : descendants directs, sans preuve WMI'],
+    tags: ['windows', 'job-object', 'wmi', 'process-isolation'],
+    validated: true,
+    quality: 1,
+    created_at: 1798117500000,
+  }),
+  Object.freeze({
     id: 'copilot-broker-rotation-time-contract-20261224',
     source: 'copilot',
     domain: 'security',

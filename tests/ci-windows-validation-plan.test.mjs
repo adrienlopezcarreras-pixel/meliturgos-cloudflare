@@ -100,6 +100,19 @@ test('synthetic isolation lab selects and runs the Windows package tests',()=>{
  assert.match(workflow,/- name: Exercise disposable synthetic isolation lab\n        if: needs\.contract\.outputs\.package == 'true'\n        shell: powershell\n        run: \.\\tests\\windows\\companion-isolation-lab-tests\.ps1 -DisposableVmConfirmed/);
 });
 
+test('restricted identity primitive and fixtures select native Windows qualification',()=>{
+ const names=['tests','physical','fixture'];
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const parse=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
+ assert.ok(selectPlan(['windows-companion/ViaRestrictedIdentity.cs']).package);
+ for(const name of names){
+  const path=`tests/windows/companion-restricted-identity-${name}.ps1`;
+  assert.ok(selectPlan([path]).package,path);
+  assert.ok(parse.includes("'"+path+"'"),path);
+ }
+ assert.match(workflow,/- name: Exercise restricted Windows token primitive without creating accounts\n        if: needs\.contract\.outputs\.package == 'true'\n        shell: powershell\n        run: \.\\tests\\windows\\companion-restricted-identity-tests\.ps1/);
+});
+
 
 test('post-merge qualification reuse is restricted to automatic isolated package work',()=>{
  const w=read('.github/workflows/windows-release-build.yml');
