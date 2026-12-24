@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { pathMatches } from '../scripts/ci/linux-contracts-plan.mjs';
 import { readReleaseIgnorePatterns } from '../scripts/ci/candidate-sync-coalescence.mjs';
 const releaseIgnorePatterns=()=>readReleaseIgnorePatterns(readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8'));
@@ -8,6 +9,16 @@ import { assertNoActiveDeploy, requestAutonomousRelease, RELEASE_BRANCH } from '
 
 const MAIN_SHA = 'a'.repeat(40);
 const OLD_SHA = 'b'.repeat(40);
+
+test('retirement checkout defers autonomous release before token access or network calls', () => {
+  const result = spawnSync(process.execPath, ['scripts/mel-autonomous-release-dispatch.mjs'], {
+    encoding: 'utf8',
+    env: { ...process.env, GH_TOKEN: '', GITHUB_TOKEN: '', GITHUB_STEP_SUMMARY: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /OWNER_DEPLOY_APPROVAL_REQUIRED/);
+  assert.doesNotMatch(result.stdout, /DISPATCHED/);
+});
 
 test('MEL automation fast-forwards the release pointer then preserves owner-disabled MAX after production proofs', async () => {
   for (const fullR2Backup of [false,true]) {

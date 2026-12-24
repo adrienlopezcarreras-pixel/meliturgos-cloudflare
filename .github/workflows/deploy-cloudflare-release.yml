@@ -234,6 +234,18 @@ jobs:
             : 'MAX3 is the configured engine; MAX2 retirement does not block its release lifecycle.');
           NODE
 
+      - name: Require owner approval for retirement release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f src/evolution/max2-retirement.js ]; then
+            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+            test "$AUTONOMOUS_DISPATCH" = "false"
+            test "$APPROVAL" = "DEPLOY_APPROVED"
+            test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+            test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          fi
+
       - name: Prove release pointer belongs to the current main history
         shell: bash
         run: |
@@ -1661,6 +1673,11 @@ jobs:
           if [ ! -f production-deploy-started.marker ]; then
             echo "Production deployment never started; no rollback required."
             exit 0
+          fi
+
+          if [ -f src/evolution/max2-retirement.js ]; then
+            echo "::error::Automatic rollback blocked: the previous Worker may predate MAX2 retirement. Keep the owner stop and request a reviewed recovery release."
+            exit 57
           fi
 
           test -n "${PREVIOUS_CLOUDFLARE_VERSION_ID:-}"

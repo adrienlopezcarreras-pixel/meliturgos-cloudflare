@@ -14,7 +14,9 @@ disabled until its separate qualification and approval.
 2. Use only `.github/workflows/deploy-cloudflare-release.yml`. Require its normal
    exact-SHA checks and backup phase to complete before deployment. Do not use
    `wrangler deploy`, a manual Worker API mutation, or the rollback path to publish
-   a pre-retirement SHA.
+   a pre-retirement SHA. The retirement policy defers automatic release dispatch;
+   the release workflow requires an explicit owner `workflow_dispatch` with
+   `DEPLOY_APPROVED` and `autonomous_release=false`.
 3. Before changing the Worker, run the existing read-only observation from the
    repository root. `MAX2_CLOUDFLARE_READONLY_TOKEN` must be a read-only token and
    `CLOUDFLARE_ACCOUNT_ID` must already be set in the protected shell environment:
@@ -133,3 +135,9 @@ official release workflow only with a reviewed SHA that still enforces retiremen
 otherwise stop and obtain Adrien's explicit recovery decision. No D1 restoration is
 needed for this PR because it makes no production D1 writes. Do not delete historical
 missions, command receipts, logs, or evidence during recovery.
+
+Automatic Worker rollback is blocked while the retirement policy is present: the
+previous Cloudflare version may not contain the guard. A blocked rollback is not a
+successful recovery. Inspect the deployed identity and owner pause, then obtain
+explicit approval for a separately qualified recovery release that retains the
+retirement guard and shared protections.
