@@ -69,7 +69,7 @@ try {
  $genericDrain=$source.LastIndexOf('$genericReceiptReady = Flush-CommandResult')
  $signedDrain=$source.LastIndexOf('$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }')
  $bothGate=$source.LastIndexOf('if (-not $genericReceiptReady -or -not $signedReceiptReady)')
- $postSignedDrain=$source.IndexOf('if (-not (Flush-SignedProposalReceipt))', $signedPoll)
+ $postSignedDrain=$source.IndexOf('if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt))', $signedPoll)
  Assert ($genericDrain -ge 0 -and $signedDrain -gt $genericDrain -and $bothGate -gt $signedDrain -and $signedPoll -gt $bothGate) 'BOTH_RECEIPTS_MUST_DRAIN_BEFORE_SIGNED_CLAIM'
  Assert ($postSignedDrain -gt $signedPoll -and $postSignedDrain -lt $claim) 'SIGNED_RECEIPT_MUST_DRAIN_BEFORE_GENERIC_CLAIM'
  Assert ($source.Substring($bothGate,$signedPoll-$bothGate).Contains('continue')) 'PENDING_RECEIPTS_MUST_SKIP_BOTH_CLAIMS'
