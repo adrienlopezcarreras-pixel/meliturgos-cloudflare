@@ -98,3 +98,76 @@ test('service authentication audit does not contain bearer credentials', async (
   assert.deepEqual(entries.map(value => JSON.parse(value).outcome), ['accepted', 'denied']);
   assert.ok(entries.every(value => !value.includes(token) && !value.includes(digest)));
 });
+
+test('owner rotates and revokes a D1 status credential without changing Worker configuration', async () => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const { maybeHandlePermissionBroker } = await import('../src/security/permission-broker.js');
+  const DB = sqliteD1();
+  try {
+    const env = { ...config, DB, MELITURGOS_USER: 'owner', MELITURGOS_PASSWORD: 'test-password',
+      COPILOT_MCP_D1_CREDENTIALS_ENABLED: 'true' };
+    const auth = 'Basic ' + Buffer.from('owner:test-password').toString('base64');
+    const post = (path, body = {}, settings = env, authorization = auth) => maybeHandlePermissionBroker(new Request('https://mel.example/api/permissions/v1/' + path, {
+      method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body)
+    }), settings);
+    const rotate = (settings = env) => post('copilot-credentials/rotate', { ttl_seconds: 86400 }, settings);
+    assert.equal((await rotate({ ...env, COPILOT_MCP_D1_CREDENTIALS_ENABLED: 'false' })).status, 403);
+    assert.equal((await post('copilot-credentials/rotate', { ttl_seconds: 0 })).status, 400);
+    assert.equal((await post('copilot-credentials/rotate', { ttl_seconds: 86400 }, env, 'Bearer bad')).status, 401);
+    const secondary = { ...env, MEL_PERMISSION_SECONDARY_USER: 'other', MEL_PERMISSION_SECONDARY_OWNER_ID: 'other-owner',
+      MEL_PERMISSION_SECONDARY_PASSWORD: 'secondary-password-'.repeat(3), MEL_PERMISSION_SECONDARY_DEVICE_IDS: 'other-device' };
+    const secondaryAuth = 'Basic ' + Buffer.from('other:' + secondary.MEL_PERMISSION_SECONDARY_PASSWORD).toString('base64');
+    assert.equal((await post('copilot-credentials/rotate', { ttl_seconds: 86400 }, secondary, secondaryAuth)).status, 403);
+    const { default: worker } = await import('../src/index.js');
+    const workerRequest = authorization => new Request('https://mel.example/api/permissions/v1/copilot-credentials/rotate', {
+      method: 'POST', headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ ttl_seconds: 86400 })
+    });
+    assert.equal((await worker.fetch(workerRequest(secondaryAuth), secondary, {})).status, 403);
+    const crossSite = new Request('https://mel.example/api/permissions/v1/copilot-credentials/rotate', {
+      method: 'POST', headers: { authorization: auth, origin: 'https://other.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ ttl_seconds: 86400 })
+    });
+    assert.equal((await worker.fetch(crossSite, env, {})).status, 403);
+    const issued = await worker.fetch(workerRequest(auth), env, {});
+    assert.equal(issued.status, 201);
+    assert.equal(issued.headers.get('cache-control'), 'no-store');
+    const first = await issued.json();
+    assert.match(first.token, /^melcp_[A-Za-z0-9_-]{43}$/);
+    const call = (value, name = 'tools/list', params) => handleAuthenticatedCompanionMcp(
+      req(name, params, 'Bearer ' + value), env, async () => { throw new Error('OAuth must not be used'); }
+    );
+    const list = await call(first.token);
+    assert.deepEqual((await list.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
+    const fullWorkerList = await worker.fetch(req('tools/list', null, 'Bearer ' + first.token),
+      { ...env, COMPANION_MCP_HTTP_ENABLED: 'true' }, {});
+    assert.deepEqual((await fullWorkerList.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
+    assert.equal((await call(first.token, 'tools/call', { name: 'mel_companion_powershell_exec', arguments: {} })).status, 403);
+    const elevated = { ...env, COMPANION_MCP_POWERSHELL_ENABLED: 'true', COPILOT_MCP_GUARDED_EXEC_ENABLED: 'true' };
+    const execAttempt = await handleAuthenticatedCompanionMcp(req('tools/call', {
+      name: 'mel_companion_powershell_exec', arguments: {}
+    }, 'Bearer ' + first.token), elevated, async () => { throw new Error('OAuth must not be used'); });
+    assert.equal(execAttempt.status, 403);
+    const rotated = await (await rotate()).json();
+    assert.notEqual(rotated.token, first.token);
+    assert.equal((await call(first.token)).status, 401);
+    assert.equal((await call(rotated.token)).status, 200);
+    await DB.prepare('UPDATE copilot_status_credentials SET expires_at=? WHERE credential_id=?')
+      .bind(Date.now() - 1, rotated.credential_id).run();
+    assert.equal((await call(rotated.token)).status, 401);
+    const live = await (await rotate()).json();
+    assert.equal((await verifyCopilotCredential(req('tools/list', null, 'Bearer ' + live.token), {
+      ...env, DB: { prepare() { throw new Error('unavailable'); } }
+    })).authenticated, false);
+    const revoked = await post('copilot-credentials/' + live.credential_id + '/revoke', {},
+      { ...env, COPILOT_MCP_D1_CREDENTIALS_ENABLED: 'false' });
+    assert.equal(revoked.status, 200);
+    assert.equal((await call(live.token)).status, 401);
+    assert.equal((await post('copilot-credentials/' + live.credential_id + '/revoke')).status, 200);
+    assert.equal((await verifyCopilotCredential(req(), env)).authenticated, true, 'legacy identity remains independent');
+    const audit = JSON.stringify((await DB.prepare('SELECT * FROM permission_audit').all()).results);
+    const records = JSON.stringify((await DB.prepare('SELECT * FROM copilot_status_credentials').all()).results);
+    assert.equal([first.token, rotated.token, live.token].some(value => audit.includes(value)), false);
+    assert.equal([first.token, rotated.token, live.token].some(value => records.includes(value)), false);
+  } finally { DB.close(); }
+});

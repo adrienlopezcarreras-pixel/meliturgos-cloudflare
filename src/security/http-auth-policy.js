@@ -42,8 +42,10 @@ export function classifyHttpAuthSurface(request) {
   // implemented paths and methods; never delegate a general prefix.
   if ((method === 'GET' && (path === '/permission-center' ||
       ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit', '/api/permissions/v1/devices'].includes(path))) ||
-      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize', '/api/permissions/v1/devices'].includes(path) ||
+      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize', '/api/permissions/v1/devices',
+        '/api/permissions/v1/copilot-credentials/rotate'].includes(path) ||
         /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path) ||
+        /^\/api\/permissions\/v1\/copilot-credentials\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/revoke$/.test(path) ||
         /^\/api\/permissions\/v1\/devices\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revoke$/.test(path) ||
         /^\/api\/permissions\/v1\/jobs\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/assign$/.test(path)))) {
     return Object.freeze({ kind: 'BROKER_OWNER_AUTH', path, method });

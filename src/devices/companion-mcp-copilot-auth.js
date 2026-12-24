@@ -39,11 +39,25 @@ export async function verifyCopilotCredential(request, env) {
   const match = TOKEN.exec(authorization);
   if (!match || typeof crypto.subtle.timingSafeEqual !== 'function') return DENY;
   const credential = activeCredential(env);
-  if (!credential || request.url !== credential.audience) return DENY;
-
-  const expected = Uint8Array.from(credential.sha256.match(/../g), byte => parseInt(byte, 16));
   const actual = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(match[1]));
-  if (!crypto.subtle.timingSafeEqual(actual, expected)) return DENY;
-  return { authenticated: true, owner: true, scopes: ['companion:status'],
-    ...(credential.credential_id ? { credentialId: credential.credential_id } : {}) };
+  if (credential && request.url === credential.audience) {
+    const expected = Uint8Array.from(credential.sha256.match(/../g), byte => parseInt(byte, 16));
+    if (crypto.subtle.timingSafeEqual(actual, expected))
+      return { authenticated: true, owner: true, scopes: ['companion:status'],
+        ...(credential.credential_id ? { credentialId: credential.credential_id } : {}) };
+  }
+  if (env?.COPILOT_MCP_D1_CREDENTIALS_ENABLED !== 'true' || request.url !== env.MCP_RESOURCE_URL ||
+      typeof env?.DB?.prepare !== 'function') return DENY;
+  const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+  if (!owner || owner !== owner.trim() || owner.length > 80 || /[\x00-\x1f\x7f]/.test(owner)) return DENY;
+  try {
+    const record = await env.DB.prepare("SELECT digest FROM copilot_status_credentials WHERE owner_id=? AND audience=? AND status='ACTIVE' AND expires_at>? LIMIT 1")
+      .bind(owner, request.url, Date.now()).first();
+    if (typeof record?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(record.digest)) return DENY;
+    const expected = Uint8Array.from(record.digest.match(/../g), byte => parseInt(byte, 16));
+    if (!crypto.subtle.timingSafeEqual(actual, expected)) return DENY;
+    return { authenticated: true, owner: true, scopes: ['companion:status'] };
+  } catch {
+    return DENY;
+  }
 }

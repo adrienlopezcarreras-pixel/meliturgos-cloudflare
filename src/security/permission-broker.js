@@ -89,6 +89,13 @@ async function ensureTables(db) {
   await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_copilot_credential_grant_once
     ON permission_grants(owner_id, scope, resource, device_id)
     WHERE scope='companion:copilot:credential'`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS copilot_status_credentials (
+    credential_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, digest TEXT NOT NULL,
+    audience TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, revoked_at INTEGER
+  )`).run();
+  await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_copilot_status_owner_active
+    ON copilot_status_credentials(owner_id) WHERE status='ACTIVE'`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_audit (
     event_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -227,6 +234,51 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
   }
   const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
   return json({ ok: true, grant: toGrant(updated) });
+}
+async function rotateCopilotStatusCredential(request, env, principal, now) {
+  if (env.COPILOT_MCP_D1_CREDENTIALS_ENABLED !== 'true') return fail('COPILOT_CREDENTIAL_ROTATION_DISABLED', 403);
+  let body;
+  try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+  const ttl = body?.ttl_seconds;
+  if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)
+    return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  let resource;
+  try { resource = new URL(env.MCP_RESOURCE_URL); } catch { return fail('MCP_OAUTH_NOT_CONFIGURED', 503); }
+  if (resource.protocol !== 'https:' || resource.username || resource.password ||
+      resource.search || resource.hash || !resource.pathname.endsWith('/mcp') ||
+      resource.href !== env.MCP_RESOURCE_URL) return fail('MCP_OAUTH_NOT_CONFIGURED', 503);
+  const random = crypto.getRandomValues(new Uint8Array(32));
+  const token = 'melcp_' + btoa(String.fromCharCode(...random)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const digest = await hash(token);
+  const id = crypto.randomUUID(), expiresAt = now + ttl * 1000;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE copilot_status_credentials SET status='REVOKED',revoked_at=? WHERE owner_id=? AND status='ACTIVE'")
+      .bind(now, principal.owner),
+    env.DB.prepare(`INSERT INTO copilot_status_credentials
+      (credential_id,owner_id,digest,audience,status,created_at,expires_at,revoked_at)
+      VALUES(?,?,?,?,'ACTIVE',?,?,NULL)`).bind(id, principal.owner, digest, resource.href, now, expiresAt),
+    env.DB.prepare(`INSERT INTO permission_audit
+      (event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+      VALUES(?,?,?,NULL,'COPILOT_STATUS_CREDENTIAL_ROTATED',?,?)`)
+      .bind(crypto.randomUUID(), principal.owner, principal.actor, now, JSON.stringify({ credential_id: id, expires_at: expiresAt }))
+  ]);
+  return json({ ok: true, credential_id: id, token, expires_at: expiresAt, scope: 'companion:status' }, 201);
+}
+async function revokeCopilotStatusCredential(env, principal, id, now) {
+  const row = await env.DB.prepare('SELECT status FROM copilot_status_credentials WHERE credential_id=? AND owner_id=?')
+    .bind(id, principal.owner).first();
+  if (!row) return fail('COPILOT_CREDENTIAL_NOT_FOUND', 404);
+  if (row.status === 'ACTIVE') {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE copilot_status_credentials SET status='REVOKED',revoked_at=? WHERE credential_id=? AND owner_id=? AND status='ACTIVE'")
+        .bind(now, id, principal.owner),
+      env.DB.prepare(`INSERT OR IGNORE INTO permission_audit
+        (event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+        VALUES(?,?,?,NULL,'COPILOT_STATUS_CREDENTIAL_REVOKED',?,?)`)
+        .bind('copilot-status-revoke-' + id, principal.owner, principal.actor, now, JSON.stringify({ credential_id: id }))
+    ]);
+  }
+  return json({ ok: true, credential_id: id, status: 'REVOKED' });
 }
 async function handleAuthorize(request, env, principal, now) {
   let body;
@@ -441,6 +493,11 @@ export async function maybeHandlePermissionBroker(request, env) {
     if (url.pathname === API + '/authorize' && request.method === 'POST') {
       return await handleAuthorize(request, env, principal, Date.now());
     }
+    if (url.pathname === API + '/copilot-credentials/rotate' && request.method === 'POST')
+      return canEnroll ? await rotateCopilotStatusCredential(request, env, principal, Date.now()) : fail('PERMISSION_PRIMARY_OWNER_REQUIRED', 403);
+    const credentialRevoke = url.pathname.match(/^\/api\/permissions\/v1\/copilot-credentials\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/revoke$/);
+    if (credentialRevoke && request.method === 'POST')
+      return canEnroll ? await revokeCopilotStatusCredential(env, principal, credentialRevoke[1], Date.now()) : fail('PERMISSION_PRIMARY_OWNER_REQUIRED', 403);
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
     // Dedicated, explicit mission assignment. Do not turn the general MAX

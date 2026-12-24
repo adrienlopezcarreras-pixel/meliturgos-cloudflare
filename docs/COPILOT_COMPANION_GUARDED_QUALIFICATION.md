@@ -76,13 +76,34 @@ commande PowerShell générale.
 Le registre D1 ci-dessus protège uniquement les sondes d'exécution Copilot
 portant un `credential_id` et leur lecture. Les anciens identifiants de statut
 et la lecture de sonde OAuth préexistante gardent leur fonctionnement initial ;
-leur révocation dépend encore de la configuration du secret. Le renouvellement
-sans release, les autorisations opérationnelles et les autres outils restent à
-implémenter. Le PC recontrôle le droit avant lancement et pendant l'exécution :
+leur révocation dépend encore de la configuration du secret. Les autorisations
+opérationnelles et les autres outils restent à implémenter. Le PC recontrôle le droit avant lancement et pendant l'exécution :
 une révocation ne peut annuler rétroactivement une action déjà commencée.
 Les Workers exécutant une ancienne version sans ces contrôles ne sont pas
 protégés par ce registre : leur drainage et une validation de release restent
 indispensables avant toute activation.
+
+## Identifiant D1 renouvelable pour le statut uniquement
+
+Après release et approbation explicites, `COPILOT_MCP_D1_CREDENTIALS_ENABLED=true`
+autorise le propriétaire primaire à appeler `POST
+/api/permissions/v1/copilot-credentials/rotate` avec `ttl_seconds` entre 60 et
+2 592 000. La réponse `no-store` contient une seule fois le nouveau jeton ;
+le stocker uniquement dans le gestionnaire de secrets autorisé, sans journal,
+fichier partagé ni dépôt. D1 conserve son empreinte et ses métadonnées, pas le
+jeton, et révoque
+atomiquement le précédent identifiant D1 du même propriétaire. En cas de
+réponse perdue, effectuer une nouvelle rotation plutôt que supposer que le
+jeton précédent reste actif. `POST
+/api/permissions/v1/copilot-credentials/<credential_id>/revoke` révoque
+explicitement l'identifiant ; la révocation reste possible si le flag est
+ensuite désactivé.
+
+Ces jetons ne disposent que de `mel_companion_status`, pas des sondes ni des
+outils opérationnels. Leur rotation ne révoque pas l'ancien secret statique :
+il doit être retiré séparément par le parcours autorisé. Une fois la release
+initiale déployée et le flag approuvé, les rotations D1 ne demandent pas de
+nouvelle release.
 
 ## JSON MCP cible — ne pas installer avant qualification
 
