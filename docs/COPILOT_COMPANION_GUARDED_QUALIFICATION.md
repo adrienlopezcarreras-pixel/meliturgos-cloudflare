@@ -59,12 +59,30 @@ une approbation des opérations sensibles ni une preuve physique.
 Pour la seule sonde d'exécution, après les mêmes approbations, activer
 séparément `COPILOT_MCP_GUARDED_EXEC_ENABLED=true` et créer un grant
 `companion:copilot:exec-probe:<SHA_DEPLOYE>` pour le même PC exact, borné à
-60–3600 secondes. Le grant PowerShell existant et les consentements locaux
-restent obligatoires. La lecture exige en outre son propre grant wait ; la
+60–3600 secondes. Enregistrer aussi une seule fois dans le Broker, avec
+l'identité propriétaire primaire, un grant `companion:copilot:credential` dont
+`resource` et `device_id` sont tous deux le `credential_id` exact du secret
+Copilot actif. Sa durée est bornée à 30 jours et ne confère pas d'accès à un
+PC : elle rend la révocation de cet identifiant commune aux instances via D1.
+Sa révocation est définitive pour cet identifiant, même avec une nouvelle clé
+d'idempotence ; une nouvelle identité est nécessaire. Le grant PowerShell
+existant et les consentements locaux restent obligatoires. La lecture exige en
+outre son propre grant wait ; la
 révocation du grant exec interdit aussi la lecture de cette sonde. Un nouvel
 identifiant dédié avec `credential_id` nécessite un provisionnement autorisé ;
 ne pas publier ni communiquer son secret. Aucun de ces grants n'autorise une
 commande PowerShell générale.
+
+Le registre D1 ci-dessus protège uniquement les sondes d'exécution Copilot
+portant un `credential_id` et leur lecture. Les anciens identifiants de statut
+et la lecture de sonde OAuth préexistante gardent leur fonctionnement initial ;
+leur révocation dépend encore de la configuration du secret. Le renouvellement
+sans release, les autorisations opérationnelles et les autres outils restent à
+implémenter. Le PC recontrôle le droit avant lancement et pendant l'exécution :
+une révocation ne peut annuler rétroactivement une action déjà commencée.
+Les Workers exécutant une ancienne version sans ces contrôles ne sont pas
+protégés par ce registre : leur drainage et une validation de release restent
+indispensables avant toute activation.
 
 ## JSON MCP cible — ne pas installer avant qualification
 

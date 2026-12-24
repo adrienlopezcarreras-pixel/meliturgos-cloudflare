@@ -1,4 +1,5 @@
 import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed, unauthorizedResponse, rejectCrossSiteMutation } from '../core/security.js';
+import { activeCopilotCredentialId } from '../devices/companion-mcp-copilot-auth.js';
 
 const API = '/api/permissions/v1';
 const UI = '/permission-center';
@@ -14,6 +15,7 @@ const SCOPES = new Set([
 // A scope is grantable only after its consumer enforces it at every execution
 // boundary. The V1 implementation currently wires only Windows PowerShell.
 const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
+export const COPILOT_CREDENTIAL_SCOPE = 'companion:copilot:credential';
 const NO_STORE = { 'cache-control': 'no-store' };
 
 export function copilotPowerShellProbeScope(env, tool) {
@@ -26,14 +28,16 @@ function probeTool(scope) {
   return /^companion:copilot:(exec|wait)-probe:[a-f0-9]{40}$/.exec(scope)?.[1] || null;
 }
 function scopeAllowed(scope) {
-  return SCOPES.has(scope) || !!probeTool(scope);
+  return SCOPES.has(scope) || scope === COPILOT_CREDENTIAL_SCOPE || !!probeTool(scope);
 }
 function scopeImplemented(env, scope) {
   const tool = probeTool(scope);
-  return IMPLEMENTED_SCOPES.has(scope) || (!!tool && scope === copilotPowerShellProbeScope(env, tool));
+  return IMPLEMENTED_SCOPES.has(scope) ||
+    (scope === COPILOT_CREDENTIAL_SCOPE && !!copilotPowerShellProbeScope(env, 'exec')) ||
+    (!!tool && scope === copilotPowerShellProbeScope(env, tool));
 }
 function requiresExactDevice(scope) {
-  return ['companion:powershell', 'mel:execute'].includes(scope) || !!probeTool(scope);
+  return ['companion:powershell', 'mel:execute', COPILOT_CREDENTIAL_SCOPE].includes(scope) || !!probeTool(scope);
 }
 
 function json(body, status = 200) {
@@ -82,6 +86,9 @@ async function ensureTables(db) {
   )`).run();
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_permission_grants_owner_status
     ON permission_grants(owner_id, status, expires_at)`).run();
+  await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_copilot_credential_grant_once
+    ON permission_grants(owner_id, scope, resource, device_id)
+    WHERE scope='companion:copilot:credential'`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_audit (
     event_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -149,6 +156,11 @@ async function handleCreate(request, env, principal, now) {
   const idem = request.headers.get('idempotency-key') || '';
   if (!scopeAllowed(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
   if (scope === 'mel:execute' || !scopeImplemented(env, scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
+  if (scope === COPILOT_CREDENTIAL_SCOPE &&
+      (actor !== String(env.MELITURGOS_USER || '') ||
+       owner !== String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '') ||
+       resource !== activeCopilotCredentialId(env)))
+    return fail('COPILOT_CREDENTIAL_ENROLLMENT_DENIED', 403);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
@@ -158,6 +170,7 @@ async function handleCreate(request, env, principal, now) {
   if (permanent && Object.hasOwn(body, 'ttl_seconds')) return fail('PERMISSION_DURATION_INVALID');
   if (!permanent && (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (probeTool(scope) && (permanent || ttl > 3600)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if (scope === COPILOT_CREDENTIAL_SCOPE && permanent) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ...(permanent ? { until_revoked: true } : { ttl_seconds: ttl }) }));
   const existing = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
@@ -186,6 +199,11 @@ async function handleCreate(request, env, principal, now) {
     if (raced) return raced.request_hash === bodyHash
       ? json({ ok: true, replayed: true, grant: toGrant(raced) })
       : fail('IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST', 409);
+    if (scope === COPILOT_CREDENTIAL_SCOPE) {
+      const enrolled = await env.DB.prepare('SELECT grant_id FROM permission_grants WHERE owner_id=? AND scope=? AND resource=? AND device_id=?')
+        .bind(owner, scope, resource, deviceId).first();
+      if (enrolled) return fail('COPILOT_CREDENTIAL_ALREADY_ENROLLED', 409);
+    }
     throw error;
   }
   return json({ ok: true, replayed: false, grant: toGrant(await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first()) }, 201);

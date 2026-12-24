@@ -1490,10 +1490,10 @@ test('Copilot probe execution is independently granted and fenced through claim,
    headers:{authorization:'Bearer '+paired.token,'x-mel-computer-id':id,...(body?{'content-type':'application/json'}:{})},
    ...(body?{body:JSON.stringify(body)}:{})});
   let grantNo=0;
-  const grant=async scope=>{
+  const grant=async (scope,target=id)=>{
    const response=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
     method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-exec-grant-'+String(++grantNo).padStart(6,'0')},
-    body:JSON.stringify({scope,resource:id,device_id:id,ttl_seconds:3600})}),env);
+    body:JSON.stringify({scope,resource:target,device_id:target,ttl_seconds:scope==='companion:copilot:credential'?86400:3600})}),env);
    assert.equal(response.status,201);
    return (await response.json()).grant.id;
   };
@@ -1522,6 +1522,17 @@ test('Copilot probe execution is independently granted and fenced through claim,
   assert.equal((await rpc(disabled,'tools/call',execArgs)).status,403);
   assert.equal((await submit('copilot-exec-no-grant-0001')).code,'PERMISSION_GRANT_REQUIRED');
   const execGrant=await grant(execScope);
+  assert.equal((await submit('copilot-exec-no-credential-grant-0001')).code,'COPILOT_PROBE_AUTH_REVOKED');
+  const wrongCredential=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+   method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-wrong-credential-0001'},
+   body:JSON.stringify({scope:'companion:copilot:credential',resource:id,device_id:id,ttl_seconds:3600})}),env);
+  assert.equal(wrongCredential.status,403);
+  const permanentCredential=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+   method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-permanent-credential-0001'},
+   body:JSON.stringify({scope:'companion:copilot:credential',resource:credentialId,device_id:credentialId,until_revoked:true})}),env);
+  assert.equal(permanentCredential.status,400);
+  assert.equal((await permanentCredential.json()).code,'PERMISSION_TTL_OUT_OF_RANGE');
+  const credentialGrant=await grant('companion:copilot:credential',credentialId);
   assert.equal((await submit('copilot-exec-wrong-command-0001',env,{command:'Get-Process'})).code,'COPILOT_PROBE_COMMAND_INVALID');
   assert.equal((await submit('copilot-exec-no-success-0001',env,{require_success_exit:false})).code,'COPILOT_PROBE_COMMAND_INVALID');
   assert.equal((await submit('copilot-exec-long-timeout-0001',env,{timeout_ms:30001})).code,'COPILOT_PROBE_COMMAND_INVALID');
@@ -1535,6 +1546,7 @@ test('Copilot probe execution is independently granted and fenced through claim,
   const queuedPlan=JSON.parse((await DB.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(first.command_id).first()).plan_json);
   assert.equal(queuedPlan.copilot_probe.grant_id,execGrant);
   assert.equal(queuedPlan.copilot_probe.credential_id,credentialId);
+  assert.equal(queuedPlan.copilot_probe.credential_grant_id,credentialGrant);
   await revoke(execGrant);
   const denied=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
   assert.equal(denied.command,null);
@@ -1584,6 +1596,27 @@ test('Copilot probe execution is independently granted and fenced through claim,
     assert.equal(row.result_json,null);
    }finally{DB.prepare=originalPrepare}
   }
+  const controlGrant=await grant(execScope);
+  const controlCommand=await submit('copilot-exec-control-race-0001');
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,controlCommand.command_id);
+  const controlPrepare=DB.prepare.bind(DB);
+  let controlInjected=false;
+  DB.prepare=sql=>{
+   const statement=controlPrepare(sql);
+   if(sql.startsWith('SELECT halted,metadata FROM computer_devices WHERE id=? AND EXISTS')){
+    const first=statement.first.bind(statement);
+    statement.first=async()=>{
+     if(!controlInjected){controlInjected=true;await revoke(controlGrant)}
+     return first();
+    };
+   }
+   return statement;
+  };
+  try{
+   const control=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+controlCommand.command_id),env)).json();
+   assert.equal(controlInjected,true);
+   assert.equal(control.permitted,false);
+  }finally{DB.prepare=controlPrepare}
   const claimGrant=await grant(execScope);
   const raceCommand=await submit('copilot-exec-claim-race-0001');
   const originalPrepare=DB.prepare.bind(DB);
@@ -1612,6 +1645,52 @@ test('Copilot probe execution is independently granted and fenced through claim,
   assert.equal(expiredClaim.command,null);
   assert.equal(expiredClaim.blocked_command.id,expired.command_id);
   assert.equal(expiredClaim.blocked_command.code,'COPILOT_PROBE_AUTH_REVOKED');
+  const malformed=await submit('copilot-credential-malformed-0001');
+  const malformedPlan=JSON.parse((await DB.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(malformed.command_id).first()).plan_json);
+  delete malformedPlan.copilot_probe.credential_grant_id;
+  await DB.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(JSON.stringify(malformedPlan),malformed.command_id).run();
+  const malformedClaim=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
+  assert.equal(malformedClaim.command,null);
+  assert.equal(malformedClaim.blocked_command.code,'COPILOT_PROBE_AUTH_REVOKED');
+  const confirmed=await submit('copilot-credential-confirmed-0001');
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,confirmed.command_id);
+  assert.equal((await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+   command_id:confirmed.command_id,ok:true,result:output}),env)).status,200);
+  assert.equal((await wait('copilot-credential-confirmed-0001')).probe_matched,true);
+  const running=await submit('copilot-credential-running-0001');
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json()).command.id,running.command_id);
+  const pending=await submit('copilot-credential-pending-0001');
+  let credentialInjected=false;
+  DB.prepare=sql=>{
+   const statement=originalPrepare(sql);
+   if(sql.startsWith('UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=?')){
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+     if(!credentialInjected){credentialInjected=true;await revoke(credentialGrant)}
+     return run();
+    };
+   }
+   return statement;
+  };
+  try{
+   const response=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+    command_id:running.command_id,ok:true,result:{outputs:[{action:'system.exec',stdout:'PRIVATE_LATE_OUTPUT'}]}
+   }),env);
+   assert.equal(credentialInjected,true);
+   assert.equal(response.status,409);
+   assert.equal((await DB.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(running.command_id).first()).result_json,null);
+  }finally{DB.prepare=originalPrepare}
+  const revokedClaim=await (await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env)).json();
+  assert.equal(revokedClaim.command,null);
+  assert.equal(revokedClaim.blocked_command.id,pending.command_id);
+  assert.equal(revokedClaim.blocked_command.code,'COPILOT_PROBE_AUTH_REVOKED');
+  assert.equal((await submit('copilot-credential-revoked-0001')).code,'COPILOT_PROBE_AUTH_REVOKED');
+  assert.equal((await wait('copilot-credential-confirmed-0001')).code,'POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY');
+  const reenroll=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+   method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'copilot-credential-reenroll-0001'},
+   body:JSON.stringify({scope:'companion:copilot:credential',resource:credentialId,device_id:credentialId,ttl_seconds:3600})}),env);
+  assert.equal(reenroll.status,409);
+  assert.equal((await reenroll.json()).code,'COPILOT_CREDENTIAL_ALREADY_ENROLLED');
   assert.ok(legacy&&waitGrant);
  }finally{
   if(previous===undefined)delete crypto.subtle.timingSafeEqual;else crypto.subtle.timingSafeEqual=previous;
