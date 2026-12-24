@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { issueApproval } from '../scripts/ci/windows-signing-approval.mjs';
-import { consumeApprovalPersistent, revokeApproval } from '../scripts/ci/windows-signing-ledger.mjs';
+import { consumeApprovalPersistent, revokeApproval, verifyLedger } from '../scripts/ci/windows-signing-ledger.mjs';
 
 const key = Buffer.alloc(32, 7);
 const base = { artifactSha256: 'a'.repeat(64), signerThumbprint: 'C'.repeat(40), sourceSha: 'b'.repeat(40), nonce: 'f'.repeat(32), now: 1_000_000 };
@@ -46,4 +46,26 @@ test('an interrupted claim (empty record) fails closed instead of allowing a sec
   mkdirSync(join(dir, 'consumed'), { recursive: true });
   writeFileSync(join(dir, 'consumed', approval.nonce), '');
   assert.throws(() => consumeApprovalPersistent(approval, expected(dir)), { message: 'SIGNING_APPROVAL_REPLAYED' });
+}));
+
+test('verifyLedger reports interrupted and corrupt claims without freeing them', withDir(async dir => {
+  const approval = issueApproval(base, key);
+  consumeApprovalPersistent(approval, expected(dir));
+  assert.deepEqual(verifyLedger(dir), { consumed: 1, interrupted: [], corrupt: [], revoked: 0 });
+  writeFileSync(join(dir, 'consumed', 'e'.repeat(32)), '');
+  writeFileSync(join(dir, 'consumed', 'd'.repeat(32)), JSON.stringify({ nonce: 'c'.repeat(32), digest: 'x' }));
+  const report = verifyLedger(dir);
+  assert.deepEqual([report.interrupted, report.corrupt], [['e'.repeat(32)], ['d'.repeat(32)]]);
+  assert.deepEqual(verifyLedger(join(dir, 'missing')), { consumed: 0, interrupted: [], corrupt: [], revoked: 0 });
+}));
+
+test('separate processes racing on one approval: at most one consumes it', withDir(async dir => {
+  const approval = issueApproval(base, key);
+  const mod = new URL('../scripts/ci/windows-signing-ledger.mjs', import.meta.url).href;
+  const code = `import {consumeApprovalPersistent as c} from ${JSON.stringify(mod)};
+try{c(${JSON.stringify(approval)},{artifactSha256:${JSON.stringify(base.artifactSha256)},signerThumbprint:${JSON.stringify(base.signerThumbprint)},sourceSha:${JSON.stringify(base.sourceSha)},key:Buffer.alloc(32,7),ledgerDir:${JSON.stringify(dir)},now:1000001});console.log('ok')}catch(e){console.log(e.message)}`;
+  const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code]).then(r => r.stdout.trim());
+  const results = await Promise.all(Array.from({ length: 8 }, run));
+  assert.equal(results.filter(r => r === 'ok').length, 1);
+  assert.ok(results.every(r => r === 'ok' || r === 'SIGNING_APPROVAL_REPLAYED'));
 }));

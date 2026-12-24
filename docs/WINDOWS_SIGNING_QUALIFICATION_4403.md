@@ -41,3 +41,21 @@ Cela ne qualifie ni un EXE, ni la chaîne release exacte, ni l'approbation local
 ## Prochaine qualification via ChatGPT
 
 Exécuter `windows-signing-qualify.ps1` (commande ci-dessus) au SHA exact du commit de la branche ; joindre le reçu JSON à la PR. Vérifier ensuite qu'un compte Windows dédié sans accès à la clé ne peut pas signer (`Get-AuthenticodeSignature` non concerné ; tester `Set-AuthenticodeSignature` sur un fichier temporaire sous ce compte : échec attendu).
+
+## Registre persistant des approbations (`windows-signing-ledger.mjs`)
+
+Implémenté et testé (Node uniquement) : consommation atomique par fichier créé en exclusivité (`wx`), persistante après redémarrage, révocation (`revokeApproval`), rejet de l'expiration, du rejeu et de toute discordance artefact/signataire/SHA source ; une validation en échec ne consomme pas le nonce ; une consommation interrompue (fichier vide) reste consommée (échec fermé) ; `verifyLedger` rapporte les enregistrements interrompus ou corrompus sans les libérer. Tests entre processus (redémarrage et course de 8 processus : un seul gagnant). Le dossier du registre et la clé HMAC doivent être inaccessibles au compte de signature (à qualifier avec #4409).
+
+## Raccordement au signataire : BLOQUÉ (non réalisé)
+
+**Contrat cible** : `scripts/sign-windows-release.ps1` en mode `-UseCurrentUserCertificate` doit exiger, sans exception implicite (ni variable d'environnement, ni mode laboratoire), une approbation à usage unique consommée par `node scripts/ci/windows-signing-gate.mjs` (appelant `consumeApprovalPersistent`) **avant** toute utilisation de la clé, liée à `ExpectedStageProofSha256`, `ExpectedSignerThumbprint` et au SHA source. Paramètres prévus : `-OperationApprovalFile`, `-OperationApprovalKeyFile`, `-OperationApprovalLedgerDir`, `-OperationSourceSha`. Absence ou refus → `WINDOWS_SIGN_OPERATION_APPROVAL_REQUIRED` / `_REFUSED`, avant `Set-AuthenticodeSignature`.
+
+**Pourquoi bloqué** : le runtime de l'agent a refusé toute modification de `sign-windows-release.ps1` (contrôle de signature). Il faut l'autorisation explicite du propriétaire de modifier ce signataire unique.
+
+**Inventaire des appelants à adapter (mode clé locale)**
+- `tests/windows/local-store-signing.ps1` : 10 appels ; les 3 appels qui doivent réussir (paquet fixture, moteur seul, moteur préservé de la chaîne) devront fournir une approbation fixture jetable ; les autres échouent avant l'usage de la clé. Les scripts copiés dans la chaîne (`build`/`verify`) ne signent pas.
+- `.github/workflows/windows-release-build.yml` (≈l.861–871) : cas de rejet via `$params` (aucune signature attendue), à vérifier après le changement ; les appels des l.941 et 950 utilisent le mode PFX, hors périmètre.
+- `.github/workflows/max3-qualification-signing.yml` : compare seulement les scripts au SHA, n'appelle pas le signataire.
+- `tests/windows/test_via_initial_signing_contract.py` : contrat textuel du signataire, à mettre à jour avec le nouveau paramétrage.
+
+**Qualification restante** : signature d'un EXE de test avec approbation réelle (via ChatGPT/Companion, après autorisation), isolation du compte (#4409), chaîne release complète. Rien de cela n'est fait.

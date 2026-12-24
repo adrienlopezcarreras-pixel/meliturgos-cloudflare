@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, writeSync, existsSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { consumeApproval } from './windows-signing-approval.mjs';
 
@@ -42,4 +42,22 @@ export function consumeApprovalPersistent(approval, { ledgerDir, now = Date.now(
     fsyncSync(fd);
   } finally { closeSync(fd); }
   return digest;
+}
+
+/** Read-only integrity report. Interrupted or corrupt claims stay consumed; they are only reported. */
+export function verifyLedger(ledgerDir) {
+  const report = { consumed: 0, interrupted: [], corrupt: [], revoked: 0 };
+  const list = sub => { try { return readdirSync(join(ledgerDir, sub)); } catch (error) { if (error?.code === 'ENOENT') return []; throw error; } };
+  for (const name of list('consumed')) {
+    report.consumed += 1;
+    if (!NONCE.test(name)) { report.corrupt.push(name); continue; }
+    const text = readFileSync(join(ledgerDir, 'consumed', name), 'utf8');
+    if (!text) { report.interrupted.push(name); continue; }
+    try {
+      const record = JSON.parse(text);
+      if (record.nonce !== name || !/^[0-9a-f]{64}$/.test(record.digest || '')) report.corrupt.push(name);
+    } catch { report.interrupted.push(name); }
+  }
+  report.revoked = list('revoked').length;
+  return report;
 }
