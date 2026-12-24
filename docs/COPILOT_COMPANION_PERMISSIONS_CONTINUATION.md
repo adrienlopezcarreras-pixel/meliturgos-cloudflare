@@ -37,7 +37,7 @@ En complément : 136 tests Broker/Companion/MCP, 139 tests des contrats OAuth et
 Remplacer `PC_EXACT` par l’identifiant approuvé et `CLE_UNIQUE_STABLE` par une clé unique pour cette tentative, conservée pour la recherche de son reçu. Chaque objet est l’argument de l’outil MCP nommé ; ce ne sont pas des commandes à envoyer directement à PowerShell.
 
 - `mel_observe` : `{"computer_id":"PC_EXACT","include_screenshot":false}`
-- `mel_companion_powershell_exec` : `{"computer_id":"PC_EXACT","idempotency_key":"CLE_UNIQUE_STABLE","command":"Write-Output '\''MEL_COPILOT_PROBE'\''","require_success_exit":true}`
+- `mel_companion_powershell_exec` : `{"computer_id":"PC_EXACT","idempotency_key":"CLE_UNIQUE_STABLE","command":"Write-Output MEL_COPILOT_PROBE","require_success_exit":true}`
 - `mel_companion_powershell_wait` : `{"computer_id":"PC_EXACT","request_key":"CLE_UNIQUE_STABLE"}`
 - Après observation fraîche d’une fenêtre de test sans contenu sensible, `mel_act` : `{"computer_id":"PC_EXACT","idempotency_key":"CLE_ACTION_UNIQUE","action":"windows.window.activate","expected_process":"PROCESSUS_OBSERVE","payload":{"window_handle":"HANDLE_OBSERVE"},"wait_ms":8000}`. Vérifier ensuite séparément le reçu et l’observation ; ne pas répéter une action incertaine.
 
