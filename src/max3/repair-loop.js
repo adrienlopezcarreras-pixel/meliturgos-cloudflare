@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256Hex } from './sha256.js';
 
 // Deterministic failure analysis and strategy selection. It decides; it never
 // executes, edits or contacts a model. The orchestrator applies the decision.
@@ -18,7 +18,7 @@ export function analyzeFailure(output) {
     !text.trim() ? 'EMPTY_PROPOSAL' : 'UNKNOWN';
   // Volatile parts (timings, temp paths, hex ids) are removed so identical failures collide.
   const normalized = text.replace(/\d+(?:\.\d+)?\s?ms/g, '').replace(/\/tmp\/[\w./-]+/g, '/tmp/X').replace(/\b[0-9a-f]{7,64}\b/g, 'H').replace(/\s+/g, ' ').trim().slice(0, 2000);
-  return { kind, fingerprint: createHash('sha256').update(`${kind}:${normalized}`).digest('hex'), excerpt: text.slice(-1500) };
+  return { kind, fingerprint: sha256Hex(`${kind}:${normalized}`), excerpt: text.slice(-1500) };
 }
 
 /**

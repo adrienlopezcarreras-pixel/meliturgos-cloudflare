@@ -114,3 +114,14 @@ test('a report only claims real CI verification for the exact commit of a non si
   assert.equal(ok.qualification, 'REAL_CI_VERIFIED');
   assert.equal(ok.done, false);
 });
+
+test('MAX3 modules hash without Node built-ins and match node:crypto, so the Worker bundle stays valid', async () => {
+  const { createHash } = await import('node:crypto');
+  const { sha256Hex } = await import('../../src/max3/sha256.js');
+  for (const text of ['', 'abc', 'é'.repeat(70), 'x'.repeat(55), 'x'.repeat(56), 'x'.repeat(64), 'x'.repeat(1000)])
+    assert.equal(sha256Hex(text), createHash('sha256').update(text).digest('hex'));
+  for (const file of ['context-budget', 'repair-loop', 'orchestrator', 'mission-driver', 'mission-report', 'sha256']) {
+    const source = (await import('node:fs')).readFileSync(new URL(`../../src/max3/${file}.js`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /from 'node:/, `${file} must stay Worker-bundlable`);
+  }
+});
