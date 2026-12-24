@@ -34,7 +34,8 @@ if (args[2] === 'COPILOT_MCP_CREDENTIAL' && args[4] === 'actions') {
   const created = run('create', '--owner-approved', '24');
   assert.equal(created.status, 0, created.stderr);
   const record = JSON.parse(readFileSync(actionsFile, 'utf8'));
-  assert.equal(record.sha256, readFileSync(agentDigestFile, 'utf8'));
+  const createdAgentDigest = readFileSync(agentDigestFile, 'utf8');
+  assert.equal(record.sha256, createdAgentDigest);
   assert.equal(record.enabled, true);
   assert.equal(record.revoked, false);
   assert.match(record.credential_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -42,6 +43,8 @@ if (args[2] === 'COPILOT_MCP_CREDENTIAL' && args[4] === 'actions') {
   const revoked = run('revoke', '--owner-approved');
   assert.equal(revoked.status, 0, revoked.stderr);
   assert.equal(JSON.parse(readFileSync(actionsFile, 'utf8')).revoked, true);
+  assert.equal(readFileSync(agentDigestFile, 'utf8'), createdAgentDigest);
+  assert.match(revoked.stdout, /Agents authorization was not changed/);
   assert.notEqual(run('create', '--owner-approved', '169').status, 0);
   assert.notEqual(run('create', '--not-approved', '24').status, 0);
 });

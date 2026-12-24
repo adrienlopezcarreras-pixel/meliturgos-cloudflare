@@ -31,8 +31,12 @@ const record = {
 };
 try {
   setSecret('COPILOT_MCP_CREDENTIAL', 'actions', JSON.stringify(record));
-  setSecret('COPILOT_MCP_AUTHORIZATION', 'agents', action === 'create' ? 'Bearer ' + token : 'Bearer disabled');
-  console.log('Secrets updated; an owner-approved canonical release is still required. No token was displayed.');
+  if (action === 'create') {
+    setSecret('COPILOT_MCP_AUTHORIZATION', 'agents', 'Bearer ' + token);
+    console.log('Legacy credential provisioned; an owner-approved canonical release is still required. No token was displayed.');
+  } else {
+    console.log('Legacy static credential revocation staged; Agents authorization was not changed. An owner-approved canonical release is still required.');
+  }
 } catch (error) {
   console.error(error.message + ': updates may be partial; repeat the entire operation and complete the approved release.');
   process.exitCode = 1;

@@ -3,12 +3,12 @@
 ## État de reprise
 
 - Branche : `feat/copilot-companion-permissions-continuation`
-- SHA de la dernière implémentation publiée : `ae19ac0ae2329a19e552c1a1d7dc6753e9567e70`
-- PR : #4409, toujours en brouillon ; aucune fusion ni release.
-- Windows CI du SHA : run `51569686369`, succès. Les tests package/maintenance sont verts ; les jobs de stress du package Companion et de publication signée sont ignorés par le workflow.
-- Linux Contracts CI du SHA : run `51569686419`, encore en cours lors de la rédaction.
-- Validation locale de l’implémentation : 132 tests Companion MCP/Broker/workerd, `npm run check` (2 348 modules), `git diff --check`.
-- Aucun test physique, secret réel, grant de production ou activation de flag n’a été utilisé.
+- PR #4409 reste en brouillon ; au début de ce lot, son head publié était `db3ddb4e37a1ac8e85c140cd50f36b0f4c455315`. Aucun merge ni déploiement.
+- Pour `ae19ac0ae2329a19e552c1a1d7dc6753e9567e70`, Windows CI `51569686369` et le rerun Linux attempt 2 `51569686419` ont réussi. Les jobs Linux evidence-R2, evidence-roadmap, exact-bridge-windows et evidence-binder ont été ignorés.
+- Pour le head documentaire `db3ddb4e37a1ac8e85c140cd50f36b0f4c455315`, Windows CI `51571030693` a réussi ; stress du paquet Windows Companion et publication signée ont été ignorés. Linux `51571030640` a été annulé par concurrence pendant le rerun exact de `ae19ac0`, sans échec de test.
+- Ce lot local : 194 tests ciblés Companion MCP/Broker/D1/OAuth/XP réussis, `npm run check` (2 348 modules) et `git diff --check` réussis. CI du SHA de ce lot à lancer après publication.
+- Les premières vérifications physiques rapportées par Adrien via ChatGPT/Companion montrent que PowerShell tourne sous le même compte Windows interactif qu'un certificat valide avec clé privée ; il n'est pas élevé administrateur. Cela ne qualifie pas l'isolation. Aucun secret réel, grant de production ou flag n'a été modifié ici.
+- `XP MEL : OUI` — `codex-copilot-shared-agents-secret-retirement-20261224`, tests ci-dessus.
 
 ## Capacités et niveau de preuve
 
@@ -20,9 +20,9 @@
 | Grants de heartbeat | Broker/D1, scope et SHA compilé exacts, appareil exact, identité Copilot distincte, durée maximale de 30 jours, révocation/expiration/STOP/remote-access vérifiés lors de la lecture. Flag `COPILOT_MCP_GUARDED_OBSERVE_ENABLED` absent/désactivé par défaut. |
 | Observation générale / capture | **Bloquée dans ce passage** : aucun droit Copilot pour fenêtres, contenu UIA ou images. Les contrôles OAuth existants ne sont pas remplacés. |
 | `mel_act` Copilot | **Bloquée** : aucun droit de pilotage Copilot n’est activé. L’interface OAuth existante à propositions signées est préservée. |
-| PowerShell opérationnel général | **Bloqué** : l’exécuteur actuel partage l’identité Windows Companion et accepte des commandes générales ; la séparation effective des processus descendants et l’inaccessibilité des clés/contrôles locaux ne sont pas prouvées. |
-| Signature contrôlée | **Bloquée** : le flux doit rester distinct de PowerShell général, approuvé localement et coordonné avec #4403. Aucune clé privée n’est exportée ou ajoutée au dépôt. |
-| Renouvellement Agents | **Partiel** : `scripts/renew-copilot-agents-secret.mjs` renouvelle une identité D1 bornée et met à jour le secret Agents sans afficher le jeton. Il ne révoque pas l’ancien secret statique `COPILOT_MCP_CREDENTIAL`. |
+| PowerShell opérationnel général | **Bloqué** : la vérification physique rapporte le même compte Windows interactif pour PowerShell et la clé privée du certificat ; l'absence d'élévation administrateur ne prouve pas l'isolation. Les descendants, accès aux clés, profils, IPC et contrôles locaux restent à isoler et qualifier. |
+| Signature contrôlée | **Hors périmètre #4409** : la chaîne reste dans #4403, qui propose un workflow manuel sur SHA exact et n'est pas encore qualifié. Aucun deuxième système ni accès à la clé privée n'est ajouté ici. |
+| Renouvellement Agents et secret statique | **Partiel, mieux borné** : la rotation D1 met à jour le secret Agents sans afficher le jeton ; le retrait statique dispose désormais d'un flag explicite et d'un `revoke` qui ne touche pas au secret Agents partagé. L'activation du flag et la suppression du secret restent des opérations propriétaire après validation et release. |
 | Autorisations durables | Les grants D1 existants restent bornés et révocables. Il n’existe pas de grant opérationnel Copilot général pour `mel_act`, l’observation complète ou PowerShell général. |
 
 ## Fichiers de référence
@@ -36,6 +36,8 @@
 - `tests/companion-mcp-copilot-auth.test.mjs` — tests de fermeture par défaut, exact device/SHA, refus screenshot, STOP et révocation.
 - `docs/COPILOT_COMPANION_MCP_AUTH.md` et `docs/COPILOT_COMPANION_GUARDED_QUALIFICATION.md` — limites et procédure.
 - `scripts/renew-copilot-agents-secret.mjs` et `tests/renew-copilot-agents-secret.test.mjs` — rotation D1 du secret Agents ; le secret statique historique demeure séparé.
+- `src/devices/companion-mcp-copilot-auth.js` — le flag explicite `COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED=false` coupe uniquement l'auth statique ; les vérifications D1 restent indépendantes.
+- `scripts/provision-copilot-mcp.mjs` et `tests/companion-mcp-provision.test.mjs` — la révocation préparatoire ne remplace plus `COPILOT_MCP_AUTHORIZATION`, partagé avec l'identité D1.
 
 ### Points d’entrée pour les chantiers bloqués
 
@@ -50,7 +52,7 @@
 2. **Pilotage indirect** — avant tout droit `mel_act` Copilot, interdire côté serveur les consoles/interpréteurs et les chemins graphiques équivalents ; les restrictions ne peuvent dépendre uniquement de `tools/list` ou d’une liste d’applications fournie par le client. Préserver les propositions signées, les contrôles locaux, l’anti-rejeu et STOP.
 3. **Observation complète** — intégrer une permission distincte, exacte appareil/SHA et révocable aux frontières d’admission et de restitution. La capture doit rester soumise aux contrôles de contenu sensible, à la liaison appareil/commande/R2 et à l’approbation locale. Les tests actuels ne qualifient pas les captures.
 4. **Signature** — approbation locale effective pour chaque artefact, certificat autorisé avec clé non exportable, processus de signature distinct et vérification Authenticode/SHA-256. Ne jamais transmettre PFX, mot de passe ou clé privée. La qualification de #4403 ne remplace pas ces preuves.
-5. **Renouvellement complet** — décider et approuver séparément le retrait du secret statique legacy. Ne pas supprimer/modifier des secrets GitHub ou Cloudflare depuis cette transmission ; vérifier auparavant le déploiement, les consommateurs et le drainage des versions Worker anciennes.
+5. **Bascule des identifiants** — conserver l'auth statique jusqu'à activation D1 approuvée, renouveler puis vérifier le jeton D1, ensuite désactiver l'ancien chemin avec `COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED=false` dans une release approuvée. Le `revoke` préparatoire n'écrase pas le secret Agents. Ne supprimer aucun secret ni binding sans vérifier le runtime, les consommateurs et le drainage des anciennes versions.
 6. **Qualification et publication** — les nouveaux droits doivent rester désactivés tant que tests exact-SHA, revue, CI, essais non destructifs appareil par appareil et approbation propriétaire ne sont pas acquis. Fusion et déploiement exigent une instruction explicite distincte.
 
 ## Reprise vérifiable

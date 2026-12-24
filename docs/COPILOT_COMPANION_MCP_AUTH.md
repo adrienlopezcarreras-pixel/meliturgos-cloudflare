@@ -103,19 +103,21 @@ ne fournit pas l'en-tête à Copilot.
 node scripts/provision-copilot-mcp.mjs revoke --owner-approved
 ```
 
-Cette commande remplace le secret Agents par une valeur inutilisable et prépare
-un enregistrement révoqué dans le secret Actions. **La révocation côté Worker
-ne prend effet qu'après une nouvelle release canonique manuelle approuvée** :
-les sessions existantes peuvent conserver l'ancien jeton jusque-là. À défaut,
-attendre son expiration ; ne pas prétendre à une révocation immédiate. Vérifier
-ensuite le refus du jeton révoqué et la continuité OAuth ChatGPT. En cas de
-compromission, traiter l'incident selon les contrôles de production existants.
+Cette commande prépare un enregistrement révoqué dans le secret Actions. Elle
+ne remplace pas le secret Agents partagé : celui-ci peut désormais contenir
+l'identifiant D1 écrit par `renew-copilot-agents-secret.mjs`. **La révocation
+côté Worker ne prend effet qu'après une nouvelle release canonique manuelle
+approuvée** ; jusque-là, les sessions existantes peuvent encore utiliser
+l'ancien identifiant. Vérifier le refus de l'ancien jeton et la continuité OAuth
+ChatGPT après cette release.
 
-Pour renouveler, relancer la commande `create` avec la durée souhaitée, puis
-qualifier et publier une nouvelle release approuvée. Le remplacement de
-l'empreinte révoque l'ancien jeton une fois cette release effective ; rouvrir
-une session et refaire le test réel. Une rotation peut interrompre les sessions
-existantes.
+La commande legacy `create` écrit à la fois
+`COPILOT_MCP_CREDENTIAL` (Actions) et le secret Agents partagé
+`COPILOT_MCP_AUTHORIZATION`. Ne l'utilise pas après migration vers D1 : elle
+remplacerait l'identifiant D1. Pour renouveler une configuration legacy avant
+migration, exécuter `create`, puis qualifier et publier une release approuvée.
+Le remplacement de l'empreinte révoque l'ancien jeton statique une fois cette
+release effective.
 
 ### Rotation D1 sans release
 
@@ -145,6 +147,32 @@ rotation complète. Le script ne tente pas de restaurer un jeton révoqué et ne
 révèle pas le jeton en cas d'erreur. Un identifiant D1 renouvelé reste limité à
 `mel_companion_status` et aux sondes explicitement activées et autorisées par
 des grants distincts.
+
+### Retrait de l'identifiant statique historique
+
+Le Worker accepte l'enregistrement statique historique sauf si
+`COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED=false` est explicitement configuré. Ce
+coupe-circuit désactive seulement l'authentification statique ; lorsque
+`COPILOT_MCP_D1_CREDENTIALS_ENABLED=true`, le Worker vérifie toujours les
+identifiants D1. Si le coupe-circuit est absent, le comportement statique actuel
+est conservé.
+
+Procédure de bascule propriétaire :
+
+1. Conserver l'authentification statique pendant qu'une release approuvée active
+   D1. Renouveler alors l'identifiant Agents via le Broker et vérifier
+   `mel_companion_status` avec le nouvel identifiant.
+2. Dans une seconde release canonique approuvée, définir
+   `COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED=false`. Vérifier l'accès D1, le refus
+   de l'ancien identifiant statique et la continuité OAuth ChatGPT.
+3. Après vérification du Worker déployé, du drainage des anciennes versions et
+   de tous les consommateurs, le propriétaire peut retirer le secret Actions
+   legacy ou le binding Worker désactivé. Cette PR ne modifie aucun secret
+   distant et ne déploie rien.
+
+La commande `revoke` prépare la désactivation du secret Actions sans toucher au
+secret Agents partagé. La révocation du record statique et le grant D1 sont
+distincts ; le coupe-circuit n'accorde aucun outil Copilot supplémentaire.
 
 ## Extension future — non autorisée par cette PR
 

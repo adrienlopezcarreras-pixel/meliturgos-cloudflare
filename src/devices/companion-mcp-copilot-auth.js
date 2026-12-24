@@ -8,6 +8,7 @@ export function isCopilotCredential(request) {
 }
 
 function activeCredential(env) {
+  if (env?.COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED === 'false') return null;
   if (typeof env?.COPILOT_MCP_CREDENTIAL !== 'string') return null;
   let credential;
   try { credential = JSON.parse(env.COPILOT_MCP_CREDENTIAL); }

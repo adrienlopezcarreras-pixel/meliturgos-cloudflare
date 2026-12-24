@@ -30,6 +30,9 @@ test('dedicated credential is opt-in, expiring, audience and scope bound, and re
   assert.deepEqual(await verifyCopilotCredential(req(), config), {
     authenticated: true, owner: true, scopes: ['companion:status']
   });
+  assert.equal((await verifyCopilotCredential(req(), {
+    ...config, COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED: 'false'
+  })).authenticated, false);
   for (const [request, env] of [
     [req(), { ...config, COPILOT_MCP_CREDENTIAL: undefined }],
     [req(), mutate({ enabled: false })],
@@ -78,7 +81,9 @@ test('invalid dedicated tokens never fall through to OAuth, and OAuth stays inde
   const denied = await handleAuthenticatedCompanionMcp(req(), mutate({ revoked: true }), oauth);
   assert.equal(denied.status, 401);
   assert.equal(oauthCalls, 0);
-  const allowed = await handleAuthenticatedCompanionMcp(req('tools/list', null, 'Bearer oauth-token'), config, oauth, {
+  const allowed = await handleAuthenticatedCompanionMcp(req('tools/list', null, 'Bearer oauth-token'), {
+    ...config, COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED: 'false'
+  }, oauth, {
     observe() {}, act() {}, awaitProposal() {}, halt() {}
   });
   assert.equal(oauthCalls, 1);
@@ -134,11 +139,14 @@ test('owner rotates and revokes a D1 status credential without changing Worker c
     assert.equal(issued.headers.get('cache-control'), 'no-store');
     const first = await issued.json();
     assert.match(first.token, /^melcp_[A-Za-z0-9_-]{43}$/);
-    const call = (value, name = 'tools/list', params) => handleAuthenticatedCompanionMcp(
-      req(name, params, 'Bearer ' + value), env, async () => { throw new Error('OAuth must not be used'); }
+    const call = (value, name = 'tools/list', params, settings = env) => handleAuthenticatedCompanionMcp(
+      req(name, params, 'Bearer ' + value), settings, async () => { throw new Error('OAuth must not be used'); }
     );
     const list = await call(first.token);
     assert.deepEqual((await list.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
+    const legacyDisabled = { ...env, COPILOT_MCP_LEGACY_CREDENTIAL_ENABLED: 'false' };
+    assert.equal((await call(token, 'tools/list', undefined, legacyDisabled)).status, 401);
+    assert.equal((await call(first.token, 'tools/list', undefined, legacyDisabled)).status, 200);
     const fullWorkerList = await worker.fetch(req('tools/list', null, 'Bearer ' + first.token),
       { ...env, COMPANION_MCP_HTTP_ENABLED: 'true' }, {});
     assert.deepEqual((await fullWorkerList.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);

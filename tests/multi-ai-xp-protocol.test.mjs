@@ -135,6 +135,7 @@ test('development experience pack is deduplicated and available to MEL training'
     'bootstrap-provider-neutral-explicit-binding-20260916',
     'bootstrap-roadmap-same-lot-truth-20260916',
     'bootstrap-mandatory-xp-checkpoint-20260916',
+    'codex-copilot-shared-agents-secret-retirement-20261224',
   ];
   for (const id of required) assert.ok(ids.includes(id), `missing ${id}`);
 

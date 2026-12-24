@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'codex-copilot-shared-agents-secret-retirement-20261224',
+    source: 'codex',
+    domain: 'security',
+    task: 'Retirer un identifiant statique sans invalider une identité renouvelable partageant le secret Agents.',
+    input: 'Les identifiants legacy et D1 utilisent le même secret GitHub Agents ; le script legacy de révocation écrivait une valeur inutilisable dans ce secret.',
+    before: 'Révoquer le record statique et écraser le secret Agents, interrompant ainsi l’identité D1 active.',
+    after: 'Révoquer uniquement le record statique Actions, laisser le secret Agents intact, et fournir un coupe-circuit runtime distinct. Vérifier la connexion D1 et OAuth après fermeture du chemin legacy.',
+    rationale: 'Deux voies d’authentification peuvent partager le même emplacement de secret pendant une migration. La révocation doit cibler le record legacy sans détruire le credential qui le remplace.',
+    tests: ['tests/companion-mcp-provision.test.mjs', 'tests/companion-mcp-copilot-auth.test.mjs'],
+    tags: ['copilot', 'credentials', 'legacy-secret', 'rotation', 'revocation'],
+    validated: true,
+    quality: 1,
+    created_at: 1798110633815,
+  }),
+  Object.freeze({
     id: 'codex-max2-controle-interrompu-et-file-20261222',
     source: 'codex',
     domain: 'autonomy',

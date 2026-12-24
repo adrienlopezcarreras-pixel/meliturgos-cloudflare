@@ -187,14 +187,15 @@ et l'approbation **de cet outil et de cet appareil**. Une nouvelle version doit
 être requalifiée selon le garde SHA. Les étapes 2 et 3 sont corrélées mais leurs
 résultats et approbations restent distincts.
 
-## Signature Windows : clé locale non exportable
+## Signature Windows — responsabilité de la PR #4403
 
 Réutiliser le parcours existant `scripts/sign-windows-release.ps1
 -UseCurrentUserCertificate` et les vérifications de
 `scripts/verify-windows-release.ps1`, sans créer de seconde chaîne de release.
-La PR #4403 propose une signature de qualification distincte, non qualifiée ;
-elle utilise actuellement un PFX sur runner et ne satisfait pas, à elle seule,
-le choix d'une clé non exportable sur le PC.
+La PR #4403 porte le workflow manuel de signature de qualification sur SHA exact.
+Elle reste non qualifiée : son dossier rapporte trois tests locaux réussis, mais
+aucun certificat ou secret n'a été configuré ou utilisé et aucun job signé n'a
+été exécuté. La #4409 ne crée ni second mécanisme ni accès à la clé.
 
 Avant toute signature, le propriétaire doit vérifier localement l'identité du
 certificat autorisé, sa validité et le caractère non exportable de sa clé auprès
@@ -220,6 +221,13 @@ présent protocole ne constitue pas l’implémentation de ces capacités.
 
 L’isolation PowerShell doit être prouvée contre les chemins indirects, pas
 seulement par le SID du premier processus :
+
+Les premières vérifications physiques rapportées par Adrien indiquent que
+PowerShell s'exécute sous le même compte Windows interactif que celui qui
+détient un certificat de signature valide avec clé privée ; ce compte n'est pas
+élevé administrateur. Cela n'établit pas l'isolation : les commandes générales
+doivent rester fermées jusqu'à preuve d'un compte dédié et des restrictions de
+ses processus enfants. La chaîne de signature reste dans la PR #4403.
 
 - l’exécuteur appartient à un compte Windows dédié non administrateur, distinct
   du compte interactif Companion ; il n’a pas de session interactive, d’accès
