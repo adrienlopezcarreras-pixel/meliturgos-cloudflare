@@ -27,7 +27,8 @@ simulée ; l'admission exacte du contexte, la CI du commit et la qualification
 physique restent à prouver. Un reçu Git ne clôt pas la mission.
 Un rapport provisoire est conservé dans `dev_jobs.result_json.max3_report` :
 il attribue les tests à Companion, indique la CI et la qualification non
-vérifiées et ne marque jamais la mission terminée.
+vérifiées et ne marque jamais la mission terminée. Il est également renvoyé
+par le cycle MAX3 ; cela ne constitue pas un accusé de réception par MEL.
 Une référence `refs/max3/<commande>` déjà enregistrée peut être réconciliée
 sans nouveau commit après contrôle du parent et du contenu exact, puis
 réexécution des tests sous autorité dans un worktree distinct. Une interruption

@@ -69,7 +69,7 @@ async function observe(env, receipt) {
         ...fence.bindings).run();
     if (Number(saved?.meta?.changes) !== 1) return wait('MAX3_GIT_RESULT_AUTHORITY_REQUIRED');
   }
-  return { status: 'MAX3_GIT_COMMITTED', advanced: false, ...proof, ci_verified: false };
+  return { status: 'MAX3_GIT_COMMITTED', advanced: false, ...proof, ci_verified: false, report };
 }
 
 export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}) {

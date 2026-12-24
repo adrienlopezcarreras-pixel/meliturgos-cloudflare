@@ -458,6 +458,7 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   assert.equal(job.status, 'MAX3_ASSIGNED');
   assert.equal(job.result_json.max3_git_result.commit_sha, 'd'.repeat(40));
   const report = job.result_json.max3_report;
+  assert.deepEqual(finished.report, report);
   assert.equal(report.mission_id, job.id);
   assert.equal(report.roadmap_id, 'MEL-AUDIT-03');
   assert.equal(report.objective, job.goal);
@@ -469,7 +470,9 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   assert.equal(report.ci_verified, false);
   assert.equal(report.physical_qualification_verified, false);
   assert.ok(report.tests_reported.every(item => item.source === 'COMPANION' && !item.independently_verified));
-  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
+  const replay = await runAutonomyRuntimeTick(env, { repository });
+  assert.equal(replay.status, 'MAX3_GIT_COMMITTED');
+  assert.deepEqual(replay.report, report);
   assert.deepEqual(await journal.get('max3-assignment-test'), mission);
   assert.deepEqual((await repository.get(job.id)).result_json.max3_report, report);
   env.MAX3_QWEN_MODEL_DIGEST = 'b'.repeat(64);
