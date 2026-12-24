@@ -591,6 +591,11 @@ jobs:
             'tests/windows/companion-powershell-engine.ps1',
             'tests/windows/companion-system-exec-runtime.ps1',
             'tests/windows/companion-system-exec-liveness-smoke.ps1',
+            'tests/windows/companion-isolation-lab-common.ps1',
+            'tests/windows/companion-isolation-lab-prepare.ps1',
+            'tests/windows/companion-isolation-lab-qualify.ps1',
+            'tests/windows/companion-isolation-lab-cleanup.ps1',
+            'tests/windows/companion-isolation-lab-tests.ps1',
             'scripts/companion-historical-evidence-copy.ps1',
             'scripts/companion-historical-preparation-journal.ps1',
             'tests/windows/companion-historical-evidence-copy.ps1',
@@ -613,6 +618,10 @@ jobs:
         if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: .\tests\windows\companion-updater-preflight.ps1
+      - name: Exercise disposable synthetic isolation lab
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-isolation-lab-tests.ps1 -DisposableVmConfirmed
 
       - name: Prove PNG screenshot upload is a raw byte array
         if: needs.contract.outputs.package == 'true'

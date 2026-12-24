@@ -261,6 +261,51 @@ et les [droits d'accès des processus](https://learn.microsoft.com/en-us/windows
 La création du compte, les ACL, l'IPC, l'héritage effectif et la recette restent
 à implémenter et tester sur le PC autorisé ; aucun exécuteur isolé n'est livré ici.
 
+### Laboratoire reproductible à données factices
+
+Utiliser une **VM Windows jetable déjà provisionnée**, sans Companion associé,
+certificat réel, données personnelles ni secrets. Le commutateur
+`-DisposableVmConfirmed` est une attestation de l'opérateur, pas une détection
+de VM. La création et la configuration de la VM peuvent exiger un
+administrateur sur l'hôte ; les scripts ci-dessous ne demandent pas d'élévation
+dans la VM et ne créent ni compte ni certificat. Ne pas les exécuter sur le PC
+de production. Utiliser une copie du dépôt vérifiée au SHA exact de la PR.
+
+Dans une même session Windows PowerShell 5.1 ordinaire, depuis la racine du
+dépôt, ChatGPT peut exécuter :
+
+```powershell
+$fixture = & .\tests\windows\companion-isolation-lab-prepare.ps1 -DisposableVmConfirmed
+try {
+  & .\tests\windows\companion-isolation-lab-qualify.ps1 -FixtureRoot $fixture -DisposableVmConfirmed
+} finally {
+  & .\tests\windows\companion-isolation-lab-cleanup.ps1 -FixtureRoot $fixture -DisposableVmConfirmed
+}
+```
+
+Le dossier temporaire contient uniquement trois fichiers factices et un
+marqueur. Les scripts contrôlent les accès positifs et les refus ACL, y compris
+enfant et petit-enfant, puis révoquent et rétablissent l'accès à un fichier
+factice. Ils exécutent aussi `companion-system-exec-liveness-smoke.ps1` : les
+processus et leur arrêt sont réels, mais l'autorité Broker, les consentements
+et commandes propriétaire sont simulés. Son test STOP vérifie la prise en
+compte du contrôle pendant une commande, pas l'arrêt de cette commande par STOP.
+Les échecs sont remontés ; un nettoyage refuse un chemin inattendu, un marqueur
+invalide, une entrée supplémentaire ou un lien. En cas de préparation
+interrompue avant création du marqueur, examiner manuellement le chemin indiqué
+dans la VM jetable ; ne pas élargir automatiquement la suppression.
+
+Ces tests utilisent le **même compte** pour les processus de test : ils ne
+prouvent pas une identité dédiée, une frontière de sécurité Job Object,
+l'inaccessibilité d'une vraie clé ou d'un IPC, ni la révocation D1 ou STOP en
+production. La qualification de l'exécuteur isolé reste bloquée jusqu'à son
+implémentation et à ses essais avec identités et ressources factices distinctes.
+La vérification du laboratoire lui-même s'exécute séparément :
+
+```powershell
+& .\tests\windows\companion-isolation-lab-tests.ps1 -DisposableVmConfirmed
+```
+
 ### Contrôle physique actuel en lecture seule
 
 ChatGPT peut exécuter ce bloc via Companion pour comparer le nom du parent et la

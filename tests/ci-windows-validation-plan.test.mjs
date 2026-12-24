@@ -88,6 +88,18 @@ test('Windows package PowerShell 7 syntax inventory parses every distinct input 
  assert.match(workflow,/- name: Engine parses and assets\/dist are identical\n        if:.*\n        shell: powershell/);
 });
 
+test('synthetic isolation lab selects and runs the Windows package tests',()=>{
+ const names=['common','prepare','qualify','cleanup','tests'];
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const parse=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
+ for(const name of names){
+  const path=`tests/windows/companion-isolation-lab-${name}.ps1`;
+  assert.ok(selectPlan([path]).package,path);
+  assert.ok(parse.includes("'"+path+"'"),path);
+ }
+ assert.match(workflow,/- name: Exercise disposable synthetic isolation lab\n        if: needs\.contract\.outputs\.package == 'true'\n        shell: powershell\n        run: \.\\tests\\windows\\companion-isolation-lab-tests\.ps1 -DisposableVmConfirmed/);
+});
+
 
 test('post-merge qualification reuse is restricted to automatic isolated package work',()=>{
  const w=read('.github/workflows/windows-release-build.yml');

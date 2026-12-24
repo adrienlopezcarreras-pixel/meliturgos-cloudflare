@@ -47,6 +47,13 @@
 
 ## Blocages et prérequis de reprise
 
+Le laboratoire `tests/windows/companion-isolation-lab-*.ps1` prépare et nettoie
+des fichiers factices dans une VM jetable attestée par l'opérateur ; il teste
+ACL et descendants ainsi que la révocation simulée avec le moteur existant.
+Il ne crée pas d'identité dédiée et ne constitue pas une preuve d'isolation
+Windows ou de contrôle Broker/D1 physique. Procédure et limites :
+`docs/COPILOT_COMPANION_GUARDED_QUALIFICATION.md`.
+
 1. **Isolation PowerShell** — ne pas activer les commandes générales avant d’avoir un exécuteur sous une identité Windows dédiée non administrateur, sans accès aux clés de signature, profils/contrôles Companion ou IPC privilégiée. Prouver l’identité restreinte des enfants/petits-enfants et la révocation/STOP à l’admission, avant démarrage et avant restitution. Toute modification du runner natif exige une qualification physique sur PC approuvé.
 2. **Pilotage indirect** — avant tout droit `mel_act` Copilot, interdire côté serveur les consoles/interpréteurs et les chemins graphiques équivalents ; les restrictions ne peuvent dépendre uniquement de `tools/list` ou d’une liste d’applications fournie par le client. Préserver les propositions signées, les contrôles locaux, l’anti-rejeu et STOP.
 3. **Observation complète** — intégrer une permission distincte, exacte appareil/SHA et révocable aux frontières d’admission et de restitution. La capture doit rester soumise aux contrôles de contenu sensible, à la liaison appareil/commande/R2 et à l’approbation locale. Les tests actuels ne qualifient pas les captures.
