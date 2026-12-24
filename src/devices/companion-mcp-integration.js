@@ -3,6 +3,7 @@ import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { submitPowerShellForMcp, lookupPowerShellForMcp } from './computer-companion-api.js';
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
+import { isCopilotCredential, verifyCopilotCredential } from './companion-mcp-copilot-auth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
 import {
   observeCompanionForMcp,
@@ -29,12 +30,18 @@ export async function handleAuthenticatedCompanionMcp(
     return Response.json({ error: 'OAUTH_VERIFIER_NOT_CONFIGURED' }, { status: 503 });
   }
   let identity = null;
+  const copilotCredential = isCopilotCredential(request);
   try {
-    identity = await verifyOwner(request, env);
+    identity = copilotCredential
+      ? await verifyCopilotCredential(request, env)
+      : await verifyOwner(request, env);
   } catch {
     identity = null;
   }
   const verified = identity?.authenticated === true && identity?.owner === true;
+  if (copilotCredential) {
+    console.info(JSON.stringify({ event: 'companion_mcp_copilot_auth', outcome: verified ? 'accepted' : 'denied' }));
+  }
 
   // The preview can expose status and discovery, but must never advertise
   // desktop input tools even when the GitHub owner has the control scope.
