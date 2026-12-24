@@ -821,3 +821,24 @@ test('revocation before result processing prevents publishing the answer to MEL'
   assert.equal((await tick).status, 'MAX3_CODER_RESULT_AUTHORITY_REQUIRED');
   assert.equal((await repository.get(job.id)).result_json.max3_coder_result, undefined);
 }));
+
+test('the runtime hands an assigned mission to the correction-loop driver only when the orchestrator flag is on', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  const calls = [];
+  const max3Driver = async (driverEnv, driverJob, task, options) => {
+    calls.push({ job: driverJob.id, roadmap: task.roadmapId, workerSha: options.workerSha });
+    return { status: 'MAX3_WAITING', advanced: false, waiting_on: 'MAX3_CODER_QUEUED' };
+  };
+  const base = { ...env, MAX3_CODER_ENABLED: 'true', MAX3_QWEN_MODEL_DIGEST: 'a'.repeat(64) };
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('d'.repeat(40)).run();
+  // Flag off: the legacy single-edit path runs and the driver is never consulted.
+  await runAutonomyRuntimeTick(base, { repository, max3Driver, fetchImpl: async () => new Response('{}', { status: 500 }) }).catch(() => {});
+  assert.equal(calls.length, 0);
+  const result = await runAutonomyRuntimeTick({ ...base, MAX3_ORCHESTRATOR_ENABLED: 'true' }, { repository, max3Driver });
+  assert.equal(result.status, 'MAX3_WAITING');
+  assert.deepEqual(calls, [{ job: job.id, roadmap: 'MEL-LIFE-01', workerSha: 'd'.repeat(40) }]);
+  const mission = await new Max3MissionJournal(db).get(job.id);
+  assert.equal(mission.state, 'READING_CONTEXT');
+}));

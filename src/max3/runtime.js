@@ -340,6 +340,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       // The correction loop (context admission, repair, resume, report) owns coder and git dispatch.
       if (['RECEIVED', 'VALIDATING', 'PLANNING'].includes(mission.state))
         await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
+      const codingEvidence = (await new Max3MissionJournal(env.DB).get(job.id))?.history?.find(event => event.to === 'CODING')?.evidence || null;
       const { driveMax3Mission } = await import('./mission-driver.js');
       const driven = await (driver || driveMax3Mission)(env, job, task,
         { workerSha: control.launch_approved_sha, fetchImpl, consult });
@@ -347,7 +348,10 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       if (fresh?.result_json?.max3_coder?.command_id && !['CODING', 'APPLYING', 'TESTING', 'COMMITTING'].includes(mission.state))
         await syncMissionJournal(env.DB, fresh, task, authorization, 'CODING', { coder: `command:${fresh.result_json.max3_coder.command_id}` });
       if (driven.status === 'MAX3_GIT_COMMITTED' && fresh?.result_json?.max3_git?.command_id)
-        await syncMissionJournal(env.DB, fresh, task, authorization, 'COMMITTING', { git: `command:${fresh.result_json.max3_git.command_id}` });
+        await syncMissionJournal(env.DB, fresh, task, authorization, 'COMMITTING', {
+          // The ledger keeps the first CODING evidence; failed attempts stay archived in the job, never rewritten.
+          ...(codingEvidence ? { coder: codingEvidence } : {}),
+          git: `command:${fresh.result_json.max3_git.command_id}` });
       return driven;
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
