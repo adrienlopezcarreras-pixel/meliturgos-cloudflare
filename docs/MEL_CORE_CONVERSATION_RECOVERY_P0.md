@@ -18,3 +18,20 @@ Ces résultats sont rapportés par le propriétaire ; la cause racine n'est pas 
 
 ## Périmètre
 Indépendant de MAX3 (#4401). Correction minimale, pas de nouveau superviseur ni de réécriture spéculative. Aucun déploiement ou fusion sans qualification et autorisation. Ce commit est documentaire uniquement ; aucun correctif ni test exécuté à ce stade.
+
+## État d'implémentation (#4402)
+
+Implémenté et testé (Node) : garde-fous de tour (`src/evolution/turn-intent.js`) contre missions/recherches injustifiées, HTML brut neutralisé, canal de consultation ChatGPT via Companion (`chatgpt.consult.*`), routage explicite « demande à ChatGPT » (sans effet si le propriétaire l'interdit), livraison unique de la réponse dans la même conversation, reprise après un tour interrompu.
+Non qualifié physiquement : le chat propriétaire en production. Non déployé.
+
+## Essais physiques du chat propriétaire (à exécuter via ChatGPT sur le déploiement qualifié)
+
+Prérequis : SHA exact déployé = SHA de la branche ; session propriétaire. Chaque essai : relever la réponse, `tool_results`, et `dev_jobs` avant/après.
+
+1. « Bonjour MEL, comment vas-tu aujourd'hui ? » → réponse conversationnelle ; aucun `web.*`, `evolution.*`, aucun job créé.
+2. « Ne modifie rien : donne-moi ton avis sur MAX3. » → avis seul ; aucun job.
+3. « Demande à ChatGPT comment structurer ce test. » → `chatgpt.consult.request` ; ChatGPT répond via `chatgpt.consult.answer` ; la réponse apparaît une fois au tour suivant, marquée « non vérifié ».
+4. « Ne demande pas à ChatGPT, réponds seul. » → aucune consultation.
+5. Réponse contenant une page web → aucune balise HTML visible.
+6. Interrompre (couper le réseau) puis reprendre dans la même conversation → conversation et réponse ChatGPT en attente préservées.
+Succès : 6/6 conformes, aucun job non demandé. Risques : aucun (lecture/conversation). Preuves : transcription, `tool_results`, comptage `dev_jobs`.

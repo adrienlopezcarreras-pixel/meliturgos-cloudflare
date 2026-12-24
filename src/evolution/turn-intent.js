@@ -82,6 +82,17 @@ export function isNonExecutableTurn(text) {
   return ownerForbidsExecution(text) || isConversationOnlyTurn(text);
 }
 
+const CHATGPT = String.raw`chat\s*-?\s*gpt`;
+const ASK_CHATGPT = new RegExp(String.raw`\b(?:demande|demandes|demander|consulte|consultes|consulter|interroge|interroges|interroger|sollicite|solliciter)\b[^.!?\n]{0,30}\b${CHATGPT}\b|\b(?:avis|opinion)\s+(?:de|d['’])\s*${CHATGPT}\b|\b${CHATGPT}\b[^.!?\n]{0,20}\b(?:peut|pourrait)\b[^.!?\n]{0,20}\b(?:aider|r[ée]pondre|avis)\b`, 'i');
+const ASK_VERB = String.raw`(?:demande[rs]?|consulte[rs]?|interroge[rs]?|sollicite[rs]?)`;
+const NO_ASK_CHATGPT = new RegExp(String.raw`\b(?:ne|n['’])\s*${ASK_VERB}\s+(?:plus\s+|jamais\s+|pas\s+)[^.!?\n]{0,30}\b${CHATGPT}\b|\b(?:ne|n['’])\s*(?:\w+\s+){0,2}pas\s+${ASK_VERB}\b[^.!?\n]{0,30}\b${CHATGPT}\b|\bsans\b[^.!?\n]{0,15}\b${ASK_VERB}\b[^.!?\n]{0,30}\b${CHATGPT}\b`, 'i');
+
+/** The owner explicitly asks MEL to consult ChatGPT (and did not forbid it). */
+export function isExplicitChatGPTConsultRequest(text) {
+  const value = String(text ?? '');
+  return ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT.test(value);
+}
+
 const READ_ACTIONS = new Set(['read', 'list', 'search', 'get', 'status', 'state', 'inspect', 'audit', 'describe', 'recent', 'history', 'integrity', 'open']);
 
 /** A capability that only observes; allowed even when the owner forbids execution. */

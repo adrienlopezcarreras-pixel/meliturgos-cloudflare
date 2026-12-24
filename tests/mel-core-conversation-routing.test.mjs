@@ -4,7 +4,7 @@ import worker from '../src/index.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { injectEvolutionPreflightCapability } from '../src/evolution/chat-intent.js';
 import { inferDirectCurrentWebCapability } from '../src/api/native-chat-intents.js';
-import { ownerForbidsExecution, isSocialSmallTalk, isObservationOnlyCapability } from '../src/evolution/turn-intent.js';
+import { ownerForbidsExecution, isExplicitChatGPTConsultRequest, isSocialSmallTalk, isObservationOnlyCapability } from '../src/evolution/turn-intent.js';
 import { htmlToText, stripRawHtmlFromReply } from '../src/api/plain-text.js';
 import { summarizeToolResult } from '../src/api/native-chat-evidence.js';
 
@@ -62,7 +62,8 @@ async function chat(text, ai) {
     const response = await worker.fetch(new Request('https://mel.example/api/chat', { method: 'POST', headers: { authorization: 'Basic ' + btoa('fixture:local-only'), 'content-type': 'application/json' }, body: JSON.stringify({ text }) }), env);
     const result = await response.json();
     const jobs = (await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
-    return { response, result, jobs };
+    const consultations = await DB.prepare('SELECT question, status FROM chatgpt_consultations').all().then(r => r.results || []).catch(() => []);
+    return { response, result, jobs, consultations };
   } finally { DB.close(); }
 }
 
@@ -76,4 +77,45 @@ test('end to end: a greeting and a no-execution analysis answer in conversation 
     const used = (result.tool_results || []).map(row => row.capability);
     assert.deepEqual(used.filter(id => /^(?:web\.|knowledge\.|evolution\.|autonomy\.tick)/.test(id)), [], text);
   }
+});
+
+test('an explicit request to ask ChatGPT is detected unless the owner forbids it', () => {
+  for (const text of ['Demande à ChatGPT comment corriger ce test', 'Peux-tu consulter ChatGPT là-dessus ?', "Je voudrais l'avis de ChatGPT"]) assert.equal(isExplicitChatGPTConsultRequest(text), true, text);
+  for (const text of ['Ne demande pas à ChatGPT, réponds seul', 'Sans consulter ChatGPT, explique-moi', 'Bonjour MEL', 'Explique-moi ce qu’est un ChatGPT']) assert.equal(isExplicitChatGPTConsultRequest(text), false, text);
+});
+
+test('end to end: an explicit ask queues exactly one consultation, with no job, and a prohibition on ChatGPT queues none', async () => {
+  const asked = await chat('Ne modifie rien. Demande à ChatGPT comment structurer ce test.', { calls: [], reply: 'Je transmets.' });
+  assert.equal(asked.response.status, 200, JSON.stringify(asked.result));
+  assert.equal(asked.jobs, 0);
+  assert.equal(asked.consultations.length, 1);
+  assert.match(asked.result.text, /ChatGPT/);
+  const refused = await chat('Ne demande pas à ChatGPT, réponds seul : que fais-tu ?', { calls: [], reply: 'Voici.' });
+  assert.equal(refused.consultations.length, 0);
+});
+
+test('continuity: the ChatGPT answer returns once in the same conversation, and a failed turn does not break the next one', async () => {
+  const { createChatGPTConsultationService } = await import('../src/capabilities/chatgpt-consultation.js');
+  const DB = sqliteD1({ maintenanceFence: true });
+  let mode = 'ok';
+  const env = { DB, MELITURGOS_USER: 'fixture', MELITURGOS_PASSWORD: 'local-only', AI: { async run() { if (mode === 'down') throw new Error('MODEL_INTERRUPTED'); return { response: 'Bien reçu.' }; } } };
+  const turn = async text => (await worker.fetch(new Request('https://mel.example/api/chat', { method: 'POST', headers: { authorization: 'Basic ' + btoa('fixture:local-only'), 'content-type': 'application/json' }, body: JSON.stringify({ text, conversation_id: 'conv-continuity' }) }), env));
+  try {
+    assert.equal((await turn('Demande à ChatGPT la meilleure structure de test.')).status, 200);
+    const svc = createChatGPTConsultationService({ db: DB, owner: 'fixture' });
+    const [pending] = (await svc.list()).consultations;
+    assert.ok(pending);
+    await svc.answer({ id: pending.id, answer: 'Utilise une fixture par test.' });
+
+    mode = 'down';
+    const interrupted = await turn('Bonjour, tu es là ?');
+    assert.ok(interrupted.status >= 200 && interrupted.status < 600);
+    mode = 'ok';
+
+    const resumed = await (await turn('Merci, on continue.')).json();
+    assert.match(resumed.text, /Utilise une fixture par test/);
+    const next = await (await turn('Et ensuite ?')).json();
+    assert.doesNotMatch(next.text, /Utilise une fixture par test/);
+    assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n, 0);
+  } finally { DB.close(); }
 });

@@ -106,7 +106,7 @@ export { isMelWorkReadinessQuestion };
 import { explainCitedMax2Diagnostic, maintenanceDiagnostic } from '../evolution/max2-chat-diagnostic.js';
 import { createChatGPTConsultationService } from '../capabilities/chatgpt-consultation.js';
 import { stripRawHtmlFromReply } from './plain-text.js';
-import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability } from '../evolution/turn-intent.js';
+import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability, isExplicitChatGPTConsultRequest } from '../evolution/turn-intent.js';
 import { isEvolutionDevelopmentIntent, isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
@@ -2733,18 +2733,19 @@ export async function handleNativeChat(request, env, options = {}) {
         responseText += '\n\n' + answered.map(item => `Avis de ChatGPT sur ma question « ${item.question.slice(0, 120)} » (non vérifié, consultation ${item.id}) :\n${item.answer}`).join('\n\n');
       }
     } catch {}
-    if (escalationNeeded && !developmentQueued && !executionForbidden && !privateConnectedDataRequest(activeTaskText)) {
+    const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
+    if ((escalationNeeded || explicitConsult) && !developmentQueued && (explicitConsult || !executionForbidden) && !privateConnectedDataRequest(activeTaskText)) {
       try {
         const failures = toolResults.filter(row => row?.status === 'FAILED').map(row => `${row.capability}: ${row.error || row.code || 'FAILED'}`).slice(0, 5).join('\n');
         const consult = await consultations.request({
           question: activeTaskText,
-          context: failures ? `Échecs d'outils observés :\n${failures}` : 'MEL n’a pas pu répondre avec certitude.',
+          context: explicitConsult ? 'Le propriétaire a explicitement demandé de consulter ChatGPT.' + (failures ? `\n${failures}` : '') : failures ? `Échecs d'outils observés :\n${failures}` : 'MEL n’a pas pu répondre avec certitude.',
           conversationId,
           requestKey: String(body.client_message_id ?? body.message_id ?? body.request_id ?? ''),
         });
         toolResults.push({ capability: 'chatgpt.consult.request', status: 'SUCCEEDED', result: { id: consult.id, status: consult.status, reused: consult.reused === true } });
         capabilitiesUsed.push('chatgpt.consult.request');
-        if (!consult.reused) responseText += `\n\nJ’ai soumis cette difficulté à ChatGPT via Companion (consultation ${consult.id}) ; son avis sera ajouté ici dès qu’il sera reçu.`;
+        if (!consult.reused) responseText += `\n\nJ’ai soumis ${explicitConsult ? 'ta question' : 'cette difficulté'} à ChatGPT via Companion (consultation ${consult.id}) ; son avis sera ajouté ici dès qu’il sera reçu.`;
       } catch {}
     }
   }
