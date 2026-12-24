@@ -44,4 +44,6 @@ réutilisé automatiquement.
 - `mission-report.js` : rapport sans « terminé » ; CI du SHA exact et qualification physique restent séparées ; une exécution simulée est marquée `SIMULATED_NOT_QUALIFYING`.
 - Reprise : le point de reprise est enregistré avant chaque tentative et pendant l'attente de ChatGPT (non bloquante).
 
-Testé avec des exécuteurs simulés uniquement (`tests/gen2/max3-orchestrator.test.mjs`). Le branchement sur le runtime D1/Companion et la première mission réelle ne sont **pas** faits ni qualifiés. La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`).
+`mission-driver.js` raccorde l'orchestrateur au runtime : point de reprise dans `dev_jobs.result_json.max3_checkpoint` (écrit uniquement s'il change, jamais pendant une commande en vol), tentatives échouées archivées, STOP propriétaire et fence de maintenance respectés, rapport dans `max3_mission_report`. `runtime.js` l'appelle seulement si `MAX3_CODER_ENABLED` et `MAX3_ORCHESTRATOR_ENABLED` valent `true` (désactivé par défaut).
+
+Testé avec des exécuteurs simulés uniquement (`tests/gen2/max3-orchestrator.test.mjs`, `max3-mission-driver.test.mjs`, `max3-assignment.test.mjs`). Intégré au runtime, mais **non** qualifié physiquement : voir `docs/MAX3_FIRST_MISSION_QUALIFICATION.md`. La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`).
