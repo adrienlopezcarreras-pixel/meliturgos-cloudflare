@@ -194,18 +194,19 @@ test('real UI handler sends nothing when explicit confirmation is cancelled',asy
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
 });
 
-test('canonical production page exposes one MAX launch and the guarded local Teacher mandate',async()=>{
+test('retired production page hides MAX2 controls and preserves MEL controls',async()=>{
   const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
   const html=await(await onRequestGet()).text();
   assert.equal((html.match(/<button id="melFullMax"/g)||[]).length,1);
-  assert.match(html,/Lancer MAX2/);
-  assert.match(html,/max2_one_click:true/);
+  assert.match(html,/id="melFullMax"[^>]*hidden/);
   assert.equal((html.match(/id="melFullMax2Mandate"/g)||[]).length,1);
-  assert.match(html,/Mandat local Teacher MAX2/);
+  assert.match(html,/<details class="max2-expert" hidden>/);
   assert.match(html,/id="max2MandateDialog"/);
   assert.match(html,/id="max2MandateSafety"/);
   assert.match(html,/id="max2MandateConfirm" type="checkbox"/);
   assert.match(html,/id="max2MandateSend" type="button" disabled/);
+  assert.match(html,/id="melFullCycle"/);
+  assert.match(html,/id="melFullStop"/);
   assert.doesNotMatch(html,/id="max2MandateConfirm"[^>]*checked/);
   assert.doesNotMatch(html,/id="(?:mobileMax2Mandate|mobileMaxAutonomy)"/);
 });
@@ -619,13 +620,13 @@ test('read-only refresh recovers after a release hold without launching MAX or c
   assert.equal(f.el('max2MandateRefresh').hidden,true);
 });
 
-test('only the expert disclosure shows the manual mandate button, with one-click launch still distinct',async()=>{
+test('MAX2 launch and mandate controls start hidden before runtime status arrives',async()=>{
   const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
   const html=await (await onRequestGet()).text();
-  const expert=html.match(/<details class="max2-expert">([\s\S]*?)<\/details>/);
+  const expert=html.match(/<details class="max2-expert" hidden>([\s\S]*?)<\/details>/);
   assert.ok(expert);
   assert.match(expert[1],/id="melFullMax2Mandate"/);
-  assert.doesNotMatch(expert[1],/id="melFullMax"/);
+  assert.match(html,/id="melFullMax"[^>]*hidden/);
   assert.match(html,/id="max2MandateRefresh"/);
 });
 

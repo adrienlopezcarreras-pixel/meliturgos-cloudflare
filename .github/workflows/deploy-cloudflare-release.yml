@@ -198,6 +198,42 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_branch || github.sha }}
           fetch-depth: 0
 
+      - name: Detect MAX2 retirement release
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          execFileSync('git',['fetch','origin','main'],{stdio:'ignore'});
+          let hasMainPolicy=true;
+          try{execFileSync('git',['cat-file','-e','origin/main:src/evolution/max2-retirement.js'],{stdio:'ignore'});}
+          catch{hasMainPolicy=false;}
+          const currentMainPolicy=hasMainPolicy
+            ?execFileSync('git',['show','origin/main:src/evolution/max2-retirement.js'],
+              {encoding:'utf8',stdio:['ignore','pipe','ignore']})
+            :'';
+          if(!currentMainPolicy.includes("export const MAX2_RETIRED = 'MAX2_RETIRED'") ||
+             !currentMainPolicy.includes('export function max2ProductionRetired'))
+          {
+            fs.appendFileSync(process.env.GITHUB_ENV,'MAX2_RETIREMENT_RELEASE=false\n');
+            console.log('The current main branch has no MAX2 retirement policy.');
+            process.exit(0);
+          }
+          if(!fs.existsSync('src/evolution/max2-retirement.js'))
+            throw new Error('RELEASE_SHA_PREDATES_MAX2_RETIREMENT');
+          const releasePolicy=fs.readFileSync('src/evolution/max2-retirement.js','utf8');
+          if(!releasePolicy.includes("export const MAX2_RETIRED = 'MAX2_RETIRED'") ||
+             !releasePolicy.includes('export function max2ProductionRetired'))
+            throw new Error('MAX2_RETIREMENT_POLICY_UNVERIFIED');
+          const config=JSON.parse(fs.readFileSync('wrangler.jsonc','utf8'));
+          const retired=config?.vars?.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY';
+          fs.appendFileSync(process.env.GITHUB_ENV,'MAX2_RETIREMENT_RELEASE='+String(retired)+'\n');
+          console.log(retired
+            ? 'MAX2 retirement policy is active in this exact release; automatic restore is disabled.'
+            : 'MAX3 is the configured engine; MAX2 retirement does not block its release lifecycle.');
+          NODE
+
       - name: Prove release pointer belongs to the current main history
         shell: bash
         run: |
@@ -560,7 +596,7 @@ jobs:
             'PREVIOUS_AUTONOMY_PAUSED='+String(paused)+'\n'
             +'PREDEPLOY_OWNER_CONTROL_VERSION='+String(d.owner_control_version ?? d.updated_at ?? '')+'\n'
             +'PREVIOUS_MAX_AUTONOMY='+String(maxAutonomy)+'\n'
-            +'PREDEPLOY_MAX2_REAUTH_REQUIRED='+String(d.max2_release_reauthorization_required===true)+'\n');
+            +'PREDEPLOY_MAX2_REAUTH_REQUIRED='+String(d.max2_release_reauthorization_required===true || process.env.MAX2_RETIREMENT_RELEASE==='true')+'\n');
           console.log(JSON.stringify({paused,max_autonomy:maxAutonomy,status:paused?'PAUSED':(maxAutonomy?'MAX_AUTONOMY':(d.status||'RUNNING')),normalized_contradiction:paused&&reportedMax}));
           NODE
 
@@ -1506,7 +1542,7 @@ jobs:
           // A later owner/safety pause must always revoke automatic restoration.
           const predeployChoice=process.env.PREVIOUS_MAX_AUTONOMY==='true';
           const restoreChoice=rememberedReleaseMax(control) || (predeployChoice && isReleaseAutonomyPause(control));
-          const max2Reauth=process.env.PREDEPLOY_MAX2_REAUTH_REQUIRED==='true'||control.max2_release_reauthorization_required===true;
+          const max2Reauth=process.env.MAX2_RETIREMENT_RELEASE==='true'||process.env.PREDEPLOY_MAX2_REAUTH_REQUIRED==='true'||control.max2_release_reauthorization_required===true;
           fs.appendFileSync(process.env.GITHUB_ENV,'PREVIOUS_MAX_AUTONOMY='+String(restoreChoice)+'\n'+'VERIFIED_CONTROL_VERSION='+String(control.updated_at ?? '')+'\n'+'PREDEPLOY_MAX2_REAUTH_REQUIRED='+String(max2Reauth)+'\n');
           if(max2Reauth) console.log('MAX2 release requires a fresh exact-SHA owner grant; no generic MAX restart.');
           NODE

@@ -846,6 +846,15 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   assert.match(note,/sans preuve de travail local/);
   paint.renderAutonomy({control});
   assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
+  qs('#autonomyProgress').previousElementSibling=qs('#autonomyProgressLabel');
+  paint.renderAutonomy({control,runtime_configuration:{engine:'MAX2_RETIRED',disabled_reason:'MAX2_RETIRED'}});
+  assert.equal(qs('#autonomyBadge').textContent,'RETIRÉ');
+  assert.equal(qs('#autonomyMode').textContent,'MAX2 définitivement retiré');
+  assert.equal(qs('#autonomyProgressLabel').textContent,'État du moteur');
+  assert.equal(qs('#autonomyProgress').textContent,'MOTEUR RETIRÉ');
+  assert.equal(qs('#melFullMax').hidden,true);
+  assert.equal(qs('.max2-expert').hidden,true);
+  assert.equal(qs('#max2MandateDialog').hidden,true);
 });
 
 test('authenticated MAX2 initial cutover draft uses only exact local evidence and never writes or invokes',async()=>{
@@ -995,27 +1004,29 @@ test('one-click MAX2 rejects a stale or missing observed control before launch p
 });
 
 
-test('isolated preview explicitly runs the MAX2-only supervised lane without changing production flags', async () => {
+test('isolated preview and production keep MAX2 disabled despite legacy enable flags', async () => {
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const preview = config.env.preview.vars;
   const production = config.vars;
   assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
   assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
   assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RETIRED, 'true');
   assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
-  assert.equal(max2OnlyDisabledReason(preview), null);
+  assert.equal(max2OnlyDisabledReason(preview), 'MAX2_RETIRED');
   assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RETIRED, 'true');
   assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
   for (const engine of [undefined, null, 'MAX1', '', 'max2_only', 'MAX2_ONLY ']) {
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_AUTONOMY_ENGINE: engine }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_AUTONOMY_ENGINE: engine }),
       'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED', `unexpected preview engine: ${JSON.stringify(engine)}`);
   }
   for (const value of [undefined, 'false', 'TRUE', ' true ']) {
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RUNTIME_ENABLED: value }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_MAX2_RUNTIME_ENABLED: value }),
       'MAX2_RUNTIME_DISABLED');
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
       'MAX2_LOCAL_RUNTIME_DISABLED');
   }
 });

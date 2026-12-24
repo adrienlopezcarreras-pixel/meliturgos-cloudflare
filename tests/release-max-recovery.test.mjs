@@ -37,6 +37,10 @@ test('release workflow retains predeploy MAX intent only through a technical pau
 test('MAX2 rollback resumes only after stable version proof and then requests a runtime tick',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  const rollback=workflow.slice(workflow.indexOf('      - name: Automatic rollback on failed production verification'));
+ assert.match(workflow,/name: Detect MAX2 retirement release/);
+ assert.match(workflow,/process\.env\.MAX2_RETIREMENT_RELEASE==='true'/);
+ assert.match(workflow,/config\?\.vars\?\.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'/);
+ assert.match(workflow,/RELEASE_SHA_PREDATES_MAX2_RETIREMENT/);
  const positions=[
   'npx wrangler rollback "${PREVIOUS_CLOUDFLARE_VERSION_ID}"',
   'node scripts/read-production-provenance.mjs > rollback-production-provenance.json',

@@ -257,6 +257,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
+      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+        return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
         'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
@@ -280,6 +282,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
+      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+        return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
         'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
@@ -345,7 +349,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/claim' && request.method === 'POST') {
-      const requireLocal=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
+      const retiredMax2=max2ProductionRetired(env);
+      const requireLocal=!retiredMax2&&env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       const requestedJobId = String(body?.job_id || '').trim();
       // A claimed cloud job can mutate the candidate after MAX was stopped.
       // Read the persisted owner control BEFORE any claim side effect. Owner
@@ -375,6 +380,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (requestedJobId) {
         const candidateJob = await repo.get(requestedJobId);
         if (isDedicatedMelWorkJob(candidateJob)) return Response.json({ job: null, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
+        if(retiredMax2&&candidateJob?.requested_by==='mel-autonomy')
+          return Response.json({job:null,code:MAX2_RETIRED},{status:409});
         if(requireLocal&&candidateJob?.requested_by==='mel-autonomy'){
           const authority=await verifyMax2BridgeAuthorization(env.DB,candidateJob,{requireLocal,env:oidcBridge?env:null});
           if(!authority.allowed)return Response.json({job:null,code:authority.code||'MAX2_BRIDGE_AUTHORITY_REVOKED'},{status:409});
@@ -391,8 +398,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
           { job: null, code: 'LOCAL_FALLBACK_NOT_AUTHORIZED_OR_CLOUD_AVAILABLE' }, { status: 409 });
       }
       const job = requestedJobId && typeof repo.claimPrepared === 'function'
-        ? await repo.claimPrepared(requestedJobId,{requireLocal,env:oidcBridge?env:null})
-        : await repo.claim({requireLocal});
+        ? await repo.claimPrepared(requestedJobId,{requireLocal,env:oidcBridge?env:null,excludeAutonomy:retiredMax2})
+        : await repo.claim({requireLocal,excludeAutonomy:retiredMax2});
       if (!job) {
         return Response.json(
           { job: null, code: requestedJobId ? 'BRIDGE_EXACT_JOB_NOT_CLAIMABLE' : 'BRIDGE_NO_CLAIMABLE_JOB' },
@@ -424,6 +431,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (isDedicatedMelWorkJob(job)) return Response.json({ ok: false, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
       if (!job || job.status !== 'CLAIMED' || job?.result_json?.bridge_preparation?.status !== 'READY')
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
+      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+        return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       const requireLocal=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       if(isMax2ReceiptMission(job)||(requireLocal&&job.requested_by==='mel-autonomy')){
         const authority=await verifyMax2BridgeAuthorization(env.DB,job,{requireLocal,env:oidcBridge?env:null});

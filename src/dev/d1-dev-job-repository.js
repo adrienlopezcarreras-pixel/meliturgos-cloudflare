@@ -1308,9 +1308,10 @@ export class D1DevJobRepository {
    * This is used by the cloud fallback so it can never race the local bridge:
    * whichever executor changes TEACHER_APPROVED -> CLAIMED first owns the job.
    */
-  async claimPrepared(id,{requireLocal=false,env=null}={}) {
+  async claimPrepared(id,{requireLocal=false,env=null,excludeAutonomy=false}={}) {
     await this.init();
     const job = await this.get(id);
+    if(excludeAutonomy&&job?.requested_by==='mel-autonomy')return null;
     const approved = isPreparedDevBridgeJob(job);
     const unapplied = isUnappliedReadyReviewJob(job);
     if (!approved && !unapplied) return null;
@@ -1332,9 +1333,13 @@ export class D1DevJobRepository {
 
     const pilotFence=pilot?" AND updated_at=? AND json(result_json)=json(?) AND json(files_json)=json(?) AND json(tests_json)=json(?) AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=? AND ?>CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))":'';
     const pilotBindings=pilot?[job.updated_at,JSON.stringify(job.result_json),JSON.stringify(job.files_json),JSON.stringify(job.tests_json),authority.controlRow.status,authority.controlRow.last_seen,authority.controlRow.metadata_json,authority.grant.expiresAt]:[];
+    const retiredAutonomyFence=excludeAutonomy
+      ? " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-autonomy'"
+      : '';
     const r = await this.prepareRuntimeMutation(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
         + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'"
+        + retiredAutonomyFence
         + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'+pilotFence
     ).bind('CLAIMED', Date.now(), id, expected, MAINTENANCE_FENCE_ID,...pilotBindings).run();
     return r.meta?.changes === 1 ? this.get(id) : null;
@@ -1346,9 +1351,10 @@ export class D1DevJobRepository {
    * Supervised autonomy/owner-chat jobs are never legacy claimable while
    * QUEUED: they must pass Council + Teacher and become a prepared package.
    */
-  async claim({requireLocal=false}={}) {
+  async claim({requireLocal=false,excludeAutonomy=false}={}) {
     await this.init();
-    const eligible=job=>!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job);
+    const eligible=job=>(!excludeAutonomy||job?.requested_by!=='mel-autonomy')
+      &&(!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job));
     if (!this.db) {
       const holder = singleFlightAutonomyMission([...this.memory.values()]);
       const candidates = [...this.memory.values()]
@@ -1357,13 +1363,16 @@ export class D1DevJobRepository {
         .sort((a, b) => bridgeClaimPriority(a) - bridgeClaimPriority(b) || Number(a.created_at || 0) - Number(b.created_at || 0));
       const job = candidates[0];
       if (!job) return null;
-      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id,{requireLocal});
+      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id,{requireLocal,excludeAutonomy});
       return this.update(job.id, { status: 'CLAIMED' }, { expected: job });
     }
 
+    const retiredAutonomyFilter=excludeAutonomy
+      ? " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-autonomy'"
+      : '';
     const rows = ((await this.db.prepare(`
       SELECT * FROM dev_jobs
-      WHERE COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work' AND ((status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
+      WHERE COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'${retiredAutonomyFilter} AND ((status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
          OR (
            status='QUEUED'
            AND COALESCE(LOWER(requested_by), '') <> 'mel-autonomy'
@@ -1374,7 +1383,7 @@ export class D1DevJobRepository {
     `).all()).results || []).map((row) => this._row(row));
     const candidate = rows.find((job) => eligible(job)&&isPreparedDevBridgeJob(job)) || rows.find((job) => eligible(job)&&isLegacyQueuedDevBridgeJob(job));
     if (!candidate) return null;
-    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal});
+    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal,excludeAutonomy});
     const expectedStatus = String(candidate.status || '').toUpperCase();
     const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)

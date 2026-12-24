@@ -1565,6 +1565,7 @@ function renderAutonomy(state){
   const watchdog=state?.progress_watchdog||state?.watchdog||{};
   const maxEnabled=autonomyControl.paused!==true&&autonomyControl.max_autonomy===true;
   const runtimeBlock=autonomyRuntimeConfiguration?.disabled_reason||null;
+  const max2Retired=autonomyRuntimeConfiguration?.engine==='MAX2_RETIRED'||runtimeBlock==='MAX2_RETIRED';
   const wdStatus=String(watchdog?.status||'UNKNOWN').toUpperCase();
   const tripped=watchdog?.tripped===true;
   const waiting=max2ProgressWait(state,control,autonomyRuntimeConfiguration,watchdog);
@@ -1572,7 +1573,8 @@ function renderAutonomy(state){
   let badgeText='SUPERVISÉE',badgeKind='warn',modeText='Autonomie supervisée';
   const awaitingOwnerLaunch=autonomyControl.paused===true&&autonomyControl.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
   const releasePause=autonomyControl.paused===true&&!awaitingOwnerLaunch&&isReleaseAutonomyPause(autonomyControl);
-  if(awaitingOwnerLaunch){badgeText='À ACTIVER';modeText='Release terminée. Cliquer sur Lancer MAX2.'}
+  if(max2Retired){badgeText='RETIRÉ';badgeKind='neutral';modeText='MAX2 définitivement retiré';}
+  else if(awaitingOwnerLaunch){badgeText='À ACTIVER';modeText='Release terminée. Cliquer sur Lancer MAX2.'}
   else if(releasePause){badgeText='MISE EN PROD';modeText='Pause de release · validation requise'+(autonomyControl.max_remembered?' · choix MAX conservé':'')}
   else if(autonomyControl.paused===true){badgeText='PAUSE';modeText='En pause'+(autonomyControl.reason?' · '+autonomyControl.reason:'')}
   else if(maxEnabled&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Moteur désactivé · '+runtimeBlock}
@@ -1589,7 +1591,9 @@ function renderAutonomy(state){
   const counters=watchdog?.counters&&typeof watchdog.counters==='object'?watchdog.counters:null;
   const progress=qs('#autonomyProgress');
   if(progress){
-    progress.textContent=!maxEnabled?'—':runtimeBlock?'BLOQUÉ · '+runtimeBlock:tripped
+    const progressLabel=progress.previousElementSibling;
+    if(progressLabel)progressLabel.textContent=max2Retired?'État du moteur':'Progression MAX';
+    progress.textContent=max2Retired?'MOTEUR RETIRÉ':!maxEnabled?'—':runtimeBlock?'BLOQUÉ · '+runtimeBlock:tripped
       ?'BLOQUÉ · '+String(watchdog.last_block_reason||'aucun progrès mesurable')
       :waiting?'EN ATTENTE':wdStatus==='ADVANCING'
         ?'AVANCE · dernier progrès '+String(watchdog.last_advanced_at||'mesuré')
@@ -1604,11 +1608,17 @@ function renderAutonomy(state){
   const next=state?.next;
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
+  const max2ControlsAvailable=max2Mode&&!max2Retired;
+  const expert=qs('.max2-expert');if(expert){expert.hidden=!max2ControlsAvailable;if(max2Retired)expert.open=false;}
+  const mandateDialog=qs('#max2MandateDialog');if(mandateDialog){
+    if(max2Retired&&mandateDialog.open)mandateDialog.close();
+    mandateDialog.hidden=!max2ControlsAvailable;
+  }
   const delegated=Boolean(autonomyControl.max2_one_click_intent)||max2CutoverLive(autonomyControl);
   const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!waiting&&!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
-    max.hidden=autonomyRuntimeConfiguration?.engine==='MAX2_RETIRED';
+    max.hidden=!max2ControlsAvailable;
     max.disabled=releasePause||!max2Mode||Boolean(runtimeBlock&&!delegated);
     max.classList.toggle('max-active',maxEnabled&&delegated);max.textContent=maxLabel;
     const blocked=releasePause?'MAX2 indisponible : validation de mise en production en cours.':
@@ -3505,5 +3515,12 @@ ${OBJECTIVE_PANEL_SOURCE}
 melPaintActivity();
 void melCodeRefreshActivity();
 </script></body></html>`;
-  return new Response(body,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
+  const maxLaunchMarkup='<button id="melFullMax" class="primary" type="button" disabled title="Lecture authentifiée de MAX2 en attente.">';
+  const maxExpertMarkup='<details class="max2-expert">';
+  if(body.split(maxLaunchMarkup).length!==2||body.split(maxExpertMarkup).length!==2)
+    throw new Error('MAX2_CONTROL_MARKUP_NOT_UNIQUE');
+  const html=body
+    .replace(maxLaunchMarkup,maxLaunchMarkup.replace(' type="button"',' type="button" hidden'))
+    .replace(maxExpertMarkup,'<details class="max2-expert" hidden>');
+  return new Response(html,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
 }

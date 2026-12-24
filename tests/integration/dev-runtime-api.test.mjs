@@ -150,6 +150,39 @@ test('bridge rejects missing authorization when token is configured', async () =
   assert.equal((await r.json()).code, 'BRIDGE_AUTH_REQUIRED');
 });
 
+test('retired MAX2 jobs cannot be explicitly claimed while ordinary Companion jobs remain eligible', async () => {
+  const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+  const makePrepared=async(id,requested_by)=>{
+    const job=await repository.create({id,requested_by,goal:'fixture'});
+    const requestId='teacher-'+id;
+    await repository.update(id,{
+      status:'TEACHER_APPROVED',
+      files_json:[{path:'src/fixture.js',content:'export const fixture = true;'}],
+      tests_json:[{command:'node --test'}],
+      result_json:{
+        teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},
+          review:{request_id:requestId,verdict:'APPROVE_PLAN',development_allowed:true}},
+        bridge_preparation:{status:'READY',teacher_request_id:requestId,
+          candidate_branch:'candidate/fixture',candidate_sha:'a'.repeat(40)},
+      },
+    });
+    return job;
+  };
+  const retired=await makePrepared('retired-max2-job','mel-autonomy');
+  await makePrepared('ordinary-companion-job','professor');
+  const retiredEnv={...env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true'};
+  const explicit=await devRuntime(new Request('http://x/api/dev-bridge/claim',{
+    method:'POST',headers:auth,body:JSON.stringify({job_id:retired.id}),
+  }),retiredEnv,{repository});
+  assert.equal(explicit.status,409);
+  assert.equal((await explicit.json()).code,'MAX2_RETIRED');
+  assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+
+  const claimed=await repository.claim({excludeAutonomy:true});
+  assert.equal(claimed.id,'ordinary-companion-job');
+  assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+});
+
 
 test('runtime without D1 fails closed instead of simulating persistent jobs', async () => {
   const response = await devRuntime(
