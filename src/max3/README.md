@@ -35,3 +35,13 @@ réexécution des tests sous autorité dans un worktree distinct. Une interrupti
 avant l'enregistrement de cette référence ou pendant sa vérification exige
 encore une réconciliation ; un worktree de vérification existant n'est pas
 réutilisé automatiquement.
+
+## Orchestrateur de mission (boucle de correction)
+
+`orchestrator.js` exécute une mission à partir d'exécuteurs injectés (Companion pour fichiers/tests/Git, le seul codeur `qwen2.5-coder:7b`, la consultation ChatGPT de MEL CORE) ; il n'accède lui-même ni au disque, ni au réseau.
+- `context-budget.js` : admission déterministe du contexte en octets réels, extrait centré sur la ligne utile, manifeste de chaque fichier (jamais de coupe silencieuse).
+- `repair-loop.js` : classification des échecs, empreinte stable, échelle de stratégies (jamais la même stratégie contre le même échec), budget dur, échec de périmètre jamais retenté.
+- `mission-report.js` : rapport sans « terminé » ; CI du SHA exact et qualification physique restent séparées ; une exécution simulée est marquée `SIMULATED_NOT_QUALIFYING`.
+- Reprise : le point de reprise est enregistré avant chaque tentative et pendant l'attente de ChatGPT (non bloquante).
+
+Testé avec des exécuteurs simulés uniquement (`tests/gen2/max3-orchestrator.test.mjs`). Le branchement sur le runtime D1/Companion et la première mission réelle ne sont **pas** faits ni qualifiés. La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`).

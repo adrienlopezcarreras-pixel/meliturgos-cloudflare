@@ -1,0 +1,26 @@
+// A report states what was observed. It never declares a mission done: that
+// needs CI on the exact commit and, for qualification, a real (non simulated) run.
+
+export function buildMissionReport({ mission, attempts, outcome, commit = null, consultations = [], simulated = false, ci = null, at = Date.now() }) {
+  const last = attempts[attempts.length - 1] || null;
+  const qualification = simulated ? 'SIMULATED_NOT_QUALIFYING'
+    : outcome === 'COMMITTED' && ci?.conclusion === 'success' && ci.sha === commit?.sha ? 'REAL_CI_VERIFIED' : 'REAL_UNVERIFIED';
+  return {
+    schema: 'mel.max3-report.v1',
+    mission_id: mission.id, goal: mission.goal, generated_at: at,
+    outcome, // COMMITTED | WAITING_CHATGPT | ESCALATED | STOPPED | FAILED
+    model: 'qwen2.5-coder:7b',
+    attempts: attempts.map((row, index) => ({ n: index + 1, strategy: row.strategy, result: row.result,
+      failure_kind: row.failure_kind || null, tests_ok: row.tests_ok === true, context: row.context || null })),
+    commit: commit ? { sha: commit.sha, paths: commit.paths } : null,
+    consultations: consultations.map(row => ({ id: row.id, status: row.status, advisory: true })),
+    verification: {
+      tests: last?.tests_ok === true ? 'PASSED_BY_COMPANION' : 'NOT_PASSED',
+      ci: ci ? { conclusion: ci.conclusion, sha: ci.sha, matches_commit: ci.sha === commit?.sha } : 'NOT_VERIFIED',
+      physical: 'NOT_QUALIFIED',
+    },
+    qualification,
+    done: false,
+    next: outcome === 'COMMITTED' ? 'VERIFY_CI_ON_EXACT_SHA' : outcome === 'WAITING_CHATGPT' ? 'AWAIT_CHATGPT_ANSWER' : 'OWNER_DECISION_REQUIRED',
+  };
+}
