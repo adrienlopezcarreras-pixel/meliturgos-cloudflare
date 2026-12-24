@@ -195,3 +195,66 @@ empreintes recalculées après signature, inventaire et correspondance du moteur
 embarqué. Une signature ou une preuve manquante bloque la qualification : aucun
 fallback non signé et aucun déploiement. Ce protocole ne reconstruit pas
 Companion et n'autorise pas son installation.
+
+## Séparation des lots et qualification physique de l’isolation
+
+Le chantier de signature est indépendant : son blocage ne bloque pas la
+récupération des résultats, l’observation limitée, le pilotage limité ou le
+renouvellement des identifiants. Chaque capacité doit toutefois rester fermée
+tant que son propre contrôle d’exécution et ses tests ne sont pas livrés. Le
+présent protocole ne constitue pas l’implémentation de ces capacités.
+
+L’isolation PowerShell doit être prouvée contre les chemins indirects, pas
+seulement par le SID du premier processus :
+
+- l’exécuteur appartient à un compte Windows dédié non administrateur, distinct
+  du compte interactif Companion ; il n’a pas de session interactive, d’accès
+  aux profils/contrôles locaux sensibles, aux clés privées ou aux canaux IPC
+  privilégiés ;
+- les processus enfants et petits-enfants héritent du même jeton restreint ;
+  aucun enfant ne peut retrouver le jeton du processus Companion interactif,
+  créer un processus sous une autre identité ou accéder à son bureau ;
+- `mel_act` ne peut pas ouvrir un terminal, un interpréteur, une console
+  développeur ou un gestionnaire de tâches, ni saisir une commande dans une
+  fenêtre de ce type. La commande générique ne doit pas pouvoir contourner
+  l’isolation en passant par l’interface graphique ;
+- ces contrôles sont revérifiés avant admission, avant démarrage de chaque
+  processus enfant et pendant l’exécution. Révocation et STOP empêchent tout
+  nouveau démarrage et toute restitution ultérieure ; ils ne prétendent pas
+  annuler rétroactivement un effet déjà commencé.
+
+Après implémentation et release autorisée, ChatGPT peut qualifier sur le PC
+approuvé, dans un répertoire temporaire dédié et sans données sensibles :
+
+1. Relever le SID du processus d’exécution avec `whoami.exe /user` et ses
+   groupes avec `whoami.exe /groups`. Les deux doivent montrer l’identité
+   dédiée et l’absence de groupes privilégiés ; ne pas publier les sorties
+   brutes.
+2. Depuis cet exécuteur, démarrer `whoami.exe /user` comme processus enfant,
+   puis un enfant PowerShell inoffensif qui ne fait qu’imprimer la même
+   identité. Comparer les SID et les groupes au parent. Répéter avec un petit-
+   enfant ; toute identité différente ou privilège inattendu est un échec.
+3. Vérifier que l’exécuteur ne peut pas lire la clé privée du certificat
+   autorisé, ouvrir les canaux IPC de contrôle local ni accéder aux fichiers
+   protégés du compte Companion interactif. Utiliser uniquement des probes de
+   lecture/ACL ; ne tenter ni export, ni signature, ni écriture de fichier
+   protégé.
+4. Depuis `mel_act`, tenter uniquement l’ouverture d’une fenêtre de test déjà
+   connue et non sensible. Les demandes d’ouverture d’un terminal/console et
+   de saisie dans une fenêtre de terminal doivent être refusées côté serveur,
+   y compris par appel direct sans passer par `tools/list`.
+5. Vérifier les résultats par l’outil de récupération correspondant. Révoquer
+   le grant avant la lecture et confirmer que la sortie est retenue ; répéter
+   avec STOP. Aucun nouvel identifiant de requête ne doit être créé pour
+   récupérer un résultat incertain.
+6. Vérifier l’observation avec `include_screenshot: false`, puis les règles de
+   rétention/refus pour le contenu protégé. Une capture avec contenu sensible
+   ne doit pas être retournée.
+7. Renouveler l’identifiant GitHub Agents uniquement après approbation
+   propriétaire, vérifier qu’aucun token ne paraît dans stdout/stderr/journaux,
+   et confirmer que l’ancien identifiant est refusé. Ne jamais coller le token
+   dans une commande, un fichier temporaire, un rapport de test ou le JSON MCP.
+
+Ces étapes sont des critères de recette, pas des preuves acquises. En
+particulier, les sondes actuelles ne démontrent ni l’identité restreinte, ni
+l’héritage des restrictions aux descendants, ni le blocage des chemins GUI.

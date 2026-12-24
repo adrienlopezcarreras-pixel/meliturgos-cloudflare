@@ -115,6 +115,35 @@ l'empreinte révoque l'ancien jeton une fois cette release effective ; rouvrir
 une session et refaire le test réel. Une rotation peut interrompre les sessions
 existantes.
 
+### Rotation D1 sans release
+
+Après une release approuvée qui active
+`COPILOT_MCP_D1_CREDENTIALS_ENABLED=true`, le propriétaire primaire peut
+renouveler l'identifiant D1 du statut sans nouvelle release. Sur une machine de
+confiance, injecter l'en-tête Basic du Broker dans
+`MEL_PERMISSION_BROKER_AUTHORIZATION` depuis le gestionnaire de secrets local,
+puis exécuter :
+
+```sh
+node scripts/renew-copilot-agents-secret.mjs --owner-approved 24
+```
+
+Le script pré-vérifie l'accès `gh` aux secrets Agents, appelle le endpoint D1
+fixe en HTTPS avec redirections refusées, puis transmet le jeton directement
+sur stdin à `gh secret set`. Il n'affiche jamais le jeton, ne le met pas en
+fichier et ne transmet pas les identifiants du Broker au processus `gh`. La
+durée est de 1 à 720 heures. La réponse D1 est `no-store`; le Worker conserve
+uniquement l'empreinte et révoque transactionnellement l'ancien identifiant D1
+du propriétaire.
+
+La rotation D1 n'affecte ni OAuth ChatGPT ni l'identifiant statique historique
+`COPILOT_MCP_CREDENTIAL`. Si l'écriture GitHub échoue après la rotation, l'ancien
+identifiant D1 est déjà révoqué ; corriger l'accès Agents et relancer une
+rotation complète. Le script ne tente pas de restaurer un jeton révoqué et ne
+révèle pas le jeton en cas d'erreur. Un identifiant D1 renouvelé reste limité à
+`mel_companion_status` et aux sondes explicitement activées et autorisées par
+des grants distincts.
+
 ## Extension future — non autorisée par cette PR
 
 Après qualification réelle du statut, préparer une PR séparée avec autorisation
