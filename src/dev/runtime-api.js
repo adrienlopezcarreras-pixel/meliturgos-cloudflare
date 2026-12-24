@@ -8,6 +8,7 @@ import { D1DevJobRepository, isDedicatedMelWorkJob } from './d1-dev-job-reposito
 import { D1BridgeRepository } from './d1-bridge-repository.js';
 import { AutonomySupervisor } from '../evolution/autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
+import { max2ProductionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
 import { getAutonomyControl, setAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
 import { beginAutomaticRepair, repairLane } from '../evolution/autonomy-repair.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
@@ -215,12 +216,17 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/autonomy/next' && request.method === 'POST') {
+      if (max2ProductionRetired(env)) return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
       const result = await supervisor.ensureNextJob();
       return Response.json({ ok: true, ...result });
     }
 
     if (path === '/api/dev-bridge/autonomy/tick' && request.method === 'POST') {
+      if (max2ProductionRetired(env)) return Response.json({
+        ok: true, tick: {ok:true,status:MAX2_RETIRED,advanced:false},
+        cloud_dispatch: {status:'SKIPPED',code:MAX2_RETIRED},
+      }, {headers:{'cache-control':'no-store'}});
       const tick = await runAutonomyTick(env, {
         repository: repo,
         fetchImpl: fetch,

@@ -1608,6 +1608,7 @@ function renderAutonomy(state){
   const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!waiting&&!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){
     const previousTitle=max.title;
+    max.hidden=autonomyRuntimeConfiguration?.engine==='MAX2_RETIRED';
     max.disabled=releasePause||!max2Mode||Boolean(runtimeBlock&&!delegated);
     max.classList.toggle('max-active',maxEnabled&&delegated);max.textContent=maxLabel;
     const blocked=releasePause?'MAX2 indisponible : validation de mise en production en cours.':

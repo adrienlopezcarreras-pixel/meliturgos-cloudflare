@@ -414,6 +414,19 @@ test('owner can persist and replace a pending MAX2 plan stop without claiming it
   assert.equal(f.aiCalls.length,0);
 });
 
+test('MAX2 launch projection reports retirement without exposing an enabled runtime',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/state?view=launch',
+  {headers:{authorization:authHeader()}}),env,{repository:f.repository,autonomyControlState:{control:null}});
+ assert.equal(response.status,200);
+ const body=await response.json();
+ assert.equal(body.runtime_configuration.engine,'MAX2_RETIRED');
+ assert.equal(body.runtime_configuration.disabled_reason,'MAX2_RETIRED');
+ assert.equal(body.runtime_configuration.runtime_enabled,false);
+ assert.equal(body.runtime_configuration.local_runtime_enabled,false);
+});
+
 test('a busy runtime lease does not lose a pending owner stop request in D1', async t => {
   const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
   const {tryAcquireAutonomyRuntimeLease}=await import('../src/evolution/autonomy-runtime-lease.js');
@@ -728,6 +741,26 @@ test('MAX2_ONLY rejects disabled MAX and resume before preparation, but permits 
   assert.equal(stopped.status,200);assert.equal((await stopped.json()).control.paused,true);
   assert.equal(calls,0);
  }
+});
+
+test('retired production rejects MAX2 restart and mission admission but preserves owner STOP',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ let preparations=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:null},
+  prepareLaunch:async()=>{preparations++;throw Error('retired MAX2 must not prepare a launch');}};
+ const request=(path,body)=>new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',
+  headers:{authorization:authHeader(),'content-type':'application/json'},body:JSON.stringify(body)});
+ const launch=await maybeHandleAutonomyApi(request('max',{enabled:true}),env,options);
+ assert.equal(launch.status,409);
+ assert.equal((await launch.json()).code,'MAX2_RETIRED');
+ const next=await maybeHandleAutonomyApi(request('next-mission',{}),env,options);
+ assert.equal(next.status,409);
+ assert.equal((await next.json()).code,'MAX2_RETIRED');
+ assert.equal(preparations,0);
+ const stop=await maybeHandleAutonomyApi(request('max',{enabled:false}),env,options);
+ assert.equal(stop.status,200);
+ assert.equal((await stop.json()).control.paused,true);
 });
 test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled',async()=>{
  const f=fixture();let calls=0;

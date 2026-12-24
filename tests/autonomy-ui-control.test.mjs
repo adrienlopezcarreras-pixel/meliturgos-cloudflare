@@ -233,12 +233,14 @@ test('MAX2 launch recovers from dashboard failure but fails closed when authenti
  const end=html.indexOf('function autonomyCycleFeedback(',start);
  assert.ok(start>=0&&end>start);
  const nodes=new Map();
- const qs=id=>{if(!nodes.has(id))nodes.set(id,{classList:{toggle(){}},disabled:true,textContent:''});return nodes.get(id)};
+ const qs=id=>{if(!nodes.has(id))nodes.set(id,{classList:{toggle(){}},disabled:true,hidden:false,textContent:''});return nodes.get(id)};
  const control={paused:true,max_autonomy:false,owner_control_version:42,updated_at:43};
  let mode='ready';const reads=[];
  const ctx={qs,document:{querySelector:()=>null},isReleaseAutonomyPause:()=>false,
   jfetch:async(url)=>{reads.push(url);
    if(url==='/api/gen2/autonomy/state')throw Error('dashboard timeout');
+   if(url==='/api/gen2/autonomy/state?view=launch'&&mode==='retired')
+     return {ok:true,control,runtime_configuration:{engine:'MAX2_RETIRED',disabled_reason:'MAX2_RETIRED'}};
    if(url==='/api/gen2/autonomy/state?view=launch'&&mode!=='lost')
      return {ok:true,control,runtime_configuration:{engine:'MAX2_ONLY',disabled_reason:mode==='veto'?'MAX2_LOCAL_RUNTIME_DISABLED':null}};
    throw Error('state unavailable');
@@ -253,6 +255,8 @@ test('MAX2 launch recovers from dashboard failure but fails closed when authenti
  mode='lost';await refresh();
  assert.equal(qs('#melFullMax').disabled,true);
  assert.match(qs('#max2LaunchFeedback').textContent,/état authentifié du moteur non reçu/);
+ mode='retired';await refresh();
+ assert.equal(qs('#melFullMax').hidden,true);
 });
 
 async function progressScreen() {
