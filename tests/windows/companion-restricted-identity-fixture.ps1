@@ -23,6 +23,12 @@ public static class ViaRestrictedIdentityFixture
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError=true)]
     static extern bool OpenThreadToken(System.IntPtr thread, uint access, bool openAsSelf,
         out Microsoft.Win32.SafeHandles.SafeFileHandle token);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct SidAndAttributes { public System.IntPtr Sid; public uint Attributes; }
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool CreateRestrictedToken(System.IntPtr token, uint flags, uint disableCount,
+        System.IntPtr disabled, uint privilegeCount, System.IntPtr privileges, uint restrictedCount,
+        System.IntPtr restricted, out Microsoft.Win32.SafeHandles.SafeFileHandle result);
 
     static void Check(bool value, string error) { if (!value) throw new System.InvalidOperationException(error); }
     static void Reject(System.Action action, string error)
@@ -32,6 +38,76 @@ public static class ViaRestrictedIdentityFixture
             throw;
         }
         throw new System.InvalidOperationException("EXPECTED_" + error);
+    }
+
+    static object InvokeLauncher(Microsoft.Win32.SafeHandles.SafeFileHandle token, string executable,
+        string command, int timeout, System.Func<bool> authorized)
+    {
+        var method = typeof(ViaIsolatedProcess).GetMethod("RunRestricted",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Check(method != null, "LAB_LAUNCHER_MISSING");
+        try {
+            return method.Invoke(null, new object[] { token, executable, command,
+                System.Environment.SystemDirectory, timeout, authorized });
+        } catch (System.Reflection.TargetInvocationException ex) {
+            throw ex.InnerException;
+        }
+    }
+
+    public static void TestLauncherLifecycle()
+    {
+        Microsoft.Win32.SafeHandles.SafeFileHandle token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0b, out token))
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        using (token)
+        using (var fixtureToken = CreateLauncherFixtureToken(token)) {
+            string cmd = System.IO.Path.Combine(System.Environment.SystemDirectory, "cmd.exe");
+            string quit = "\"" + cmd + "\" /d /c exit 17";
+            string loop = "\"" + cmd + "\" /d /c for /L %i in (1,0,2) do @ver >nul";
+            bool denied = false;
+            try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => false); }
+            catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_DENIED"; }
+            Check(denied, "LAB_LAUNCHER_ADMISSION_NOT_DENIED");
+            Check((uint)InvokeLauncher(fixtureToken, cmd, quit, 5000, () => true) == 17, "LAB_LAUNCHER_EXIT_INVALID");
+            int calls = 0;
+            denied = false;
+            try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => ++calls == 1); }
+            catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_DENIED"; }
+            Check(denied && calls == 2, "LAB_LAUNCHER_PRE_RESUME_NOT_DENIED");
+            calls = 0;
+            denied = false;
+            try { InvokeLauncher(fixtureToken, cmd, loop, 5000, () => ++calls < 5); }
+            catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_REVOKED"; }
+            Check(denied, "LAB_LAUNCHER_REVOCATION_NOT_ENFORCED");
+            bool timedOut = false;
+            try { InvokeLauncher(fixtureToken, cmd, loop, 200, () => true); }
+            catch (System.TimeoutException ex) { timedOut = ex.Message == "ISOLATED_PROCESS_TIMEOUT"; }
+            Check(timedOut, "LAB_LAUNCHER_TIMEOUT_NOT_ENFORCED");
+        }
+    }
+
+    static Microsoft.Win32.SafeHandles.SafeFileHandle CreateLauncherFixtureToken(Microsoft.Win32.SafeHandles.SafeFileHandle source)
+    {
+        var everyone = new System.Security.Principal.SecurityIdentifier(
+            System.Security.Principal.WellKnownSidType.WorldSid, null);
+        byte[] binary = new byte[everyone.BinaryLength];
+        everyone.GetBinaryForm(binary, 0);
+        var pin = System.Runtime.InteropServices.GCHandle.Alloc(binary, System.Runtime.InteropServices.GCHandleType.Pinned);
+        System.IntPtr entry = System.IntPtr.Zero;
+        try {
+            entry = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+                System.Runtime.InteropServices.Marshal.SizeOf(typeof(SidAndAttributes)));
+            System.Runtime.InteropServices.Marshal.StructureToPtr(
+                new SidAndAttributes { Sid = pin.AddrOfPinnedObject(), Attributes = 0 }, entry, false);
+            Microsoft.Win32.SafeHandles.SafeFileHandle result;
+            if (!CreateRestrictedToken(source.DangerousGetHandle(), 1, 0, System.IntPtr.Zero, 0,
+                System.IntPtr.Zero, 1, entry, out result))
+                throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), "LAB_LAUNCHER_TOKEN_FAILED");
+            return result;
+        } finally {
+            if (entry != System.IntPtr.Zero) System.Runtime.InteropServices.Marshal.FreeHGlobal(entry);
+            pin.Free();
+        }
     }
 
     static void CheckFixtureAccess(System.IntPtr restricted, string root)

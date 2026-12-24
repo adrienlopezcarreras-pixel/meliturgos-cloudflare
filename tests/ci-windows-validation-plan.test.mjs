@@ -105,12 +105,14 @@ test('restricted identity primitive and fixtures select native Windows qualifica
  const workflow=read('.github/workflows/windows-release-build.yml');
  const parse=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
  assert.ok(selectPlan(['windows-companion/ViaRestrictedIdentity.cs']).package);
+ assert.ok(selectPlan(['windows-companion/ViaIsolatedProcess.cs']).package);
  for(const name of names){
   const path=`tests/windows/companion-restricted-identity-${name}.ps1`;
   assert.ok(selectPlan([path]).package,path);
   assert.ok(parse.includes("'"+path+"'"),path);
  }
  assert.match(workflow,/- name: Exercise restricted Windows token primitive without creating accounts\n        if: needs\.contract\.outputs\.package == 'true'\n        shell: powershell\n        run: \.\\tests\\windows\\companion-restricted-identity-tests\.ps1/);
+ assert.match(read('tests/windows/companion-restricted-identity-tests.ps1'),/\[ViaRestrictedIdentityFixture\]::TestLauncherLifecycle\(\)/);
 });
 
 

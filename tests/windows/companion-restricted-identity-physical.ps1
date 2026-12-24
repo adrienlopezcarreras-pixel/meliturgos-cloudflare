@@ -11,8 +11,10 @@ if ($Credential.UserName -cnotmatch '^\.\\(mel-lab-[0-9a-f]{8})$') {
 $user = $Matches[1]
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
 $source = [IO.File]::ReadAllText((Join-Path $root 'windows-companion\ViaRestrictedIdentity.cs'))
+$launcher = [IO.File]::ReadAllText((Join-Path $root 'windows-companion\ViaIsolatedProcess.cs'))
+$launcher = [regex]::Replace($launcher, '(?m)^using [^\r\n]+;\r?\n', '')
 . (Join-Path $PSScriptRoot 'companion-restricted-identity-fixture.ps1')
-Add-Type -TypeDefinition ($source + [Environment]::NewLine + $script:ViaRestrictedIdentityFixtureSource) -Language CSharp -ErrorAction Stop
+Add-Type -TypeDefinition ("using System.IO;`nusing System.Text;`n" + $source + [Environment]::NewLine + $launcher + [Environment]::NewLine + $script:ViaRestrictedIdentityFixtureSource) -Language CSharp -ErrorAction Stop
 $sid = ([Security.Principal.NTAccount]::new($env:COMPUTERNAME, $user)).Translate([Security.Principal.SecurityIdentifier])
 $fixtureRoot = & (Join-Path $PSScriptRoot 'companion-isolation-lab-prepare.ps1') -DisposableVmConfirmed
 try {

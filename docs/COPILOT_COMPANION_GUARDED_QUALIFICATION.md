@@ -279,10 +279,29 @@ jamais de la requête distante.
 
 Ce composant ne démarre aucun processus et n'est pas intégré à Companion. Les
 ACL doivent être explicitement préparées pour le SID restrictif ; rien ne
-modifie les ACL système. Le lancement suspendu, l'association au job avant
-reprise, la capture bornée, l'IPC authentifié et les contrôles STOP/révocation
-restent à implémenter. Un jeton ainsi restreint ne prouve pas l'absence de droits
+modifie les ACL système. Un jeton ainsi restreint ne prouve pas l'absence de droits
 via d'autres groupes, services, IPC ou WMI et ne permet aucune activation.
+
+`windows-companion/ViaIsolatedProcess.cs` est un lanceur candidat **non
+raccordé** : jeton distinct restreint, création suspendue avec Job Object
+attribué dès la création, environnement vide, aucun handle hérité, vérification
+du job avant reprise et arrêt du job sur délai ou refus de l'autorité fournie
+par le futur appelant. La CI teste son cycle de vie sous le compte courant avec
+un jeton factice différent de celui de production : ce n'est pas une
+qualification multi-identités. Le retour ne contient qu'un code de sortie ; la
+capture bornée, l'IPC authentifié et le raccordement réel à STOP et à la
+révocation restent absents. Une fonction d'autorisation consultée par
+intervalles n'est pas une clôture atomique de la course entre révocation et
+reprise. Le Job Object ne bloque pas la création indirecte via WMI ni d'autres
+services. Ne pas activer ce lanceur sur cette base.
+
+La qualification du lancement distinct exige une VM jetable, un compte factice
+distinct autorisé et préprovisionné, des ACL factices spécifiques et une
+autorité de test contrôlée. Les droits système nécessaires à
+`CreateProcessAsUser` et les accès aux exécutables et dépendances du compte
+restreint doivent être établis par l'administrateur de la VM, sans modifier
+les ACL système ni des ressources réelles par ces scripts. Aucun script de ce
+lot ne qualifie encore le lancement sous identité distincte.
 
 #### Qualification du jeton avec un compte factice distinct
 
