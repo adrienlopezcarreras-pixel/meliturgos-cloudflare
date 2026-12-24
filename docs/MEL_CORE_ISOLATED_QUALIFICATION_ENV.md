@@ -8,6 +8,7 @@ Avertissement : le binding `AI` de Wrangler accède toujours aux ressources dist
 
 ## Démarrage (PowerShell)
 ```powershell
+# SHA à qualifier : le HEAD distant de fix/mel-core-conversation-routing-p0 (522b56438… ; code identique à 196b6f083, docs en plus)
 $sha = '<SHA candidat 40 caractères>'
 git fetch origin fix/mel-core-conversation-routing-p0
 git worktree add "$env:TEMP\mel-qual-$sha" $sha
@@ -18,6 +19,9 @@ Set-Content -NoNewline .dev.vars "MELITURGOS_PASSWORD=$pw"   # fichier non suivi
 npx wrangler d1 migrations apply DB --env preview --local --persist-to "$env:TEMP\mel-qual-state"
 npx wrangler dev --env preview --local --ip 127.0.0.1 --port 8787 --persist-to "$env:TEMP\mel-qual-state"
 ```
+
+## Variable d'authentification (vérifiée dans le code)
+`MELITURGOS_PASSWORD` (lue par `authorized()` dans `src/core/security.js` : « Bearer <MELITURGOS_PASSWORD> » ; et par `src/preview-auth-entry.js`). `MELITURGOS_USER=adrien` et `MEL_RUNTIME_ENV=preview` viennent de `wrangler.jsonc` (env `preview`). La valeur est créée par l'opérateur dans `.dev.vars` (non suivi, jamais commité) ; elle ne doit pas être le secret de production.
 
 ## Adresse du chat de test
 `http://127.0.0.1:8787/` ; authentification : en-tête `Authorization: Bearer $pw` (le formulaire `/__preview/login` vérifie les identifiants auprès de la production : ne pas l'utiliser).
