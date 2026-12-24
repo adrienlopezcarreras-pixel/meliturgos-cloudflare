@@ -25,7 +25,9 @@ effective. Il ne prouve aucune qualification Windows.
   mauvais PC, mauvais SHA, absence de preuve, STOP, révocation, expiration,
   refus local et révocation Broker. Rejouer les tests OAuth ChatGPT.
 
-Le code actuel ne possède pas encore ce garde par outil et appareil. Les
+Le transport MCP sait désormais appliquer une liste interne d'outils aussi bien
+à la découverte qu'aux appels directs ; cela ne constitue pas un droit Copilot.
+Le code ne possède pas encore le garde persistant par outil et appareil. Les
 adaptateurs PowerShell revérifient aujourd'hui le jeton OAuth : leur donner
 simplement le scope Copilot ne suffit pas et contourner cette vérification sans
 remplacement équivalent est interdit. La découverte actuelle regroupe également
