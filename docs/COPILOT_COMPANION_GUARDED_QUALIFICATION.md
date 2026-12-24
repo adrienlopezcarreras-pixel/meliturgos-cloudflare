@@ -1,0 +1,121 @@
+# Copilot Companion — qualification progressive proposée
+
+**Brouillon : non implémenté et non autorisé en production.** Le serveur de
+la PR #4407 ne permet actuellement à Copilot que `mel_companion_status`. Ce
+document ne modifie ni les droits, ni les secrets, ni la configuration MCP
+effective. Il ne prouve aucune qualification Windows.
+
+## Contrat à implémenter avant activation
+
+- Conserver l'authentification dédiée Copilot, son audience exacte, son
+  expiration et sa révocation, sans modifier l'OAuth ChatGPT.
+- Ajouter un contrôle serveur indépendant pour chaque outil et chaque appareil,
+  avec révocation et expiration. L'approbation propriétaire doit identifier
+  l'outil, le PC exact, le SHA déployé et la preuve de qualification
+  correspondante. Une entrée absente, périmée ou invérifiable refuse l'appel.
+  Une liste `tools` côté client n'est pas une autorisation.
+- Prévoir un mode de qualification borné aux sondes ci-dessous, distinct de
+  l'approbation des opérations sensibles. Aucun résultat de test simulé, ni
+  simple accusé de mise en file, ne vaut preuve d'exécution sur le PC.
+- Préserver les consentements et allowlists locaux, le Broker et ses contrôles
+  au dépôt, au claim et à l'exécution, l'arrêt propriétaire, les propositions
+  signées, l'anti-rejeu et l'audit. Le serveur ne doit pas fournir de principal
+  PowerShell à partir d'un paramètre transmis par le client.
+- Tester chaque refus directement par `tools/call`, y compris un outil caché,
+  mauvais PC, mauvais SHA, absence de preuve, STOP, révocation, expiration,
+  refus local et révocation Broker. Rejouer les tests OAuth ChatGPT.
+
+Le transport MCP sait désormais appliquer une liste interne d'outils aussi bien
+à la découverte qu'aux appels directs ; cela ne constitue pas un droit Copilot.
+Le code ne possède pas encore le garde persistant par outil et appareil. Les
+adaptateurs PowerShell revérifient aujourd'hui le jeton OAuth : leur donner
+simplement le scope Copilot ne suffit pas et contourner cette vérification sans
+remplacement équivalent est interdit. La découverte actuelle regroupe également
+plusieurs outils desktop sous un même scope ; elle doit devenir granulaire sans
+affaiblir les droits ChatGPT ni exposer d'outil non approuvé.
+
+## JSON MCP cible — ne pas installer avant qualification
+
+Après implémentation, release approuvée et validation de chaque outil, ce bloc
+sera à intégrer à `mcpServers` sans écraser les autres serveurs. Le secret
+Agents existant reste externe au JSON ; ne jamais y coller sa valeur.
+
+```json
+{
+  "mcpServers": {
+    "mel-companion-production": {
+      "type": "http",
+      "url": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
+      "headers": {
+        "Authorization": "$COPILOT_MCP_AUTHORIZATION"
+      },
+      "tools": [
+        "mel_companion_status",
+        "mel_companion_powershell_exec",
+        "mel_companion_powershell_wait",
+        "mel_observe",
+        "mel_act"
+      ]
+    }
+  }
+}
+```
+
+Le JSON ci-dessus est une **cible**, pas une preuve d'accès ni une permission.
+Avant chaque étape, n'exposer que les outils effectivement autorisés par le
+serveur et nécessaires à la sonde en cours.
+
+## Qualification sur le PC physique
+
+Prérequis : code et tests sur SHA exact, revue indépendante, gates de release et
+autorisation propriétaire ; statut Companion en ligne, session interactive
+validée, consentements locaux et Broker actifs sur le PC concerné. Suivre aussi
+`docs/WORKERS_AI_DEPRECATION_20261106.md`. Ne pas démarrer MAX3 ni désactiver
+un contrôle pour réussir une sonde. Si l'état est inconnu ou hors ligne, arrêter.
+
+1. `mel_observe` : sur le PC approuvé, demander une observation texte avec
+   `include_screenshot: false`. Vérifier l'identité de l'appareil et l'état
+   observé sans publier de contenu privé. Refus attendu pour un autre PC ou
+   après STOP/révocation.
+2. `mel_companion_powershell_exec` : demander uniquement
+   `Write-Output 'MEL_COPILOT_PROBE'` avec une clé d'idempotence unique et
+   stable. L'acceptation en file n'est pas une preuve d'exécution.
+3. `mel_companion_powershell_wait` : consulter la même clé, sans soumettre une
+   nouvelle commande. Vérifier le reçu terminal et la sortie attendue ; tester
+   aussi la non-divulgation après révocation du Broker ou STOP. Une absence de
+   reçu n'autorise jamais une nouvelle clé ni une relance.
+4. `mel_act` : avec l'accord local, activer une fenêtre de test déjà ouverte,
+   sans données sensibles, à partir de son handle et de son processus relevés
+   par une observation fraîche. Cette action change le focus mais ne modifie
+   pas de données. Conserver l'identifiant de proposition et vérifier le reçu
+   puis le résultat visible ; ne pas rejouer une action incertaine.
+
+Pour chaque outil, conserver séparément SHA déployé, identité de l'appareil,
+résultat attendu et observé, reçu non sensible, date et approbation explicite du
+propriétaire. Les droits sensibles ne peuvent être attribués qu'après la preuve
+et l'approbation **de cet outil et de cet appareil**. Une nouvelle version doit
+être requalifiée selon le garde SHA. Les étapes 2 et 3 sont corrélées mais leurs
+résultats et approbations restent distincts.
+
+## Signature Windows : clé locale non exportable
+
+Réutiliser le parcours existant `scripts/sign-windows-release.ps1
+-UseCurrentUserCertificate` et les vérifications de
+`scripts/verify-windows-release.ps1`, sans créer de seconde chaîne de release.
+La PR #4403 propose une signature de qualification distincte, non qualifiée ;
+elle utilise actuellement un PFX sur runner et ne satisfait pas, à elle seule,
+le choix d'une clé non exportable sur le PC.
+
+Avant toute signature, le propriétaire doit vérifier localement l'identité du
+certificat autorisé, sa validité et le caractère non exportable de sa clé auprès
+du fournisseur Windows ou matériel ; la seule présence dans le magasin ne
+prouve pas ce caractère. Exiger une approbation locale explicite pour les octets,
+le SHA source, le manifeste de stage et l'empreinte du signataire, puis utiliser
+le parcours existant et ses contrôles d'inventaire. Ne transmettre ni clé privée,
+ni PFX, ni mot de passe à Copilot, au dépôt ou à la CI.
+
+Vérifier ensuite Authenticode, identité du signataire, horodatage si exigé,
+empreintes recalculées après signature, inventaire et correspondance du moteur
+embarqué. Une signature ou une preuve manquante bloque la qualification : aucun
+fallback non signé et aucun déploiement. Ce protocole ne reconstruit pas
+Companion et n'autorise pas son installation.

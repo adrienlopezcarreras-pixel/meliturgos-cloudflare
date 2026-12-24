@@ -1,0 +1,128 @@
+# Copilot Cloud — authentification Companion MCP
+
+**Statut : code à qualifier et déployer après revue ; aucune connexion Copilot réelle
+n'est établie par cette PR.** ChatGPT conserve son OAuth et ses identifiants.
+Copilot reçoit un jeton distinct, limité côté serveur à `mel_companion_status`.
+Son accès est désactivé tant que la configuration dédiée n'est pas installée et
+activée. Le jeton expire, est lié à l'URL exacte et peut être révoqué ; seul son
+empreinte SHA-256 est stockée côté Worker. Le journal d'authentification contient
+uniquement l'événement et `accepted`/`denied`, jamais le jeton.
+
+GitHub indique que Copilot Cloud ne prend pas en charge l'OAuth des serveurs MCP
+distants et que les secrets `COPILOT_MCP_` doivent être des secrets **Agents** :
+[configuration MCP](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/configure-mcp-servers),
+[secrets Agents](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/configure-secrets-and-variables).
+
+## Préparation et autorisations
+
+- Qualifier la PR, faire relire les changements et obtenir une CI verte sur le
+  SHA exact avant toute installation en production. Respecter les gates Council,
+  release et la directive `docs/WORKERS_AI_DEPRECATION_20261106.md` ; aucune
+  autorisation de relancer MAX ne découle de cette procédure.
+- Adrien doit être administrateur du dépôt, pouvoir modifier les secrets Actions
+  et Agents et autoriser la release Cloudflare canonique. Sur une machine de
+  confiance, installer Node.js et `gh`, s'authentifier avec `gh auth login`,
+  puis vérifier `gh auth status`. Vérifier les permissions effectives sans
+  afficher les secrets. Utiliser le checkout du SHA de la PR approuvé.
+- Ne pas exécuter cette procédure dans un terminal partagé, un job non fiable,
+  un journal enregistré, une conversation ou un commentaire. Ne pas activer
+  de trace HTTP ou de débogage susceptible d'enregistrer les en-têtes.
+
+## Création et installation
+
+Sur la machine de confiance, à la racine du checkout approuvé :
+
+```sh
+node scripts/provision-copilot-mcp.mjs create --owner-approved 24
+```
+
+Le nombre est la durée en heures, entre 1 et 168, comptée **dès la création**.
+Le script génère 32 octets aléatoires, ne montre pas le jeton et transmet par
+stdin : le secret Agents **`COPILOT_MCP_AUTHORIZATION`** (valeur complète
+`Bearer …`) et le secret Actions **`COPILOT_MCP_CREDENTIAL`** (empreinte,
+audience, expiration, état et scope). Il ne crée aucun fichier de jeton. Si
+une étape échoue, l'état peut être partiel : relancer la commande entière
+génère un nouveau jeton ; ne jamais reprendre une seule moitié.
+
+Emplacements GitHub : dépôt → **Settings → Secrets and variables → Agents →
+Secrets** pour `COPILOT_MCP_AUTHORIZATION`, et **Settings → Secrets and
+variables → Actions → Secrets** pour `COPILOT_MCP_CREDENTIAL`. Le nom du secret
+du Worker Cloudflare est également **`COPILOT_MCP_CREDENTIAL`**.
+
+Le secret Actions n'active rien à lui seul. Après validation et autorisation
+explicite, la release Cloudflare canonique, déclenchée manuellement par le
+propriétaire avec `DEPLOY_APPROVED`, installe ce secret dans le Worker avec le
+SHA exact qualifié. Les autres releases préservent la valeur existante ; une
+valeur absente ne la supprime pas. Ne pas utiliser une mutation Cloudflare
+parallèle ni désactiver les protections existantes. La procédure ne modifie
+aucun secret ou identifiant OAuth ChatGPT.
+
+Dans **Settings → Copilot → MCP servers**, ajouter le serveur suivant à l'objet
+`mcpServers` existant, sans écraser les autres serveurs :
+
+```json
+{
+  "mcpServers": {
+    "mel-companion-production": {
+      "type": "http",
+      "url": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
+      "headers": {
+        "Authorization": "$COPILOT_MCP_AUTHORIZATION"
+      },
+      "tools": ["mel_companion_status"]
+    }
+  }
+}
+```
+
+Enregistrer, puis démarrer une **nouvelle session** Copilot. La liste GitHub est
+une défense supplémentaire ; le Worker refuse lui-même les autres outils.
+Les secrets Actions et Agents sont de types distincts : un secret Actions seul
+ne fournit pas l'en-tête à Copilot.
+
+## Qualification réelle
+
+1. Confirmer la release et la CI du SHA exact, ainsi que l'installation du
+   binding côté Worker, sans lire sa valeur.
+2. Dans une nouvelle session Copilot Cloud, vérifier que
+   `mel-companion-production` est connecté, puis appeler réellement
+   `mel_companion_status`. Conserver uniquement le résultat non sensible et les
+   identifiants de run/SHA ; une configuration enregistrée ne prouve pas l'appel.
+3. Vérifier qu'un jeton absent, invalide ou expiré est refusé et que les appels
+   directs aux outils desktop, PowerShell et CapabilityBus sont refusés. Vérifier
+   séparément que ChatGPT OAuth fonctionne toujours. Ne pas exposer d'en-têtes.
+4. Si l'authentification échoue, examiner les diagnostics MCP et l'événement
+   `companion_mcp_copilot_auth` sans enregistrer de jeton. Aucun succès live
+   ne doit être déduit des seuls tests locaux.
+
+## Révocation et renouvellement
+
+```sh
+node scripts/provision-copilot-mcp.mjs revoke --owner-approved
+```
+
+Cette commande remplace le secret Agents par une valeur inutilisable et prépare
+un enregistrement révoqué dans le secret Actions. **La révocation côté Worker
+ne prend effet qu'après une nouvelle release canonique manuelle approuvée** :
+les sessions existantes peuvent conserver l'ancien jeton jusque-là. À défaut,
+attendre son expiration ; ne pas prétendre à une révocation immédiate. Vérifier
+ensuite le refus du jeton révoqué et la continuité OAuth ChatGPT. En cas de
+compromission, traiter l'incident selon les contrôles de production existants.
+
+Pour renouveler, relancer la commande `create` avec la durée souhaitée, puis
+qualifier et publier une nouvelle release approuvée. Le remplacement de
+l'empreinte révoque l'ancien jeton une fois cette release effective ; rouvrir
+une session et refaire le test réel. Une rotation peut interrompre les sessions
+existantes.
+
+## Extension future — non autorisée par cette PR
+
+Après qualification réelle du statut, préparer une PR séparée avec autorisation
+explicite du propriétaire et scopes distincts, bornés et révocables pour
+`mel_companion_powershell_exec`, `mel_companion_powershell_wait`, `mel_observe`
+et `mel_act`. Chaque appel devra être autorisé côté serveur, pas seulement caché
+dans `tools/list` : préserver les contrôles Broker, consentement local par
+appareil, STOP, propositions signées, anti-rejeu et audit. Qualifier séparément
+les refus, l'expiration, la révocation, l'isolation OAuth et le comportement sur
+un appareil réel avant tout élargissement de la liste GitHub. Les scopes actuels
+ne donnent aucune de ces permissions et ne permettent pas de contrôler MAX3.

@@ -986,6 +986,7 @@ jobs:
         env:
           MEL_MAX2_ONE_CLICK_DEVICE_ID: ${{ secrets.MEL_MAX2_ONE_CLICK_DEVICE_ID }}
           MEL_CONTINGENCY_PROBE_HMAC_KEY: ${{ secrets.MEL_CONTINGENCY_PROBE_HMAC_KEY }}
+          COPILOT_MCP_CREDENTIAL: ${{ secrets.COPILOT_MCP_CREDENTIAL }}
         run: |
           set -euo pipefail
           node - <<'NODE'
@@ -1025,7 +1026,23 @@ jobs:
             if(!/^[A-Za-z0-9_.:-]{1,180}$/.test(device)) throw new Error('MAX2_DEVICE_BINDING_INVALID');
             staged[pin]=device;
           }
-          if(Object.hasOwn(staged,binding) || Object.hasOwn(staged,pin)) {
+          // Explicit owner-provisioned Actions secret; absent means preserve the
+          // existing binding, not revoke or implicitly activate the feature.
+          const copilot=process.env.COPILOT_MCP_CREDENTIAL;
+          if(copilot && process.env.GITHUB_EVENT_NAME==='workflow_dispatch' &&
+            process.env.APPROVAL==='DEPLOY_APPROVED' && process.env.AUTONOMOUS_DISPATCH==='false' &&
+            process.env.GITHUB_ACTOR===process.env.GITHUB_REPOSITORY_OWNER) {
+            let record;
+            try { record=JSON.parse(copilot); } catch { throw new Error('COPILOT_MCP_CREDENTIAL_INVALID'); }
+            if(!record || typeof record.enabled!=='boolean' || typeof record.revoked!=='boolean' ||
+              record.scope!=='companion:status' ||
+              record.audience!=='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp' ||
+              !Number.isSafeInteger(record.expires_at) ||
+              typeof record.sha256!=='string' || !/^[a-f0-9]{64}$/.test(record.sha256))
+              throw new Error('COPILOT_MCP_CREDENTIAL_INVALID');
+            staged.COPILOT_MCP_CREDENTIAL=copilot;
+          }
+          if(Object.hasOwn(staged,binding) || Object.hasOwn(staged,pin) || Object.hasOwn(staged,'COPILOT_MCP_CREDENTIAL')) {
             fs.writeFileSync('media-vault-release-secrets.json',JSON.stringify(staged),{mode:0o600});
           }
           console.log('Persistent production secret contract verified: '+required.length+' required bindings available remotely or staged for the exact deployment; omitted remote secrets are preserved.');
