@@ -33,15 +33,38 @@ async function observe(env, receipt) {
   if (!fence.ok) return { ...wait('MAX3_GIT_RESULT_AUTHORITY_REQUIRED'), code: fence.code };
   const proof = { command_id: row.id, commit_sha: output.commit_sha, base_sha: output.base_sha,
     worker_sha: output.worker_sha, path: output.path, tests: output.tests, result_ref: output.result_ref };
-  const existing = JSON.parse(fence.raw.result_json).max3_git_result;
-  if (JSON.stringify(existing) !== JSON.stringify(proof)) {
-    if (existing) return wait('MAX3_GIT_RECONCILIATION_REQUIRED');
+  const persisted = JSON.parse(fence.raw.result_json);
+  const report = {
+    schema: 'mel.max3.mission-report/v1', mission_id: fence.raw.id,
+    roadmap_id: fence.task.roadmapId, objective: fence.task.goal,
+    state: 'COMMIT_REPORTED_CI_UNVERIFIED', mission_completed: false,
+    model: 'qwen2.5-coder:7b', model_evidence: 'COMPANION_REPORTED',
+    recorded_steps: ['ASSIGNMENT', 'CODER_RESULT', 'GIT_RECEIPT'],
+    files_reported: [output.path],
+    tests_reported: output.tests.map(name => ({ name, reported_outcome: 'PASSED',
+      source: 'COMPANION', independently_verified: false })),
+    coder_command_id: persisted.max3_coder?.command_id || null,
+    git_command_id: row.id, commit_sha: output.commit_sha, reported_parent_sha: output.base_sha,
+    result_ref: output.result_ref, ci_verified: false, physical_qualification_verified: false,
+    attempts: null, gpt_consultations: null, errors: null,
+    started_at: fence.raw.created_at, reported_at: row.finished_at,
+    elapsed_to_git_ms: Number.isSafeInteger(fence.raw.created_at) && row.finished_at >= fence.raw.created_at
+      ? row.finished_at - fence.raw.created_at : null,
+    blockers: ['CI_UNVERIFIED', 'PHYSICAL_QUALIFICATION_UNVERIFIED'],
+  };
+  const existing = persisted.max3_git_result, existingReport = persisted.max3_report;
+  const hasProof = existing !== undefined && existing !== null;
+  const hasReport = existingReport !== undefined && existingReport !== null;
+  if ((hasProof && JSON.stringify(existing) !== JSON.stringify(proof)) ||
+      (hasReport && JSON.stringify(existingReport) !== JSON.stringify(report)))
+    return wait('MAX3_GIT_RECONCILIATION_REQUIRED');
+  if (!hasProof || !hasReport) {
     const saved = await env.DB.prepare(`UPDATE dev_jobs
-      SET result_json=json_set(result_json,'$.max3_git_result',json(?)),updated_at=?
+      SET result_json=json_set(result_json,'$.max3_git_result',json(?),'$.max3_report',json(?)),updated_at=?
       WHERE id=? AND EXISTS (SELECT 1 FROM computer_commands
         WHERE id=? AND device_id=? AND session_id=? AND plan_json=? AND status='SUCCEEDED'
           AND finished_at=? AND result_json=?) ${fence.sql}`)
-      .bind(JSON.stringify(proof), Math.max(Date.now(), Number(fence.raw.updated_at) + 1), fence.raw.id,
+      .bind(JSON.stringify(proof), JSON.stringify(report), Math.max(Date.now(), Number(fence.raw.updated_at) + 1), fence.raw.id,
         row.id, row.device_id, row.session_id, row.plan_json, row.finished_at, row.result_json,
         ...fence.bindings).run();
     if (Number(saved?.meta?.changes) !== 1) return wait('MAX3_GIT_RESULT_AUTHORITY_REQUIRED');

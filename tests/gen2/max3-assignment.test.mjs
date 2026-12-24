@@ -457,11 +457,29 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   const job = await repository.get('max3-assignment-test');
   assert.equal(job.status, 'MAX3_ASSIGNED');
   assert.equal(job.result_json.max3_git_result.commit_sha, 'd'.repeat(40));
+  const report = job.result_json.max3_report;
+  assert.equal(report.mission_id, job.id);
+  assert.equal(report.roadmap_id, 'MEL-AUDIT-03');
+  assert.equal(report.objective, job.goal);
+  assert.equal(report.state, 'COMMIT_REPORTED_CI_UNVERIFIED');
+  assert.equal(report.mission_completed, false);
+  assert.equal(report.commit_sha, 'd'.repeat(40));
+  assert.equal(report.reported_parent_sha, 'c'.repeat(40));
+  assert.equal(report.git_command_id, gitCommand.id);
+  assert.equal(report.ci_verified, false);
+  assert.equal(report.physical_qualification_verified, false);
+  assert.ok(report.tests_reported.every(item => item.source === 'COMPANION' && !item.independently_verified));
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
   assert.deepEqual(await journal.get('max3-assignment-test'), mission);
+  assert.deepEqual((await repository.get(job.id)).result_json.max3_report, report);
   env.MAX3_QWEN_MODEL_DIGEST = 'b'.repeat(64);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
+  await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_report.ci_verified',json('true')) WHERE id=?")
+    .bind(job.id).run();
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_RECONCILIATION_REQUIRED');
+  await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_report',json(?)) WHERE id=?")
+    .bind(JSON.stringify(report), job.id).run();
   await db.prepare("UPDATE dev_jobs SET result_json=json_remove(result_json,'$.max3_git') WHERE id=?")
     .bind(job.id).run();
   await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_RECONCILIATION_REQUIRED' });
