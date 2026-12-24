@@ -8,7 +8,7 @@ export function buildMissionReport({ mission, attempts, outcome, commit = null, 
   return {
     schema: 'mel.max3-report.v1',
     mission_id: mission.id, goal: mission.goal, generated_at: at,
-    outcome, // COMMITTED | WAITING_CHATGPT | ESCALATED | STOPPED | FAILED
+    outcome, // COMMITTED | WAITING | WAITING_CHATGPT | BLOCKED | ESCALATED | STOPPED
     model: 'qwen2.5-coder:7b',
     attempts: attempts.map((row, index) => ({ n: index + 1, strategy: row.strategy, result: row.result,
       failure_kind: row.failure_kind || null, tests_ok: row.tests_ok === true, context: row.context || null })),
@@ -21,6 +21,6 @@ export function buildMissionReport({ mission, attempts, outcome, commit = null, 
     },
     qualification,
     done: false,
-    next: outcome === 'COMMITTED' ? 'VERIFY_CI_ON_EXACT_SHA' : outcome === 'WAITING_CHATGPT' ? 'AWAIT_CHATGPT_ANSWER' : 'OWNER_DECISION_REQUIRED',
+    next: outcome === 'COMMITTED' ? 'VERIFY_CI_ON_EXACT_SHA' : outcome === 'WAITING_CHATGPT' ? 'AWAIT_CHATGPT_ANSWER' : outcome === 'WAITING' ? 'AWAIT_COMPANION_RESULT' : 'OWNER_DECISION_REQUIRED',
   };
 }

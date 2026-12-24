@@ -20,9 +20,11 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   const cp = checkpoint ? structuredClone(checkpoint) : { attempts: [], consultation: null, lastFailure: null };
   const consultations = [];
   let advice = '';
-  const finish = async (outcome, commit = null) => {
+  // Repair/consult events live in the checkpoint: the runtime journal is a strict linear ledger.
+  const note = async (state, detail) => { (cp.events ??= []).push({ state, ...detail }); await deps.journal?.(state, detail); };
+  const finish = async (outcome, commit = null, waitingOn = null) => {
     await deps.saveCheckpoint(cp);
-    return { outcome, checkpoint: cp, report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations, simulated }) };
+    return { outcome, waitingOn, checkpoint: cp, report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations, simulated }) };
   };
 
   if (cp.consultation) {
@@ -33,15 +35,18 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     cp.consultation = null;
   }
 
-  let strategy = cp.attempts.length ? cp.nextStrategy || 'RETRY_WITH_ERROR' : 'MINIMAL_EDIT';
-  while (cp.attempts.length < maxAttempts) {
+  // A previous call may have stopped on a pending Companion/Qwen step: resume that attempt, never open a second one.
+  const resuming = () => cp.attempts[cp.attempts.length - 1]?.result === 'PENDING';
+  let strategy = resuming() ? cp.attempts[cp.attempts.length - 1].strategy
+    : cp.attempts.length ? cp.nextStrategy || 'RETRY_WITH_ERROR' : 'MINIMAL_EDIT';
+  while (cp.attempts.length < maxAttempts || resuming()) {
     if (await deps.ownerStopped()) return finish('STOPPED');
     const widen = strategy === 'WIDEN_CONTEXT';
     const files = await deps.readFiles(widen ? mission.contextPaths || mission.files : mission.files);
     let admission;
     try {
       admission = admitContext({
-        instruction: `${mission.goal}\nCritères : ${mission.successCriteria.join(' ; ')}\nRetourne uniquement le contenu corrigé du fichier ciblé.` +
+        instruction: `${mission.goal}\nCritères : ${mission.successCriteria.join(' ; ')}\n${mission.outputInstruction || 'Retourne uniquement le contenu corrigé du fichier ciblé.'}` +
           (advice ? `\nAVIS EXTERNE (non vérifié, à confirmer par les tests) :\n${advice.slice(0, 1500)}` : ''),
         files, errors: strategy === 'MINIMAL_EDIT' ? '' : cp.lastFailure?.excerpt || '',
       });
@@ -49,17 +54,26 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       cp.attempts.push({ strategy, result: 'CONTEXT_REJECTED', failure_kind: error.code, fingerprint: error.code });
       return finish('ESCALATED');
     }
-    const attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
-    cp.attempts.push(attempt);
-    await deps.saveCheckpoint(cp); // an interruption after this point resumes at the next attempt
+    let attempt;
+    if (resuming()) attempt = cp.attempts[cp.attempts.length - 1];
+    else {
+      attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
+      cp.attempts.push(attempt);
+      await deps.saveCheckpoint(cp); // an interruption after this point resumes this very attempt
+    }
     let failureOutput = '';
-    const proposal = clean(await deps.generate({ model: MAX3_MODEL, content: admission.content }));
-    if (!proposal) failureOutput = '';
+    const generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
+    if (generated?.pending) return finish('WAITING', null, generated.status);
+    if (generated?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = generated.status; return finish('BLOCKED', null, generated.status); }
+    const proposal = clean(generated?.failure ? '' : generated);
+    if (!proposal) failureOutput = generated?.failure ? String(generated.failure) : '';
     else {
       const applied = await deps.apply(proposal);
       if (!inScope(applied.changedPaths, mission.files)) { await deps.revert(); failureOutput = 'scope violation: path outside the allowed set'; }
       else {
         const tests = await deps.runTests();
+        if (tests?.pending) return finish('WAITING', null, tests.status);
+        if (tests?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = tests.status; return finish('BLOCKED', null, tests.status); }
         attempt.tests_ok = tests.ok === true;
         if (tests.ok) {
           const commit = await deps.commit();
@@ -74,13 +88,13 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     Object.assign(attempt, { result: 'FAILED', failure_kind: failure.kind, fingerprint: failure.fingerprint });
     cp.lastFailure = failure;
     const decision = decideNextStep({ history: cp.attempts.slice(0, -1), current: { strategy }, failure, maxAttempts, chatgptAvailable: typeof deps.consult === 'function', ownerStopped: false });
-    await deps.journal('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
+    await note('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
     if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
       const key = `${mission.id}:${cp.attempts.length}`;
       const consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key });
       consultations.push(consult);
-      await deps.journal('CONSULTING_GPT', { id: consult.id });
+      await note('CONSULTING_GPT', { id: consult.id });
       if (consult.status !== 'ANSWERED') { cp.consultation = { id: consult.id, key }; cp.nextStrategy = 'RETRY_WITH_ERROR'; return finish('WAITING_CHATGPT'); }
       advice = String(consult.answer || '');
       strategy = 'RETRY_WITH_ERROR';

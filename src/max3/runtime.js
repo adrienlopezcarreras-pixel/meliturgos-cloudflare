@@ -302,7 +302,7 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
   }
 }
 
-export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fetchImpl = fetch } = {}) {
+export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fetchImpl = fetch, driver = null, consult = null } = {}) {
   if (!enabled(env)) return { status: 'MAX3_ASSIGNMENT_DISABLED', advanced: false };
   if (!env.DB || !repository) return { status: 'MAX3_STORAGE_UNAVAILABLE', advanced: false };
   const control = await getAutonomyControl(env.DB);
@@ -335,6 +335,20 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       if (!await resumeUnstartedAssignment(env, job, authorization, control))
         return { status: 'MAX3_ASSIGNMENT_RECONCILIATION_REQUIRED', advanced: false };
       return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: assignment.device_id };
+    }
+    if (env.MAX3_CODER_ENABLED === 'true' && env.MAX3_ORCHESTRATOR_ENABLED === 'true') {
+      // The correction loop (context admission, repair, resume, report) owns coder and git dispatch.
+      if (['RECEIVED', 'VALIDATING', 'PLANNING'].includes(mission.state))
+        await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
+      const { driveMax3Mission } = await import('./mission-driver.js');
+      const driven = await (driver || driveMax3Mission)(env, job, task,
+        { workerSha: control.launch_approved_sha, fetchImpl, consult });
+      const fresh = await repository.get(job.id);
+      if (fresh?.result_json?.max3_coder?.command_id && !['CODING', 'APPLYING', 'TESTING', 'COMMITTING'].includes(mission.state))
+        await syncMissionJournal(env.DB, fresh, task, authorization, 'CODING', { coder: `command:${fresh.result_json.max3_coder.command_id}` });
+      if (driven.status === 'MAX3_GIT_COMMITTED' && fresh?.result_json?.max3_git?.command_id)
+        await syncMissionJournal(env.DB, fresh, task, authorization, 'COMMITTING', { git: `command:${fresh.result_json.max3_git.command_id}` });
+      return driven;
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
       if (job.result_json?.max3_coder_result?.proposal) {
