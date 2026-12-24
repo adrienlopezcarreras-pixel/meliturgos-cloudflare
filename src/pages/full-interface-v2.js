@@ -2036,6 +2036,7 @@ async function showActivity(panel){
   },15000);
 }
 const topCycle=qs('#melFullCycle'),topPause=qs('#melFullStop');
+const desktopPanel=qs('#desktopActivityPanel');
 const mobilePause=qs('#mobilePauseAutonomy'),mobileStart=qs('#mobileStartCycle'),mobileActivity=qs('#mobileActivityAutonomy');
 const nextMission=qs('#melFullNextMission'),deleteMission=qs('#melFullDeleteMission');
 const missionMobile=window.matchMedia('(max-width:960px)');
@@ -3120,7 +3121,6 @@ qs('#pipedreamTest').onclick=testPipedream;
 qs('#yahooPipedream').onclick=()=>connectViaPipedream('imap',qs('#yahooPipedream'));
 qsa('[data-pd-connect]').forEach(button=>{if(button.id==='yahooPipedream')return;button.onclick=()=>connectViaPipedream(button.dataset.pdConnect,button)});
 
-mountMax2Mandate(document,jfetch,reloadAutonomyAfterAction);
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden){if(typeof showCoreMessages==='function')showCoreMessages();loadAutonomy().catch(()=>{});}
 });

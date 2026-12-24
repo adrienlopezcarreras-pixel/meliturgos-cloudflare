@@ -15,6 +15,7 @@ test('Professor presents only the generic MAX identity and no versioned MAX cont
     assert.equal(document.getElementById(id), null, id + ' must not be rendered');
   }
   assert.doesNotMatch(html, /Lancer MAX2|Mandat local Teacher MAX2|Options expertes MAX2/);
+  assert.doesNotMatch(html, /mountMax2Mandate|MAX2_MANDATE/);
 });
 
 test('MEL core and Companion entry points remain available without MAX launch APIs', async () => {
