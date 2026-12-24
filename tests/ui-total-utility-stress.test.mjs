@@ -53,15 +53,14 @@ test('every interactive MEL surface has an explicit control owner', async()=>{
   }
 });
 
-test('MAX UI never equates permission with proven progress', async()=>{
+test('MAX UI never equates permission with proven progress or exposes the retired launch path', async()=>{
   const source=await read('src/pages/full-interface-v2.js');
   assert.match(source,/MAX BLOQUÉ/);
   assert.match(source,/MAX AVANCE/);
   assert.match(source,/MAX ARMÉ/);
   assert.match(source,/progress_watchdog/);
   assert.match(source,/Jobs créés \/ terminés \/ bloqués/);
-  assert.match(source,/MAX2 actif · Arrêter/);
-  assert.match(source,/Lancer MAX2/);
+  assert.doesNotMatch(source,/melFullMax|\/api\/gen2\/autonomy\/max|Lancer MAX2|Mandat local Teacher MAX2/);
   assert.doesNotMatch(source,/badge\.textContent=active\?'ACTIVE'/);
 });
 

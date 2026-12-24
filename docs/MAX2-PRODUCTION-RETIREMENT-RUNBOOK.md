@@ -2,8 +2,9 @@
 
 This procedure is for Adrien or an explicitly authorized operator after PR #4406
 is approved. This PR does not merge, deploy, edit production D1, stop Companion,
-or change production secrets. MAX3 stays disabled until its separate qualification
-and approval.
+or change production secrets. The user interface uses only the generic name MAX;
+it has no MAX2 launch/mandate command or engine-specific settings. MAX3 stays
+disabled until its separate qualification and approval.
 
 ## Before release
 
@@ -39,21 +40,43 @@ and approval.
 1. Verify the release run reports the exact approved SHA and successful backup,
    deploy, and post-deploy identity checks. An `action_required`, skipped, pending,
    or cancelled check is not success.
-2. On the authenticated MEL control page, confirm the Worker reports
-   `MAX2_RETIRED`, the launch and Teacher mandate controls are absent, the engine
-   status says `MAX2 définitivement retiré`, the MEL cycle and owner pause controls
-   remain available, and Companion remains online. A `WAIT` from the MAX2 admission
-   preflight is expected after retirement; it is not evidence that MAX2 is enabled.
+2. On the authenticated MEL control page, confirm no MAX launch or mandate
+   command is present, only the generic MAX name is shown, MEL cycle and owner
+   pause/stop controls remain available, and Companion remains online. The
+   interface must not display MAX2/MAX3 engine names or invent a progress state.
+   The production runtime retirement fence remains a backend invariant; do not
+   infer its state from generic UI wording.
    Re-run the read-only observation above only to reconcile existing mission/receipt
    state; do not use it as an activation check or replay an uncertain command. Keep
    Companion running; its shared MEL/VIA functions are not part of the MAX2
    retirement. Any mismatch is a stop condition; do not try a legacy launch.
 
-## Windows Companion verification (read-only)
+## Exact ChatGPT-through-Companion Windows check (read-only)
 
-Run in PowerShell on Adrien's Windows PC after the release. The report intentionally
-omits process command lines and task arguments because they can contain secrets.
-It does not stop processes, disable tasks, or change configuration.
+After the Companion PowerShell tool has been enabled and authorized in the
+separate Companion permissions work, ask ChatGPT to invoke
+`mel_companion_powershell_exec` once with this exact script as the command. Do
+not run it through a direct shell, do not add arguments, and do not retry an
+uncertain request; inspect its receipt first. The current #4409 work may still
+leave this tool unavailable, in which case report the physical qualification as
+blocked.
+This script reads process/task/startup inventory only. It never outputs process
+command lines or task arguments and does not stop processes, disable tasks, or
+change configuration.
+
+Use the approved device ID and a fresh unique idempotency key in this request;
+paste the complete script below as the `command` value. Do not send this request
+until the Companion execution tool is actually available and its grant is
+approved:
+
+```json
+{
+  "computer_id": "<OWNER_APPROVED_PC_ID>",
+  "idempotency_key": "<UNIQUE_READONLY_CHECK_KEY>",
+  "command": "<complete PowerShell script below>",
+  "require_success_exit": true
+}
+```
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -63,7 +86,7 @@ $engine = @($processes | Where-Object {
   $_.Name -in @('powershell.exe', 'pwsh.exe') -and
   $_.CommandLine -match '(?i)MEL-Computer-Companion\.ps1'
 })
-$max2Tagged = @($processes | Where-Object {
+$retiredTagged = @($processes | Where-Object {
   $_.CommandLine -match '(?i)(MAX2|mel-autonomy)'
 })
 $localModel = @($processes | Where-Object {
@@ -85,21 +108,22 @@ if (Test-Path -LiteralPath $startup) {
   CompanionExeIds = @($companion | ForEach-Object { $_.ProcessId })
   CompanionPowerShellEngineCount = $engine.Count
   CompanionPowerShellIds = @($engine | ForEach-Object { $_.ProcessId })
-  Max2TaggedProcessCount = $max2Tagged.Count
-  Max2TaggedProcessIds = @($max2Tagged | ForEach-Object { $_.ProcessId })
-  Max2RelatedScheduledTasks = $tasks
-  Max2RelatedStartupEntries = $startupMatches
+  RetiredTaggedProcessCount = $retiredTagged.Count
+  RetiredTaggedProcessIds = @($retiredTagged | ForEach-Object { $_.ProcessId })
+  RetiredRelatedScheduledTasks = $tasks
+  RetiredRelatedStartupEntries = $startupMatches
   SharedLocalModelServerCount = $localModel.Count
   SharedLocalModelServerIds = @($localModel | ForEach-Object { $_.ProcessId })
 } | ConvertTo-Json -Depth 4
 ```
 
-Expected: Companion is present and responsive; no MAX2-tagged process, scheduled
-task, or startup entry remains. A shared Ollama/Qwen process is reported for
-visibility only; do not stop it or infer MAX2 ownership from its presence. A
-nonzero tagged-process/task/startup count requires review of that exact item before
-any action. The checks are local software observations, not Windows qualification
-or proof of a production D1 queue state.
+Expected: Companion and its PowerShell engine are present; no retired-tagged
+process, scheduled task, or startup entry remains. A shared Ollama/Qwen process is
+reported for visibility only; do not stop it or infer MAX2 ownership from its
+presence. A nonzero tagged-process/task/startup count requires review of that
+exact item before any action. Save the exact Companion request ID, receipt, and
+returned JSON with the candidate SHA. These are local software observations, not
+proof that production D1 is empty or that physical Windows qualification passed.
 
 ## Recovery and rollback
 

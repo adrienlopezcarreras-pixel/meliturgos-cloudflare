@@ -822,7 +822,7 @@ test('authenticated state observes MAX2 configuration without starting a cycle',
   }
 });
 
-test('MAX2 status presentation preserves observed veto when control is repainted',async()=>{
+test('generic MAX status preserves a disabled-runtime veto without exposing retired controls',async()=>{
   const {readFileSync}=await import('node:fs');
   const {runInNewContext}=await import('node:vm');
   const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
@@ -837,24 +837,20 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.match(qs('#melFullMax').textContent,/MAX2 bloqué/);
+  assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog/);
+  assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
   const note=paint.runtimeConfigurationText(runtime);
   assert.match(note,/SHA distincts/);
-  assert.match(note,/MAX2_RUNTIME_DISABLED/);
+  assert.match(note,/moteur indisponible/);
   assert.match(note,/sans preuve de travail local/);
+  assert.doesNotMatch(note,/MAX2|MAX3/);
   paint.renderAutonomy({control});
   assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
-  qs('#autonomyProgress').previousElementSibling=qs('#autonomyProgressLabel');
   paint.renderAutonomy({control,runtime_configuration:{engine:'MAX2_RETIRED',disabled_reason:'MAX2_RETIRED'}});
-  assert.equal(qs('#autonomyBadge').textContent,'RETIRÉ');
-  assert.equal(qs('#autonomyMode').textContent,'MAX2 définitivement retiré');
-  assert.equal(qs('#autonomyProgressLabel').textContent,'État du moteur');
-  assert.equal(qs('#autonomyProgress').textContent,'MOTEUR RETIRÉ');
-  assert.equal(qs('#melFullMax').hidden,true);
-  assert.equal(qs('.max2-expert').hidden,true);
-  assert.equal(qs('#max2MandateDialog').hidden,true);
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
 });
 
 test('authenticated MAX2 initial cutover draft uses only exact local evidence and never writes or invokes',async()=>{
@@ -935,35 +931,11 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  assert.equal(f.aiCalls.length,0);
 });
 
-test('MAX2 current admission status explains CPU without confusing metadata with execution',async()=>{
+test('retired MAX2 admission details are absent from the generic owner interface',async()=>{
  const {readFileSync}=await import('node:fs');
- const {runInNewContext}=await import('node:vm');
  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
- const start=src.indexOf('function max2LocalAdmissionText('),end=src.indexOf('let autonomyRefreshFlight=null;',start);
- assert.ok(start>=0&&end>start);
- const format=runInNewContext(src.slice(start,end)+'\nmax2LocalAdmissionText');
- const base={schema:'mel.max2.local-release-preflight/v1',production_readiness:false,provider_invocation_attempted:false,
-  activation_authorized:false,cloud_invocation_allowed:false,local_readiness:'WAIT',reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'};
- assert.match(format({...base,reason_detail:'CPU_AT_OR_ABOVE_TARGET'}),/CPU à 15 % ou plus.*aucun repli distant/);
- assert.match(format({...base,reason_detail:'IDLE_SLOT_NOT_CONFIRMED'}),/créneau inactif non confirmé/);
- assert.match(format({...base,local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'}),/aucune exécution Ollama démontrée/);
- assert.match(format({...base,production_readiness:true}),/preuve non vérifiable/);
- assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
- assert.match(format({...base,reason:'toString'}),/motif non classifié/);
- for(const threshold_percent of [70,80])assert.match(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent}}),new RegExp('seuil de '+threshold_percent+' %'));
- assert.doesNotMatch(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent:99}}),/99/);
- for(const [reason,expected] of [
-  ['MAX2_REVIEW_DEVICE_CHANGED',/PC connecté ne correspond pas au PC autorisé/],
-  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE',/vérifier le PC et les modèles locaux/],
-  ['PC_CPU_BUSY',/charge CPU trop élevée/],['COMPUTE_BUSY',/créneau de calcul occupé/],
-  ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',/journal COMPANION à réconcilier/],
-  ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],
-  ['INSUFFICIENT_FREE_RAM',/mémoire disponible insuffisante/],['PC_PRIORITY',/priorité au PC/],
-  ['COMPANION_OFFLINE_OR_NOT_AUTHORIZED',/hors ligne ou non autorisé/],
-  ['COMPUTE_PROFILE_DISABLED',/profil de calcul désactivé/],['COMPANION_UNAVAILABLE',/Companion indisponible/],
-  ['LOCAL_DB_UNAVAILABLE',/base locale indisponible/]])
-   assert.match(format({...base,reason}),expected);
- assert.match(format(null),/non vérifiée/);
+ assert.doesNotMatch(src,/function max2LocalAdmissionText\(/);
+ assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
 });
 
 test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{

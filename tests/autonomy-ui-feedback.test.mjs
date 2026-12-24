@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { onRequestGet } from '../src/pages/full-interface-v2.js';
+
+const source = fs.readFileSync(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
+
+function feedbackApi(){
+  const start=source.indexOf('function autonomyReasonText(');
+  const end=source.indexOf('function renderPcMode(',start);
+  return import('node:vm').then(({runInNewContext})=>runInNewContext(
+    source.slice(start,end)+'\n({autonomyCycleFeedback,rememberCycleFeedback,syncCycleFeedback})',
+    {qs:selector=>selector==='#melFullFeedback'?desktop:mobile},
+  ));
+}
+
+const desktop={},mobile={};
+
+test('cycle feedback keeps progress states distinct and hides retired engine codes', async()=>{
+  const api=await feedbackApi();
+  assert.equal(api.autonomyCycleFeedback('Cycle MEL',{
+    advanced:false,status:'BLOCKED',progress:{block_reason:'MAX2_LOCAL_PLAN_UNRESOLVED'},
+  }), 'Cycle MEL : bloqué / en attente (moteur indisponible)');
+  assert.equal(api.autonomyCycleFeedback('Cycle MEL',{status:'OK',advanced:false}),
+    'Cycle MEL : aucune progression confirmée (OK)');
+  assert.equal(api.autonomyCycleFeedback('Cycle MEL',{advanced:true,status:'RUNNING'}),
+    'Cycle MEL : progression signalée (RUNNING)');
+});
+
+test('owner pause supersedes stale cycle feedback without erasing unrelated actions', async()=>{
+  const api=await feedbackApi();
+  const tick={last_tick_at:new Date(100).toISOString(),status:'BLOCKED',last_block_reason:'MAX2_LOCAL_RECEIPT_REQUIRED'};
+  desktop.textContent='Cycle demandé';
+  mobile.textContent='30 travaux annulés.';
+  api.rememberCycleFeedback(desktop,{progress_watchdog:tick,control:{paused:false,updated_at:50}});
+  api.syncCycleFeedback(tick,{paused:true,updated_at:150},151);
+  assert.match(desktop.textContent,/pause/i);
+  assert.doesNotMatch(desktop.textContent,/MAX2|RECEIPT/);
+  assert.equal(mobile.textContent,'30 travaux annulés.');
+});
+
+test('desktop and mobile share one pending cycle while owner pause stays independent',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const reasonStart=source.indexOf('function autonomyReasonText(');
+  const reasonEnd=source.indexOf('function renderAutonomy(',reasonStart);
+  const cycleStart=source.indexOf('function autonomyCycleFeedback(');
+  const end=source.indexOf('function renderPcMode(',cycleStart);
+  const code=source.slice(reasonStart,reasonEnd)+source.slice(cycleStart,end);
+  let releaseTick;
+  const tick=new Promise(resolve=>{releaseTick=resolve});
+  const calls=[];
+  const action=runInNewContext(code+'\nautonomyAction',{
+    qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({control:{paused:true}}),
+    jfetch:async url=>{
+      calls.push(url);
+      return url.endsWith('/tick')?tick:{control:{paused:true}};
+    },
+  });
+  const cycle='/api/gen2/autonomy/tick',pause='/api/gen2/autonomy/pause';
+  const pending=[
+    action({id:'melFullCycle',textContent:'Cycle'},cycle,{},'Cycle MEL',{}),
+    action({id:'mobileStartCycle',textContent:'Cycle'},cycle,{},'Cycle MEL',{}),
+  ];
+  await action({id:'melFullStop',textContent:'Pause'},pause,{},'Pause MEL',{});
+  releaseTick({tick:{status:'WAITING'},control:{paused:true}});
+  await Promise.all(pending);
+  assert.deepEqual(calls,[cycle,pause]);
+});
+
+test('deployment holds lock owner controls while an owner stop remains resumable', async()=>{
+  const html=await(await onRequestGet()).text();
+  const start=html.indexOf('function isReleaseAutonomyPause(');
+  const end=html.indexOf('function runtimeConfigurationText(',start);
+  assert.ok(start>=0&&end>start);
+  const {runInNewContext}=await import('node:vm');
+  for(const [source,reason,locked] of [
+    ['release-predeploy-binder','predeploy-release-safety',true],
+    ['release-launch-bootstrap','NEW_RELEASE_AWAITING_OWNER_LAUNCH',false],
+    ['owner-ui','OWNER_STOP',false],
+  ]){
+    const nodes=new Map();
+    const qs=id=>{
+      if(!nodes.has(id))nodes.set(id,{textContent:'',disabled:false,className:'',
+        previousElementSibling:{textContent:''},classList:{toggle(){}}});
+      return nodes.get(id);
+    };
+    const render=runInNewContext(html.slice(start,end)+
+      '\nrenderAutonomy({control:{paused:true,max_autonomy:false,source,reason}}); autonomyControl;',{
+        qs,source,reason,document:{querySelector:()=>null},
+      });
+    assert.equal(render.paused,true);
+    assert.equal(qs('#melFullStop').disabled,locked);
+    assert.equal(qs('#mobilePauseAutonomy').disabled,locked);
+    assert.equal(qs('#melFullCycle').disabled,true);
+    assert.equal(qs('#mobileStartCycle').disabled,true);
+  }
+});
+
+test('a pending Companion stop is displayed as awaiting confirmation, not completed', async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=source.indexOf('const pendingAutonomyActions=');
+  const end=source.indexOf('function renderPcMode(',start);
+  const action=runInNewContext(source.slice(start,end)+'\nautonomyAction',{
+    qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({}),
+    jfetch:async()=>({tick:{status:'MISSION_STOP_REQUESTED'},state:{}}),
+  });
+  const button={id:'next',textContent:'Suivante'},feedback={};
+  await action(button,'/api/gen2/autonomy/next-mission',{},'Mission suivante',feedback);
+  assert.match(feedback.textContent,/demande enregistrée.*attente de confirmation/);
+  assert.doesNotMatch(feedback.textContent,/OK|arrêté|terminé/);
+});
+
+test('the verified post-action readback XP remains deduplicated and valid',async()=>{
+  const {BOOTSTRAP_CORRECTIONS}=await import('../src/learning/bootstrap-corrections.js');
+  const {validateAgentExperience}=await import('../src/learning/agent-xp-protocol.js');
+  const lesson=BOOTSTRAP_CORRECTIONS.filter(row=>row.id==='codex-max2-post-action-readback-20261218');
+  assert.equal(lesson.length,1);
+  assert.equal(validateAgentExperience(lesson[0]).ok,true);
+  assert.equal(lesson[0].validated,true);
+});
