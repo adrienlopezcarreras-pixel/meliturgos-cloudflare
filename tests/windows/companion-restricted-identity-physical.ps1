@@ -13,6 +13,14 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPa
 $source = [IO.File]::ReadAllText((Join-Path $root 'windows-companion\ViaRestrictedIdentity.cs'))
 . (Join-Path $PSScriptRoot 'companion-restricted-identity-fixture.ps1')
 Add-Type -TypeDefinition ($source + [Environment]::NewLine + $script:ViaRestrictedIdentityFixtureSource) -Language CSharp -ErrorAction Stop
-[ViaRestrictedIdentityFixture]::TestDistinctFixture($user, $Credential.Password)
+$sid = ([Security.Principal.NTAccount]::new($env:COMPUTERNAME, $user)).Translate([Security.Principal.SecurityIdentifier])
+$fixtureRoot = & (Join-Path $PSScriptRoot 'companion-isolation-lab-prepare.ps1') -DisposableVmConfirmed
+try {
+  Set-RestrictedFixtureAcl $fixtureRoot $sid
+  [ViaRestrictedIdentityFixture]::TestDistinctFixture($user, $Credential.Password, $sid.Value, $fixtureRoot)
+} finally {
+  & (Join-Path $PSScriptRoot 'companion-isolation-lab-cleanup.ps1') -FixtureRoot $fixtureRoot -DisposableVmConfirmed
+}
 Write-Output 'LAB_DISTINCT_RESTRICTED_TOKEN_PASS'
+Write-Output 'LAB_DISTINCT_RESTRICTED_TOKEN_ACL_PASS'
 Write-Output 'LAB_NOT_PROOF_OF_EXECUTION_OR_ISOLATION'

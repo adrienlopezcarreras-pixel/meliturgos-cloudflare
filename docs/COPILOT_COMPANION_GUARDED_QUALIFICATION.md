@@ -319,11 +319,15 @@ try {
 }
 ```
 
-Le résultat attendu est `LAB_DISTINCT_RESTRICTED_TOKEN_PASS`, suivi de
-`LAB_NOT_PROOF_OF_EXECUTION_OR_ISOLATION`. La fixture ne charge pas de profil,
-ne démarre pas de processus et efface son tampon de mot de passe non managé.
-Tout refus ou erreur reste un blocage. Cette étape ne teste ni les ACL sur les
-clés, ni les descendants, ni la révocation ou STOP réels.
+Le résultat attendu comprend `LAB_DISTINCT_RESTRICTED_TOKEN_PASS`,
+`LAB_DISTINCT_RESTRICTED_TOKEN_ACL_PASS` et
+`LAB_NOT_PROOF_OF_EXECUTION_OR_ISOLATION`. La fixture crée puis nettoie les
+fichiers factices du laboratoire et vérifie, sous impersonation du jeton
+restreint, la lecture autorisée d'un fichier et le refus explicite d'un autre.
+Elle ne charge pas de profil, ne démarre pas de processus et efface son tampon
+de mot de passe non managé. Tout refus ou erreur reste un blocage. Cette étape
+ne teste ni les ACL sur les clés réelles, ni les descendants, ni la révocation
+ou STOP réels. Elle ne prouve pas l'absence d'autres chemins d'accès.
 
 ### Laboratoire reproductible à données factices
 
