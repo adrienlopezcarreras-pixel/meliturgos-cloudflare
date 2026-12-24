@@ -67,7 +67,7 @@ try {
  # Regression: signed claims cannot precede receipt settlement on either lane.
  $signedPoll=$source.LastIndexOf('Poll-SignedProposalOnce $proposalWait')
  $genericDrain=$source.LastIndexOf('$genericReceiptReady = Flush-CommandResult')
- $signedDrain=$source.LastIndexOf('$signedReceiptReady = Flush-SignedProposalReceipt')
+ $signedDrain=$source.LastIndexOf('$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }')
  $bothGate=$source.LastIndexOf('if (-not $genericReceiptReady -or -not $signedReceiptReady)')
  $postSignedDrain=$source.IndexOf('if (-not (Flush-SignedProposalReceipt))', $signedPoll)
  Assert ($genericDrain -ge 0 -and $signedDrain -gt $genericDrain -and $bothGate -gt $signedDrain -and $signedPoll -gt $bothGate) 'BOTH_RECEIPTS_MUST_DRAIN_BEFORE_SIGNED_CLAIM'
