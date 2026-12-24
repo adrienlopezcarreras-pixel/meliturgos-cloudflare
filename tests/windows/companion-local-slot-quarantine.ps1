@@ -1,4 +1,6 @@
 $ErrorActionPreference='Stop'
+# Production execution context: Companion helpers branch on the laboratory flag.
+$script:CompanionContext=[pscustomobject]@{IsLaboratory=$false;RequiredServer=''}
 Set-StrictMode -Version 2
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1'))
 $tokens=$null; $errors=$null
