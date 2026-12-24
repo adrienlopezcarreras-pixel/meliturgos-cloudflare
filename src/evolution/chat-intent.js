@@ -1,3 +1,4 @@
+import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability } from './turn-intent.js';
 import { max2DiagnosticQuestion } from './max2-chat-diagnostic.js';
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from '../api/chat-routing-context.js';
 import { classifySemanticOwnerIntent, shouldSemanticIntentCheck, isReadOnlyAdviceRequest } from './semantic-intent.js';
@@ -351,6 +352,10 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
   if (!body || typeof body !== 'object' || body.capability?.id) return request;
   const text = String(body.text ?? body.message ?? body.prompt ?? '').trim();
   if (!text) return request;
+  // An explicit prohibition, a pleasantry or a request for an opinion is
+  // answered in conversation: no job, no capability, no classifier call.
+  if (isConversationOnlyTurn(text)) return request;
+  const executionForbidden = ownerForbidsExecution(text);
   // The text of a programming example is data. Do not pre-empt the
   // native handler with a development job, web lookup or semantic model.
   // An explicitly addressed change to the project retains its queue.
@@ -475,6 +480,8 @@ export async function injectEvolutionPreflightCapability(request, env = {}) {
     }
   }
   }
+
+  if (executionForbidden && body.capability?.id && !isObservationOnlyCapability(body.capability.id)) return request;
 
   const headers = new Headers(request.headers);
   headers.set('content-type', 'application/json');
