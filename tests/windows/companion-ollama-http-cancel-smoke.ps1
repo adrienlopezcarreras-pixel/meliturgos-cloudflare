@@ -183,6 +183,8 @@ $jsonStart=$source.IndexOf('function Invoke-MelJson {')
 $jsonEnd=$source.IndexOf('function Active-Window',$jsonStart)
 if($jsonStart -lt 0 -or $jsonEnd -le $jsonStart){throw 'MEL_JSON_HELPER_NOT_FOUND'}
 Invoke-Expression $source.Substring($jsonStart,$jsonEnd-$jsonStart)
+# Production execution context: the helper now branches on the laboratory flag.
+$script:CompanionContext=[pscustomobject]@{IsLaboratory=$false;RequiredServer=''}
 function Headers {return @{'X-MEL-Computer-ID'='synthetic-fixture'}}
 $sample=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('SmUgc3VpcyBkw6lzb2zDqWUsIHByw6p0ZSDDoCB04oCZYWlkZXIg8J+Mng=='))
 $jsonServer=[MelMockOllama]::new(10)
