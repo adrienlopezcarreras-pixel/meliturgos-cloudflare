@@ -3,12 +3,11 @@
 ## État de reprise
 
 - Branche : `feat/copilot-companion-permissions-continuation`
-- PR #4409 reste en brouillon ; au début de ce lot, son head publié était `db3ddb4e37a1ac8e85c140cd50f36b0f4c455315`. Aucun merge ni déploiement.
+- Au début de ce lot, le head publié de la PR #4409 était `d7bbaad15fa7ba11cc0942fdab96f685b97f42cf` ; les quatre workflows CI de ce SHA ont réussi. L'état courant de la PR doit être relu sur GitHub. Aucun merge ni déploiement dans ce passage.
 - Pour `ae19ac0ae2329a19e552c1a1d7dc6753e9567e70`, Windows CI `51569686369` et le rerun Linux attempt 2 `51569686419` ont réussi. Les jobs Linux evidence-R2, evidence-roadmap, exact-bridge-windows et evidence-binder ont été ignorés.
 - Pour le head documentaire `db3ddb4e37a1ac8e85c140cd50f36b0f4c455315`, Windows CI `51571030693` a réussi ; stress du paquet Windows Companion et publication signée ont été ignorés. Linux `51571030640` a été annulé par concurrence pendant le rerun exact de `ae19ac0`, sans échec de test.
-- Ce lot local : 194 tests ciblés Companion MCP/Broker/D1/OAuth/XP réussis, `npm run check` (2 348 modules) et `git diff --check` réussis. CI du SHA de ce lot à lancer après publication.
-- Les premières vérifications physiques rapportées par Adrien via ChatGPT/Companion montrent que PowerShell tourne sous le même compte Windows interactif qu'un certificat valide avec clé privée ; il n'est pas élevé administrateur. Cela ne qualifie pas l'isolation. Aucun secret réel, grant de production ou flag n'a été modifié ici.
-- `XP MEL : OUI` — `codex-copilot-shared-agents-secret-retirement-20261224`, tests ci-dessus.
+- Au SHA `d7bbaad`, 194 tests ciblés et les quatre workflows ont réussi, mais le raccordement réel de rotation n'était pas testé : le Broker renvoie `expires_at` en millisecondes tandis que le script le validait en secondes. Le présent lot corrige le contrat et le teste contre le vrai Broker simulé en SQLite ; aucune rotation réelle n'a été effectuée.
+- Adrien rapporte VIA ONE 6.0.12, `VIA-6.0.12.exe` parent du moteur PowerShell en session 1 et une signature Authenticode locale effective avec certificat non exportable utilisable par le compte interactif. Ces faits ne qualifient ni l'isolation, ni une signature EXE de release. Aucun secret réel, grant de production ou flag n'a été modifié ici.
 
 ## Capacités et niveau de preuve
 
@@ -22,7 +21,7 @@
 | `mel_act` Copilot | **Bloquée** : aucun droit de pilotage Copilot n’est activé. L’interface OAuth existante à propositions signées est préservée. |
 | PowerShell opérationnel général | **Bloqué** : la vérification physique rapporte le même compte Windows interactif pour PowerShell et la clé privée du certificat ; l'absence d'élévation administrateur ne prouve pas l'isolation. Les descendants, accès aux clés, profils, IPC et contrôles locaux restent à isoler et qualifier. |
 | Signature contrôlée | **Hors périmètre #4409** : la chaîne reste dans #4403, qui propose un workflow manuel sur SHA exact et n'est pas encore qualifié. Aucun deuxième système ni accès à la clé privée n'est ajouté ici. |
-| Renouvellement Agents et secret statique | **Partiel, mieux borné** : la rotation D1 met à jour le secret Agents sans afficher le jeton ; le retrait statique dispose désormais d'un flag explicite et d'un `revoke` qui ne touche pas au secret Agents partagé. L'activation du flag et la suppression du secret restent des opérations propriétaire après validation et release. |
+| Renouvellement Agents et secret statique | **Implémenté et testé localement**, pas qualifié en production : la rotation D1 est maintenant testée de bout en bout avec le vrai Broker et son expiration en millisecondes. Le retrait statique dispose d'un flag explicite et d'un `revoke` qui ne touche pas au secret Agents partagé. L'activation du flag et la suppression du secret restent des opérations propriétaire après validation et release. |
 | Autorisations durables | Les grants D1 existants restent bornés et révocables. Il n’existe pas de grant opérationnel Copilot général pour `mel_act`, l’observation complète ou PowerShell général. |
 
 ## Fichiers de référence

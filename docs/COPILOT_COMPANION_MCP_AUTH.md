@@ -138,13 +138,16 @@ sur stdin à `gh secret set`. Il n'affiche jamais le jeton, ne le met pas en
 fichier et ne transmet pas les identifiants du Broker au processus `gh`. La
 durée est de 1 à 720 heures. La réponse D1 est `no-store`; le Worker conserve
 uniquement l'empreinte et révoque transactionnellement l'ancien identifiant D1
-du propriétaire.
+du propriétaire. `expires_at` est un timestamp Unix en millisecondes.
 
 La rotation D1 n'affecte ni OAuth ChatGPT ni l'identifiant statique historique
 `COPILOT_MCP_CREDENTIAL`. Si l'écriture GitHub échoue après la rotation, l'ancien
 identifiant D1 est déjà révoqué ; corriger l'accès Agents et relancer une
-rotation complète. Le script ne tente pas de restaurer un jeton révoqué et ne
-révèle pas le jeton en cas d'erreur. Un identifiant D1 renouvelé reste limité à
+rotation complète. Même si la réponse est perdue, invalide ou rejetée, le
+résultat de la rotation peut être incertain et l'ancien identifiant D1 déjà
+révoqué ; vérifier l'état sans exposer de jeton, puis effectuer une nouvelle
+rotation approuvée si nécessaire. Le script ne tente pas de restaurer un jeton
+révoqué et ne révèle pas le jeton en cas d'erreur. Un identifiant D1 renouvelé reste limité à
 `mel_companion_status` et aux sondes explicitement activées et autorisées par
 des grants distincts.
 

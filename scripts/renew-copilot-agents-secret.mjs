@@ -49,12 +49,12 @@ export async function renewCopilotAgentsSecret({
   let issued;
   try { issued = await response.json(); }
   catch { throw failure('COPILOT_CREDENTIAL_ROTATION_RESPONSE_INVALID'); }
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  const now = Date.now();
   if (issued?.ok !== true || !CREDENTIAL_ID.test(issued.credential_id || '') ||
       !TOKEN.test(issued.token || '') || issued.scope !== 'companion:status' ||
       !Number.isSafeInteger(issued.expires_at) ||
-      issued.expires_at <= nowSeconds ||
-      issued.expires_at > nowSeconds + ttlSeconds + 60) {
+      issued.expires_at <= now ||
+      issued.expires_at > now + (ttlSeconds + 60) * 1000) {
     throw failure('COPILOT_CREDENTIAL_ROTATION_RESPONSE_INVALID');
   }
 

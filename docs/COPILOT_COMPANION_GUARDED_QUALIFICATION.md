@@ -193,9 +193,10 @@ Réutiliser le parcours existant `scripts/sign-windows-release.ps1
 -UseCurrentUserCertificate` et les vérifications de
 `scripts/verify-windows-release.ps1`, sans créer de seconde chaîne de release.
 La PR #4403 porte le workflow manuel de signature de qualification sur SHA exact.
-Elle reste non qualifiée : son dossier rapporte trois tests locaux réussis, mais
-aucun certificat ou secret n'a été configuré ou utilisé et aucun job signé n'a
-été exécuté. La #4409 ne crée ni second mécanisme ni accès à la clé.
+Elle rapporte une signature Authenticode réelle d'un script temporaire via
+Companion, déclarée par l'appareil mais non attestée indépendamment. Cela ne
+qualifie pas la signature d'un EXE, la chaîne release, l'approbation locale
+effective ni l'isolation. La #4409 ne crée ni second mécanisme ni accès à la clé.
 
 Avant toute signature, le propriétaire doit vérifier localement l'identité du
 certificat autorisé, sa validité et le caractère non exportable de sa clé auprès
@@ -222,12 +223,13 @@ présent protocole ne constitue pas l’implémentation de ces capacités.
 L’isolation PowerShell doit être prouvée contre les chemins indirects, pas
 seulement par le SID du premier processus :
 
-Les premières vérifications physiques rapportées par Adrien indiquent que
-PowerShell s'exécute sous le même compte Windows interactif que celui qui
-détient un certificat de signature valide avec clé privée ; ce compte n'est pas
-élevé administrateur. Cela n'établit pas l'isolation : les commandes générales
-doivent rester fermées jusqu'à preuve d'un compte dédié et des restrictions de
-ses processus enfants. La chaîne de signature reste dans la PR #4403.
+Adrien rapporte que Companion est intégré à VIA ONE 6.0.12, que
+`VIA-6.0.12.exe` est parent du moteur PowerShell en session 1 et que le
+certificat VIA non exportable est utilisable par le compte interactif. Une
+signature Authenticode locale fonctionne. Le compte n'est pas élevé
+administrateur ; cela n'établit pas l'isolation. Les commandes générales restent
+fermées jusqu'à preuve d'un compte dédié et des restrictions de ses descendants.
+La chaîne de signature reste dans la PR #4403.
 
 - l’exécuteur appartient à un compte Windows dédié non administrateur, distinct
   du compte interactif Companion ; il n’a pas de session interactive, d’accès
@@ -244,6 +246,43 @@ ses processus enfants. La chaîne de signature reste dans la PR #4403.
   processus enfant et pendant l’exécution. Révocation et STOP empêchent tout
   nouveau démarrage et toute restitution ultérieure ; ils ne prétendent pas
   annuler rétroactivement un effet déjà commencé.
+
+Le moteur actuel `PcControl-SystemExec` dans `assets/MEL-Computer-Companion.ps1`
+lance le processus avec l'identité de son parent, puis l'associe au Job Object.
+Ce Job Object facilite le nettoyage mais ne constitue pas un changement
+d'identité ni une preuve que le premier processus ne peut rien faire avant son
+association. Le futur exécuteur doit être créé sous l'identité dédiée dans un
+confinement effectif avant exécution du code ; son canal avec VIA doit vérifier
+l'identité des deux extrémités, borner la sortie et ne jamais permettre l'accès
+aux contrôles locaux ou au signataire. Un jeton simplement restreint sous le
+même compte ne suffit pas à démontrer l'absence d'accès à la clé. Voir les
+[jetons restreints Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens)
+et les [droits d'accès des processus](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights).
+La création du compte, les ACL, l'IPC, l'héritage effectif et la recette restent
+à implémenter et tester sur le PC autorisé ; aucun exécuteur isolé n'est livré ici.
+
+### Contrôle physique actuel en lecture seule
+
+ChatGPT peut exécuter ce bloc via Companion pour comparer le nom du parent et la
+session, sans lire les lignes de commande, fichiers privés ou clés. Un tableau
+vide ne prouve pas l'absence du moteur. Ne pas publier de sortie supplémentaire.
+
+```powershell
+$p = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'")
+$p | ForEach-Object {
+  $parent = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$_.ParentProcessId)
+  if ($parent.Name -eq 'VIA-6.0.12.exe') {
+    [pscustomobject]@{ Parent = $parent.Name; SessionId = $_.SessionId }
+  }
+}
+```
+
+Le résultat attendu est au moins une entrée avec ce parent et `SessionId` 1.
+Ce seul contrôle ne prouve ni l'identité du processus ni l'absence d'accès aux
+clés. Pour la qualification du certificat et l'approbation locale, utiliser
+exclusivement la procédure et le SHA courant de #4403 ; ne pas recopier une
+empreinte ou une clé dans le rapport. Ne pas créer de compte ni modifier d'ACL
+de production pour cette observation.
 
 Après implémentation et release autorisée, ChatGPT peut qualifier sur le PC
 approuvé, dans un répertoire temporaire dédié et sans données sensibles :

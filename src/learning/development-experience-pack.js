@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: 'copilot-broker-rotation-time-contract-20261224',
+    source: 'copilot',
+    domain: 'security',
+    task: 'Tester le renouvellement des identifiants sur le contrat réel du Broker.',
+    input: 'Le Broker retourne une expiration Unix en millisecondes après révocation transactionnelle de l’ancien identifiant ; le client la comparait à des secondes.',
+    before: 'Valider le client avec une fixture en secondes et rejeter en réalité le nouveau jeton après révocation de l’ancien.',
+    after: 'Conserver les millisecondes de bout en bout, tester les bornes et unités invalides, puis relier le client au vrai Broker en stockage de test avant de vérifier l’identité émise.',
+    rationale: 'Un test isolé peut masquer une divergence de contrat et provoquer une interruption même si chaque composant réussit séparément.',
+    tests: ['tests/renew-copilot-agents-secret.test.mjs'],
+    tags: ['broker', 'credentials', 'rotation', 'time-units', 'integration'],
+    validated: true,
+    quality: 1,
+    created_at: 1798115965601,
+  }),
+  Object.freeze({
     id: 'codex-copilot-shared-agents-secret-retirement-20261224',
     source: 'codex',
     domain: 'security',

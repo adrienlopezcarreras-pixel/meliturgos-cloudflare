@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `copilot-broker-rotation-time-contract-20261224` — tester le client de rotation avec le vrai Broker et les unités d'expiration réelles avant de déclarer la transition d'identité valide.
 - `codex-copilot-shared-agents-secret-retirement-20261224` — retirer le record statique legacy sans écraser le secret Agents partagé avec l’identité D1 ; vérifier la bascule D1 et la continuité OAuth.
 - `codex-max2-report-atomique-apres-echec-repete-20261221` — protéger le report au second passage par tous les reçus de la chaîne et par la génération du registre dans la même écriture.
 - `codex-max2-cible-code-et-test-incident-20261221` — classer la condition qui produit un code d’erreur avec son assertion exacte avant les correspondances lexicales générales.

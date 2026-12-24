@@ -11,7 +11,7 @@ function response({
   cacheControl = 'no-store',
   body = {
     ok: true, credential_id: credentialId, token,
-    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    expires_at: Date.now() + 3600 * 1000,
     scope: 'companion:status'
   }
 } = {}) {
@@ -43,8 +43,8 @@ test('rotates through the owner-only D1 endpoint and sends the token only to the
   assert.equal(stored, 'Bearer ' + token);
   assert.equal(result.credential_id, credentialId);
   assert.ok(Number.isSafeInteger(result.expires_at));
-  assert.ok(result.expires_at > Math.floor(Date.now() / 1000));
-  assert.ok(result.expires_at <= Math.floor(Date.now() / 1000) + 3660);
+  assert.ok(result.expires_at > Date.now());
+  assert.ok(result.expires_at <= Date.now() + 3660 * 1000);
   assert.equal(result.scope, 'companion:status');
   assert.equal(Object.hasOwn(result, 'token'), false);
 });
@@ -73,7 +73,49 @@ test('refuses non-owner auth, invalid TTL, redirect/cache errors, and malformed 
     ...base,
     fetchImpl: async () => response({ body: { ok: true, token, credential_id: credentialId, scope: 'companion:control', expires_at: 9999999999 } })
   }), { code: 'COPILOT_CREDENTIAL_ROTATION_RESPONSE_INVALID' });
+  for (const expires_at of [Math.floor(Date.now() / 1000) + 3600, Date.now() - 1, Date.now() + 3661 * 1000]) {
+    await assert.rejects(renewCopilotAgentsSecret({
+      ...base,
+      fetchImpl: async () => response({ body: {
+        ok: true, token, credential_id: credentialId, scope: 'companion:status', expires_at
+      } })
+    }), { code: 'COPILOT_CREDENTIAL_ROTATION_RESPONSE_INVALID' });
+  }
   assert.equal(writes, 0);
+});
+
+test('real Broker rotation response can update the Agents secret and authenticates the new identity', async () => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const { maybeHandlePermissionBroker } = await import('../src/security/permission-broker.js');
+  const { verifyCopilotCredential } = await import('../src/devices/companion-mcp-copilot-auth.js');
+  const { timingSafeEqual } = await import('node:crypto');
+  const original = crypto.subtle.timingSafeEqual;
+  crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const DB = sqliteD1();
+  try {
+    const env = {
+      DB, MCP_RESOURCE_URL: 'https://mel.example/mcp',
+      MELITURGOS_USER: 'owner', MELITURGOS_PASSWORD: 'primary-owner-password',
+      COPILOT_MCP_D1_CREDENTIALS_ENABLED: 'true'
+    };
+    let stored;
+    const result = await renewCopilotAgentsSecret({
+      ttlSeconds: 3600, authorization,
+      fetchImpl: (url, options) => maybeHandlePermissionBroker(new Request(url, options), env),
+      setAgentsSecret: async value => { stored = value; }
+    });
+    const identity = await verifyCopilotCredential(new Request(env.MCP_RESOURCE_URL, {
+      headers: { authorization: stored }
+    }), env);
+    assert.equal(identity.authenticated, true);
+    assert.equal(identity.credentialId, result.credential_id);
+    assert.equal(identity.credentialSource, 'd1');
+    assert.ok(result.expires_at > Date.now());
+    assert.ok(result.expires_at <= Date.now() + 3660 * 1000);
+  } finally {
+    DB.close();
+    crypto.subtle.timingSafeEqual = original;
+  }
 });
 
 test('does not expose the one-time token when the Agents secret write fails', async () => {
