@@ -68,7 +68,8 @@ public static class ViaRestrictedIdentityFixture
             try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => false); }
             catch (System.OperationCanceledException ex) { denied = ex.Message == "ISOLATED_AUTHORIZATION_DENIED"; }
             Check(denied, "LAB_LAUNCHER_ADMISSION_NOT_DENIED");
-            Check((uint)InvokeLauncher(fixtureToken, cmd, quit, 5000, () => true) == 17, "LAB_LAUNCHER_EXIT_INVALID");
+            uint exitCode = (uint)InvokeLauncher(fixtureToken, cmd, quit, 5000, () => true);
+            Check(exitCode == 17, "LAB_LAUNCHER_EXIT_INVALID_0x" + exitCode.ToString("X8"));
             int calls = 0;
             denied = false;
             try { InvokeLauncher(fixtureToken, cmd, quit, 5000, () => ++calls == 1); }
