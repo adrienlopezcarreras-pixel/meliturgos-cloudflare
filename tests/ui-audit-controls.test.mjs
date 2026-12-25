@@ -44,7 +44,13 @@ test('every visible full-mode control is linked to its handler and receives a PA
   const controls = inventoryControls(html);
   assert.ok(controls.length >= 50, 'the full mode exposes its controls');
   assert.deepEqual(controls.filter(control => !control.handled).map(control => control.id), [], 'no orphan button');
-  assert.equal(controls.find(control => control.id === 'objectiveAddSubmit').via, 'form');
+  assert.ok(!controls.some(control => ['objectiveAddSubmit','objectiveShow','chatCapRefresh'].includes(control.id)));
+  for(const id of ['melFullMax','mobileMax']) {
+    const control=controls.find(control=>control.id===id);
+    assert.equal(control?.handled,true,id);
+    assert.equal(control?.mutating,true,id);
+    assert.deepEqual(control?.api,['/api/gen2/autonomy/max'],id);
+  }
   const receipt = controlReceipt(controls);
   assert.equal(receipt.mutations_performed, 0);
   assert.equal(receipt.pass + receipt.blocked + receipt.fail, controls.length);

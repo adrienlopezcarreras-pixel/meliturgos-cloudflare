@@ -62,7 +62,7 @@ test('the active objective is stored, replaced and stepped', async () => {
   assert.equal((await current.json()).plan.id, next.id);
 });
 
-test('objective panel exists only in Professor chat, never in Normal', async () => {
+test('objective panel is absent in both chats while Professor still persists objectives', async () => {
   const normal = await (await onRequestGet()).text();
   const professor = await (await onProfessorGet()).text();
   assert.equal(normal.includes('id="objectivePanel"'), false);
@@ -71,10 +71,9 @@ test('objective panel exists only in Professor chat, never in Normal', async () 
   assert.equal(normal.includes('src="/normal-runtime.js?v=10"'), true);
   assert.equal(NORMAL_RUNTIME_SOURCE.includes('maybeTrackObjective'), false);
   assert.equal(NORMAL_RUNTIME_SOURCE.includes('/api/chat/objective'), false);
-  assert.equal((professor.match(/id="objectivePanel"/g) || []).length, 1);
-  assert.equal(professor.includes('Objectif en cours'), true);
-  assert.equal(professor.includes('id="objectiveAdd"'), true);
-  assert.equal(professor.includes('id="objectiveAddSubmit"'), true);
+  for (const id of ['objectivePanel','objectiveAdd','objectiveAddSubmit','objectiveShow']) {
+    assert.equal(professor.includes('id="'+id+'"'), false, id);
+  }
   assert.equal(professor.includes("if(originalText&&source!=='code-auto'"), true);
   assert.equal(professor.includes('function maybeTrackObjective'), true);
   assert.equal(professor.includes('readObjective()'), true);

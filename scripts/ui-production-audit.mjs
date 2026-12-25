@@ -79,6 +79,15 @@ export function inventoryControls(html) {
       if (form && (at = script.search(reference(form))) >= 0) via = 'form';
     }
     const handler = at >= 0 ? script.slice(at, at + 700) : '';
+    // MAX controls call a shared guarded POST helper. A lookup or a label
+    // update is not a handler, and this action is never safe to click in audit.
+    if(id==='melFullMax'||id==='mobileMax'){
+      const alias=id==='melFullMax'?'topMax':'mobileMax';
+      const bound=new RegExp('\\b'+alias+'\\.onclick=\\(\\)=>requestMaxLaunch\\('+alias+',').test(script)
+        &&script.includes("autonomyAction(button,'/api/gen2/autonomy/max',{enabled:!view.active,expected_engine:'MAX3_ONLY'}");
+      controls.push({id,duplicate_id,handled:bound,via:bound?'script':null,api:bound?['/api/gen2/autonomy/max']:[],mutating:true});
+      continue;
+    }
     controls.push({ id, duplicate_id, handled: via !== null, via,
       api: [...new Set([...handler.matchAll(/['"](\/api\/[A-Za-z0-9/_.-]+)/g)].map(m => m[1]))].slice(0, 6),
       mutating: /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i.test(handler) });

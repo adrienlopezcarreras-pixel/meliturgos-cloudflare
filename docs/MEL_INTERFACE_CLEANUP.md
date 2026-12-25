@@ -25,3 +25,8 @@ Démarrer MEL → Lancer MAX → Mettre MEL en pause → Activité → Veille de
 - [ ] Recette de l'interface réelle par Adrien avant statut terminé.
 
 XP MEL : NON (pas de nouvelle leçon déjà prouvée et dédupliquée).
+
+## Lot 2 — régression de la CI 51861020451
+- Les contrats de contrôle vérifient les deux boutons MAX3 et les classent comme actions mutantes : aucun clic physique durant l'audit lecture seule. Les panneaux supprimés doivent rester absents.
+- Les quatre paquets préparés `MEL-UI-AUDIT-01`, `-03`, `-04` et `-07` étaient déjà livrés intégralement sur le parent `36f60e60d13cd8e41487ee851517cef47357e51f` : chaque contenu cible correspondait exactement au fichier sur ce parent. Ils sont archivés octet pour octet dans `docs/archive/prepared/` pour empêcher le rejeu de snapshots antérieurs au nettoyage. La preuve fonctionnelle des missions demeure ouverte : aucun statut roadmap modifié.
+- La suite CI et le navigateur sur le nouveau HEAD restent requis.

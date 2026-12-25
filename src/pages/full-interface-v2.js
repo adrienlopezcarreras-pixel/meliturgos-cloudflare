@@ -1923,9 +1923,9 @@ async function requestMaxLaunch(button,feedback){
     if(result?.ok&&feedback)feedback.textContent=view.active?'Demande d’arrêt enregistrée · état à confirmer.':'Autorisation MAX enregistrée · progression à vérifier dans Activité.';
   }catch{}finally{pendingMaxLaunch=false;syncMaxLaunchControls()}
 }
-for(const [id,feedback] of [['#melFullMax','#melFullFeedback'],['#mobileMax','#mobileAutonomyFeedback']]){
-  const button=qs(id);if(button)button.onclick=()=>requestMaxLaunch(button,qs(feedback));
-}
+const topMax=qs('#melFullMax'),mobileMax=qs('#mobileMax');
+if(topMax)topMax.onclick=()=>requestMaxLaunch(topMax,qs('#melFullFeedback'));
+if(mobileMax)mobileMax.onclick=()=>requestMaxLaunch(mobileMax,qs('#mobileAutonomyFeedback'));
 const desktopPanel=qs('#desktopActivityPanel');
 const mobilePause=qs('#mobilePauseAutonomy'),mobileStart=qs('#mobileStartCycle'),mobileActivity=qs('#mobileActivityAutonomy');
 const nextMission=qs('#melFullNextMission'),deleteMission=qs('#melFullDeleteMission');

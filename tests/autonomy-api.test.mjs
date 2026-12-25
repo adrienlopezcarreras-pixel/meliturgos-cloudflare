@@ -831,13 +831,16 @@ test('generic MAX status preserves a disabled-runtime veto without exposing reti
   assert.ok(start>=0&&end>start);
   const elements=new Map();
   const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
-  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
+  const {maxLaunchPresentation}=await import('../src/pages/max-launch-presentation.js');
+  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false,maxLaunchPresentation};
   const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
   const control={paused:false,max_autonomy:true,max2_one_click_intent:{schema:'test'}};
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog/);
+  assert.doesNotMatch(src,/max2MandateDialog/);
+  assert.equal(qs('#melFullMax').disabled,true);
+  assert.equal(qs('#mobileMax').disabled,true);
   assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
@@ -935,7 +938,9 @@ test('retired MAX2 admission details are absent from the generic owner interface
  const {readFileSync}=await import('node:fs');
  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
  assert.doesNotMatch(src,/function max2LocalAdmissionText\(/);
- assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
+ assert.doesNotMatch(src,/max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
+  assert.match(src,/id="melFullMax"[^>]*disabled[^>]*>Lancer MAX/);
+  assert.match(src,/expected_engine:'MAX3_ONLY'/);
 });
 
 test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{
