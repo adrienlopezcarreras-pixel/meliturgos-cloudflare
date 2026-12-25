@@ -86,7 +86,21 @@ export async function prepareDevelopmentRequest({ env, goal, context = {}, minRe
     if (String(error?.code || '') !== 'COUNCIL_NOT_ENOUGH_ZERO_COST_PROVIDERS') throw error;
     council = degradedZeroCostCouncil({ objective, context, error });
   }
-  requireStateOfPlayCouncil(council);
+  const authorization = requireStateOfPlayCouncil(council);
+  if (!authorization?.ok) {
+    return {
+      ok: false,
+      stage: 'INDEPENDENT_AUTHORIZATION_REQUIRED',
+      code: authorization?.code || 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
+      removed: authorization?.removed === true,
+      goal: objective,
+      development_allowed: false,
+      code_inspection_allowed: true,
+      code_generation_allowed: false,
+      council: authorization || council,
+      next: 'COLLECT_INDEPENDENT_EVIDENCE_THEN_REQUERY_AUTHORIZATION',
+    };
+  }
 
   return {
     ok: true,
@@ -122,7 +136,24 @@ export function prepareLocalDevelopmentRequest({ goal, context = {}, signal } = 
     objective, context: localContext,
     error: { eligible: [], required: 2 },
   });
-  requireStateOfPlayCouncil(council);
+  const authorization = requireStateOfPlayCouncil(council);
+  if (!authorization?.ok) {
+    return {
+      ok: false,
+      stage: 'INDEPENDENT_AUTHORIZATION_REQUIRED',
+      code: authorization?.code || 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
+      removed: authorization?.removed === true,
+      goal: objective,
+      execution_policy: 'LOCAL_ONLY',
+      provider_invocation_attempted: false,
+      cloud_fallback_allowed: false,
+      development_allowed: false,
+      code_inspection_allowed: true,
+      code_generation_allowed: false,
+      council: authorization || council,
+      next: 'COLLECT_INDEPENDENT_EVIDENCE_THEN_REQUERY_AUTHORIZATION',
+    };
+  }
   return {
     ok: true,
     stage: 'AI_STATE_OF_PLAY_COMPLETE',
@@ -141,11 +172,16 @@ export function prepareLocalDevelopmentRequest({ goal, context = {}, signal } = 
 
 /** Inspection alone cannot authorize code generation. */
 export function authorizeDevelopmentPlan(preflight, inspection) {
-  if (!preflight || preflight.stage !== 'AI_STATE_OF_PLAY_COMPLETE' || preflight.code_inspection_allowed !== true) {
+  if (!preflight || (preflight.stage !== 'AI_STATE_OF_PLAY_COMPLETE' && preflight.stage !== 'INDEPENDENT_AUTHORIZATION_REQUIRED') || preflight.code_inspection_allowed !== true) {
     throw Object.assign(new Error('AI_PREFLIGHT_REQUIRED'), { code: 'AI_PREFLIGHT_REQUIRED' });
   }
   if (!inspection || inspection.status !== 'COMPLETE' || !Array.isArray(inspection.evidence) || inspection.evidence.length === 0) {
     throw Object.assign(new Error('CODE_INSPECTION_REQUIRED'), { code: 'CODE_INSPECTION_REQUIRED' });
+  }
+  if (preflight.stage === 'INDEPENDENT_AUTHORIZATION_REQUIRED' || preflight.ok !== true) {
+    throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+      code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'
+    });
   }
   if (preflight?.council?.degraded === true || preflight?.council?.status === 'DEGRADED') {
     throw Object.assign(new Error('TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'), {

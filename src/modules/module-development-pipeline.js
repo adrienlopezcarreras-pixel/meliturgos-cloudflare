@@ -77,6 +77,14 @@ export async function runModuleLabPipeline({
     : await prepareDevelopmentRequest({
       env, goal, context, pool, minResponses,
     });
+  if (!preflight?.ok || preflight.stage !== 'AI_STATE_OF_PLAY_COMPLETE') {
+    throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+      code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
+      stage: 'AI_STATE_OF_PLAY',
+      status: 409,
+      preflight,
+    });
+  }
   stages.push({ stage: 'AI_STATE_OF_PLAY', status: 'PASS' });
 
   const inspection = sanitizedArtifact(await requireAdapter('inspect', inspect)(stageInput({
