@@ -43,6 +43,7 @@ réutilisé automatiquement.
 - `repair-loop.js` : classification des échecs, empreinte stable, échelle de stratégies (jamais la même stratégie contre le même échec), budget dur, échec de périmètre jamais retenté.
 - `mission-report.js` : rapport sans « terminé » ; CI du SHA exact et qualification physique restent séparées ; une exécution simulée est marquée `SIMULATED_NOT_QUALIFYING`.
 - Reprise : le point de reprise est enregistré avant chaque tentative et pendant l'attente de ChatGPT (non bloquante).
+- STOP propriétaire ou pause de maintenance : vérification avant la création ou l'interrogation d'une consultation ChatGPT ; une consultation déjà en attente reste dans le point de reprise. Un appel déjà engagé n'est pas annulé par cette vérification.
 
 `mission-driver.js` raccorde l'orchestrateur au runtime : point de reprise dans `dev_jobs.result_json.max3_checkpoint` (écrit uniquement s'il change, jamais pendant une commande en vol), tentatives échouées archivées, STOP propriétaire et fence de maintenance respectés, rapport dans `max3_mission_report`. `runtime.js` l'appelle seulement si `MAX3_CODER_ENABLED` et `MAX3_ORCHESTRATOR_ENABLED` valent `true` (désactivé par défaut).
 

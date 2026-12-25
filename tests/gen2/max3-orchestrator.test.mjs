@@ -105,6 +105,32 @@ test('the owner stop is honored and the attempt budget escalates instead of loop
   assert.ok(result.checkpoint.attempts.length <= 3);
 });
 
+test('owner STOP prevents polling a pending ChatGPT consultation', async () => {
+  let calls = 0;
+  const { deps } = fakes([{ proposal: 'a', ok: false }], {
+    ownerStopped: async () => true,
+    consult: async () => { calls++; return { id: 'c1', status: 'PENDING' }; },
+  });
+  const checkpoint = { attempts: [], consultation: { id: 'c1', key: 'job-1:1' }, lastFailure: null };
+  const result = await runMax3Mission({ mission, deps, checkpoint });
+  assert.equal(result.outcome, 'STOPPED');
+  assert.equal(calls, 0);
+  assert.deepEqual(result.checkpoint.consultation, checkpoint.consultation);
+});
+
+test('owner STOP during repair prevents a new ChatGPT consultation', async () => {
+  let stopped = false, calls = 0;
+  const { deps } = fakes([{ proposal: 'a', ok: false, output: 'AssertionError: same' }], {
+    ownerStopped: async () => stopped,
+    journal: async (state, detail) => { if (state === 'REPAIRING' && detail.next === 'CONSULT_CHATGPT') stopped = true; },
+    consult: async () => { calls++; return { id: 'c1', status: 'PENDING' }; },
+  });
+  const result = await runMax3Mission({ mission, deps });
+  assert.equal(result.outcome, 'STOPPED');
+  assert.equal(calls, 0);
+  assert.equal(result.checkpoint.consultation, null);
+});
+
 test('a report only claims real CI verification for the exact commit of a non simulated run', () => {
   const attempts = [{ strategy: 'MINIMAL_EDIT', result: 'COMMITTED', tests_ok: true }];
   const commit = { sha: 'a'.repeat(40), paths: ['x'] };

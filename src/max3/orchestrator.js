@@ -28,6 +28,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   };
 
   if (cp.consultation) {
+    if (await deps.ownerStopped()) return finish('STOPPED');
     const answer = await deps.consult({ id: cp.consultation.id, key: cp.consultation.key, poll: true });
     consultations.push(answer);
     if (answer.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
@@ -91,6 +92,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     await note('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
     if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
+      if (await deps.ownerStopped()) return finish('STOPPED');
       const key = `${mission.id}:${cp.attempts.length}`;
       const consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key });
       consultations.push(consult);
