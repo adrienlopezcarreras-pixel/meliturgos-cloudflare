@@ -121,7 +121,8 @@ jobs:
             echo "PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED http=$code"
           }
           # Recheck owner control at the last possible point before each
-          # earlier MAX=true is never permission after the owner presses Pause.
+          # main write and release dispatch.
+          # Earlier MAX=true is never permission after the owner presses Pause.
           # A missing/unreadable control is a veto, not implicit authorization.
           owner_max_still_authorizes_promotion() {
             local fresh max
@@ -217,7 +218,7 @@ jobs:
                 .repository.full_name==$repo and .head_repository.full_name==$repo and
                 .path==".github/workflows/full-candidate-ci.yml" and .status=="completed" and .conclusion=="success"' >/dev/null || exit 1
           fi
-          # freeze promotion forever. Fast-forward main; no code changes.
+          # An empty diff contains no code changes to review.
           if git diff --quiet "$MAIN" "$CAND"; then
             if ! owner_max_still_authorizes_promotion; then exit 0; fi
           git -c http.https://github.com/.extraheader= push "https://x-access-token:${MEL_WORKFLOW_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$CAND:refs/heads/main"
@@ -230,30 +231,10 @@ jobs:
             exit 0
           fi
           if [ "$DELIVERY" = "LEGACY" ]; then
-          TOKEN="$(curl -fsSL -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=meliturgos-worker" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).value||""))')"
-          # pipefail can also raise SIGPIPE and prevent any review at all.
-          if [ "$DIFF_BYTES" -gt 48000 ]; then
-            # by a separate overall integration quorum. Absent proof fails shut.
-              exit 0
-            }
+            echo "::error title=MEL candidate::INDEPENDENT_PROMOTION_PROOF_REQUIRED - non-empty legacy promotion blocked."
+            exit 1
           else
-          fi
-          DECISION="$(printf '%s' "$REVIEW" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j={};try{j=JSON.parse(s)}catch{};process.stdout.write(String(j.ok===true?(j.decision||"REVIEW_UNAVAILABLE"):(j.code||"REVIEW_UNAVAILABLE")))})')"
-          # A rejected candidate must not block every later promotion: put the
-          # rejected files back to main on the candidate (no force push). The
-          if [ "$DECISION" = "REJECTED" ]; then
-            # Undo the actual published package, including derived prepared
-            # metadata. Never leave its test behind or drop independent work.
-            # Execute the approved main helper, never the rejected candidate's
-            # copy in this privileged job. Its dependencies are Node builtins.
-            if git diff --quiet --cached "$CAND" && git diff --quiet "$CAND"; then
-              exit 0
-            fi
-            git push --force-with-lease="refs/heads/$CANDIDATE:$CAND" origin "HEAD:refs/heads/$CANDIDATE"
-            exit 0
-          fi
-          else
-            # approval for a successful autonomous delivery that did not ask it.
+            # Preserve the existing exact-delivery and owner-control checks.
             test "$(git ls-remote --refs origin "refs/heads/$CANDIDATE" | cut -f1)" = "$CAND"
             curl --fail --silent --show-error --max-time 20 "$CONTROL_URL" |
               jq -e --arg h "$CAND" --argjson before "$CONTROL" '
@@ -270,15 +251,3 @@ jobs:
           else
             echo "::notice title=MEL release::Dispatch held by owner pause or unreadable control"
           fi
-
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          if-no-files-found: ignore
-          retention-days: 14
-
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          if-no-files-found: ignore
-          retention-days: 14

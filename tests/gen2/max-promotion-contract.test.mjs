@@ -29,19 +29,20 @@ test('cloud bridge starts the full candidate suite and requires fresh review whe
   assert.match(s, /"\$REMOTE_SHA" = "\$CANDIDATE_SHA"/);
 });
 
-test('a Council rejection restores complete culprit packages before any promotion', async () => {
+test('legacy non-empty promotion stays blocked until independent proof is available', async () => {
   const s = await read('.github/workflows/mel-candidate-promotion.yml');
-  const reject = s.indexOf('if [ "$DECISION" = "REJECTED" ]');
-  assert.ok(reject > s.indexOf('COUNCIL_REVIEW $CAND'));
-  assert.ok(reject < s.indexOf('"$CAND:refs/heads/main"', reject));
-  const block = s.slice(reject, s.indexOf('"$CAND:refs/heads/main"', reject));
-  assert.match(block, /git push --force-with-lease="refs\/heads\/\$CANDIDATE:\$CAND" origin "HEAD:refs\/heads\/\$CANDIDATE"/);
-  // A rejection must not destroy the work of jobs the Council did not blame.
-  assert.ok(block.includes('git show "$MAIN:scripts/revert-rejected-council-packages.mjs"'));
-  assert.ok(block.includes('node "$RUNNER_TEMP/council-rollback-trusted.mjs" "$MAIN" "$CAND"'));
-  const helper = await read('scripts/revert-rejected-council-packages.mjs');
-  assert.match(helper, /rejected_jobs/);
-  assert.match(helper, /COUNCIL_ATOMIC_ROLLBACK_CONFLICT/);
+  const start = s.indexOf('if [ "$DELIVERY" = "LEGACY" ]; then');
+  const end = s.indexOf('\n          else', start);
+  assert.ok(start >= 0 && end > start);
+  const block = s.slice(start, end);
+  assert.match(block, /INDEPENDENT_PROMOTION_PROOF_REQUIRED/);
+  assert.match(block, /exit 1/);
+  assert.doesNotMatch(block, /git push|dispatch_release/);
+  const run = spawnSync('bash', ['-c', `${block}\nelse\n  exit 42\nfi\necho UNREACHABLE`],
+    { encoding: 'utf8', env: { ...process.env, DELIVERY: 'LEGACY' }, timeout: 5000 });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /INDEPENDENT_PROMOTION_PROOF_REQUIRED/);
+  assert.doesNotMatch(run.stdout, /UNREACHABLE/);
 });
 
 test('candidate publication uses atomic expected-head lease rather than unchecked branch push', async () => {
@@ -67,18 +68,20 @@ test('full candidate CI rejects promotion for a superseded candidate SHA', async
   assert.ok(workflow.indexOf('Verify tested SHA remains current candidate HEAD') < workflow.indexOf('Dispatch candidate promotion'));
 });
 
-test('Council never reviews a truncated candidate diff', async () => {
+test('candidate promotion shell parses without contacting GitHub or promoting', async () => {
   const workflow = await read('.github/workflows/mel-candidate-promotion.yml');
-  assert.match(workflow, /COUNCIL_DIFF_EXCEEDS_REVIEW_LIMIT/);
-  assert.match(workflow, /DIFF_BYTES.*-gt 48000/);
-  assert.doesNotMatch(workflow, /git diff[^\n]*\| head -c 48000/);
-  assert.ok(workflow.indexOf('COUNCIL_DIFF_EXCEEDS_REVIEW_LIMIT') < workflow.indexOf('COUNCIL_REVIEW $CAND'));
+  const marker = '        run: |\n';
+  const start = workflow.indexOf(marker);
+  assert.ok(start >= 0);
+  const body = workflow.slice(start + marker.length).split('\n').map(line => line.replace(/^          /, '')).join('\n');
+  const result = spawnSync('bash', ['-n'], { input: body, encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('all candidate reconciliation writes carry the originally fetched candidate SHA as a lease', async () => {
   const workflow = await read('.github/workflows/mel-candidate-promotion.yml');
   assert.match(workflow, /--force-with-lease="refs\/heads\/\$CANDIDATE:\$CAND" origin "\$MAIN:refs\/heads\/\$CANDIDATE"/);
-  assert.equal((workflow.match(/--force-with-lease="refs\/heads\/\$CANDIDATE:\$CAND" origin "HEAD:refs\/heads\/\$CANDIDATE"/g) || []).length, 2);
+  assert.equal((workflow.match(/--force-with-lease="refs\/heads\/\$CANDIDATE:\$CAND" origin "HEAD:refs\/heads\/\$CANDIDATE"/g) || []).length, 1);
   assert.doesNotMatch(workflow, /git push origin "(?:HEAD|\$MAIN):refs\/heads\/\$CANDIDATE"/);
 });
 
