@@ -19,15 +19,47 @@ Signataire unique : `scripts/sign-windows-release.ps1` (Authenticode PowerShell,
 
 ## Commande de qualification physique (lecture seule)
 
-Prérequis : SHA du commit #4403 à qualifier, dépôt extrait à ce SHA, empreinte (`Get-ChildItem Cert:\CurrentUser\My | ? Subject -eq 'CN=VIA Local Code Signing'`).
+Prérequis : dépôt extrait au HEAD courant de #4403, GitHub CLI authentifié en
+lecture et empreinte vérifiée localement du certificat autorisé. Ne pas utiliser
+un autre certificat si l'identité est ambiguë. La commande ne signe rien.
 
 ```powershell
-git rev-parse HEAD   # doit être le SHA exact
-.\scripts\windows-signing-qualify.ps1 -ExpectedSignerThumbprint '<EMPREINTE_MAJUSCULES>' -SourceSha '<SHA40>' -OutFile "$env:TEMP\mel-signing-receipt.json"
+$ErrorActionPreference = 'Stop'
+$sha = (gh pr view 4403 --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --json headRefOid --jq .headRefOid).Trim()
+if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'HEAD_PR_NON_VERIFIE' }
+$localSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $localSha -cne $sha) { throw 'CHECKOUT_NON_CONFORME' }
+$status = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $status) { throw 'CHECKOUT_NON_CONFORME' }
+$thumbprint = '<EMPREINTE_MAJUSCULES_VERIFIEE_LOCALEMENT>'
+$receipt = Join-Path $env:TEMP ("mel-signing-receipt-{0}.json" -f [Guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $receipt) { throw 'RECU_EXISTANT' }
+.\scripts\windows-signing-qualify.ps1 -ExpectedSignerThumbprint $thumbprint -SourceSha $sha -OutFile $receipt
+@'
+import { readFileSync } from 'node:fs';
+import { validateSigningReceipt } from './scripts/ci/windows-signing-receipt.mjs';
+const [file, sourceSha, signerThumbprint] = process.argv.slice(2);
+const receipt = JSON.parse(readFileSync(file, 'utf8'));
+console.log(JSON.stringify(validateSigningReceipt(receipt, { sourceSha, signerThumbprint })));
+'@ | node --input-type=module - $receipt $sha $thumbprint
+if ($LASTEXITCODE -ne 0) { throw 'RECU_INVALIDE' }
+$headAfter = (gh pr view 4403 --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --json headRefOid --jq .headRefOid).Trim()
+if ($LASTEXITCODE -ne 0 -or $headAfter -cne $sha) { throw 'SHA_MODIFIE_PENDANT_QUALIFICATION' }
+$localSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $localSha -cne $sha) { throw 'SHA_MODIFIE_PENDANT_QUALIFICATION' }
+$status = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $status) { throw 'CHECKOUT_NON_CONFORME' }
+Write-Output "SHA_QUALIFIE=$sha"
 ```
 
 Résultat attendu : `export_policy = None`, `provider = Microsoft Software Key Storage Provider`, `chain_valid_local = true`, `elevated = false`, `code_signing_eku = true`, `local_operation_approval/account_isolation = NOT_QUALIFIED`.
-Risques : aucun (lecture seule, la clé n'est pas utilisée). Preuves : reçu JSON, SHA, sortie complète. Succès : reçu accepté par `validateSigningReceipt`.
+Succès : reçu accepté par `validateSigningReceipt`, `trust_level =
+LOCAL_SELF_SIGNED` pour ce certificat, deux qualifications à `false` et SHA
+inchangé. Le reçu contient notamment le nom du compte : conserver l'original
+dans un support protégé et expurger les données personnelles avant partage.
+Ces vérifications ne prouvent ni signature, ni approbation par opération, ni
+isolation du compte, ni confiance publique. L'écriture du reçu est locale ;
+aucune clé n'est utilisée et aucune signature n'est autorisée par cet essai.
 
 ## Preuve physique intégrée (signature réelle)
 
