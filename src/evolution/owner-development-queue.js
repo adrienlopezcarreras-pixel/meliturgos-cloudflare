@@ -126,8 +126,8 @@ export async function persistModuleLabNeed(repository, job, beforeWrite = null) 
   if (!job || job.plan_json?.module_lab?.stage === 'need') return job;
   const inventory = job.optional_context?.capability_inventory;
   const proposal = job.optional_context?.module_proposal;
-  const council = job.plan_json?.preflight?.council;
-  if (!Array.isArray(inventory) || proposal?.decision !== 'PROPOSE_MODULE' || !council) return job;
+  if (!SUPERVISED_REQUESTERS.has(job.requested_by) || !Array.isArray(inventory)
+      || proposal?.decision !== 'PROPOSE_MODULE') return job;
 
   const moduleLab = createModuleLab({
     async need(input) {
@@ -143,18 +143,17 @@ export async function persistModuleLabNeed(repository, job, beforeWrite = null) 
   const bridge = await enterModuleLabForGap({
     goal: job.goal,
     capabilities: inventory,
-    councilReport: council,
     moduleLab,
     context: { owner: 'mel-autonomy', requestId: job.id },
   });
   const plan = job.plan_json && typeof job.plan_json === 'object' ? { ...job.plan_json } : {};
   plan.module_lab = {
-    status: bridge.module_lab_need?.status || 'NEED_READY',
+    status: bridge.module_lab_need.status,
     stage: bridge.module_lab_stage,
     manifest_id: bridge.manifest?.id || proposal.manifest?.id || null,
     gap_classification: bridge.gap?.classification || proposal.gap_classification || null,
-    council_phase: bridge.council_gate?.phase || null,
-    council_responses: bridge.council_gate?.responses || 0,
+    development_authorized: false,
+    authorization_status: bridge.development_gate.code,
     code_generation_allowed: false,
     activation_allowed: false,
     teacher_required: true,
@@ -189,8 +188,8 @@ function publicJob(job, { created = false, teacher = null } = {}) {
  * work. A bounded capability inventory, when supplied by the live CapabilityBus,
  * is checked first so MEL reuses or diagnoses an existing capability instead of
  * creating duplicate development work. Only a genuine POSSIBLE_GAP is persisted.
- * New work immediately performs the mandatory multi-AI Council + candidate
- * inspection and queues Teacher review. Its gap proposal is then persisted at
+ * New work inspects the exact candidate and queues independent Teacher review.
+ * Its gap proposal is then persisted at
  * the non-mutating Module Lab `need` stage. It never generates or deploys
  * production code here.
  */
