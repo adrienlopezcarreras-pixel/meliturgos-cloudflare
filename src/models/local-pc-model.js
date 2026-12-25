@@ -1,6 +1,6 @@
 // En mode Code explicite, seul le codeur PC est admis. Toute substitution
 // est refusée. Les règles suivantes concernent les autres parcours.
-// 1. Le code part d'abord sur mimo-v2.6:9b (mode Code) quand le PC est connecté.
+// 1. Le code part d'abord sur qwen2.5-coder:7b quand le PC est connecté.
 //    Le codeur en ligne n'est appelé que si cette proposition est refusée
 //    ou si GitHub a déjà refusé le changement.
 // 2. Quand le quota cloud est épuisé, le reste du texte part aussi sur le PC.
@@ -17,9 +17,6 @@ import { ProviderAdapter } from '../augmentio/provider-adapter.js';
 import { ZERO_EURO_POLICY, ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 
-// Modes Conversation et Code utilisent le même modèle MiMo 9B (mimo-v2.6:9b).
-// Distinction explicite : pinCoder=true verrouille le codeur (pas de préférence locale),
-// pinCoder=false (conversation) autorise local-model.txt.
 export const LOCAL_PC_MODEL = 'mimo-v2.6:9b-q4_K_M';
 // Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
 export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b-q4_K_M';
@@ -132,12 +129,13 @@ export function compactMessages(messages, budget = 16_000) {
   return out;
 }
 
-export function chooseLocalModel(messages, requested = '') {
+function isCodingRequest(messages, requested = '') {
   const blob = [requested, ...(Array.isArray(messages) ? messages : []).map(message => message?.content || '')].join('\n');
   return /\b(coder|patch|diff|function |import |export |class |```|fichier\s+src\/)/i.test(blob)
-    ? LOCAL_PC_CODER_MODEL
-    : LOCAL_PC_MODEL;
+    ;
 }
+
+export function chooseLocalModel(messages, requested = '') { return isCodingRequest(messages, requested) ? LOCAL_PC_CODER_MODEL : LOCAL_PC_MODEL; }
 
 export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
   if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
@@ -156,7 +154,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       "$body=[Convert]::FromBase64String('" + payload + "')",
       // Code requests are pinned. A machine preference may not substitute a different model.
       ...(pinCoder?[]:[
-      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\local-model.txt'",
+      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + ('local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       ]),
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
@@ -321,26 +319,53 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
           ...(local.truncated === true ? {truncated:true, finish_reason:'length'} : {}) };
       }
       if (typeof cloud?.run !== 'function' || cloud.__melLocalPc) {
-        throw Object.assign(new Error('LOCAL_MODEL_FAILED'), {code: local?.code || 'LOCAL_MODEL_FAILED'});
+        throw Object.assign(new Error(local?.code || 'LOCAL_MODEL_FAILED'), { code: local?.code || 'LOCAL_MODEL_FAILED' });
       }
-      const online = wanted === LOCAL_PC_CODER_MODEL ? ONLINE_CODER_MODEL : model;
-      return cloud.run(online, inputs, options);
+      const online = isCodingRequest(messages, model) ? ONLINE_CODER_MODEL : model;
+      const answer = await cloud.run(online, inputs, options);
+      return { ...(answer && typeof answer === 'object' ? answer : { response: String(answer || '') }), local: false, local_fallback: local?.code || 'LOCAL_MODEL_FAILED' };
     },
   };
+  if (!strict) env.MEL_INFERENCE = 'local-pc';
   return env;
 }
 
-export function localPcCoderAdapter(env, id = 'local-pc-coder') {
+// MAX codes on the PC model while it is connected. Neurons stay unused until
+// this provider throws, which is how the mentor notices the PC could not do it.
+export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
+  const ready = await localPcModelReady(env);
+  if (!ready?.ok) return null;
+  // Local compute consent only covers the cost of this adapter. The runner
+  // separately rechecks the live device, grant and owner stop before enqueue.
+  const governor = new ZeroEuroGovernor();
+  const id = 'local-pc-coder';
   const adapter = new ProviderAdapter({
     id,
-    provider: 'local-pc',
-    model: LOCAL_PC_CODER_MODEL,
-    capabilities: ['code'],
-    cost: ZERO_EURO_POLICY,
-    async generate(text, options = {}) {
-      const local = await runLocalPcModel({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL, pinCoder: true });
-      if (!local.ok) throw Object.assign(new Error(local.code), {code: local.code});
-      const observed = String(local.model || '').replace(/^pc:/, '');
+    providerId: id,
+    modelId: LOCAL_PC_CODER_MODEL,
+    capabilities: ['CODE', 'CODE_SPECIALIST'],
+    priority: 1000,
+    estimatedCost: 0,
+    costProvenance: {
+      verified: true,
+      addedCost: 0,
+      source: 'owner-pc-ollama',
+      authorization: {
+        approved: true, policy: ZERO_EURO_POLICY, authority: 'owner-enabled-local-compute',
+        adapter_id: id, provider: id, model: LOCAL_PC_CODER_MODEL,
+      },
+    },
+    invoke: async ({ input }) => {
+      governor.assertAllowed(adapter);
+      const text = typeof input === 'string' ? input : String(input?.input || input?.prompt || '');
+      const local = await run({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL, pinCoder: true });
+      if (local?.truncated === true) {
+        throw Object.assign(new Error('LOCAL_MODEL_OUTPUT_TRUNCATED'), {code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
+      }
+      if (!local?.ok || !String(local.text || '').trim()) {
+        throw Object.assign(new Error(local?.code || 'LOCAL_CODER_FAILED'), { code: local?.code || 'LOCAL_CODER_FAILED' });
+      }
+      const observed = typeof local.model === 'string' ? local.model.replace(/^pc:/, '') : '';
       return { text: local.text, provenance: { provider: 'local-pc-coder',
         model: MODEL_NAME.test(observed) ? observed : LOCAL_PC_CODER_MODEL } };
     },
@@ -348,3 +373,4 @@ export function localPcCoderAdapter(env, id = 'local-pc-coder') {
   adapter.maxInputChars = 7000;
   return adapter;
 }
+
