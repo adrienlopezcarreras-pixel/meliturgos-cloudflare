@@ -1,6 +1,6 @@
 import { roadmapCodeContract } from '../roadmap/roadmap-code-contracts.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
-// VERIFY_EXISTING production proof: before the Council judges "already done",
+// VERIFY_EXISTING production proof: before a review can claim "already done",
 // MEL runs the read-only capabilities the plan names, through the same
 // CapabilityBus as the chat. Only the outcome is kept (ok, error code, item
 // count): no mail, event or file content leaves the capability.
@@ -32,21 +32,22 @@ export function validManifestReport(value) {
     || report?.schema !== 'mel.manifest-01-foundation-prerequisites.v2'
     || report?.roadmap_id !== 'MEL-MANIFEST-01'
     || report?.source !== 'src/roadmap/master-roadmap.js' || report?.reportable !== true
-    || !Array.isArray(report.priorities) || report.priorities.length !== 5) return false;
+    || !Array.isArray(report.priorities) || report.priorities.length !== MANIFEST_01_FOUNDATION.length) return false;
   if (!report.priorities.every((row, index) => {
     const expected = MANIFEST_01_FOUNDATION[index];
     return row?.priority === expected.priority && row?.roadmap_id === expected.roadmap_id
       && row?.blocking === expected.blocking && row?.proof === expected.proof
       && typeof row.verified === 'boolean'
       && [...Object.values(ROADMAP_STATUSES), 'REGRESSED'].includes(row.status)
-      && (index !== 4 || !row.verified || row.status === ROADMAP_STATUSES.VERIFIED);
+      && (expected.priority !== 4 || !row.verified || row.status === ROADMAP_STATUSES.VERIFIED);
   })) return false;
   const pending = report.priorities.filter(row => !row.verified);
   const matches = (actual, expected) => Array.isArray(actual) && actual.length === expected.length
     && actual.every((row, index) => row?.roadmap_id === expected[index].roadmap_id
       && row?.priority === expected[index].priority && row?.reason === expected[index].reason);
-  return report.required_count === 5 && report.blocking_required_count === 4
-    && report.verified_count === 5 - pending.length
+  return report.required_count === MANIFEST_01_FOUNDATION.length
+    && report.blocking_required_count === MANIFEST_01_FOUNDATION.filter(row => row.blocking).length
+    && report.verified_count === MANIFEST_01_FOUNDATION.length - pending.length
     && report.ready === !pending.some(row => row.blocking)
     && report.all_verified === (pending.length === 0)
     && report.account_status === (pending.length ? 'ACCOUNT_RECORDED_PENDING_PRIORITIES' : 'ALL_PRIORITIES_VERIFIED')
