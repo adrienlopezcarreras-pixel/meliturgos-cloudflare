@@ -53,13 +53,9 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 .mel-code-live-panel:not(.is-collapsed) #melCodePlan,.mel-code-live-panel:not(.is-collapsed) #melCodeLiveStatus{display:block;overflow-wrap:anywhere}
 .mel-code-live-panel .mel-code-live-foot{display:none}
 #melCodeLivePanel{padding:0 10px 8px;scroll-padding-top:82px;scroll-margin-bottom:130px}
-#melCodeLiveTop,#objectiveSticky{position:sticky;top:0;background:#101b2e;z-index:3}
+#melCodeLiveTop{position:sticky;top:0;background:#101b2e;z-index:3}
 #melCodeLiveTop{padding:8px 0 3px}
-#objectivePanel{scroll-padding-top:115px;scroll-margin-bottom:130px}
-#objectiveState{padding:0 12px 5px}
-#objectivePanel.is-collapsed #objectiveState{display:none}
-#objectiveActivity,#melCodeLiveStatus,#objectiveMax{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-#objectiveMax{-webkit-line-clamp:3}
+#melCodeLiveStatus{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 #melCodePlanDetail{padding-bottom:10px}
 #melCodeLivePanel:has(#melCodePlan details[open]) #melCodeLiveTop{position:static}
 #melCodeLivePanel.is-collapsed #melCodeLiveTop{padding-bottom:0}
@@ -67,12 +63,10 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 #melCodeLivePanel summary{scroll-margin-top:82px}
 #melCodeLiveEvents .mel-code-live-meta{color:#bbcadc}
 #melCodeLivePanel .mel-code-live-event{min-width:0}
-@media(min-width:1201px){#objectivePanel:not(.is-collapsed){height:min(370px,calc(100dvh - 230px))}}
-@media(max-height:520px){#objectiveSticky,#melCodeLiveTop{position:static}}
+@media(max-height:520px){#melCodeLiveTop{position:static}}
 
-#melCodeLiveStatus,#objectiveActivity{padding:5px 0;font-size:.86rem;color:#c3e9ff;line-height:1.4;margin:0}
-#melCodeMax,#objectiveMax{font-size:.8rem;color:#add2e6;overflow-wrap:anywhere}
-#objectiveMax:not(:empty){margin-bottom:2px}
+#melCodeLiveStatus{padding:5px 0;font-size:.86rem;color:#c3e9ff;line-height:1.4;margin:0}
+#melCodeMax{font-size:.8rem;color:#add2e6;overflow-wrap:anywhere}
 #objectiveNotice{color:#ffe0a6;font-size:.87rem;margin:6px 0}
 #melCodePlan{font-size:.82rem;margin-top:5px}
 #melCodePlan summary{cursor:pointer;min-height:28px}
@@ -103,28 +97,7 @@ html body{background-image:radial-gradient(circle at 82% 12%,rgba(34,211,238,.13
 }
 ${CHAT_RICH_RENDERER_CSS}
 .nav-hint{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.advanced-controls summary{cursor:pointer;list-style:none;padding:10px 12px;border-radius:12px;color:var(--muted,#9aa4b2)}.advanced-controls[open] summary{color:inherit}.advanced-controls{margin-left:auto}.advanced-controls[open] .canonical-autonomy-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}@media(min-width:1201px){.nav .nav-entry{justify-content:flex-start!important;text-align:left!important;padding-left:16px!important}.nav .nav-entry .ico{flex:0 0 22px}}/* Simple navigation: everyday views stay visible, technical ones live under « Plus ». */.nav button[data-view="skills"],.nav button[data-view="roadmap"],.nav button[data-view="meeting"],.nav button[data-view="development"],.nav button[data-view="lora"],.nav button[data-view="connections"],.nav button[data-view="diagnostics"]{display:none!important}.nav button[data-view="computer"],.nav button[data-view="terminal"],.nav button.mobile-more-nav{display:flex!important}@media(min-width:1201px){.nav button.mobile-more-nav{color:var(--muted)}.mobile-more-menu:not([hidden]){display:grid!important;position:static!important;grid-template-columns:1fr!important;gap:2px!important;margin:2px 0 0!important;padding:0!important;box-shadow:none!important;background:transparent!important;border:0!important}.mobile-more-menu button{justify-content:flex-start!important;padding-left:49px!important;min-height:36px!important;border:0!important;background:transparent!important;font-size:.92rem}.mobile-more-menu button:hover{background:rgba(96,165,250,.12)!important}}[data-panel="chat"]>.section-title{display:none!important}.mobile-more-menu .more-overview{display:none!important}@media(max-width:1200px){.nav button[data-view="overview"]{display:none!important}.mobile-more-menu .more-overview{display:flex!important}.nav .nav-entry{min-width:0!important;flex:1 1 0!important;padding:7px 3px!important}}
-/* The objective tracker belongs to Professor chat, not Normal or the floating Code activity panel. */
-.professor-objective-panel{position:fixed;z-index:90;top:290px;right:24px;width:min(350px,calc(100vw - 16px));height:235px;min-width:min(260px,calc(100vw - 16px));min-height:82px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);margin:0;padding:0;border:1px solid rgba(96,165,250,.55);border-radius:14px;background:rgba(13,25,44,.98);color:var(--text);box-shadow:0 18px 48px rgba(0,0,0,.48);resize:both;overflow:auto;backdrop-filter:blur(8px)}
-.professor-objective-panel[hidden],#objectiveShow[hidden]{display:none!important}
-.professor-objective-panel .objective-drag{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:#101d32;cursor:move;touch-action:none;user-select:none}
-.professor-objective-panel .objective-drag:focus-visible{outline:2px solid #60a5fa;outline-offset:-2px}
-.professor-objective-panel .objective-controls{display:flex;gap:5px}
-.professor-objective-panel .objective-controls button{min-height:28px;padding:4px 8px;font-size:.75rem}
-.professor-objective-panel .objective-content{padding:12px 14px}
-.professor-objective-panel.is-collapsed{width:245px!important;height:auto!important;min-width:0!important;min-height:0!important;resize:none;overflow:hidden}
-.professor-objective-panel.is-collapsed .objective-content{display:none}
-@media(max-width:720px){.professor-objective-panel{top:220px;right:8px;width:min(310px,calc(100vw - 16px));height:200px;max-height:55dvh}#objectiveShow{top:220px;right:8px}}
-.professor-objective-panel h2{font-size:1rem;margin:0 0 8px}
-.professor-objective-panel .objective-title{margin:0 0 10px;color:var(--muted);font-size:.9rem;line-height:1.4}
-.professor-objective-panel .objective-steps{list-style:none;padding:0;margin:0;display:grid;gap:7px}
-.professor-objective-panel .objective-step{width:100%;text-align:left;display:block;padding:10px;border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.04);color:var(--text);cursor:pointer;overflow-wrap:anywhere}
-.professor-objective-panel .objective-doing{border-color:var(--blue);font-weight:700}
-.professor-objective-panel .objective-done{opacity:.7;text-decoration:line-through}
-.professor-objective-panel .objective-add{display:flex;gap:8px;margin-top:12px;align-items:stretch}
-.professor-objective-panel .objective-add input{min-width:0;flex:1;background:rgba(3,9,18,.72);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px}
-.professor-objective-panel .objective-add button{border:1px solid var(--blue);border-radius:9px;background:#1d4ed8;color:#fff;font-weight:700;cursor:pointer;padding:8px 12px}
-@media(max-width:520px){.professor-objective-panel .objective-add{flex-wrap:wrap}.professor-objective-panel .objective-add button{min-height:40px}}
-/* Leave the input and both side panels reachable on one, shared chat surface. */
+/* Leave the input and the Code activity panel reachable on one chat surface. */
 #chatForm{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}
 #chatForm #chatInput{grid-column:1/3;min-width:0;width:100%;font-size:1rem}
 #chatForm #chatAttach{grid-area:2/1}
@@ -144,7 +117,7 @@ ${CHAT_CHANNEL_CSS}
 .core-notice strong{display:block;color:#a9e4fa;font-size:.92em;margin-bottom:4px}
 .core-notice button{margin:8px 8px 0 0;padding:7px 10px;min-height:36px}
 @media(max-width:540px){.core-notice{font-size:14px;line-height:1.38}.core-notice button{font-size:13px;margin:6px 4px 0 0;padding:6px;min-height:40px}}
-#chatlog,.objective-content,.mel-code-live-events{overflow-wrap:anywhere}
+#chatlog,.mel-code-live-events{overflow-wrap:anywhere}
 #chatForm,#chatlog,#chatStatus,#chatSend{scroll-margin-bottom:calc(118px + env(safe-area-inset-bottom))}
 
 @media(min-width:1201px){
@@ -157,7 +130,6 @@ ${CHAT_CHANNEL_CSS}
   #melCodeLiveStatus{padding:2px 0}
   #melCodeLiveEvents .mel-code-live-event{padding:4px 8px}
   #melCodeLiveEvents .mel-code-live-detail{margin-top:2px}
-  #objectivePanel{top:214px}
   [data-panel="chat"] #chatlog{height:clamp(200px,calc(100dvh - 452px),680px)}
 }
 @media(min-width:1201px) and (max-width:1599px){
@@ -171,9 +143,8 @@ ${CHAT_CHANNEL_CSS}
     min-width:0!important;max-width:none;min-height:0;resize:none;margin:12px 0 0;
     height:auto!important;max-height:46dvh;box-shadow:none
   }
-  #melCodeLiveDrag,#objectiveDrag{cursor:default;touch-action:pan-y;flex-wrap:wrap}
-  #objectiveDrag h2{margin:0}
-  #melCodeLiveDrag button,#objectiveDrag button{min-height:36px}
+  #melCodeLiveDrag{cursor:default;touch-action:pan-y;flex-wrap:wrap}
+  #melCodeLiveDrag button{min-height:36px}
   .main .advanced-controls[open] .canonical-autonomy-controls{display:flex!important}
   .main .advanced-controls[open]{width:100%;grid-column:1/-1}
   .main .advanced-controls[open] .canonical-autonomy-controls>*{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}

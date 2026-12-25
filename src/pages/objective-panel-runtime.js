@@ -12,7 +12,7 @@ const objectiveHide=document.getElementById('objectiveHide');
 const objectiveShow=document.getElementById('objectiveShow');
 const objectiveLayoutKey='mel-professor-objective-float-v1';
 let objectiveLayout={};
-try{
+if(objectivePanel)try{
   const stored=JSON.parse(localStorage.getItem(objectiveLayoutKey)||'{}');
   if(stored&&typeof stored==='object'&&!Array.isArray(stored))objectiveLayout=stored;
 }catch{}
@@ -191,7 +191,9 @@ async function objectiveRequest(chat, path, body){
   }finally{clearTimeout(timeout)}
 }
 async function readObjective(keepNotice=false){
-  if(objectiveWriting)return;
+  // The retired panel no longer exists on either active surface. Do not fetch
+  // a hidden plan at page load or chat switch; explicit objective writes remain.
+  if(!objectivePanel||objectiveWriting)return;
   const chat=objectiveChat(),ticket=++objectiveReadVersion;
   try{
     const plan=await objectiveRequest(chat,'');
