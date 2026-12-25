@@ -1040,7 +1040,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   let repository = options.repository || (env?.DB ? new D1DevJobRepository(env.DB) : null);
   if (env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY') {
     const { runMax3RuntimeTick } = await import('../max3/runtime.js');
-    return runMax3RuntimeTick(env, { repository, onlyJobId: options.onlyJobId, fetchImpl: options.fetchImpl });
+    return runMax3RuntimeTick(env, { repository, onlyJobId: options.onlyJobId, fetchImpl: options.fetchImpl, driver: options.max3Driver, consult: options.max3Consult });
   }
   if (repository && typeof repository.listActiveAutonomyJobs === 'function' &&
       (await repository.listActiveAutonomyJobs()).some(job => job.status === 'MAX3_ASSIGNED'))

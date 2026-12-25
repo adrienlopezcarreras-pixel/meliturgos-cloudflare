@@ -22,7 +22,8 @@ La transmission de ce contexte aux enfants n'est pas encore implémentée.
 
 L'absence de déploiement et de mutation des données ou secrets de production
 est un prérequis, pas une propriété déjà démontrée. Ce laboratoire ne démontre
-pas à lui seul l'accès de Companion ou l'exécution de Qwen.
+pas à lui seul l'accès de Companion ou l'exécution du codeur MiMo.
+Le codeur prévu sur la base MAX3 actuelle est `mimo-v2.6:9b-q4_K_M` ; son digest et son utilisation réelle sont à qualifier, sans réutiliser les anciens reçus Qwen.
 
 ## Résultat déjà observé
 
@@ -319,3 +320,6 @@ Aucune commande d'arrêt ou de mutation n'est qualifiée pour une instance
 active. Faire identifier explicitement l'instance et les autorisations par
 le propriétaire avant toute intervention ; ne toucher ni à l'installation
 Companion ni aux données de production.
+
+## Réconciliation avec MAX3
+La branche de base `e1ca58dc530cb43af6004151adb4a83b6b0d9bf3` est intégrée dans la branche de laboratoire. L'ancien bloc de lancement (y compris les variables de modèle désormais modifiées) reste retiré : ne pas le restaurer. Les trois contrôles statiques du refus C#/PowerShell passent sur les sources combinées. Le laboratoire, l'isolation du poste, la compilation Windows et la qualification physique restent NO_GO jusqu'aux preuves requises.

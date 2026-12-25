@@ -13,8 +13,8 @@ missions par `POST /api/permissions/v1/max3/authorization`, avec `confirm`,
 `action: "authorize"`, `device_id`, `repository`, `base_ref` et `roadmap_ids`.
 La même autorisation reste valide entre missions ; ses révisions de contrat
 sont figées. `action: "revoke"` et `confirm: true` la révoquent immédiatement.
-Avec `MAX3_CODER_ENABLED=true` et `MAX3_QWEN_MODEL_DIGEST` configuré, le
-runtime peut envoyer une question au modèle local `qwen2.5-coder:7b`. Son
+Avec `MAX3_CODER_ENABLED=true` et `MAX3_MIMO_MODEL_DIGEST` configuré, le
+runtime peut envoyer une question au modèle local `mimo-v2.6:9b-q4_K_M`. Son
 reçu est lié à la mission et contrôlé au claim et pendant l'exécution.
 La révocation et l'arrêt demandent l'annulation coopérative, sans prouver
 l'arrêt effectif d'Ollama. L'admission exacte du contexte et l'exécution de

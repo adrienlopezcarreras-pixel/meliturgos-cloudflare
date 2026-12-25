@@ -4,8 +4,9 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { readMax3CommandFence } from './command-authority.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
+import { MAX3_CONTEXT_BYTES } from './context-budget.js';
 
-const model = 'qwen2.5-coder:7b';
+const model = 'mimo-v2.6:9b-q4_K_M';
 const wait = status => ({ status, advanced: false });
 const auditPath = 'src/diagnostics/domain-audit.js';
 const auditLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
@@ -91,10 +92,10 @@ async function observe(env, receipt) {
   }
 }
 
-export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch } = {}) {
+export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch, promptOverride = null } = {}) {
   if (env.MAX3_CODER_ENABLED !== 'true') return wait('MAX3_ASSIGNED');
   if (job.result_json?.max3_coder) return observe(env, job.result_json.max3_coder);
-  const digest = String(env.MAX3_QWEN_MODEL_DIGEST || '');
+  const digest = String(env.MAX3_MIMO_MODEL_DIGEST || '');
   if (!/^[a-f0-9]{64}$/.test(digest)) return wait('MAX3_CODER_MODEL_DIGEST_REQUIRED');
   const deviceId = job.result_json.max3_assignment.device_id;
   const device = await env.DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind(deviceId).first();
@@ -111,7 +112,9 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
     editBaseSha = prepared.baseSha;
     editWorkerSha = prepared.workerSha;
   }
-  if (new TextEncoder().encode(content).length > 1200) return wait('MAX3_CODER_CONTEXT_TOO_LARGE');
+  // The orchestrator's admitted context replaces the prompt but never the source pinning, model, or edit validation.
+  if (typeof promptOverride === 'string' && promptOverride.trim()) content = promptOverride;
+  if (new TextEncoder().encode(content).length > (promptOverride ? MAX3_CONTEXT_BYTES : 1200)) return wait('MAX3_CODER_CONTEXT_TOO_LARGE');
   const execute = createCompanionSovereigntyExecutor(env, {
     deviceId, timeoutMs: 120000, originEngine: 'MAX3', bindReceiptToPlan: true,
     persistReceipt: async receipt => {

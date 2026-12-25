@@ -1,6 +1,7 @@
 import { createCompanionSovereigntyExecutor } from '../portability/companion-sovereignty-executor.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
+import { assertWritableRef } from './isolation.js';
 import { readMax3CommandFence } from './command-authority.js';
 
 const wait = status => ({ status, advanced: false });
@@ -26,7 +27,7 @@ async function observe(env, receipt) {
       !/^[a-f0-9]{40}$/.test(output.commit_sha || '') ||
       output.base_sha !== payload?.max3_base_sha || output.worker_sha !== payload?.max3_worker_sha ||
       output.path !== 'src/diagnostics/domain-audit.js' ||
-      output.result_ref !== `refs/max3/${row.id}` ||
+      !refAllowed(output.result_ref, row.id) ||
       JSON.stringify(output.tests) !== JSON.stringify(['max3-audit-regression', 'domain-audit']))
     return wait('MAX3_GIT_RESULT_INVALID');
   const fence = await readMax3CommandFence({ env, row, plan, mode: 'result' });
@@ -38,7 +39,7 @@ async function observe(env, receipt) {
     schema: 'mel.max3.mission-report/v1', mission_id: fence.raw.id,
     roadmap_id: fence.task.roadmapId, objective: fence.task.goal,
     state: 'COMMIT_REPORTED_CI_UNVERIFIED', mission_completed: false,
-    model: 'qwen2.5-coder:7b', model_evidence: 'COMPANION_REPORTED',
+    model: 'mimo-v2.6:9b-q4_K_M', model_evidence: 'COMPANION_REPORTED',
     recorded_steps: ['ASSIGNMENT', 'CODER_RESULT', 'GIT_RECEIPT'],
     files_reported: [output.path],
     tests_reported: output.tests.map(name => ({ name, reported_outcome: 'PASSED',
@@ -129,4 +130,8 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   const receipt = current && JSON.parse(current.result_json)?.max3_git;
   if (receipt) return observe(env, receipt);
   return { ...wait('MAX3_GIT_NOT_SUBMITTED'), code: result?.code || 'MAX3_GIT_RECEIPT_REQUIRED' };
+}
+
+function refAllowed(ref, id) {
+  try { assertWritableRef(ref, id); return true; } catch { return false; }
 }

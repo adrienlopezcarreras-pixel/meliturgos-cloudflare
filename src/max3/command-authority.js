@@ -16,14 +16,14 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
     if (env?.MEL_AUTONOMY_ENGINE !== 'MAX3_ONLY' || env?.MAX3_ASSIGNMENT_ENABLED !== 'true' ||
         env?.MAX3_CODER_ENABLED !== 'true') return denied('MAX3_CODER_DISABLED');
     const p = plan?.steps?.[0]?.payload;
-    const digest = String(env.MAX3_QWEN_MODEL_DIGEST || '');
+    const digest = String(env.MAX3_MIMO_MODEL_DIGEST || '');
     const action = plan?.steps?.[0]?.action;
     const isGit = action === 'sovereignty.source_control.max3_audit';
     if (!isMax3Command(plan) || plan.schema !== 'mel.sovereignty.local-command/v1' ||
         plan.internal_executor !== true || plan.owner_authorized !== true ||
         !Array.isArray(plan.steps) || plan.steps.length !== 1 ||
         (!isGit && action !== 'sovereignty.ai.invoke') ||
-        (!isGit && (p?.model !== 'qwen2.5-coder:7b' || !/^[a-f0-9]{64}$/.test(digest) ||
+        (!isGit && (p?.model !== 'mimo-v2.6:9b-q4_K_M' || !/^[a-f0-9]{64}$/.test(digest) ||
         p.model_digest !== digest || p.local_only !== true)) ||
         (!isGit && !['light', 'balanced', 'performance'].includes(p.required_compute_profile)) ||
         typeof p.max3_job_id !== 'string' || typeof row?.id !== 'string' ||

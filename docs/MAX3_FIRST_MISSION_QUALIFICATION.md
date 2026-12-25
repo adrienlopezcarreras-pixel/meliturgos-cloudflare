@@ -1,0 +1,82 @@
+# MAX3 — Protocole de qualification de la première mission réelle (MEL-AUDIT-03)
+
+Statut : **protocole préparé, non exécuté**. Aucune mission réelle n'a eu lieu. Une mission réussie ne qualifie pas MAX3 comme autonome : dix missions réelles consécutives sont requises. Les exécuteurs simulés des tests ne sont pas une qualification.
+
+Distinction : implémenté (code) · testé (tests avec exécuteurs simulés + SQLite réel) · intégré (`runtime.js` → `mission-driver.js` → `orchestrator.js`, derrière `MAX3_ORCHESTRATOR_ENABLED`) · qualifié physiquement (**aucun**) · déployé (**non**).
+
+## Garde-fou
+
+`MAX3_ORCHESTRATOR_ENABLED` reste **absent/`false`** jusqu'à la fin de la qualification du préalable 1 à 7 ci-dessous. Seul le propriétaire l'active, pour la mission MEL-AUDIT-03 uniquement. Aucune protection Git, signature ou co-auteur n'est contournée ; MAX2 n'est pas réactivé.
+
+## Préalables (tous requis, à prouver avant le lancement)
+
+1. SHA exact `S` de `feat/max3-functional-core` : CI verte sur `S` (Linux Contracts, Portability Restore, Windows). Les runs `action_required` ont été approuvés par le propriétaire.
+2. L'échec `tests/gen2/max2-101-retries.test.mjs` (délai de 170 s) est résolu avec #4406 ; il n'est pas masqué.
+3. Companion à l'engine exécutant `S`, mutex `Local\MEL.DevExecutor` unique, un seul superviseur (aucun processus MAX2).
+4. Ollama sert `mimo-v2.6:9b-q4_K_M` seulement ; `MAX3_MIMO_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
+5. `MAX3_CODER_ENABLED=true`, mission MEL-AUDIT-03 affectée et autorisée par le propriétaire, STOP propriétaire testé (voir critère d'arrêt).
+6. Git local : signature/co-auteur actifs ; worktree propre, branche de travail dédiée, aucune écriture sur main/candidate/release.
+7. Cibles #4403/#4409 : isolation du compte de signature qualifiée si la mission doit toucher un artefact signé (MEL-AUDIT-03 n'en touche pas).
+
+## Commandes de vérification physique (ChatGPT via Companion, PowerShell 5.1)
+
+Remplacer `<S>` par le SHA exact.
+
+```powershell
+git -C <dépôt> rev-parse HEAD                # doit afficher <S>
+git -C <dépôt> status --porcelain            # doit être vide
+Get-Process | Where-Object { $_.ProcessName -match 'ollama' } | Select-Object Name,Id
+(Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object name,digest   # seul mimo-v2.6:9b-q4_K_M
+$m = New-Object System.Threading.Mutex($false,'Local\MEL.DevExecutor')
+$acquired = $false
+$abandoned = $false
+try {
+  try { $acquired = $m.WaitOne(0) }
+  catch [System.Threading.AbandonedMutexException] { $acquired = $true; $abandoned = $true }
+  if ($abandoned) { throw 'MUTEX_ABANDONNE_ARRET' }
+  if (-not $acquired) { throw 'MUTEX_OCCUPE_ARRET' }
+  Write-Output 'MUTEX_LIBRE_A_L_INSTANT'
+} finally {
+  if ($acquired) { $m.ReleaseMutex() }
+  $m.Dispose()
+}
+```
+
+La sonde prend brièvement le mutex dans la session Windows courante : elle
+n'est pas en lecture seule et ne doit pas être exécutée pendant une mission.
+Une acquisition abandonnée impose l'arrêt et l'examen du propriétaire, même
+si la sonde libère ensuite le mutex. Un résultat libre ne prouve ni l'unicité
+des superviseurs dans d'autres sessions ni l'absence de concurrence après la
+sonde. Conserver : sortie complète, SHA, digest du modèle.
+
+## Exécution (propriétaire)
+
+1. Activer `MAX3_ORCHESTRATOR_ENABLED=true` pour le seul tick de qualification.
+2. Laisser MAX3 traiter MEL-AUDIT-03 : lecture du contexte → Qwen → application dans le worktree par mission → tests → commit local signé.
+3. Désactiver `MAX3_ORCHESTRATOR_ENABLED` dès la fin ou au premier critère d'arrêt.
+
+## Résultat attendu
+
+- Un seul commit sur `refs/max3/<commande>` modifiant `src/diagnostics/domain-audit.js` uniquement, parent = base enregistrée, signature et co-auteur valides.
+- Tests exécutés par Companion verts ; `max3_mission_report` (dans `dev_jobs.result_json`) cite les reçus et marque la CI du SHA exact et la qualification physique comme **non vérifiées** tant qu'ils ne le sont pas. Statut jamais « terminé » automatiquement.
+- `max3_checkpoint` cohérent avec le journal ; aucune tentative dupliquée ; aucun second commit.
+
+## Critères de réussite
+
+Toutes les conditions du résultat attendu + CI verte sur le commit produit (vérifiée séparément) + revue du diff par le propriétaire + absence de mutex/lease concurrent. Réussite = **mission 1/10**, rien de plus.
+
+## Critères d'arrêt (immédiats, sans nouvelle tentative)
+
+STOP propriétaire (`MAX3_OWNER_STOPPED`) ; chemin hors périmètre (`MAX3_CODER_EDIT_SCOPE_INVALID`, `MAX3_GIT_PATH_INVALID`) ; base/parent modifié ; mutex déjà détenu ou lease D1 occupé (`MAX3_RUNTIME_LEASE_BUSY`) ; tout `*_RECONCILIATION_REQUIRED` ; modèle ≠ digest ; échec de signature/co-auteur Git ; budget de réparation épuisé ; toute écriture sur une branche de production. Aucun contournement : l'arrêt est consigné dans le rapport.
+
+## Risques
+
+Modification de code local (limitée à un worktree isolé et à un fichier) ; consommation GPU/RAM locale ; commit local non publié (aucun push automatique). La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`) et n'est pas branchée en production : le préalable est optionnel pour MEL-AUDIT-03.
+
+## Preuves à conserver
+
+Commandes et sorties ci-dessus, SHA `S`, digest Qwen, reçus Companion (coder et git), SHA du commit produit, rapport `max3_mission_report`, `max3_checkpoint`, journal D1, URL des runs CI.
+
+## Limites connues
+
+Le runner Git/Companion et la validation du coder ne gèrent que MEL-AUDIT-03 ; les missions génériques exigent de nouvelles capacités Companion. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (le journal est linéaire).
