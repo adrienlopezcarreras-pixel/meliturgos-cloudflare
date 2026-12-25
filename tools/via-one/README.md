@@ -1,0 +1,37 @@
+# VIA ONE — reprise fonctionnelle, lot MiMo (6.0.13, revue privée)
+
+**Pas de publication, de signature ou d'installation.** Baseline hôte signé et exécuté : 6.0.12, SHA-256 `e39726c8a597846044adab3c40b6b8444c7821b1512f29169b74f0952edaca66`. Le code préparé précédemment provient d'une reconstruction revue : ne pas le présenter comme le code source original exact.
+
+## Preuves du poste (26 décembre 2026)
+
+- Ollama local détecte `mimo-v2.6:9b-q4_K_M` (digest `cc58eacf0e3e4a96556657fe6f29c80ca38401bf242eec83f4eee074dd02bc86`) et `gpt-oss:20b`.
+- `/api/chat` avec MiMo, `num_ctx=8192`, `think=false` : 11,86 s, `done=true`, `done_reason=stop`, réponse JavaScript exploitable. Aucun champ distant dans `show`.
+- Invocation de `Local603.Ask` dans l'assembly installé, via réflexion sur le fichier signé vérifié, sans lancer un autre hôte : 16,13 s, réponse de code effectivement obtenue. `Fast609(true)` sélectionne toutefois `gpt-oss:20b`.
+- Le compagnon indique Desktop 2.3.25 / moteur 1.5.50 et `engine_refresh_status=FAILED`. Ne pas confondre connectivité du compagnon et actualisation réussie.
+
+## Préparation reproductible
+
+Les entrées privées sont le dossier `compile-inputs-signed-engine` de la revue 6.0.12 (C# + 33 ressources + `input-proof.json`). Le script refuse tout autre jeu d'entrées, conserve le moteur signé à l'identique, génère un nouvel identifiant de composants et un manifeste non approuvé. Ne modifie jamais la version en cours. Aucun binaire ni secret dans ce lot.
+
+```sh
+python3 prepare_via_mimo.py /path/to/compile-inputs-signed-engine /new/private/output
+VIA_6012_INPUTS=/path/to/compile-inputs-signed-engine python3 test_prepare_via_mimo.py -v
+```
+
+Choix automatique exact MiMo, absence bloquante, aucun fallback automatique, contexte 8192, validation du modèle retourné et de la fin de génération, suppression du préchauffage implicite, demande directe sans réponse prédéfinie, reprise d'ancien travail de développement bloquée plutôt que changement de modèle silencieux. Les choix manuels hors développement restent possibles. Pas d'exécution de commandes issue du texte généré.
+
+## Feuille de route de clôture globale (ordre des dépendances)
+
+- [x] Identifier les sources de 6.0.12 et prouver le moteur local réel.
+- [x] Préparer un correctif source reproductible et vérifier les contrats statiques et le JavaScript.
+- [ ] Compiler en environnement isolé avec les références et le scanner approuvés ; qualification indépendante, signature exacte, installation côte à côte, sauvegarde et retour arrière ; ne pas utiliser l'ancien manifeste d'approbation.
+- [ ] Recette de l'interface : demande directe, absence de MiMo, erreur Ollama, réponse tronquée, demande interrompue, génération et modification d'un projet avec consentement ; vérifier le contrôle des ressources et le verrou de l'exécutable en place.
+- [ ] Réconcilier #4411 (Code local / MiMo), #4402 (MEL CORE), #4410 (Council), #4406 (retrait MAX2), #4401 (MAX3), #4403 (signature laboratoire), #4404 (isolation Companion), #4412 (interface MEL). Les huit PR sont ouvertes et non fusionnées au relevé ; #4404 et #4412 sont empilées. Ne pas annoncer leur intégration ni activer MAX3 avant les preuves réelles, STOP et autorisations. Confirmer le modèle effectif de MAX3 auprès de son chantier, sans substituer VIA local au moteur MAX3.
+- [ ] Résoudre `engine_refresh_status=FAILED`, reconstruire le paquet intégré avec le moteur Companion final signé et les capacités réelles qualifiées (pas de réutilisation des anciennes preuves MAX2). Vérifier impact du retrait Council et MAX2 sur les commandes et routes de VIA. Conserver les données existantes.
+- [ ] Tester réellement tous les parcours utiles : MEL, MAX3, Companion, LITE, Éditeur, Média, Promotion, Développement, Jeux et contrôle Firefox. Les propositions locales ne sont pas des actions exécutées. Les modules indisponibles doivent l'indiquer.
+- [ ] **Ergonomie en dernier**, sur la version fonctionnelle : audit des doublons, actions mortes, modules et textes inutiles. Un accueil opérationnel (projets, MiMo, travaux en cours, commandes utiles) ; navigation cohérente, états vrais, actions privilégiées soumises aux protections existantes. Réduire les menus et options experts sans supprimer les fonctions utiles ni les données. Recette avec Adrien.
+- [ ] CI exact-SHA, tests Windows et recette de bout en bout ; aucune fusion/diffusion prématurée.
+
+Directive IA : `docs/WORKERS_AI_DEPRECATION_20261106.md` reste applicable aux futurs changements Cloudflare ; ce lot est strictement Ollama loopback et ne change aucun fournisseur cloud.
+
+Statut IN_PROGRESS / XP MEL : NON (règles existantes : preuve intégrée, sélection locale explicite et anti-fallback).
