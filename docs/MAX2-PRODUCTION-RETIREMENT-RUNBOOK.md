@@ -85,11 +85,16 @@ $ErrorActionPreference = 'Stop'
 $processes = @(Get-CimInstance Win32_Process)
 $companion = @($processes | Where-Object { $_.Name -eq 'MEL-Companion.exe' })
 $engine = @($processes | Where-Object {
-  $_.Name -in @('powershell.exe', 'pwsh.exe') -and
+  $_.ProcessId -ne $PID -and $_.Name -in @('powershell.exe', 'pwsh.exe') -and
   $_.CommandLine -match '(?i)MEL-Computer-Companion\.ps1'
 })
 $retiredTagged = @($processes | Where-Object {
-  $_.CommandLine -match '(?i)(MAX2|mel-autonomy)'
+  $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(MAX2|mel-autonomy)'
+})
+$engineParents = @($engine | ForEach-Object {
+  $parentId = $_.ParentProcessId
+  $parent = $processes | Where-Object { $_.ProcessId -eq $parentId } | Select-Object -First 1
+  [pscustomobject]@{ EngineId = $_.ProcessId; ParentId = $parentId; ParentName = $parent.Name }
 })
 $localModel = @($processes | Where-Object {
   $_.Name -match '^(?i:ollama|ollama_llama_server|qwen.*)\.exe$'
@@ -110,6 +115,7 @@ if (Test-Path -LiteralPath $startup) {
   CompanionExeIds = @($companion | ForEach-Object { $_.ProcessId })
   CompanionPowerShellEngineCount = $engine.Count
   CompanionPowerShellIds = @($engine | ForEach-Object { $_.ProcessId })
+  CompanionPowerShellParents = $engineParents
   RetiredTaggedProcessCount = $retiredTagged.Count
   RetiredTaggedProcessIds = @($retiredTagged | ForEach-Object { $_.ProcessId })
   RetiredRelatedScheduledTasks = $tasks
@@ -119,8 +125,11 @@ if (Test-Path -LiteralPath $startup) {
 } | ConvertTo-Json -Depth 4
 ```
 
-Expected: Companion and its PowerShell engine are present; no retired-tagged
-process, scheduled task, or startup entry remains. A shared Ollama/Qwen process is
+Expected: the Companion PowerShell engine is present and its parent is identified
+as an approved host. A standalone `MEL-Companion.exe` is not required when the
+engine runs under an approved VIA host. The probe excludes its own process from
+the engine and retired-tagged counts; no other retired-tagged process, scheduled task, or
+startup entry should remain. A shared Ollama/Qwen process is
 reported for visibility only; do not stop it or infer MAX2 ownership from its
 presence. A nonzero tagged-process/task/startup count requires review of that
 exact item before any action. Save the exact Companion request ID, receipt, and
