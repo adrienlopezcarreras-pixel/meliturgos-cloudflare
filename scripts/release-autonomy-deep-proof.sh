@@ -956,7 +956,6 @@ else
     --header "x-mel-release-smoke: 1" \
     --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
     --header "content-type: application/json" \
-    --data '{"id":"model.council","input":{"request":{"prompt":"Production release proof: independently critique whether an exact-SHA deployment gate is safer than an unpinned deployment. Keep the answer concise."},"capability":"GENERAL","maxCandidates":4,"timeoutMs":15000}}' \
     --output production-mel-council-02.json \
     --write-out '%{http_code}' \
     "${BASE_URL}/api/gen2/capabilities/execute")" || COUNCIL_CODE=000

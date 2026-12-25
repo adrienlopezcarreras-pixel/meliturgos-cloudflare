@@ -297,148 +297,6 @@ export function formatVerifiedMelWorkReadiness({ selfState, selfError, companion
   return lines.join('\n\n');
 }
 
-export function shouldEscalateNativeChatToCouncil({
-  userText = '',
-  responseText = '',
-  assessment = null,
-  toolResults = [],
-  developmentQueued = null,
-} = {}) {
-  if (developmentQueued) return false;
-  // Private connected-data requests stay on the dedicated connector path.
-  // Do not fan them out to Council models merely because a connector is absent
-  // or unavailable; the normal fail-closed response remains authoritative.
-  if (privateConnectedDataRequest(userText)) return false;
-  const issues = Array.isArray(assessment?.issues) ? assessment.issues : [];
-  if (issues.some(issue => issue?.code === 'EXCLUDED_SCOPE_ACTION')) return false;
-  // An empty reply or a copy of the question is a failed answer: retry it.
-  if (issues.some(issue => UNUSABLE_RESPONSE_CODES.includes(String(issue?.code || '')))) return true;
-  const failedTools = (Array.isArray(toolResults) ? toolResults : []).filter(row => row?.status === 'FAILED');
-  if (failedTools.length) return true;
-  // Response-quality issues alone are handled by the normal quality guard.
-  // Council is reserved for operational failure or explicit inability so
-  // protected/private requests do not fan out into unnecessary model calls.
-  if (responseAdmitsUncertainty(responseText)) return true;
-  return actionLikeRequest(userText) && !String(responseText || '').trim();
-}
-
-function councilRecoveryPrompt({ userText, responseText, assessment, toolResults, capabilityManifest }) {
-  const failed = (Array.isArray(toolResults) ? toolResults : [])
-    .filter(row => row?.status === 'FAILED')
-    .map(row => ({ capability:String(row.capability || ''), error:String(row.error || 'CAPABILITY_FAILED') }))
-    .slice(0, 8);
-  const issues = (Array.isArray(assessment?.issues) ? assessment.issues : [])
-    .map(row => ({ code:String(row?.code || ''), severity:String(row?.severity || '') }))
-    .slice(0, 12);
-  const available = (Array.isArray(capabilityManifest) ? capabilityManifest : [])
-    .filter(row => row?.enabled !== false && !['BLOCKED','BLOCKED_EXTERNAL','NOT_IMPLEMENTED','STUB'].includes(String(row?.status || '').toUpperCase()))
-    .map(row => ({ id:String(row.id || ''), status:String(row.status || ''), health:String(row.health || '') }))
-    .slice(0, 147);
-  return [
-    'MISSION DE RÉCUPÉRATION MEL.',
-    'La réponse ou le lancement de tâche courant n est pas suffisamment fiable.',
-    'Analyse la demande, les échecs réels et les capacités disponibles.',
-    'Explique à MEL comment répondre utilement ou comment poursuivre la tâche sans inventer une exécution.',
-    'Si une capacité existante peut réellement aider, cite son ID exact. Si aucune ne convient, dis qu un travail d évolution est nécessaire.',
-    'Ne transforme jamais une erreur transitoire en incapacité générale et ne prétends jamais qu une action a réussi sans preuve.',
-    'DEMANDE UTILISATEUR:',
-    String(userText || '').slice(0, 8000),
-    'RÉPONSE INITIALE:',
-    String(responseText || '').slice(0, 8000),
-    'PROBLÈMES QUALITÉ:',
-    JSON.stringify(issues),
-    'OUTILS EN ÉCHEC:',
-    JSON.stringify(failed),
-    'CAPACITÉS DISPONIBLES:',
-    JSON.stringify(available),
-  ].join('\n');
-}
-
-async function runCouncilRecovery({ runtime, env, userText, responseText, assessment, toolResults, capabilityManifest }) {
-  // Council removed. Recovery no longer uses Council.
-  return {
-    attempted: false,
-    succeeded: false,
-    code: 'COUNCIL_REMOVED',
-    removed: true,
-  };
-}
-
-async function persistCouncilRecoveryXp(env, {
-  userText,
-  before,
-  after,
-  council,
-  initialAssessment,
-  recoveredAssessment,
-  toolResults,
-} = {}) {
-  if (!env?.DB || !council?.succeeded || recoveredAssessment?.ok !== true) return { saved:false, correction_saved:false, xp_gain:0 };
-  if (secretLike(userText) || secretLike(before) || secretLike(after)) return { saved:false, correction_saved:false, xp_gain:0, reason:'SECRET_LIKE_CONTENT' };
-  const issueCodes=(Array.isArray(initialAssessment?.issues)?initialAssessment.issues:[]).map(row=>String(row?.code||'')).filter(Boolean).slice(0,12);
-  const failedCapabilities=(Array.isArray(toolResults)?toolResults:[]).filter(row=>row?.status==='FAILED').map(row=>String(row?.capability||'')).filter(Boolean).slice(0,12);
-  const memory=new MentorMemoryRepository(env.DB);
-  let experienceSaved=false;
-  let correctionSaved=false;
-  try {
-    await memory.acquireExperience({
-      fingerprint:['COUNCIL_RECOVERY',...issueCodes,...failedCapabilities].join('|') || 'COUNCIL_RECOVERY|GENERAL',
-      goal:String(userText || '').slice(0,4000),
-      source_type:'COUNCIL_RECOVERY',
-      lesson:'Quand MEL ne sait pas répondre ou exécuter de façon fiable dans ce contexte, déclencher le Model Council, exploiter sa synthèse comme stratégie de récupération, puis ne conserver la reprise que si le contrôle qualité repasse au vert.',
-      evidence:{
-        council_status:council.status || null,
-        independent_response_count:council.independent_response_count || 0,
-        provider_failure_count:council.provider_failure_count || 0,
-        initial_issue_codes:issueCodes,
-        failed_capabilities:failedCapabilities,
-        recovered_quality_ok:true,
-      },
-      score:0.9,
-      tags:['council','recovery','runtime-xp','response-quality',failedCapabilities.length?'task-recovery':'answer-recovery'],
-    });
-    experienceSaved=true;
-  } catch {}
-  let xpCheckpoint=null;
-  try {
-    const engine=new LearningEngine({memory});
-    const correction=await engine.recordCorrection({
-      source:'council-recovery',
-      domain:failedCapabilities.length?'task-recovery':'response-recovery',
-      task:String(userText || '').slice(0,4000),
-      input:String(userText || '').slice(0,12000),
-      before:String(before || '').slice(0,12000) || '[EMPTY_RESPONSE]',
-      after:String(after || '').slice(0,12000),
-      rationale:'Le Model Council a fourni une stratégie de récupération; la réponse reconstruite a repassé le contrôle qualité runtime.',
-      tests:['model.council:SUCCEEDED','response-quality:PASS'],
-      tags:['council','recovery','runtime-xp'],
-      validated:true,
-      quality:0.9,
-    });
-    correctionSaved=true;
-    try {
-      const report=await engine.report();
-      xpCheckpoint=await recordLearningXpCheckpoint({
-        memory,
-        report,
-        reason:'Successful native-chat Council recovery validated by response-quality runtime.',
-        artifacts:[
-          'mentor:correction:'+String(correction?.id || 'council-recovery'),
-          'runtime:model.council:SUCCEEDED',
-          'runtime:response-quality:PASS',
-        ],
-        source_sha:String(env?.MEL_RELEASE_SHA || env?.SOURCE_SHA || '').trim() || null,
-      });
-    } catch {}
-  } catch {}
-  return {
-    saved:experienceSaved,
-    correction_saved:correctionSaved,
-    xp_gain:Number(xpCheckpoint?.xp_delta || 0),
-    xp_after:Number.isFinite(Number(xpCheckpoint?.xp_after)) ? Number(xpCheckpoint.xp_after) : null,
-    xp_awarded:xpCheckpoint?.awarded === true,
-  };
-}
 
 export function buildCompanionDisplay(toolResults = []) {
   const rows = Array.isArray(toolResults) ? toolResults : [];
@@ -1230,7 +1088,7 @@ export async function handleNativeChat(request, env, options = {}) {
       const lastSection = Array.isArray(outcome.sections) ? outcome.sections.at(-1) : null;
       const responseText = outcome?.status === 'TOOL_DEVELOPMENT_QUEUED'
         ? 'MEL — développement d’outil manquant enregistré : ' + outcome.development_job_id
-          + '. La demande est transmise au pipeline de développement supervisé (Council, inspection et tests avant activation). Aucun nouvel outil n’est encore disponible ni validé.'
+          + '. La demande est transmise au pipeline de développement supervisé (inspection et tests avant activation). Aucun nouvel outil n’est encore disponible ni validé.'
         : outcome.ok
         ? [
             'MEL — travail persistant ' + outcome.id,
@@ -1378,21 +1236,7 @@ export async function handleNativeChat(request, env, options = {}) {
         || inferKnowledgeCapability(activeTaskText)))
       || inferNativeCodeCapability(activeTaskText, recent);
   const inferredCapability = negativeFeedbackRecovery
-    ? {
-        id: 'model.council',
-        input: {
-          request: {
-            kind: 'OWNER_NEGATIVE_FEEDBACK_RECOVERY',
-            original_request: negativeFeedbackRecovery.original_request,
-            failed_response: negativeFeedbackRecovery.failed_response,
-            owner_feedback: negativeFeedbackRecovery.feedback,
-            instruction: 'Analyse pourquoi la réponse ou l’action précédente a échoué. Propose une correction concrète et immédiatement exécutable par MEL, sans inventer de capacité ni contourner les garde-fous.',
-          },
-          capability: 'GENERAL',
-          maxCandidates: 4,
-        },
-        execution_intent: 'OWNER_NEGATIVE_FEEDBACK_COUNCIL',
-      }
+    ? inferSafeCouncilRecoveryRetry(negativeFeedbackRecovery, recent, body.intent_context || {})
     : ordinaryInferredCapability;
   // Direct chat is the default. The operational context is only assembled
   // when a request actually needs capabilities, a live status, or verification.
@@ -1629,44 +1473,6 @@ export async function handleNativeChat(request, env, options = {}) {
     }, { headers:{'cache-control':'no-store'} });
   }
 
-  let councilRecoveryRetry = null;
-  if (!releaseSmoke && negativeFeedbackRecovery && String(capability?.id || '') === 'model.council') {
-    const councilEvidence = toolResults.find(row => row.capability === 'model.council') || null;
-    if (councilEvidence?.status === 'SUCCEEDED') {
-      const retryCapability = inferSafeCouncilRecoveryRetry(negativeFeedbackRecovery, recent, body.intent_context || {});
-      if (retryCapability?.id) {
-        councilRecoveryRetry = {
-          capability: retryCapability.id,
-          status: 'PENDING',
-        };
-        try {
-          const retryResult = await runtime.bus.execute(
-            String(retryCapability.id),
-            retryCapability.input || {},
-            nativeCapabilityContext(env, request, options),
-          );
-          toolResults.push({
-            capability: retryCapability.id,
-            status: 'SUCCEEDED',
-            result: summarizeToolResult(retryResult),
-            recovery_retry: true,
-          });
-          capabilitiesUsed.push(retryCapability.id);
-          councilRecoveryRetry.status = 'SUCCEEDED';
-        } catch (error) {
-          const code = error.code || error.message || 'CAPABILITY_FAILED';
-          toolResults.push({
-            capability: retryCapability.id,
-            status: 'FAILED',
-            error: code,
-            recovery_retry: true,
-          });
-          councilRecoveryRetry.status = 'FAILED';
-          councilRecoveryRetry.error = String(code);
-        }
-      }
-    }
-  }
 
   if (!releaseSmoke && currentFactVerification?.strict && toolResults.some(row => ['web.research','web.images.search'].includes(row.capability))) {
     const evidence = toolResults.find(row => ['web.research','web.images.search'].includes(row.capability)) || null;
@@ -2127,7 +1933,7 @@ export async function handleNativeChat(request, env, options = {}) {
     'STATUTS OPÉRATIONNELS : ne confonds jamais enregistré, lancé, en cours, testé, terminé, déployé en preview et déployé en production. Utilise le statut réellement prouvé par les outils et les données de cette requête.',
     'ACTIONS : lorsqu’un outil vient d’être exécuté, décris son résultat au passé ou au présent factuel. Ne dis pas « je vais vérifier » après avoir déjà vérifié, et ne dis pas « c’est fait » si la preuve ne montre qu’une mise en file ou un travail en cours.',
     negativeFeedbackRecovery
-      ? `RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF : Adrien vient de signaler que la réponse/action précédente ne convient pas. Le Model Council a été déclenché automatiquement. Demande originale: ${JSON.stringify(negativeFeedbackRecovery.original_request)}. Feedback: ${JSON.stringify(negativeFeedbackRecovery.feedback)}. Utilise le TOOL_RESULT model.council comme critique de récupération. Si un TOOL_RESULT marqué recovery_retry a aussi été exécuté, traite-le comme la nouvelle tentative réelle et donne son résultat factuel. Ne te contente pas de dire comment tu pourrais corriger: corrige effectivement la réponse maintenant. N’affirme jamais qu’une action sensible a été relancée si aucun outil courant ne le prouve.`
+      ? `RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF : Adrien vient de signaler que la réponse/action précédente ne convient pas. Demande originale: ${JSON.stringify(negativeFeedbackRecovery.original_request)}. Feedback: ${JSON.stringify(negativeFeedbackRecovery.feedback)}. Applique le retry sûr correspondant aux outils réellement disponibles et donne seulement le résultat prouvé.`
       : '',
     'RECHERCHE ET DOSSIERS : knowledge.research permet de rechercher le web public, recouper la diversité des sources, classer/taguer le résultat, créer un vrai fichier Markdown durable dans D1/R2 et enregistrer une référence en mémoire. knowledge.search retrouve ces dossiers ensuite; knowledge.file.read relit le contenu et vérifie son SHA-256 avant usage. Si un TOOL_RESULT knowledge.* SUCCEEDED existe, il t’est interdit d’affirmer que tu ne peux pas rechercher, créer un fichier, mémoriser, retrouver, vérifier ou réutiliser ces informations.',
     'HISTORIQUE COLLECTOR : chatgpt.history.search recherche explicitement dans les conversations importées par le Chat Collector/archives ChatGPT. Priorité épistémique : message historique écrit par Adrien > ancienne réponse assistant non corroborée. Utilise le titre, l’ID de conversation, la provenance et la complétude pour contextualiser; une conversation partielle n’est jamais exhaustive.',
@@ -2135,7 +1941,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? 'PROFIL PERSONNEL DEMANDÉ : construis une synthèse cohérente de la personne à partir de PERSONAL PROFILE HISTORY. N’affiche pas une simple liste brute de phrases historiques. Écarte les citations, questions, hypothèses, consignes techniques ponctuelles et formulations qui parlent d’un sujet sans décrire Adrien. Privilégie les faits personnels stables ou répétés : identité et lieu de vie, famille, parcours et activité, projets durables, préférences de travail, décisions importantes. Reformule et regroupe les éléments; ne recopie pas les titres de conversations sauf si Adrien demande les sources. En cas de contradiction, préfère l’élément utilisateur le plus récent et signale l’incertitude si elle compte. N’invente aucun détail. Si aucun fait suffisamment fiable n’est récupéré, dis-le explicitement.'
       : '',
     negativeFeedbackRecovery
-      ? 'INTENTION ACTIVE — RÉCUPÉRATION : le dernier message est un feedback d’échec sur la demande précédente, pas une nouvelle tâche autonome. La tâche active est la demande originale identifiée dans RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF; réponds à nouveau à cette demande en appliquant le Council et les résultats de retry courants.'
+      ? 'INTENTION ACTIVE — RÉCUPÉRATION : le dernier message est un feedback d’échec sur la demande précédente, pas une nouvelle tâche autonome. La tâche active est la demande originale identifiée dans RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF; réponds à nouveau à cette demande en appliquant les résultats de retry réellement prouvés.'
       : 'INTENTION ACTIVE : le dernier message utilisateur est toujours la question ou la tâche à traiter maintenant. Les messages précédents servent seulement de contexte. Ne répète pas une réponse à une ancienne question, notamment sur l’accès au code source, sauf si le dernier message la redemande explicitement. Une nouvelle question est recevable même si elle change complètement de sujet : ne la refuse jamais pour le seul motif qu’elle serait « hors contexte » par rapport à la question précédente. En cas de référence elliptique (« et lui ? », « continue », « pourquoi ? »), utilise l’historique pertinent ; sinon réponds directement à la nouvelle question, sous réserve des règles de sécurité ordinaires.',
     'N’utilise un TOOL_RESULT que s’il répond directement au dernier message. Si un outil a été déclenché hors sujet, ignore son contenu dans la réponse au lieu de ramener la conversation vers une ancienne question.',
     'ARCHITECTURE MEL : tu es l’application MELITURGOS, une couche d’orchestration distincte du modèle de fondation qui produit le texte. Le flux principal est interface MEL (/ ou /professor) -> Worker/router -> /api/chat -> native-chat/context-builder -> mémoire et récupération -> bus de capabilities/outils -> ModelRouter et fournisseur(s) de modèle -> réponse et archivage. Le Learning Engine exploite les corrections et preuves persistées; les benchmarks évaluent les versions et la non-régression; un LoRA activé et persisté devient prioritaire dans l’inférence courante.',
@@ -2594,90 +2400,11 @@ export async function handleNativeChat(request, env, options = {}) {
     toolResults,
     recent,
   });
-  let automaticCouncilRecovery = { attempted:false, succeeded:false };
-  let automaticCouncilAccepted = false;
+  const automaticCouncilRecovery = { attempted:false, succeeded:false };
+  const automaticCouncilAccepted = false;
   let automaticRecoveredAssessment = null;
   let qualityCandidateText = evidenceAlignedResponseText;
 
-  if (!localRequired && !negativeFeedbackRecovery && hasChatBudget(chatDeadlineAt, COUNCIL_RECOVERY_MIN_REMAINING_MS) && shouldEscalateNativeChatToCouncil({
-    userText:activeTaskText,
-    responseText:evidenceAlignedResponseText,
-    assessment:initialQualityAssessment,
-    toolResults,
-    developmentQueued,
-  })) {
-    automaticCouncilRecovery = await runCouncilRecovery({
-      runtime,
-      env,
-      userText:activeTaskText,
-      responseText:evidenceAlignedResponseText,
-      assessment:initialQualityAssessment,
-      toolResults,
-      capabilityManifest,
-    });
-    if (automaticCouncilRecovery.succeeded) {
-      try {
-        const recoveryMessages = [
-          ...messages,
-          { role:'assistant', content:evidenceAlignedResponseText },
-          {
-            role:'system',
-            content:[
-              'RÉCUPÉRATION COUNCIL : la première tentative était insuffisante.',
-              'Utilise la synthèse du Council comme conseil, pas comme preuve.',
-              'Réponds maintenant à la demande active de façon directement utile.',
-              'Si une action a échoué, conserve son code exact et ne prétends pas qu elle a réussi.',
-              'Si le Council identifie une capacité existante mais qu elle n a pas été exécutée dans cette requête, présente-la comme prochaine action possible, jamais comme action déjà faite.',
-              'SYNTHÈSE COUNCIL:',
-              automaticCouncilRecovery.guidance,
-            ].join('\n'),
-          },
-          { role:'user', content:activeTaskText },
-        ];
-        const recoveredAi = await runNativeInference({
-          env,
-          messages:recoveryMessages,
-          text:activeTaskText,
-          parallel:false,
-          maxCandidates:1,
-          inferenceSettings:effectiveInferenceSettings,
-          activeAdapter,
-      qwenAdapter: requestedQwen3,
-      requireLora,
-          runtime,
-          taskOverride:'REASONING',
-          deadlineAt:chatDeadlineAt,
-        });
-        const recoveredRaw = stripLeakedToolCalls(stripInternalCounters(recoveredAi.text));
-        if (!recoveredRaw) throw new Error('COUNCIL_RECOVERY_NO_VISIBLE_RESPONSE');
-        const recoveredAligned = finalizeEvidenceAlignedResponse({
-          text:recoveredRaw,
-          userText:activeTaskText,
-          codeAccess,
-          toolResults,
-          developmentQueued,
-          requireD1ExecutionReceipts: professorCodeChat,
-        });
-        const candidateAssessment = assessResponseQuality({
-          userText:activeTaskText,
-          responseText:recoveredAligned,
-          focus:conversationFocus,
-          codeAccess,
-          developmentQueued,
-          toolResults,
-          recent,
-        });
-        if (candidateAssessment.ok === true) {
-          ai = { ...recoveredAi, council_recovered:true };
-          qualityCandidateText = recoveredAligned;
-          automaticRecoveredAssessment = candidateAssessment;
-          automaticCouncilAccepted = true;
-        }
-      } catch (error) {
-        automaticCouncilRecovery.recovery_error = String(error?.code || error?.message || 'COUNCIL_RECOVERY_INFERENCE_FAILED').slice(0,180);
-      }
-    }
-  }
 
   const effectiveQualityAssessment = automaticRecoveredAssessment || initialQualityAssessment;
   const qualityGuardedResponseText = (plainChatTurn || autonomyActivityObserved || autonomyRuntimeObserved || devBridgeStatusObserved || capabilityAuditObserved)
@@ -2715,17 +2442,7 @@ export async function handleNativeChat(request, env, options = {}) {
   }
   const responseMedia=collectChatMedia(toolResults,new URL(request.url).origin);
   const responseGuarded = responseText !== qualityCandidateText;
-  const automaticCouncilXp = automaticCouncilAccepted
-    ? await persistCouncilRecoveryXp(env, {
-        userText:activeTaskText,
-        before:evidenceAlignedResponseText,
-        after:responseText,
-        council:automaticCouncilRecovery,
-        initialAssessment:initialQualityAssessment,
-        recoveredAssessment:effectiveQualityAssessment,
-        toolResults,
-      })
-    : { saved:false, correction_saved:false, xp_gain:0 };
+  const automaticCouncilXp = { saved:false, correction_saved:false, xp_gain:0 };
   const qualityEventSaved = releaseSmoke ? false : await persistResponseQualityEvent(env, {
     conversationId,
     userText:text,
@@ -2739,29 +2456,20 @@ export async function handleNativeChat(request, env, options = {}) {
     try {
       const learning = new LearningEngine({ memory: new MentorMemoryRepository(env?.DB || null) });
       await learning.recordCorrection({
-        source: 'owner-negative-feedback-council',
+        source: 'owner-negative-feedback-recovery',
         domain: 'conversation-recovery',
-        task: councilRecoveryRetry?.capability
-          ? `recover-and-retry:${councilRecoveryRetry.capability}`
-          : 'recover-answer-with-council',
+        task: 'recover-owner-feedback',
         input: negativeFeedbackRecovery.original_request,
         before: negativeFeedbackRecovery.failed_response,
         after: responseText,
         rationale: [
           `Owner feedback: ${negativeFeedbackRecovery.feedback}`,
-          `Council: ${toolResults.find(row => row.capability === 'model.council')?.status || 'NOT_RUN'}`,
-          councilRecoveryRetry
-            ? `Retry ${councilRecoveryRetry.capability}: ${councilRecoveryRetry.status}`
-            : 'No safe automatic tool retry was eligible.',
           'Stored as an unvalidated correction observation. It is not eligible for training or XP until independently validated.',
         ].join(' '),
-        tests: [
-          'model.council',
-          ...(councilRecoveryRetry?.capability ? [councilRecoveryRetry.capability] : []),
-        ],
-        tags: ['owner-feedback', 'council', 'recovery', councilRecoveryRetry?.status === 'SUCCEEDED' ? 'retry-succeeded' : 'retry-not-proven'],
+        tests: [],
+        tags: ['owner-feedback', 'recovery', 'unvalidated'],
         validated: false,
-        quality: councilRecoveryRetry?.status === 'SUCCEEDED' ? 0.8 : 0.55,
+        quality: 0.55,
       });
       councilRecoveryLearningSaved = true;
     } catch {}
@@ -2819,28 +2527,10 @@ export async function handleNativeChat(request, env, options = {}) {
       relevance: effectiveQualityAssessment.relevance || null,
       event_saved: qualityEventSaved === true,
     },
-    council_recovery: automaticCouncilRecovery.attempted ? {
-      mode:'automatic-quality-recovery',
-      attempted:true,
-      succeeded:automaticCouncilRecovery.succeeded === true,
-      accepted:automaticCouncilAccepted === true,
-      status:automaticCouncilRecovery.status || null,
-      independent_response_count:Number(automaticCouncilRecovery.independent_response_count || 0),
-      provider_failure_count:Number(automaticCouncilRecovery.provider_failure_count || 0),
-      code:automaticCouncilRecovery.code || null,
-      recovery_error:automaticCouncilRecovery.recovery_error || null,
-      experience_saved:automaticCouncilXp.saved === true,
-      correction_saved:automaticCouncilXp.correction_saved === true,
-      xp_gain:Number(automaticCouncilXp.xp_gain || 0),
-      xp_after:automaticCouncilXp.xp_after ?? null,
-      xp_awarded:automaticCouncilXp.xp_awarded === true,
-    } : negativeFeedbackRecovery ? {
+    council_recovery: negativeFeedbackRecovery ? {
       mode:'owner-negative-feedback',
       triggered:true,
       trigger:negativeFeedbackRecovery.trigger,
-      council_status:toolResults.find(row => row.capability === 'model.council')?.status || 'NOT_RUN',
-      retry_capability:councilRecoveryRetry?.capability || null,
-      retry_status:councilRecoveryRetry?.status || null,
       learning_observation_saved:councilRecoveryLearningSaved,
       learning_validated:false,
       xp_awarded:false,

@@ -57,8 +57,6 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-CODE-02': { capabilities: ['code.search'] },
   'MEL-CODE-03': { capabilities: ['code.integrity'] },
   'MEL-AUG-01': { capabilities: ['augmentio.fanout'] },
-  'GEN2-05': { capabilities: ['model.council'] },
-  'MEL-COUNCIL-02': { capabilities: ['model.council'] },
   'MEL-EVOL-01': { capabilities: ['evolution.gap.detect'] },
   'MEL-EVOL-02': { capabilities: ['evolution.module.propose'] },
   'MEL-EVOL-04': { capabilities: ['evolution.ledger.verify'] },

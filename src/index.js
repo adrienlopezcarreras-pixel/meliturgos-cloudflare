@@ -394,7 +394,10 @@ async function maybeHandleReadiness(request, env) {
 async function maybeHandleCouncilAndEvolution(request, env) {
   if (request.method !== 'POST') return null;
   const path = new URL(request.url).pathname;
-  if (path !== '/api/gen2/council/state-of-play' && path !== '/api/gen2/evolution/preflight') return null;
+  if (path === '/api/gen2/council/state-of-play') {
+    return Response.json({ ok:false, code:'COUNCIL_REMOVED' }, { status:410, headers:{'cache-control':'no-store'} });
+  }
+  if (path !== '/api/gen2/evolution/preflight') return null;
 
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
@@ -405,14 +408,9 @@ async function maybeHandleCouncilAndEvolution(request, env) {
     const context = body.context && typeof body.context === 'object' ? body.context : {};
     const minResponses = Math.max(2, Math.min(12, Number(body.minResponses) || 2));
     const runtime = createGen2Runtime({ env });
-    const capabilityId = path === '/api/gen2/council/state-of-play'
-      ? 'council.state-of-play'
-      : 'evolution.preflight';
+    const capabilityId = 'evolution.preflight';
     const result = await runtime.bus.execute(capabilityId, { goal, context, minResponses }, busContext(env, request));
 
-    if (capabilityId === 'council.state-of-play') {
-      return Response.json({ ok: true, ...result }, { headers: { 'cache-control': 'no-store' } });
-    }
     return Response.json(result, { headers: { 'cache-control': 'no-store' } });
   } catch (error) {
     return apiError(error, 'AI_PREFLIGHT_FAILED');

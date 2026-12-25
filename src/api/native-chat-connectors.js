@@ -222,7 +222,6 @@ export function deterministicToolReceipts(toolResults = []) {
     const id = String(row.capability);
     if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
     if (row.status === 'SUCCEEDED') {
-      if(id==='model.council')return 'Le Council a répondu. Cet avis ne prouve ni une modification du code ni la résolution de l’incident.';
       // Multi-connector receipts preserve status without copying private records into the transcript.
       if (rows.length > 1 || row.status_only || mediaReceipt(row)
         || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {

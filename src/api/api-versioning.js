@@ -4,7 +4,6 @@ export const API_SUPPORTED_VERSIONS = Object.freeze(['v1']);
 const ROUTES = Object.freeze([
   { id:'chat', handler:'index', canonical:'/api/v1/chat', legacy:['/api/chat'], methods:['POST'] },
   { id:'readiness', handler:'index', canonical:'/api/v1/readiness', legacy:['/api/gen2/readiness'], methods:['GET'] },
-  { id:'council.state-of-play', handler:'index', canonical:'/api/v1/council/state-of-play', legacy:['/api/gen2/council/state-of-play'], methods:['POST'] },
   { id:'evolution.preflight', handler:'index', canonical:'/api/v1/evolution/preflight', legacy:['/api/gen2/evolution/preflight'], methods:['POST'] },
   { id:'import.chatgpt-status', handler:'index', canonical:'/api/v1/import/chatgpt-status', legacy:['/api/gen2/import/chatgpt-status'], methods:['GET'] },
   { id:'import.chatgpt-coverage', handler:'index', canonical:'/api/v1/import/chatgpt-coverage', legacy:['/api/gen2/import/chatgpt-coverage'], methods:['POST'] },

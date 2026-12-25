@@ -15,7 +15,6 @@ import { onRequestGet as handleMvp } from "./pages/mvp-interface-v3.js";
 import { onRequestGet as handleFullModeV2 } from "./pages/full-interface-v2.js";
 import { renderWorkshopLanding } from "./pages/workshop-landing.js";
 import { onRequestGet as handleWatchInterface } from "./pages/watch-interface.js";
-import { handleCouncilReviewRequest } from "./evolution/council-review.js";
 import { onRequestGet as handleRevenueInterface } from "./pages/revenue-interface.js";
 import { handleRevenueApi } from "./api/revenue-worker-api.js";
 import { SERVICE_WORKER_SOURCE } from "./pages/service-worker.js";
@@ -54,7 +53,6 @@ const RELEASE_SMOKE_CAPABILITY_ALLOWLIST = Object.freeze([
   "work.plan.save",
   "work.plan.generate",
   "work.plan",
-  "model.council",
   "cloudflare.workers.read",
   "cloudflare.deployments.read",
   "cloudflare.deployments.create",
