@@ -176,8 +176,8 @@ test('cold starts get more time only in strict local mode and never beyond the r
   assert.equal(row.status,'FAILED');
 });
 
-test('interactive Qwen context fits the encoded prompt and output without changing background work', () => {
-  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,32768]]) {
+test('interactive context fits encoded prompt and output; background MiMo is bounded to 8192', () => {
+  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,8192]]) {
     const messages = [{ role:'system',content:'MEL' },{ role:'user',content }];
     const { command } = localPcCommand({ messages, interactive, localOnly:true });
     const body = JSON.parse(Buffer.from(command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1], 'base64'));
