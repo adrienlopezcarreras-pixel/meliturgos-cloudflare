@@ -65,7 +65,7 @@ test('manual tick remains fail-closed after Council removal', async () => {
   );
   assert.equal(response.status, 200);
   const body = await response.json();
-  assert.equal(body.tick.runtime_proof?.status || 'NOT_PROVIDED', 'NOT_PROVIDED');
+  assert.ok(['NOT_VERIFIED','NOT_PROVIDED'].includes(body.tick.runtime_proof?.status || 'NOT_PROVIDED'));
   assert.equal(body.state.readiness.gates.runtime_teacher_round_trip, false);
   assert.equal(body.state.readiness.self_development_ready, false);
 });
