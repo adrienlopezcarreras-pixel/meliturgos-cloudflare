@@ -144,13 +144,13 @@ test('readiness is fail-closed when runtime evidence is absent', async () => {
   assert.ok(state.blockers.includes('COHERENT_SINGLE_JOB_AUTONOMOUS_LOOP_NOT_PROVEN'));
 });
 
-test('readiness becomes true only from one internally selected Council, Work DAG, Teacher, MEL planning and CI loop', async () => {
+test('Council removal keeps autonomous readiness fail-closed despite other proofs', async () => {
   const repository = await completeEvidenceRepository();
   const state = await getAutonomyReadiness({ repository });
-  assert.equal(state.self_development_ready, true);
-  assert.equal(state.status, 'SELF_DEVELOPMENT_READY');
-  assert.equal(state.blockers.length, 0);
-  assert.equal(state.gates.live_council_zero_cost, true);
+  assert.equal(state.self_development_ready, false);
+  assert.equal(state.status, 'BUILDING_AUTONOMY');
+  assert.ok(state.blockers.includes('LIVE_COUNCIL_ZERO_COST_NOT_PROVEN'));
+  assert.equal(state.gates.live_council_zero_cost, false);
   assert.equal(state.gates.runtime_work_dag_resume, true);
   assert.equal(state.gates.runtime_teacher_round_trip, true);
   assert.equal(state.gates.mel_multi_ai_implementation_plan, true);
@@ -169,7 +169,7 @@ test('readiness becomes true only from one internally selected Council, Work DAG
 test('owner-chat loop can prove capabilities but cannot prove independent self-development', async () => {
   const repository = await completeEvidenceRepository({ requestedBy: 'owner-chat' });
   const state = await getAutonomyReadiness({ repository });
-  assert.equal(state.gates.live_council_zero_cost, true);
+  assert.equal(state.gates.live_council_zero_cost, false);
   assert.equal(state.gates.runtime_work_dag_resume, true);
   assert.equal(state.gates.runtime_teacher_round_trip, true);
   assert.equal(state.gates.mel_multi_ai_implementation_plan, true);
@@ -197,7 +197,7 @@ test('proofs spread across different jobs cannot falsely declare self-developmen
   });
 
   const state = await getAutonomyReadiness({ repository });
-  assert.equal(state.gates.live_council_zero_cost, true);
+  assert.equal(state.gates.live_council_zero_cost, false);
   assert.equal(state.gates.runtime_work_dag_resume, true);
   assert.equal(state.gates.runtime_teacher_round_trip, true);
   assert.equal(state.gates.mel_multi_ai_implementation_plan, true);
@@ -298,13 +298,13 @@ test('failed, cancelled and nonterminal jobs cannot certify autonomous completio
   }
 });
 
-test('committed job with the same exact evidence remains eligible for readiness', async () => {
+test('committed job with historical Council evidence remains blocked', async () => {
   const repository = await completeEvidenceRepository();
   await repository.update('ready-job', { status: 'COMMITTED' });
   const state = await getAutonomyReadiness({ repository });
   assert.equal(state.gates.ci_verified_candidate_completion, true);
-  assert.equal(state.gates.coherent_single_job_loop, true);
-  assert.equal(state.self_development_ready, true);
+  assert.equal(state.gates.live_council_zero_cost, false);
+  assert.equal(state.self_development_ready, false);
 });
 
 test('work DAG evidence rejects NaN, infinite, fractional and impossible provider totals', async () => {
@@ -349,11 +349,12 @@ test('MEL autonomy readiness rejects Work DAG proof owned by a different job', a
   await repository.update(job.id, { result_json: result });
   const valid = await getAutonomyReadiness({ repository });
   assert.equal(valid.gates.runtime_work_dag_resume, true);
+  assert.equal(valid.gates.live_council_zero_cost, false);
   assert.equal(valid.gates.coherent_single_job_loop, true);
-  assert.equal(valid.self_development_ready, true);
+  assert.equal(valid.self_development_ready, false);
 });
 
-test('Council readiness requires real nonempty AI contributions for every required role', async () => {
+test('retired Council data never becomes an autonomy readiness proof', async () => {
   for (const content of ['', ' \t ', null]) {
     const repository = await completeEvidenceRepository();
     const job = await repository.get('ready-job');
@@ -364,7 +365,7 @@ test('Council readiness requires real nonempty AI contributions for every requir
     await repository.update(job.id, { plan_json: plan });
     const readiness = await getAutonomyReadiness({ repository });
     assert.equal(readiness.gates.live_council_zero_cost, false, String(content));
-    assert.equal(readiness.gates.coherent_single_job_loop, false, String(content));
+    assert.equal(readiness.gates.coherent_single_job_loop, true, String(content));
     assert.equal(readiness.self_development_ready, false, String(content));
     assert.ok(readiness.blockers.includes('LIVE_COUNCIL_ZERO_COST_NOT_PROVEN'));
   }

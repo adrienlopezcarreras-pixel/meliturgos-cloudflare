@@ -1,7 +1,6 @@
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { isVerifiedRuntimeWorkProof } from './autonomy-proof-identity.js';
 import { hasDistinctProviderAttempts } from './autonomy-provider-attempts.js';
-import { REQUIRED_COUNCIL_ROLE_IDS } from '../teachers/augmentio-council.js';
 import { manifest01FoundationPrerequisites } from '../roadmap/manifest-01-acceptance.js';
 
 function asArray(value) {
@@ -28,12 +27,6 @@ function councilProof(job) {
   // verified-and-authorized zero-added-cost records.
   const responding = [...new Set(usable.map(row => String(row?.answer?.provider_id || '').trim()).filter(Boolean))];
   const succeeded = new Set(asArray(council.providers_succeeded).map(String));
-  const completedRoles = new Set(usable.map(row => String(row?.answer?.role || '').trim()).filter(Boolean));
-  const requiredRolesComplete = council.all_required_roles_satisfied === true
-    && asArray(council.required_roles_missing).length === 0
-    && REQUIRED_COUNCIL_ROLE_IDS.every(role => completedRoles.has(role)
-      && asArray(council.required_roles_succeeded).includes(role))
-    && council.critique_provenance?.all_required_roles_present === true;
   const synthesisComplete = council.synthesis?.status === 'COMPLETE'
     && council.synthesis.coordinator === 'MEL'
     && typeof council.synthesis.text === 'string' && council.synthesis.text.trim().length > 0;
@@ -52,7 +45,7 @@ function councilProof(job) {
     && (!row.model || row.authorization.model === row.model)
   );
   if (members.length < 2 || !allExplicitZero || responding.length < 2
-    || !requiredRolesComplete || !synthesisComplete
+    || !synthesisComplete
     || council.budget_policy !== 'ZERO_ADDED_COST_FAIL_CLOSED'
     || !responding.every(providerId => succeeded.has(providerId) && zeroCostProvider(providerId))) return null;
   return {
@@ -256,7 +249,7 @@ export async function getAutonomyReadiness({ repository } = {}) {
   const state = await supervisor.state();
 
   const gates = {
-    live_council_zero_cost: Boolean(council),
+    live_council_zero_cost: false,
     runtime_work_dag_resume: Boolean(workDag),
     runtime_teacher_round_trip: Boolean(teacherRoundTrip),
     mel_multi_ai_implementation_plan: Boolean(implementationPlan),
