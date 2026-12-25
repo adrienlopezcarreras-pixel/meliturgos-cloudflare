@@ -37,9 +37,10 @@ internal sealed class CompanionExecutionContext
 
     public static bool IsLaboratoryRequested(string[] args)
     {
-        return args != null && Array.Exists(args, a =>
+        return String.Equals(Environment.GetEnvironmentVariable("MEL_LAB_MODE"), "1", StringComparison.Ordinal) ||
+            (args != null && Array.Exists(args, a =>
             String.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase) ||
-            String.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase));
+            String.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase)));
     }
 
     public static CompanionExecutionContext FromArguments(string[] args, string localAppData)

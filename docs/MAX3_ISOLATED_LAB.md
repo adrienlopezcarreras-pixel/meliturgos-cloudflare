@@ -1,8 +1,9 @@
 # MAX3 : laboratoire local isolé
 
 **Mode Companion laboratoire indisponible :** dans les sources de cette
-branche, les options `--lab` et `--max3-lab` refusent le démarrage. Le moteur
-PowerShell refuse également `-Max3Lab` et `MEL_LAB_MODE=1`. Ces refus ne
+branche, les options `--lab`, `--max3-lab` et `MEL_LAB_MODE=1` refusent le
+démarrage du lanceur natif. Le moteur PowerShell refuse également `-Max3Lab`
+et `MEL_LAB_MODE=1`. Ces refus ne
 s'appliquent pas nécessairement aux versions déjà installées : ne pas les
 lancer avec ces options. Aucun mode de coexistence n'est qualifié.
 Les commandes ci-dessous ne constituent pas une procédure de démarrage

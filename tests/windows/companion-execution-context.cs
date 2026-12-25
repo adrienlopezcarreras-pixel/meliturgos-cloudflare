@@ -10,6 +10,9 @@ public static class CompanionExecutionContextSmoke
 
     public static void Main()
     {
+        string previousLabMode = Environment.GetEnvironmentVariable("MEL_LAB_MODE");
+        try {
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", null);
         string root = Path.GetFullPath(Path.GetTempPath());
         var production = CompanionExecutionContext.FromArguments(new string[0], root);
         var laboratory = CompanionExecutionContext.FromArguments(new[] { "--LAB" }, root);
@@ -39,6 +42,13 @@ public static class CompanionExecutionContextSmoke
         try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, ""); }
         catch (ArgumentException) { rejected = true; }
         Check(rejected, "invalid root");
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");
+        Check(CompanionExecutionContext.IsLaboratoryRequested(null), "environment laboratory gate");
+        var inherited = CompanionExecutionContext.FromArguments(new string[0], root);
+        Check(inherited.IsLaboratory && inherited.DataDirectory == laboratory.DataDirectory, "inherited laboratory context");
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", "0");
+        Check(!CompanionExecutionContext.IsLaboratoryRequested(new string[0]), "non-laboratory environment");
         Console.WriteLine("COMPANION_EXECUTION_CONTEXT_OK");
+        } finally { Environment.SetEnvironmentVariable("MEL_LAB_MODE", previousLabMode); }
     }
 }

@@ -10,6 +10,7 @@ test('laboratory desktop switches refuse before any production startup', async (
   assert.ok(gate >= 0 && exit > gate);
   assert.match(source, /String\.Equals\(a, "--lab", StringComparison\.OrdinalIgnoreCase\)/);
   assert.match(source, /String\.Equals\(a, "--max3-lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /String\.Equals\(Environment\.GetEnvironmentVariable\("MEL_LAB_MODE"\), "1", StringComparison\.Ordinal\)/);
   assert.match(main.slice(gate, exit), /Environment\.ExitCode = 2/);
   for (const action of ['MelApp.EnableDpiAwareness()', 'MelApp.LoadConfig()', 'new Mutex(', 'MelApp.InstallFiles(']) {
     assert.ok(main.indexOf(action) > exit, action);
