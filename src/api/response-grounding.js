@@ -368,7 +368,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     }
     if(max2Read==='process'||max2Read==='platform'){
       lines.push('CORE suit mes missions et les incidents à chaque cycle. MAX2 prend une mission, inspecte le code de la version candidate et soumet le plan à Teacher. Après validation, les modèles locaux préparent la modification et ses tests.');
-      lines.push('Je vérifie les reçus avant de poursuivre. Si le résultat d’une commande est incertain, je recherche son reçu pour éviter de l’exécuter deux fois. Une publication protégée exige les tests réussis, la revue du Council et le mandat correspondant.');
+      lines.push('Je vérifie les reçus avant de poursuivre. Si le résultat d’une commande est incertain, je recherche son reçu pour éviter de l’exécuter deux fois. Une publication protégée exige les tests et CI du SHA exact, la revue du code, les preuves requises et le mandat correspondant.');
     }
     if(control.paused===true) {
       lines.push(awaitingOwnerLaunch?'MAX2 est en pause depuis la mise à jour. La nouvelle version attend un lancement propriétaire.':'MAX2 est en pause. Aucune reprise automatique n’est engagée.');
