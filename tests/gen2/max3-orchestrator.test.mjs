@@ -93,6 +93,7 @@ test('repeated identical failures consult ChatGPT, wait without blocking, and re
   const resumed = await runMax3Mission({ mission, deps, checkpoint: log.saved.at(-1) });
   assert.equal(resumed.outcome, 'COMMITTED');
   assert.match(log.prompts.at(-1), /AVIS EXTERNE \(non vérifié/);
+  assert.deepEqual(resumed.report.consultations,[{id:'c1',status:'ANSWERED',advisory:true}]);
   assert.equal(resumed.checkpoint.attempts.length, first.checkpoint.attempts.length + 1);
 });
 
@@ -150,4 +151,35 @@ test('MAX3 modules hash without Node built-ins and match node:crypto, so the Wor
     const source = (await import('node:fs')).readFileSync(new URL(`../../src/max3/${file}.js`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /from 'node:/, `${file} must stay Worker-bundlable`);
   }
+});
+
+
+test('uncertain external submission persists its key and must not resend after restart',async()=>{
+ const calls=[];const {deps,log}=fakes([{proposal:'bad',ok:false,output:'AssertionError: same'}],{consult:async req=>{calls.push(req);assert.equal(log.saved.at(-1).consultation.key,req.key);throw Error('transport interrupted');}});
+ const first=await runMax3Mission({mission,deps});
+ assert.equal(first.outcome,'BLOCKED');assert.equal(first.waitingOn,'MAX3_CHATGPT_RECONCILIATION_REQUIRED');assert.equal(calls.length,1);
+ assert.equal(first.checkpoint.consultation.id,null);
+ const resumed=await runMax3Mission({mission,deps,checkpoint:log.saved.at(-1)});
+ assert.equal(resumed.waitingOn,'MAX3_CHATGPT_RECONCILIATION_REQUIRED');assert.equal(calls.length,1);assert.equal(log.commits,0);
+});
+
+test('pending consultation refuses absent transport and substituted response IDs',async()=>{
+ const checkpoint={attempts:[],consultation:{id:'expected',key:'job-1:1'},lastFailure:null};
+ const {deps,log}=fakes([{proposal:'bad',ok:true}]);
+ const absent=await runMax3Mission({mission,deps,checkpoint});
+ assert.equal(absent.waitingOn,'MAX3_CHATGPT_TRANSPORT_UNAVAILABLE');
+ const wrong=await runMax3Mission({mission,deps:{...deps,consult:async()=>({id:'other',status:'ANSWERED',answer:'untrusted'})},checkpoint});
+ assert.equal(wrong.waitingOn,'MAX3_CHATGPT_RECEIPT_MISMATCH');assert.equal(log.commits,0);assert.equal(log.prompts.length,0);
+});
+
+test('answered advice and its consultation receipt survive pending Companion work and a restart',async()=>{
+ const checkpoint={attempts:[],consultation:{id:'expected',key:'job-1:1'},lastFailure:null};
+ let consults=0,generates=0,prompts=[];
+ const {deps,log}=fakes([{proposal:'good',ok:true}],{consult:async()=>{consults++;return {id:'expected',status:'ANSWERED',answer:'bounded advice'};},generate:async({content})=>{prompts.push(content);return ++generates===1?{pending:true,status:'MAX3_CODER_QUEUED'}:'good';},runTests:async()=>({ok:true})});
+ const first=await runMax3Mission({mission,deps,checkpoint});
+ assert.equal(first.outcome,'WAITING');assert.equal(first.checkpoint.advice,'bounded advice');
+ const second=await runMax3Mission({mission,deps,checkpoint:log.saved.at(-1)});
+ assert.equal(second.outcome,'COMMITTED');assert.equal(consults,1);assert.equal(log.commits,1);assert.equal(second.checkpoint.attempts.length,1);
+ assert.ok(prompts.every(content=>content.includes('bounded advice')));
+ assert.deepEqual(second.report.consultations,[{id:'expected',status:'ANSWERED',advisory:true}]);
 });

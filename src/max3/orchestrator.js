@@ -18,8 +18,20 @@ const inScope = (paths, allowed) => paths.every(path => allowed.includes(path));
  */
 export async function runMax3Mission({ mission, deps, checkpoint = null, simulated = false, maxAttempts = 4 }) {
   const cp = checkpoint ? structuredClone(checkpoint) : { attempts: [], consultation: null, lastFailure: null };
-  const consultations = [];
-  let advice = '';
+  // Consultation identity and bounded advisory context survive process restarts.
+  const consultations = Array.isArray(cp.consultations) ? cp.consultations : [];
+  let advice = typeof cp.advice === 'string' ? cp.advice.slice(0, 1500) : '';
+  const remember = (row, key) => {
+    if (!row || typeof row.id !== 'string' || !row.id || typeof row.status !== 'string' || !row.status) return false;
+    if (row.status === 'ANSWERED' && (typeof row.answer !== 'string' || !row.answer.trim())) return false;
+    const item = { id: row.id, key, status: row.status };
+    const known = consultations.findIndex(entry => entry.id === row.id);
+    if (known >= 0 && consultations[known].key !== key) return false;
+    if (known < 0) consultations.push(item); else consultations[known] = item;
+    cp.consultations = consultations;
+    return true;
+  };
+  const acceptAdvice = row => { advice = String(row.answer || '').slice(0, 1500); cp.advice = advice; cp.consultation = null; };
   // Repair/consult events live in the checkpoint: the runtime journal is a strict linear ledger.
   const note = async (state, detail) => { (cp.events ??= []).push({ state, ...detail }); await deps.journal?.(state, detail); };
   const finish = async (outcome, commit = null, waitingOn = null) => {
@@ -29,11 +41,17 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
 
   if (cp.consultation) {
     if (await deps.ownerStopped()) return finish('STOPPED');
-    const answer = await deps.consult({ id: cp.consultation.id, key: cp.consultation.key, poll: true });
-    consultations.push(answer);
+    // A previous submit may have reached ChatGPT before its ID was recorded.
+    // Never submit again on uncertainty; the transport must reconcile the key.
+    if (!cp.consultation.id) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
+    if (typeof deps.consult !== 'function') return finish('BLOCKED', null, 'MAX3_CHATGPT_TRANSPORT_UNAVAILABLE');
+    let answer;
+    try { answer = await deps.consult({ id: cp.consultation.id, key: cp.consultation.key, poll: true }); }
+    catch { return finish('WAITING_CHATGPT', null, 'MAX3_CHATGPT_POLL_UNAVAILABLE'); }
+    if (answer?.id !== cp.consultation.id || !remember(answer, cp.consultation.key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECEIPT_MISMATCH');
     if (answer.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
-    advice = String(answer.answer || '');
-    cp.consultation = null;
+    acceptAdvice(answer);
+    await deps.saveCheckpoint(cp);
   }
 
   // A previous call may have stopped on a pending Companion/MiMo step: resume that attempt, never open a second one.
@@ -94,11 +112,21 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     if (decision.strategy === 'CONSULT_CHATGPT') {
       if (await deps.ownerStopped()) return finish('STOPPED');
       const key = `${mission.id}:${cp.attempts.length}`;
-      const consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key });
-      consultations.push(consult);
+      // Commit the request identity BEFORE invoking the external adapter.
+      // An interrupted submit remains unresolved, never retried blindly.
+      cp.consultation = { id: null, key };
+      cp.nextStrategy = 'RETRY_WITH_ERROR';
+      await deps.saveCheckpoint(cp);
+      if (await deps.ownerStopped()) return finish('STOPPED');
+      let consult;
+      try { consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key }); }
+      catch { return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED'); }
+      if (!remember(consult, key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
+      cp.consultation.id = consult.id;
       await note('CONSULTING_GPT', { id: consult.id });
-      if (consult.status !== 'ANSWERED') { cp.consultation = { id: consult.id, key }; cp.nextStrategy = 'RETRY_WITH_ERROR'; return finish('WAITING_CHATGPT'); }
-      advice = String(consult.answer || '');
+      if (consult.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
+      acceptAdvice(consult);
+      await deps.saveCheckpoint(cp);
       strategy = 'RETRY_WITH_ERROR';
     } else strategy = decision.strategy;
     cp.nextStrategy = strategy;
