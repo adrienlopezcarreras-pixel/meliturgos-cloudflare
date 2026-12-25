@@ -1,6 +1,6 @@
 // En mode Code explicite, seul le codeur PC est admis. Toute substitution
 // est refusée. Les règles suivantes concernent les autres parcours.
-// 1. Le code part d'abord sur qwen2.5-coder:7b quand le PC est connecté.
+// 1. Le code part d'abord sur mimo-v2.6:9b-q4_K_M quand le PC est connecté.
 //    Le codeur en ligne n'est appelé que si cette proposition est refusée
 //    ou si GitHub a déjà refusé le changement.
 // 2. Quand le quota cloud est épuisé, le reste du texte part aussi sur le PC.
@@ -17,9 +17,11 @@ import { ProviderAdapter } from '../augmentio/provider-adapter.js';
 import { ZERO_EURO_POLICY, ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 
-export const LOCAL_PC_MODEL = 'mimo-v2.6:9b-q4_K_M';
-// Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
+// Compatibility identity for pre-retirement MAX2 two-manifest evidence ONLY.
+// Do not use this value as a chat default. #4406 removes the legacy runtime.
+export const LOCAL_PC_MODEL = 'qwen3:8b';
 export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b-q4_K_M';
+export const LOCAL_PC_CHAT_MODEL = LOCAL_PC_CODER_MODEL;
 export const ONLINE_CODER_MODEL = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const POLL_MS = 700;
 // Bound PC inference below MAX's 240s tick, leaving time for an online fallback.
@@ -135,9 +137,10 @@ function isCodingRequest(messages, requested = '') {
     ;
 }
 
-export function chooseLocalModel(messages, requested = '') { return isCodingRequest(messages, requested) ? LOCAL_PC_CODER_MODEL : LOCAL_PC_MODEL; }
+// Both local conversational modes use the installed MiMo, not the legacy MAX2 general identity.
+export function chooseLocalModel() { return LOCAL_PC_CHAT_MODEL; }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
+export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
   if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
   const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
@@ -200,7 +203,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_CHAT_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));

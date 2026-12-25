@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { bindLocalPcWorkersAi, chooseLocalModel, localPcCommand, localPcModelReady, ONLINE_CODER_MODEL } from '../src/models/local-pc-model.js';
+import { bindLocalPcWorkersAi, chooseLocalModel, localPcCommand, localPcModelReady, ONLINE_CODER_MODEL, LOCAL_PC_CHAT_MODEL, LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
 
 async function device(db, metadata, now) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS computer_devices (
@@ -78,4 +78,13 @@ test('Companion readiness diagnoses stale heartbeat and disabled remote authoriz
   await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
     .bind(JSON.stringify({ remote_access_enabled: true, engine_heartbeat_at: now, local_compute_enabled: true }), 'pc-1').run();
   assert.equal((await diagnoseAgentDevice(db, now)).code, 'READY');
+});
+
+
+test('local chat default does not collapse the legacy MAX2 evidence identities',()=>{
+  assert.equal(LOCAL_PC_CHAT_MODEL,'mimo-v2.6:9b-q4_K_M');
+  assert.equal(LOCAL_PC_CODER_MODEL,LOCAL_PC_CHAT_MODEL);
+  assert.notEqual(LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL);
+  assert.equal(chooseLocalModel([{role:'user',content:'bonjour'}]),LOCAL_PC_CHAT_MODEL);
+  assert.equal(chooseLocalModel([{role:'user',content:'écrire une fonction'}]),LOCAL_PC_CHAT_MODEL);
 });
