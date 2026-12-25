@@ -22,6 +22,9 @@ export const ROADMAP_TRUTH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Élément de roadmap → preuves runtime. Un élément sans entrée ici n'a pas de
 // preuve automatique : il est affiché « DÉCLARÉ » et ne compte pas comme vérifié.
+// Council was retired by the owner. Its historical declarations are kept,
+// but neither old capabilities nor accepted code receipts are current proof.
+export const COUNCIL_RETIRED_PROOF_IDS = Object.freeze(['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02']);
 export const ROADMAP_PROOF_SOURCES = Object.freeze({
   ...CODE_RECERTIFICATION_SOURCES,
   'GEN2-02': { capabilities: ['identity.portability.verify'] },
@@ -90,7 +93,6 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'GEN2-15': { capabilities: ['evolution.plugin.propose'] },
   'GEN2-16': { capabilities: ['skill.module.candidate.register'] },
   'MEL-AUG-02': { capabilities: ['policy.zero-euro-governor.verify'] },
-  'MEL-COUNCIL-01': { capabilities: ['council.state-of-play'] },
   'MEL-COUNCIL-05': { capabilities: ['conversation.quality.recent'] },
   'GEN2-17': { capabilities: ['autonomy.status', 'autonomy.activity'] },
   'MEL-EVOL-03': { capabilities: ['evolution.proof-loop.verify'] },
@@ -256,6 +258,7 @@ async function deliveredRoadmapEvidence(db, since) {
 }
 
 export function classifyRoadmapItem(itemId, evidence) {
+  if (COUNCIL_RETIRED_PROOF_IDS.includes(itemId)) return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'COUNCIL_RETIRED', last_proof_at: null, proofs: [] };
   const source = ROADMAP_PROOF_SOURCES[itemId];
   const delivery = evidence.delivered?.get(itemId);
   // A merged code receipt proves an objective only when nothing else can.
