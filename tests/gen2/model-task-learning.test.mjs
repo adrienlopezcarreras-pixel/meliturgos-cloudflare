@@ -1,145 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  MODEL_TASK_LEARNING_SCHEMA,
-  ModelTaskLearningRegistry
-} from '../../src/council/model-task-learning.js';
+import { access, readFile } from 'node:fs/promises';
+import { flattenRoadmap, validateRoadmap } from '../../src/roadmap/master-roadmap.js';
+import { roadmapCodeContract, assertRoadmapCodeChanges, isRemovedCouncilRoadmapId } from '../../src/roadmap/roadmap-code-contracts.js';
+import { classifyRoadmapItem } from '../../src/roadmap/roadmap-truth.js';
+import { refreshRoadmapCodeMissions, roadmapCodeMissionContext } from '../../src/evolution/roadmap-code-missions.js';
 
-function outcome({
-  key,
-  task = 'code.review',
-  model = 'model-a',
-  quality = 0.9,
-  latency = 1000,
-  cost = 0,
-  success = true
-}) {
-  return {
-    idempotencyKey: key,
-    taskType: task,
-    modelId: model,
-    quality,
-    latencyMs: latency,
-    costEur: cost,
-    success,
-    evidence: {
-      verified: true,
-      source: 'benchmark-suite',
-      evaluation_id: `eval-${key}`
+const ops=['MEL-COUNCIL-OPS-01','MEL-COUNCIL-OPS-02'];
+
+test('retired standalone Council registry is absent while independent task-learning diagnostic stays registered', async () => {
+  await assert.rejects(access(new URL('../../src/council/model-task-learning.js', import.meta.url)), {code:'ENOENT'});
+  const src=await readFile(new URL('../../src/capabilities/default-bus.js',import.meta.url), 'utf8');
+  assert.match(src,/id:\s*['"]models\.task-learning\.verify['"]/);
+  assert.doesNotMatch(src,/ModelTaskLearningRegistry|council\/model-task-learning/);
+});
+
+test('removed Council-only work cannot be scheduled, directly or as a proof recipe', () => {
+  const rows=flattenRoadmap();
+  assert.deepEqual(validateRoadmap(),{ok:true,issues:[]});
+  for (const id of ops) {
+    assert.equal(rows.some(row=>row.id===id),false);
+    assert.equal(rows.some(row=>row.depends_on.includes(id)),false);
+    for(const target of [id,'ROADMAP-PROOF-'+id]){
+      assert.equal(isRemovedCouncilRoadmapId(target),true);
+      assert.equal(roadmapCodeContract(target),null);
+      assert.deepEqual(roadmapCodeMissionContext({id:target}),{});
+      assert.throws(()=>assertRoadmapCodeChanges({requested_by:'mel-autonomy',optional_context:{roadmap_id:target}},[]),{code:'ROADMAP_ITEM_RETIRED'});
+      assert.equal(classifyRoadmapItem(target,{delivered:new Map([[target,{ok:1,ko:0}]])}).reason,'COUNCIL_RETIRED');
     }
-  };
-}
-
-test('records only verified outcomes and exact replays are idempotent', () => {
-  const registry = new ModelTaskLearningRegistry();
-  const first = registry.record(outcome({ key: 'run-1' }));
-  const replay = registry.record(outcome({ key: 'run-1' }));
-
-  assert.deepEqual(replay, first);
-  assert.equal(registry.list().length, 1);
-
-  const unverified = outcome({ key: 'run-2' });
-  unverified.evidence.verified = false;
-  assert.throws(() => registry.record(unverified), /MODEL_LEARNING_EVIDENCE_NOT_VERIFIED/);
-});
-
-test('idempotency conflict refuses silent replacement of evidence or metrics', () => {
-  const registry = new ModelTaskLearningRegistry();
-  registry.record(outcome({ key: 'run-1', quality: 0.8 }));
-
-  assert.throws(() => registry.record(outcome({ key: 'run-1', quality: 0.81 })), /MODEL_LEARNING_IDEMPOTENCY_CONFLICT/);
-});
-
-test('summary learns quality, reliability, latency and cost by task and model', () => {
-  const registry = new ModelTaskLearningRegistry();
-  registry.record(outcome({ key: 'a1', quality: 0.8, latency: 1000, cost: 0, success: true }));
-  registry.record(outcome({ key: 'a2', quality: 1, latency: 3000, cost: 0, success: false }));
-
-  assert.deepEqual(registry.summary('code.review', 'model-a'), {
-    task_type: 'code.review',
-    model_id: 'model-a',
-    samples: 2,
-    successes: 1,
-    reliability: 0.5,
-    avg_quality: 0.9,
-    avg_latency_ms: 2000,
-    avg_cost_eur: 0,
-    last_sequence: 2
-  });
-  assert.equal(registry.summary('code.review', 'unknown'), null);
-});
-
-test('default ranking is zero-cost fail-closed and remains explainable', () => {
-  const registry = new ModelTaskLearningRegistry();
-  for (let i = 1; i <= 3; i += 1) {
-    registry.record(outcome({ key: `free-${i}`, model: 'free-model', quality: 0.88, latency: 1600 }));
-    registry.record(outcome({ key: `paid-${i}`, model: 'paid-model', quality: 0.99, latency: 400, cost: 0.02 }));
   }
-
-  const ranked = registry.rank('code.review');
-  assert.deepEqual(ranked.map(row => row.model_id), ['free-model']);
-  assert.equal(ranked[0].avg_cost_eur, 0);
-  assert.equal(typeof ranked[0].score, 'number');
-  assert.equal(typeof ranked[0].components.quality, 'number');
-  assert.equal(typeof ranked[0].components.latency, 'number');
-  assert.equal(registry.recommend('code.review').model_id, 'free-model');
+  assert.ok(rows.find(row=>row.id==='MEL-FOUNDER-03').depends_on.includes('MEL-FOUNDER-04'));
+  assert.ok(rows.find(row=>row.id==='MEL-UI-AUDIT-06').depends_on.includes('MEL-FOUNDER-08'));
+  assert.ok(rows.find(row=>row.id==='MEL-LORA-CHAT-01').depends_on.includes('MEL-CHAT-07'));
 });
 
-test('explicit policy can compare paid models and enforce reliability, samples and allowlist', () => {
-  const registry = new ModelTaskLearningRegistry();
-  registry.record(outcome({ key: 'a1', model: 'a', quality: 0.9, cost: 0.01, success: true }));
-  registry.record(outcome({ key: 'a2', model: 'a', quality: 0.9, cost: 0.01, success: true }));
-  registry.record(outcome({ key: 'b1', model: 'b', quality: 0.98, cost: 0.01, success: false }));
-  registry.record(outcome({ key: 'c1', model: 'c', quality: 1, cost: 0, success: true }));
-
-  const ranked = registry.rank('code.review', {
-    maxCostEur: 0.02,
-    minReliability: 0.75,
-    minSamples: 2,
-    allowedModels: ['a', 'b'],
-    fullConfidenceSamples: 2
-  });
-
-  assert.deepEqual(ranked.map(row => row.model_id), ['a']);
-});
-
-test('confidence penalizes a single observation until more verified evidence exists', () => {
-  const registry = new ModelTaskLearningRegistry();
-  registry.record(outcome({ key: 'single', model: 'single-model', quality: 1, latency: 100 }));
-  for (let i = 1; i <= 5; i += 1) {
-    registry.record(outcome({ key: `stable-${i}`, model: 'stable-model', quality: 0.92, latency: 600 }));
-  }
-
-  const ranked = registry.rank('code.review', { fullConfidenceSamples: 5 });
-  const single = ranked.find(row => row.model_id === 'single-model');
-  const stable = ranked.find(row => row.model_id === 'stable-model');
-  assert.equal(single.confidence, 0.2);
-  assert.equal(stable.confidence, 1);
-  assert.ok(stable.score > single.score);
-});
-
-test('portable snapshot preserves learning evidence and deterministic recommendation', () => {
-  const source = new ModelTaskLearningRegistry();
-  source.record(outcome({ key: 'r1', task: 'research', model: 'm1', quality: 0.8, latency: 900 }));
-  source.record(outcome({ key: 'r2', task: 'research', model: 'm2', quality: 0.9, latency: 800 }));
-
-  const snapshot = source.exportSnapshot();
-  assert.equal(snapshot.schema, MODEL_TASK_LEARNING_SCHEMA);
-
-  const restored = new ModelTaskLearningRegistry({ snapshot });
-  assert.deepEqual(restored.list(), source.list());
-  assert.equal(restored.recommend('research').model_id, source.recommend('research').model_id);
-
-  const broken = structuredClone(snapshot);
-  broken.outcomes[1].sequence = 9;
-  assert.throws(() => new ModelTaskLearningRegistry({ snapshot: broken }), /MODEL_LEARNING_SNAPSHOT_INVALID/);
-});
-
-test('invalid metrics and policies fail closed', () => {
-  const registry = new ModelTaskLearningRegistry();
-  assert.throws(() => registry.record(outcome({ key: 'bad-quality', quality: 1.1 })), /MODEL_LEARNING_QUALITY_INVALID/);
-  assert.throws(() => registry.record(outcome({ key: 'bad-cost', cost: -1 })), /MODEL_LEARNING_COST_INVALID/);
-  registry.record(outcome({ key: 'ok' }));
-  assert.throws(() => registry.rank('code.review', { weights: { quality: 0, reliability: 0, latency: 0, cost: 0 } }), /MODEL_LEARNING_WEIGHTS_INVALID/);
-  assert.throws(() => registry.rank('code.review', { minReliability: 2 }), /MODEL_LEARNING_MIN_RELIABILITY_INVALID/);
+test('historical Council jobs are neither restarted nor mutated by roadmap refresh', async () => {
+  const jobs=ops.map(id=>({id:'job-'+id,requested_by:'mel-autonomy',status:'QUEUED',
+      optional_context:{roadmap_id:id},result_json:{historical_receipt:{id:'receipt-'+id}}}));
+  const snapshot=structuredClone(jobs);
+  const result=await refreshRoadmapCodeMissions({update(){throw Error('must not mutate historical Council jobs')}},jobs,flattenRoadmap());
+  assert.deepEqual(result,[]);
+  assert.deepEqual(jobs,snapshot);
 });

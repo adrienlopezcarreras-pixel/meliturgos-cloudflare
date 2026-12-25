@@ -9,6 +9,16 @@ export const ROADMAP_RETIRED_IDS = Object.freeze({
   "MEL-MANIFEST-10": "MEL-MANIFEST-01"
 });
 
+// The owner retired Council itself, with no successor and no transferred proof.
+export const REMOVED_COUNCIL_ROADMAP_IDS = Object.freeze([
+  'GEN2-05', 'MEL-COUNCIL-01', 'MEL-COUNCIL-02',
+  'MEL-COUNCIL-OPS-01', 'MEL-COUNCIL-OPS-02',
+]);
+export function isRemovedCouncilRoadmapId(id) {
+  const parent = String(id || '').replace(/^ROADMAP-PROOF-/, '');
+  return REMOVED_COUNCIL_ROADMAP_IDS.includes(parent);
+}
+
 export const ROADMAP_CODE_CONTRACTS = Object.freeze({
   "MEL-LIFE-01": {
     "title": "Contre-mesures de survie, d evolution et de mise a jour",
@@ -606,37 +616,6 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "focus_symbols": ["requestJson", "registerGoogleWorkspaceCapabilities"],
     "max_attempts": 3
   },
-  "MEL-COUNCIL-OPS-01": {
-    "title": "Raccorder le catalogue opérationnel au contexte des avis Council",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/council/operational-catalog.js"
-    ],
-    "test_paths": [
-      "tests/council-operational-catalog.test.mjs"
-    ],
-    "acceptance": [
-      "Les avis reçoivent les descripteurs réellement enregistrés avec permissions et disponibilité; un outil absent reste absent de la recommandation exécutable."
-    ],
-    "max_attempts": 3
-  },
-  "MEL-COUNCIL-OPS-02": {
-    "title": "Implémenter les demandes Council typées vers les files canoniques",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/council/operational-catalog.js",
-      "src/council/model-task-learning.js"
-    ],
-    "test_paths": [
-      "tests/council-operational-catalog.test.mjs"
-    ],
-    "acceptance": [
-      "Une recommandation LoRA, veille ou WORK devient une demande liée au parent avec clé idempotente; aucune activation ou exécution non autorisée n’est implicite."
-    ],
-    "max_attempts": 3
-  },
   "MEL-LORA-CHAT-01": {
     "title": "Raccorder les défauts comportementaux au corpus LoRA et à sa recette",
     "mode": "IMPLEMENT",
@@ -679,6 +658,7 @@ export function roadmapContractRevision(roadmapId) {
 }
 
 export function roadmapCodeContract(id) {
+  if (isRemovedCouncilRoadmapId(id)) return null;
   const parentId = String(id || '').slice('ROADMAP-PROOF-'.length);
   return ROADMAP_CODE_CONTRACTS[id] || proofRecipeContract(id, ROADMAP_CODE_CONTRACTS[parentId]);
 }
@@ -691,7 +671,7 @@ export function codeContractForRoadmapJob(job) {
 // A manifest/accounting objective must not edit its own declaration to pass.
 // The approved code and regression files define the deliverable, not a status.
 export function assertRoadmapCodeChanges(job, changes = []) {
-  if (job?.requested_by === 'mel-autonomy' && ROADMAP_RETIRED_IDS[job?.optional_context?.roadmap_id])
+  if (job?.requested_by === 'mel-autonomy' && (ROADMAP_RETIRED_IDS[job?.optional_context?.roadmap_id] || isRemovedCouncilRoadmapId(job?.optional_context?.roadmap_id)))
     throw Object.assign(new Error('ROADMAP_ITEM_RETIRED'), { code: 'ROADMAP_ITEM_RETIRED' });
   const contract = codeContractForRoadmapJob(job);
   if (!contract) return;

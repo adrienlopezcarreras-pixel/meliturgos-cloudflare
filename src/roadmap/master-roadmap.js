@@ -267,8 +267,6 @@ export const MASTER_ROADMAP = Object.freeze([
     codeItem("MEL-CHAT-06", 'PLANNED', 'P1'),
     codeItem("MEL-CHAT-07", 'IN_PROGRESS', 'P1'),
     codeItem("MEL-CHAT-08", 'IN_PROGRESS', 'P1'),
-    codeItem("MEL-COUNCIL-OPS-01", 'IN_PROGRESS', 'P0'),
-    codeItem("MEL-COUNCIL-OPS-02", 'PLANNED', 'P1'),
     codeItem("MEL-LORA-CHAT-01", 'PLANNED', 'P2'),
     codeItem("MEL-LORA-MODE-01", 'PLANNED', 'P2')
   ]),

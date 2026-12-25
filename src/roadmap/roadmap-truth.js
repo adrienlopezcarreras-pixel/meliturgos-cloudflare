@@ -9,6 +9,7 @@ import {key as readerKey} from '../diagnostics/core-reader-sample.js';
 // (actions réellement exécutées sur le PC), sur une fenêtre de 7 jours.
 
 import { isAcceptedRoadmapCodeJob } from './roadmap-code-acceptance.js';
+import { isRemovedCouncilRoadmapId } from './roadmap-code-contracts.js';
 
 // Only registered code parents with no prior runtime source belong here.
 // Each additive V7 registration also requires a deployment-bound receipt.
@@ -258,7 +259,7 @@ async function deliveredRoadmapEvidence(db, since) {
 }
 
 export function classifyRoadmapItem(itemId, evidence) {
-  if (COUNCIL_RETIRED_PROOF_IDS.includes(itemId)) return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'COUNCIL_RETIRED', last_proof_at: null, proofs: [] };
+  if (isRemovedCouncilRoadmapId(itemId)) return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'COUNCIL_RETIRED', last_proof_at: null, proofs: [] };
   const source = ROADMAP_PROOF_SOURCES[itemId];
   const delivery = evidence.delivered?.get(itemId);
   // A merged code receipt proves an objective only when nothing else can.

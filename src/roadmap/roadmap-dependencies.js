@@ -70,8 +70,7 @@ export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-FOUNDER-02": [],
   "MEL-FOUNDER-03": [
     "MEL-FOUNDER-02",
-    "MEL-FOUNDER-04",
-    "MEL-COUNCIL-OPS-01"
+    "MEL-FOUNDER-04"
   ],
   "MEL-FOUNDER-04": [],
   "MEL-FOUNDER-05": [
@@ -107,7 +106,6 @@ export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-UI-AUDIT-06": [
     "MEL-UI-AUDIT-01",
     "MEL-FOUNDER-05",
-    "MEL-COUNCIL-OPS-02",
     "MEL-FOUNDER-08"
   ],
   "MEL-UI-AUDIT-07": [
@@ -166,18 +164,10 @@ export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-CHAT-08": [
     "MEL-FOUNDER-01"
   ],
-  "MEL-COUNCIL-OPS-01": [
-    "MEL-FOUNDER-04"
-  ],
-  "MEL-COUNCIL-OPS-02": [
-    "MEL-COUNCIL-OPS-01",
-    "MEL-FOUNDER-03"
-  ],
   "MEL-LORA-CHAT-01": [
     "MEL-CHAT-06",
     "MEL-CHAT-07",
-    "MEL-FOUNDER-08",
-    "MEL-COUNCIL-OPS-02"
+    "MEL-FOUNDER-08"
   ],
   "MEL-LORA-MODE-01": [
     "MEL-FOUNDER-08",

@@ -1,5 +1,5 @@
 import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
-import { ROADMAP_RETIRED_IDS } from '../roadmap/roadmap-code-contracts.js';
+import { ROADMAP_RETIRED_IDS, isRemovedCouncilRoadmapId } from '../roadmap/roadmap-code-contracts.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { roadmapCodeMissionContext, roadmapCodeMissionGoal, refreshRoadmapCodeMissions } from './roadmap-code-missions.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
@@ -279,7 +279,7 @@ export function selectActionableAutonomyJobs(jobs = [], { epochMs = 0, roadmap =
   const excluded = new Set(excludeIds);
   return (Array.isArray(jobs) ? jobs : [])
     .filter(isSupervisedAutonomyJob)
-    .filter(job => !ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)])
+    .filter(job => !ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)] && !isRemovedCouncilRoadmapId(roadmapIdFromJob(job)))
     .filter(job => !closedIds.has(roadmapIdFromJob(job)))
     .filter(job => {
       const item = byId.get(roadmapIdFromJob(job));
@@ -595,7 +595,7 @@ export class AutonomySupervisor {
       }
     }
     const current = await this.state();
-    const retiringExecution = current.active.find(job => ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)]);
+    const retiringExecution = current.active.find(job => ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)] || isRemovedCouncilRoadmapId(roadmapIdFromJob(job)));
     if (retiringExecution) return { created: false, job: null, next: current.next, complete: false,
       external_progress: { job_id: retiringExecution.id, status: 'ROADMAP_RETIRED_EXECUTION_PENDING' } };
 
