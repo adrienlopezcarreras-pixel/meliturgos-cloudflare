@@ -58,6 +58,7 @@ test('/api/gen2/autonomy/status is an authenticated alias with evidence-based re
 
 test('manual tick remains fail-closed after Council removal', async () => {
   const f = fixture();
+  delete f.env.AI;
   const response = await maybeHandleAutonomyApi(
     new Request('http://mel/api/gen2/autonomy/tick', { method: 'POST', headers: { authorization: auth } }),
     f.env,
@@ -65,7 +66,8 @@ test('manual tick remains fail-closed after Council removal', async () => {
   );
   assert.equal(response.status, 200);
   const body = await response.json();
-  assert.ok(['NOT_VERIFIED','NOT_PROVIDED'].includes(body.tick.runtime_proof?.status || 'NOT_PROVIDED'));
+  assert.equal(body.tick.runtime_proof?.status, 'NOT_VERIFIED');
+  assert.equal(body.tick.runtime_proof?.code, 'AI_BINDING_MISSING');
   assert.equal(body.state.readiness.gates.runtime_teacher_round_trip, false);
   assert.equal(body.state.readiness.self_development_ready, false);
 });
