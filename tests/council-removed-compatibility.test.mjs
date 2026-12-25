@@ -5,7 +5,7 @@ import { planCouncilDiffBatches as planBatchReview, reviewBatch } from '../src/e
 import { planCouncilDiffBatches } from '../src/evolution/council-diff-batches.js';
 import { evaluateCouncilReleaseProof } from '../src/models/model-council-evidence.js';
 import { requireStateOfPlayCouncil } from '../src/teachers/model-council.js';
-import { authorizeDevelopmentPlan, prepareDevelopmentRequest } from '../src/evolution/development-preflight.js';
+import { authorizeDevelopmentPlan, prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from '../src/evolution/development-preflight.js';
 import { runModuleLabPipeline } from '../src/modules/module-development-pipeline.js';
 import { enterModuleLabForGap, proposeModuleDraft } from '../src/capabilities/module-proposal-capability.js';
 
@@ -62,9 +62,28 @@ test('a removed or fabricated Council result cannot authorize the Module Lab nee
   assert.ok(draft.activation_requirements.includes('INDEPENDENT_DEVELOPMENT_AUTHORIZATION'));
   assert.ok(!draft.activation_requirements.includes('AI_COUNCIL_BEFORE_CODE'));
   for (const councilReport of [null, { ok: false, removed: true }, { status: 'COMPLETE', approved: true }]) {
+    const result = await enterModuleLabForGap({ goal, capabilities: [], councilReport,
+      moduleLab: { need: async input => { calls++; assert.equal(input.proposal_only,true); return { status:'NEED_CAPTURED', manifest_id: input.manifest.id }; } },
+    });
+    assert.equal(result.module_lab_entered, true);
+    assert.equal(result.code_generation_allowed, false);
+    assert.equal(result.activation_allowed, false);
+    assert.equal(result.development_gate.authorized, false);
     await assert.rejects(enterModuleLabForGap({ goal, capabilities: [], councilReport,
-      moduleLab: { need: async () => { calls++; } },
-    }), { code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED' });
+      moduleLab: { need: async input => ({ status:'NEED_CAPTURED',manifest_id:input.manifest.id,authorized:true }) },
+    }), { code: 'MODULE_LAB_NEED_EVIDENCE_INVALID' });
   }
-  assert.equal(calls, 0);
+  assert.equal(calls, 3);
+});
+
+test('preflight performs no provider invocation and cannot authorize generation even without an AI binding', async () => {
+  const invalid = { run() { assert.fail('retired model provider must not run'); } };
+  for (const preflight of [await prepareDevelopmentRequest({goal:'inspect'}), await prepareDevelopmentRequest({goal:'inspect',env:{AI:invalid}}), prepareLocalDevelopmentRequest({goal:'inspect'})]) {
+    assert.equal(preflight.stage,'INDEPENDENT_AUTHORIZATION_REQUIRED');
+    assert.equal(preflight.provider_invocation_attempted,false);
+    assert.equal(preflight.code_inspection_allowed,true);
+    assert.equal(preflight.code_generation_allowed,false);
+    assert.equal(preflight.development_allowed,false);
+    assert.equal(preflight.council.ok,false);
+  }
 });

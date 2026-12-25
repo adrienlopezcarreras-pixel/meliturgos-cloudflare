@@ -103,14 +103,11 @@ test('canonical roadmap forbids bare DONE and requires exact production proof fo
     'MEL-CHAT-06',
     'MEL-CHAT-07',
     'MEL-CHAT-08',
-    'MEL-COUNCIL-OPS-01',
-    'MEL-COUNCIL-OPS-02',
     'MEL-LORA-CHAT-01',
     'MEL-LORA-MODE-01',
     'MEL-FOUNDER-01',
     'MEL-FOUNDER-02',
     'MEL-FOUNDER-03',
-    'MEL-FOUNDER-04',
     'MEL-FOUNDER-05',
     'MEL-FOUNDER-06',
     'MEL-FOUNDER-07',
@@ -130,15 +127,16 @@ test('MAX selects the open founder cycle instead of treating the historical regi
   assert.equal(next.id, 'MEL-FOUNDER-01');
   assert.equal(next.status, 'IN_PROGRESS');
   const followed = selectNextAutonomyItem({
-    completedIds: ['MEL-FOUNDER-01', 'MEL-FOUNDER-02', 'MEL-FOUNDER-03', 'MEL-FOUNDER-04', 'MEL-FOUNDER-05', 'MEL-FOUNDER-07', 'MEL-FOUNDER-08'],
-    verifiedIds: ['MEL-FOUNDER-01', 'MEL-FOUNDER-02', 'MEL-FOUNDER-03', 'MEL-FOUNDER-04', 'MEL-FOUNDER-05', 'MEL-FOUNDER-07', 'MEL-FOUNDER-08'],
+    completedIds: ['MEL-FOUNDER-01', 'MEL-FOUNDER-02', 'MEL-FOUNDER-03', 'MEL-FOUNDER-05', 'MEL-FOUNDER-07', 'MEL-FOUNDER-08'],
+    verifiedIds: ['MEL-FOUNDER-01', 'MEL-FOUNDER-02', 'MEL-FOUNDER-03', 'MEL-FOUNDER-05', 'MEL-FOUNDER-07', 'MEL-FOUNDER-08'],
   });
   assert.equal(followed.id, 'MEL-FOUNDER-06', 'the software device-protocol harness is schedulable without physical hardware');
   const objective = manifestObjective();
   assert.match(objective, /MEL-FOUNDER-01:IN_PROGRESS/);
   assert.match(objective, /MEL-MANIFEST-01:PLANNED/);
   assert.match(objective, /MEL-FOUNDER-06:PLANNED/);
-  const decisionIds = ['MEL-FOUNDER-01','MEL-FOUNDER-02','MEL-FOUNDER-03','MEL-FOUNDER-04','MEL-FOUNDER-05'];
+  const decisionIds = ['MEL-FOUNDER-01','MEL-FOUNDER-02','MEL-FOUNDER-03','MEL-FOUNDER-05'];
+  assert.equal(byId('MEL-FOUNDER-04'),undefined);
   for (const id of decisionIds) assert.notEqual(byId(id).status, 'DONE_VERIFIED', id);
   assert.equal(byId('MEL-FOUNDER-06').status, 'PLANNED');
   assert.equal(byId('MEL-FOUNDER-06').external_acceptance.status, 'BLOCKED_HUMAN');

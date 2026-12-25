@@ -45,8 +45,7 @@ export function validateRoadmapTechnicalWork(roadmap = []) {
 // remain pending. The report can be implemented before all rows pass; its acceptance must still expose missing proofs.
 export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-AUDIT-02": [
-    "MEL-FOUNDER-02",
-    "MEL-FOUNDER-04"
+    "MEL-FOUNDER-02"
   ],
   "MEL-AUDIT-03": [
     "MEL-FOUNDER-01",
@@ -58,9 +57,7 @@ export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-AUDIT-05": [
     "MEL-FOUNDER-02"
   ],
-  "MEL-AUDIT-06": [
-    "MEL-FOUNDER-04"
-  ],
+  "MEL-AUDIT-06": [],
   "MEL-AUDIT-07": [
     "MEL-AUDIT-02",
     "MEL-AUDIT-03",
@@ -69,10 +66,8 @@ export const ROADMAP_HARD_DEPENDENCIES = Object.freeze({
   "MEL-FOUNDER-01": [],
   "MEL-FOUNDER-02": [],
   "MEL-FOUNDER-03": [
-    "MEL-FOUNDER-02",
-    "MEL-FOUNDER-04"
+    "MEL-FOUNDER-02"
   ],
-  "MEL-FOUNDER-04": [],
   "MEL-FOUNDER-05": [
     "MEL-FOUNDER-01",
     "MEL-FOUNDER-02"

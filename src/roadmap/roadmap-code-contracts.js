@@ -28,6 +28,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-AUDIT-02": {
+    "revision": "2026-12-26-council-retired-v1",
     "title": "Automatiser le rapport hebdomadaire du développement MAX",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
@@ -89,6 +90,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-AUDIT-06": {
+    "revision": "2026-12-26-council-retired-v1",
     "title": "Coder la comparaison du catalogue de modèles et la proposition de mesure",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
@@ -178,22 +180,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     ],
     "focus_symbols": ["ensureNextJob", "selectNextAutonomyItem", "AutonomySupervisor"],
     "max_attempts": 3,
-    "revision": "2026-11-06-consolidated-v1"
-  },
-  "MEL-FOUNDER-04": {
-    "title": "Rendre le Council indépendant, borné et lié au SHA",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/teachers/augmentio-council.js"
-    ],
-    "test_paths": [
-      "tests/augmentio-council.test.mjs"
-    ],
-    "acceptance": [
-      "Deux modèles distincts et tous les rôles requis fournissent des avis persistés; timeout, quota ou modèle unique ne produisent jamais un quorum inventé."
-    ],
-    "max_attempts": 3
+    "revision": "2026-12-26-council-retired-v1"
   },
   "MEL-FOUNDER-05": {
     "title": "Raccorder une demande WORK gratuite à un livrable consultable",
@@ -343,8 +330,8 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-UI-AUDIT-06": {
-    "revision": "2026-11-08-ui-action-receipts-v2",
-    "title": "Automatiser la recette des contrôles WORK, mémoire, Council, LoRA et connexions",
+    "revision": "2026-12-26-council-retired-v1",
+    "title": "Automatiser la recette des contrôles WORK, mémoire, LoRA et connexions",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
@@ -389,11 +376,11 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
       "tests/autonomy-readiness.test.mjs"
     ],
     "acceptance": [
-      "Les cinq indices métier restent des données du rapport, jamais des priorités P4; les statuts sont calculés depuis les preuves et le matériel absent reste en attente externe.",
+      "Les cinq indices métier restent des données du rapport, jamais des priorités ; la priorité Council retirée ne bloque plus et ne reçoit aucune preuve ; les statuts sont calculés depuis les preuves et le matériel absent reste en attente externe.",
       "Les lignes calculées distinguent code livré, preuves d’usage et acceptation externe; une dépendance absente ou un appareil non testé interdit 100 pour cent."
     ],
     "max_attempts": 3,
-    "revision": "2026-11-06-consolidated-v1"
+    "revision": "2026-12-26-council-retired-v1"
   },
   "MEL-MANIFEST-04": {
     "title": "Raccorder la sauvegarde vérifiée au garde de changement risqué",

@@ -6,7 +6,7 @@ import { roadmapCodeContract, assertRoadmapCodeChanges, isRemovedCouncilRoadmapI
 import { classifyRoadmapItem } from '../../src/roadmap/roadmap-truth.js';
 import { refreshRoadmapCodeMissions, roadmapCodeMissionContext } from '../../src/evolution/roadmap-code-missions.js';
 
-const ops=['MEL-COUNCIL-OPS-01','MEL-COUNCIL-OPS-02'];
+const ops=['MEL-COUNCIL-OPS-01','MEL-COUNCIL-OPS-02','MEL-FOUNDER-04'];
 
 test('retired standalone Council registry is absent while independent task-learning diagnostic stays registered', async () => {
   await assert.rejects(access(new URL('../../src/council/model-task-learning.js', import.meta.url)), {code:'ENOENT'});
@@ -29,7 +29,7 @@ test('removed Council-only work cannot be scheduled, directly or as a proof reci
       assert.equal(classifyRoadmapItem(target,{delivered:new Map([[target,{ok:1,ko:0}]])}).reason,'COUNCIL_RETIRED');
     }
   }
-  assert.ok(rows.find(row=>row.id==='MEL-FOUNDER-03').depends_on.includes('MEL-FOUNDER-04'));
+  assert.deepEqual(rows.find(row=>row.id==='MEL-FOUNDER-03').depends_on,['MEL-FOUNDER-02']);
   assert.ok(rows.find(row=>row.id==='MEL-UI-AUDIT-06').depends_on.includes('MEL-FOUNDER-08'));
   assert.ok(rows.find(row=>row.id==='MEL-LORA-CHAT-01').depends_on.includes('MEL-CHAT-07'));
 });

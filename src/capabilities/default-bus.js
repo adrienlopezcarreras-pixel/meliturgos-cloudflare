@@ -1102,24 +1102,17 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
 
   bus.discover({
     id: 'evolution.preflight', name: 'Préflight de nouvelle compétence', category: 'evolution', version: '1.1.0', provider: 'mel',
-    description: 'Enforces AI-first state-of-play and stops before code generation until existing code is inspected.',
+    description: 'Reports the independent authorization required before generation; no model is called.',
     input_schema: developmentPreflightInputSchema,
     output_schema: { type: 'object', additionalProperties: true },
-    risk: 'LOW', permissions: [], health: 'DEGRADED', healthcheck: zeroCostHealth(runtimeEnv, 2), enabled: true
+    risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
   }, async input => {
-    if (!String(input.goal || '').trim()) throw capabilityError('DEVELOPMENT_GOAL_REQUIRED', 'DEVELOPMENT_GOAL_REQUIRED', 400);
-    if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
-    return prepareDevelopmentRequest({
-      env: runtimeEnv,
-      goal: input.goal,
-      context: input.context || {},
-      minResponses: Math.max(2, Number(input.minResponses) || 2)
-    });
+    return prepareDevelopmentRequest({ goal: input.goal });
   });
 
   bus.discover({
     id: 'evolution.enqueue', name: 'Lancer un développement autonome supervisé', category: 'evolution', version: '1.0.0', provider: 'mel',
-    description: 'Durably queues an owner development goal and starts its existing Council, inspection and Teacher pipeline via Worker waitUntil; the autonomy runtime resumes interruptions.',
+    description: 'Durably queues an owner development goal and starts its inspection and independently authorized review pipeline via Worker waitUntil; the autonomy runtime resumes interruptions.',
     input_schema: enqueueInputSchema,
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'MEDIUM', permissions: [], health: runtimeEnv.DB ? 'HEALTHY' : 'UNAVAILABLE', enabled: true

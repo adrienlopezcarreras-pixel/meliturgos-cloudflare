@@ -18,8 +18,8 @@ test('all canonical roadmap edges reference existing IDs and never form cycles',
   assert.deepEqual(validateRoadmapDependencies(items), []);
   assert.deepEqual(validateRoadmapTechnicalWork(items), []);
   const open = items.filter(row => row.status !== 'DONE_VERIFIED');
-  assert.equal(open.length, 40);
-  assert.equal(open.filter(row => ['IMPLEMENT','FIX'].includes(row.mode)).length, 40);
+  assert.equal(open.length, 37);
+  assert.equal(open.filter(row => ['IMPLEMENT','FIX'].includes(row.mode)).length, 37);
   assert.equal(open.filter(row => row.mode === 'EXTERNAL').length, 0);
   assert.ok(open.every(row => row.required_proof), 'every open roadmap item has an acceptance contract');
   const promoted = items.map(row => row.id === 'MEL-FOUNDER-06'
@@ -29,7 +29,7 @@ test('all canonical roadmap edges reference existing IDs and never form cycles',
   const serialized = getRoadmapPayload().phases.flatMap(phase => phase.items);
   assert.equal(serialized.find(row => row.id === 'MEL-FOUNDER-03').mode, 'IMPLEMENT');
   assert.deepEqual(serialized.find(row => row.id === 'MEL-FOUNDER-03').depends_on,
-    ['MEL-FOUNDER-02', 'MEL-FOUNDER-04', 'MEL-COUNCIL-OPS-01']);
+    ['MEL-FOUNDER-02']);
   const manifest = items.find(item => item.id === 'MEL-MANIFEST-01');
   assert.deepEqual(manifest.depends_on, ['MEL-FOUNDER-02'],
     'the accounting implementation follows the durable foundation it consumes');

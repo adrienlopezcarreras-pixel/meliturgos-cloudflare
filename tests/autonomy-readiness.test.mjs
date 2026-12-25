@@ -466,7 +466,10 @@ test('manifest priorities are computed from proofs, business indicators stay rep
   const indicators = ['revenu', 'clients', 'missions', 'disponibilité', 'satisfaction', 'sixième'].map((id, value) => ({ id, value }));
   const report = manifest01FoundationPrerequisites(roadmap, {
     verifiedIds: ['MEL-FOUNDER-01', 'MEL-FOUNDER-04', 'MEL-FOUNDER-06'], businessIndicators: indicators });
-  assert.deepEqual(report.priorities.map(row => row.roadmap_id), MANIFEST_01_FOUNDATION.map(row => row.roadmap_id), 'five founder priorities only');
+  assert.deepEqual(report.priorities.map(row => row.roadmap_id), MANIFEST_01_FOUNDATION.map(row => row.roadmap_id), 'only active founder priorities');
+  assert.equal(report.required_count, 4);
+  assert.equal(report.blocking_required_count, 3);
+  assert.ok(!report.priorities.some(row=>row.roadmap_id==='MEL-FOUNDER-04'));
   assert.equal(report.business_indicators.length, 5);
   assert.ok(report.business_indicators.every(row => row.kind === 'REPORT_DATA'));
   assert.ok(!report.priorities.some(row => indicators.some(indicator => indicator.id === row.roadmap_id)), 'an indicator is never a priority');

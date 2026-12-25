@@ -12,7 +12,7 @@ export function isClosedRoadmapStatus(status) {
   return [ROADMAP_STATUSES.VERIFIED, 'DONE', 'DONE_VERIFIED', 'VERIFIED', 'ACCEPTED'].includes(String(status || '').trim().toUpperCase());
 }
 
-export const ROADMAP_REGISTRY_REVISION = '2026-11-06.1';
+export const ROADMAP_REGISTRY_REVISION = '2026-12-26.1';
 
 const phase = (id, title, items) => ({ id, title, items });
 const item = (id, title, status, next = '', priority = 'P2') => ({ id, title, status, next, priority });
@@ -233,7 +233,6 @@ export const MASTER_ROADMAP = Object.freeze([
     codeItem("MEL-FOUNDER-01", 'IN_PROGRESS', 'P0'),
     codeItem("MEL-FOUNDER-02", 'IN_PROGRESS', 'P0'),
     codeItem("MEL-FOUNDER-03", 'PLANNED', 'P0'),
-    codeItem("MEL-FOUNDER-04", 'PLANNED', 'P1'),
     codeItem("MEL-FOUNDER-05", 'PLANNED', 'P1'),
     codeItem("MEL-FOUNDER-06", 'PLANNED', 'P1'),
     codeItem("MEL-FOUNDER-07", 'PLANNED', 'P0'),

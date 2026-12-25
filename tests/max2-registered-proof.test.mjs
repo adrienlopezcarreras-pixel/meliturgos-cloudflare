@@ -161,7 +161,7 @@ test('fixture',async()=>{
   assert.deepEqual(other.changes, result.changes);
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'), '{"type":"module"}');
-  for (const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance']) {
+  for (const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','removed-council']) {
     copyFileSync(new URL('src/roadmap/'+name+'.js', root), join(dir,name+'.js'));
   }
   // Load only the two deterministic registry edits. No generated handler or test runs here.
@@ -244,7 +244,7 @@ test('fixture',async()=>{
   const result=await validateMax2MentorResponse({raw,request,pathExists:async path=>existsSync(new URL(path,root))});
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
-  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth','removed-council'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
   // Only the deterministic profile insertion is loaded. Neither the handler
   // nor the proposed test is evaluated. An independent fixture runs the bus.
@@ -331,7 +331,7 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
   assert.ok(rows.some(r=>r.id==='GEN2-06'));
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
-  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth','removed-council'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
   const control=new URL('src/evolution/autonomy-control.js',root).href;
   const file=readFileSync(new URL('src/roadmap/runtime-recertification.js',root),'utf8');

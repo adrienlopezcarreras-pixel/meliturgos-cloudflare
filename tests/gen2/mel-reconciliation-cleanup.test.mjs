@@ -46,7 +46,6 @@ test('MEL reconciliation roadmap leaves the founder cycle and the manifesto acco
     { id: 'MEL-FOUNDER-01', status: 'IN_PROGRESS' },
     { id: 'MEL-FOUNDER-02', status: 'IN_PROGRESS' },
     { id: 'MEL-FOUNDER-03', status: 'PLANNED' },
-    { id: 'MEL-FOUNDER-04', status: 'PLANNED' },
     { id: 'MEL-FOUNDER-05', status: 'PLANNED' },
     { id: 'MEL-FOUNDER-06', status: 'PLANNED' },
     { id: 'MEL-FOUNDER-07', status: 'PLANNED' },
@@ -72,8 +71,6 @@ test('MEL reconciliation roadmap leaves the founder cycle and the manifesto acco
     { id: 'MEL-CHAT-06', status: 'PLANNED' },
     { id: 'MEL-CHAT-07', status: 'IN_PROGRESS' },
     { id: 'MEL-CHAT-08', status: 'IN_PROGRESS' },
-    { id: 'MEL-COUNCIL-OPS-01', status: 'IN_PROGRESS' },
-    { id: 'MEL-COUNCIL-OPS-02', status: 'PLANNED' },
     { id: 'MEL-LORA-CHAT-01', status: 'PLANNED' },
     { id: 'MEL-LORA-MODE-01', status: 'PLANNED' },
   ]);
