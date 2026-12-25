@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, objectivePositionRestored } from './ui-browser-checks.mjs';
+import { navigateAuditDocument } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -97,34 +97,30 @@ try{
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
   }
   if(path==='/professor'){
-   const state=await evaluate("(()=>{const p=document.querySelector('#objectivePanel');const r=p?.getBoundingClientRect();return {fixed:getComputedStyle(p).position==='fixed',visible:!!r?.width&&!!r?.height,right:r?.right,bottom:r?.bottom,viewWidth:innerWidth,viewHeight:innerHeight}})()");
-   record(path,'objective:floating','computed style and layout','Fixed and inside viewport',JSON.stringify(state),state.fixed&&state.visible&&state.right<=state.viewWidth+1&&state.bottom<=state.viewHeight+1?'PASS':'FAIL','browser-results.json');
-   const start=await evaluate("(()=>{const r=document.querySelector('#objectiveDrag').getBoundingClientRect();const p=document.querySelector('#objectivePanel').getBoundingClientRect();return {x:r.left+30,y:r.top+r.height/2,left:p.left,top:p.top}})()");
-   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x,y:start.y});
-   await send('Input.dispatchMouseEvent',{type:'mousePressed',x:start.x,y:start.y,button:'left',clickCount:1});
-   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x-60,y:start.y+35,button:'left',buttons:1});
-   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:start.x-60,y:start.y+35,button:'left',clickCount:1});
-   const moved=await evaluate("(()=>{const r=document.querySelector('#objectivePanel').getBoundingClientRect();return {left:r.left,top:r.top}})()");
-   record(path,'objective:drag','real Chromium pointer drag','Panel moved without repositioning chat',JSON.stringify({start,moved}),Math.abs(moved.left-(start.left-60))<3&&Math.abs(moved.top-(start.top+35))<3?'PASS':'FAIL','browser-results.json');
-   const collapsedClick=await pointerClick('#objectiveCollapse');
-   const collapsed=await evaluate("document.querySelector('#objectivePanel').classList.contains('is-collapsed')");
-   record(path,'objective:collapse','real pointer click','Objective reduced',collapsed,collapsedClick&&collapsed?'PASS':'FAIL','browser-results.json');
-   await pointerClick('#objectiveCollapse');
-   await pointerClick('#objectiveHide');
-   const hidden=await evaluate("document.querySelector('#objectivePanel').hidden&&!document.querySelector('#objectiveShow').hidden");
-   record(path,'objective:hide','real pointer click','Objective hidden and restore available',hidden,hidden?'PASS':'FAIL','browser-results.json');
-   const restoredClick=await pointerClick('#objectiveShow');
-   const reopened=await evaluate("!document.querySelector('#objectivePanel').hidden");
-   record(path,'objective:restore','real pointer click','Objective shown again',reopened,restoredClick&&reopened?'PASS':'FAIL','browser-results.json');
+   // Removed controls are intentionally absent, not a browser exception.
+   // Keep the remaining activity-panel pointer, scroll and reload tests below.
+   const absent=await evaluate("!document.querySelector('#objectivePanel,#objectiveShow,#chatCapabilityHelp,#chatCapRefresh,#councilOwner,#max2MandateDialog')");
+   record(path,'cleanup:retired-panels','inspect Professor UI','All retired controls absent',absent,absent?'PASS':'FAIL','browser-results.json');
    await navigateAuditDocument({send,evaluate,pause});
+   for(const width of [1440,390,768]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await pause(120);
+    const state=await evaluate(`(()=>{
+     const mobile=${width!==1440};
+     const start=document.querySelector(mobile?'#mobileStartCycle':'#melFullCycle'),max=document.querySelector(mobile?'#mobileMax':'#melFullMax');
+     const alternate=document.querySelector(mobile?'#melFullMax':'#mobileMax');
+     if(!start||!max||!alternate)return {exists:false};
+     const a=start.getBoundingClientRect(),b=max.getBoundingClientRect();
+     return {exists:true,visible:a.width>0&&a.height>0&&b.width>0&&b.height>0,
+      sameRow:Math.abs(a.top-b.top)<=2,ordered:a.right<=b.left+1&&start.nextElementSibling===max,
+      alternateHidden:!alternate.getClientRects().length,disabled:max.disabled===true,
+      labels:start.textContent.trim()+ ' / '+max.textContent.trim()};
+     })()`);
+    record(path,'cleanup:primary-controls:'+width,'measure real Chromium layout without launching','MEL then MAX in the same row, alternate hidden, MAX fail-closed without live state',JSON.stringify(state),
+     state.exists&&state.visible&&state.sameRow&&state.ordered&&state.alternateHidden&&state.disabled&&state.labels==='Démarrer MEL / Lancer MAX'?'PASS':'FAIL','browser-results.json');
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
    await pause(100);
-   const persisted=objectivePositionRestored(moved,await evaluate(`(()=>{
-    const p=document.querySelector('#objectivePanel'),r=p?.getBoundingClientRect();
-    let stored;
-    try{stored=JSON.parse(localStorage.getItem('mel-professor-objective-float-v1'));}catch{}
-    return {visible:!!r?.width&&!!r?.height&&!p.hidden&&getComputedStyle(p).visibility==='visible',left:r?.left,top:r?.top,stored};
-   })()`));
-   record(path,'objective:persistence','reload after drag','Stored position restored',persisted,persisted?'PASS':'FAIL','browser-results.json');
   }
   if(path==='/professor'){
    for(const view of await evaluate('[...document.querySelectorAll("#nav [data-view]")].map(e=>e.dataset.view)')){
@@ -213,7 +209,7 @@ try{
   const shot=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(output,(path==='/'?'normal':path.slice(1).replaceAll('/','-'))+'.png'),Buffer.from(shot.data,'base64'));
  }
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
- for(const feature of ['MAX persistence after release','Council real models','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
+ for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
  await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));
  const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,external_network_blocked:true,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
