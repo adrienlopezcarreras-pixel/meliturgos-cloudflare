@@ -64,24 +64,26 @@ test('a persisted failed GitHub dispatch is observed without pretending executio
   assert.equal((await repository.get(job.id)).status, 'TEACHER_APPROVED');
 });
 
-test('online Council never contacts PC, even after previous exhausted attempts', async () => {
-  let pc = 0;
-  const result = await runCouncilReview({ AI: { async run() { return { response: '{"verdict":"APPROVE","summary":"reviewed"}' }; } } }, {
+test('removed Council contacts neither cloud nor PC, even after previous exhausted attempts', async () => {
+  let pc = 0, cloud = 0;
+  const result = await runCouncilReview({ AI: { async run() { cloud++; return { response: '{"verdict":"APPROVE","summary":"reviewed"}' }; } } }, {
     diff: '+tested', attempts: PC_AFTER_ATTEMPTS,
     companion: async () => { pc++; throw new Error('PC must not be queried'); },
   });
-  assert.equal(result.decision, 'APPROVED');
+  assert.deepEqual(result, { ok: false, removed: true, code: 'COUNCIL_REMOVED' });
   assert.equal(pc, 0);
+  assert.equal(cloud, 0);
 });
 
-test('exhausting online Council attempts does not authorize PC inference', async () => {
-  let pc = 0;
-  const result = await runCouncilReview({ AI: { async run() { throw new Error('DOWN'); } } }, {
+test('removed Council cannot authorize PC inference after a cloud failure', async () => {
+  let pc = 0, cloud = 0;
+  const result = await runCouncilReview({ AI: { async run() { cloud++; throw new Error('DOWN'); } } }, {
     diff: '+tested', attempts: PC_AFTER_ATTEMPTS,
     companion: async () => { pc++; return { invoke: async () => ({ text: '{"verdict":"APPROVE","summary":"pc"}' }) }; },
   });
-  assert.equal(result.decision, 'COUNCIL_UNAVAILABLE');
+  assert.deepEqual(result, { ok: false, removed: true, code: 'COUNCIL_REMOVED' });
   assert.equal(pc, 0);
+  assert.equal(cloud, 0);
 });
 
 async function localClaim(env, repository, id) {

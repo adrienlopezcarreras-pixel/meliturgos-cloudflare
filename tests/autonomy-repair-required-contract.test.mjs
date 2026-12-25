@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { bridgePublicationFailureOnly, councilRejectedApprovedPackage } from '../src/evolution/autonomy-runtime-core.js';
+import { reviewCandidate } from '../src/evolution/council-review.js';
 
 test('autonomy runtime retries REPAIR_REQUIRED executor failures without discarding approved package', async () => {
   const source = await readFile(new URL('../src/evolution/autonomy-runtime-core.js', import.meta.url), 'utf8');
@@ -58,6 +59,5 @@ test('Council rejects stale approved code even after a candidate-CAS failure, bu
   const source = await readFile(new URL('../src/evolution/autonomy-runtime-core.js', import.meta.url), 'utf8');
   assert.match(source, /if \(councilRejected\) result\.council_review =/);
   assert.match(source, /delete result\.bridge_package;/);
-  const council = await readFile(new URL('../src/evolution/council-review.js', import.meta.url), 'utf8');
-  assert.match(council, /repair_required: repair/);
+  assert.deepEqual(await reviewCandidate(), { ok: false, removed: true, code: 'COUNCIL_REMOVED', approved: false });
 });
