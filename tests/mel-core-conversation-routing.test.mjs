@@ -7,6 +7,7 @@ import { inferDirectCurrentWebCapability } from '../src/api/native-chat-intents.
 import { ownerForbidsExecution, isExplicitChatGPTConsultRequest, isSocialSmallTalk, isObservationOnlyCapability } from '../src/evolution/turn-intent.js';
 import { htmlToText, stripRawHtmlFromReply } from '../src/api/plain-text.js';
 import { summarizeToolResult } from '../src/api/native-chat-evidence.js';
+import { createChatGPTConsultationService } from '../src/capabilities/chatgpt-consultation.js';
 
 async function route(text) {
   const request = new Request('https://mel.example/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
@@ -59,10 +60,11 @@ async function chat(text, ai) {
   const DB = sqliteD1({ maintenanceFence: true });
   const env = { DB, MELITURGOS_USER: 'fixture', MELITURGOS_PASSWORD: 'local-only', AI: { async run(model, input) { ai.calls.push({ model, input }); return { response: ai.reply }; } } };
   try {
+    await createChatGPTConsultationService({ db: DB, owner: 'fixture' }).list();
     const response = await worker.fetch(new Request('https://mel.example/api/chat', { method: 'POST', headers: { authorization: 'Basic ' + btoa('fixture:local-only'), 'content-type': 'application/json' }, body: JSON.stringify({ text }) }), env);
     const result = await response.json();
     const jobs = (await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
-    const consultations = await DB.prepare('SELECT question, status FROM chatgpt_consultations').all().then(r => r.results || []).catch(() => []);
+    const consultations = (await DB.prepare('SELECT question, status FROM chatgpt_consultations').all()).results;
     return { response, result, jobs, consultations };
   } finally { DB.close(); }
 }
@@ -91,11 +93,12 @@ test('end to end: an explicit ask queues exactly one consultation, with no job, 
   assert.equal(asked.consultations.length, 1);
   assert.match(asked.result.text, /ChatGPT/);
   const refused = await chat('Ne demande pas à ChatGPT, réponds seul : que fais-tu ?', { calls: [], reply: 'Voici.' });
+  assert.equal(refused.response.status, 200, JSON.stringify(refused.result));
+  assert.equal(refused.jobs, 0);
   assert.equal(refused.consultations.length, 0);
 });
 
 test('continuity: the ChatGPT answer returns once in the same conversation, and a failed turn does not break the next one', async () => {
-  const { createChatGPTConsultationService } = await import('../src/capabilities/chatgpt-consultation.js');
   const DB = sqliteD1({ maintenanceFence: true });
   let mode = 'ok';
   const env = { DB, MELITURGOS_USER: 'fixture', MELITURGOS_PASSWORD: 'local-only', AI: { async run() { if (mode === 'down') throw new Error('MODEL_INTERRUPTED'); return { response: 'Bien reçu.' }; } } };
