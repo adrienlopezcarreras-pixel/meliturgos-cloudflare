@@ -15,6 +15,8 @@ test('manifest verification proves an honest pending report without certifying i
   value.manifest_01.business_indicators = [{ id: 'PRIVATE_INDICATOR', value: 'PRIVATE_VALUE', kind: 'REPORT_DATA' }];
   assert.equal(value.manifest_01.all_verified, false);
   assert.equal(validManifestReport(value), true);
+  assert.equal(validManifestReport({ ...value, version: 4 }), true);
+  assert.equal(validManifestReport({ ...value, version: 5 }), false);
   const calls = [];
   const results = await runLiveChecks({ MEL_DEPLOYED_GIT_SHA: 'a'.repeat(40) }, requiredLiveChecks(goal, ''), {
     createRuntime: async () => ({ bus: { execute: async (id, input) => {

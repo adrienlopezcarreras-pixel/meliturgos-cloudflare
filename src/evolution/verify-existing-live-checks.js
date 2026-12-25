@@ -28,7 +28,7 @@ function exactAuthDiagnostic(id, ...values) {
 // Verify the accounting behavior, never the completion of its reported tasks.
 export function validManifestReport(value) {
   const report = value?.manifest_01;
-  if (value?.schema !== 'mel.autonomy-readiness' || value?.version !== 3
+  if (value?.schema !== 'mel.autonomy-readiness' || ![3, 4].includes(value?.version)
     || report?.schema !== 'mel.manifest-01-foundation-prerequisites.v2'
     || report?.roadmap_id !== 'MEL-MANIFEST-01'
     || report?.source !== 'src/roadmap/master-roadmap.js' || report?.reportable !== true

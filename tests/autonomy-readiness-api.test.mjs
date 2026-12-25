@@ -45,7 +45,7 @@ test('/api/gen2/autonomy/status is an authenticated alias with evidence-based re
   assert.equal(body.ok, true);
   assert.equal(body.readiness.self_development_ready, false);
   assert.equal(body.readiness.status, 'BUILDING_AUTONOMY');
-  assert.ok(body.readiness.blockers.includes('LIVE_COUNCIL_ZERO_COST_NOT_PROVEN'));
+  assert.ok(body.readiness.blockers.includes('GENERAL_WORK_DAG_RESUME_NOT_VERIFIED'));
   assert.equal(body.readiness.manifest_01?.ready, false);
   assert.equal(body.readiness.manifest_01?.required_count, 5);
   assert.deepEqual(body.readiness.manifest_01.priorities.map(row => row.priority), [0, 1, 2, 3, 4]);
