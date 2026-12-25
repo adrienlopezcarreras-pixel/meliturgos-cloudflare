@@ -105,6 +105,16 @@ try{
    for(const width of [1440,390,768]){
     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
     await pause(120);
+    // The full interface deliberately opens on chat. On narrow screens the
+    // quick controls belong to Overview, accessible through the More menu.
+    // Navigate there by actual pointer interaction, not by forcing CSS.
+    if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+     const opened=await pointerClick('#mobileMoreNav');
+     const clicked=opened&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+     const active=await evaluate("document.querySelector('.view.active')?.dataset.panel");
+     record(path,'cleanup:overview-navigation:'+width,'open More and select Overview','Overview active via visible pointer',active,clicked&&active==='overview'?'PASS':'FAIL','browser-results.json');
+     await pause(100);
+    }
     const state=await evaluate(`(()=>{
      const mobile=${width!==1440};
      const start=document.querySelector(mobile?'#mobileStartCycle':'#melFullCycle'),max=document.querySelector(mobile?'#mobileMax':'#melFullMax');
@@ -216,6 +226,8 @@ try{
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
  await writeFile(join(output,'matrix.md'),'# Local Chromium interface audit\n\nLocal UI only; blocked integrations are never certified.\n\nPage | Élément | Action | Résultat attendu | Résultat obtenu | PASS/FAIL/BLOCKED | Preuve\n--- | --- | --- | --- | --- | --- | ---\n'+matrix.map(r=>[r.page,r.element,r.action,r.expected,r.obtained,r.status,r.proof].map(cell).join(' | ')).join('\n')+'\n');
  console.log(JSON.stringify({output,controls:inventories.reduce((n,p)=>n+p.controls.length,0),passed:matrix.filter(r=>r.status==='PASS').length,failed:matrix.filter(r=>r.status==='FAIL').length,blocked:matrix.filter(r=>r.status==='BLOCKED').length,errors:errors.length}));
+ // No raw page or provider content in CI output; publish failing contract identifiers only.
+ for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
  ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
