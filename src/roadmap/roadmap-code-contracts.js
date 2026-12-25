@@ -1,4 +1,6 @@
 import { proofRecipeContract } from './proof-recipe-contracts.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
+export { REMOVED_COUNCIL_ROADMAP_IDS, isRemovedCouncilRoadmapId } from './removed-council.js';
 // Every scheduled roadmap objective is a bounded software deliverable, never a declaration.
 export const ROADMAP_CODE_CONTRACT_REVISION = '2026-10-29-code-v1';
 // Historical IDs remain traceable, but never schedule or certify their replacement.
@@ -8,16 +10,6 @@ export const ROADMAP_RETIRED_IDS = Object.freeze({
   "MEL-MANIFEST-09": "MEL-FOUNDER-03",
   "MEL-MANIFEST-10": "MEL-MANIFEST-01"
 });
-
-// The owner retired Council itself, with no successor and no transferred proof.
-export const REMOVED_COUNCIL_ROADMAP_IDS = Object.freeze([
-  'GEN2-05', 'MEL-COUNCIL-01', 'MEL-COUNCIL-02',
-  'MEL-COUNCIL-OPS-01', 'MEL-COUNCIL-OPS-02',
-]);
-export function isRemovedCouncilRoadmapId(id) {
-  const parent = String(id || '').replace(/^ROADMAP-PROOF-/, '');
-  return REMOVED_COUNCIL_ROADMAP_IDS.includes(parent);
-}
 
 export const ROADMAP_CODE_CONTRACTS = Object.freeze({
   "MEL-LIFE-01": {

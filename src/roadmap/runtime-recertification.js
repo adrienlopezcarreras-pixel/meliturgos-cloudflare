@@ -1,6 +1,7 @@
 import { ROADMAP_TRUTH_WINDOW_MS, ROADMAP_PROOF_SOURCES, computeRoadmapTruth, REVISION_BOUND_RECERTIFICATIONS } from './roadmap-truth.js';
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { proofRecipeRoadmapItem } from './proof-recipe-contracts.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
 
 // Reviewed core-only diagnostics. No tool inferred from risk alone, no arbitrary
 // input, connector mutation, model call, physical action or adapter activation.
@@ -77,6 +78,11 @@ export function awaitingOriginalReceipts(job, truth, {now = Date.now()} = {}) {
 }
 
 export function withRuntimeRecertification(roadmap, truth, { acceptedCodeIds = [] } = {}) {
+  // Historical records remain in MASTER_ROADMAP, not in the execution
+  // queue. Even missing truth or a forged green receipt cannot re-enqueue Council.
+  if (roadmap.some(row => isRemovedCouncilRoadmapId(row.id))) {
+    roadmap = roadmap.filter(row => !isRemovedCouncilRoadmapId(row.id));
+  }
   if (truth?.available !== true) return roadmap;
   const codeDelivered = new Set(acceptedCodeIds);
   const recipeWork = [];

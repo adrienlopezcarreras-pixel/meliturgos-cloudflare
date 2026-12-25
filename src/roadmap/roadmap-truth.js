@@ -9,7 +9,7 @@ import {key as readerKey} from '../diagnostics/core-reader-sample.js';
 // (actions réellement exécutées sur le PC), sur une fenêtre de 7 jours.
 
 import { isAcceptedRoadmapCodeJob } from './roadmap-code-acceptance.js';
-import { isRemovedCouncilRoadmapId } from './roadmap-code-contracts.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
 
 // Only registered code parents with no prior runtime source belong here.
 // Each additive V7 registration also requires a deployment-bound receipt.
