@@ -266,8 +266,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       });
       const plan = job.plan_json && typeof job.plan_json === 'object' ? { ...job.plan_json } : {};
       plan.preflight = preflight;
-      const updated = await repo.update(job.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' });
-      return Response.json({ ok: true, job_id: job.id, status: updated.status, preflight });
+      return Response.json({ ok: false, code: 'COUNCIL_REMOVED', job_id: job.id, preflight }, { status: 410 });
+
     }
 
     if (path === '/api/dev-bridge/teacher/request' && request.method === 'POST') {
