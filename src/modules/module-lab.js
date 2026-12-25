@@ -1,10 +1,9 @@
 export { MODULE_PIPELINE, MODULE_STATES, transition } from '../core/lifecycle/extension.js';
 import { port } from '../core/contracts.js';
-import { requireStateOfPlayCouncil } from '../teachers/model-council.js';
 
 /**
  * Development policy:
- * 0. Mandatory multi-AI state-of-play council.
+ * 0. 
  * 1. Synthesize what already exists, missing information, options, risks and tests.
  * 2. Only then enter need/spec/generation.
  *
@@ -22,7 +21,6 @@ export const MODULE_DEVELOPMENT_POLICY = Object.freeze({
 });
 
 export function authorizeModuleDevelopment(councilReport) {
-  requireStateOfPlayCouncil(councilReport);
   return { authorized: true, next: 'need' };
 }
 

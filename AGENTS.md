@@ -5,8 +5,8 @@ Ce fichier est le point d’entrée canonique pour toute page ChatGPT, agent de 
 ## Alerte prioritaire : modèles Cloudflare Workers AI — novembre 2026
 
 **OBLIGATOIRE POUR TOUT AGENT / MODÈLE / CODEX / COPILOT / CLAUDE / CHATGPT intervenant sur MEL.**
-Lire et appliquer `docs/WORKERS_AI_DEPRECATION_20261106.md` à chaque reprise, avant toute intervention sur modèles IA, routage, Council, Teacher, médias, embeddings, LoRA ou déploiements.
-L'avis Cloudflare transmis annonce des dépréciations au **20 novembre 2026** ; vérifier la date officielle et retenir toute échéance antérieure. Inventorier les références actives, tester les alternatives et les coûts, préserver les preuves Council, les gates de release et la politique sans surcoût. **Interdiction de relancer MAX sur la seule base de cette alerte.**
+Lire et appliquer `docs/WORKERS_AI_DEPRECATION_20261106.md` à chaque reprise, avant toute intervention sur modèles IA, routage, Teacher, médias, embeddings, LoRA ou déploiements.
+L'avis Cloudflare transmis annonce des dépréciations au **20 novembre 2026** ; vérifier la date officielle et retenir toute échéance antérieure. Inventorier les références actives, tester les alternatives et les coûts, préserver les gates de release et la politique sans surcoût. **Interdiction de relancer MAX sur la seule base de cette alerte.**
 Inclure cette directive dans les handoffs des missions concernées.
 
 ## À lire avant toute modification

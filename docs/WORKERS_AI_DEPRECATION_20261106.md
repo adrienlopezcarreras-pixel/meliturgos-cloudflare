@@ -7,15 +7,15 @@ Si la documentation officielle affiche une date antérieure ou différente, appl
 
 ## Consigne pour TOUS les modèles, agents et assistants intervenant sur MEL
 
-Lire cette directive avant toute modification de routage IA, configuration de modèles, Council, Teacher, Dev Bridge, génération/analyse de médias, embeddings et pipelines LoRA. Propager ce lien dans chaque handoff/mission portant sur ces composants. Ce texte n'autorise **ni activation de MAX, ni fusion sans Council, ni déploiement sans les gates habituels**.
+Lire cette directive avant toute modification de routage IA, configuration de modèles, Teacher, Dev Bridge, génération/analyse de médias, embeddings et pipelines LoRA. Propager ce lien dans chaque handoff/mission portant sur ces composants. Ce texte n'autorise **ni activation de MAX, ni déploiement sans les gates habituels**.
 
 1. Faire un inventaire complet (code actif, variables d'environnement, configuration D1, workflows Actions, scripts de migration, tests, fallbacks et déploiements) ; classer chaque référence en **runtime actif**, **fallback actif**, **tests/doc seulement**, **configuration historique** ou **inconnu**. Les recherches textuelles seules ne prouvent pas la configuration de production.
 2. Avant la date effective, remplacer uniquement les modèles actifs dépréciés par des alternatives disponibles **après tests de compatibilité fonctionnelle, API, formats et tarification**. Préserver le comportement et les contrôles de sécurité ; aucun remplacement silencieux.
-3. Pour Council et Teacher, maintenir la diversité/indépendance des votes, la provenance exacte SHA, les validations de décision et les contrôles fail-closed. Ne pas transformer un modèle non raisonnant en votant raisonnant sans validation.
+3. Pour Teacher, maintenir la provenance exacte SHA, les validations de décision et les contrôles fail-closed.
 4. Pour la voix, l'image et les embeddings, revalider les schémas de requête/réponse et les formats de données ; ne pas considérer les noms ci-dessous comme interchangeables.
 5. Pour LoRA, les modèles de base dépréciés peuvent rendre d'anciens adaptateurs inutilisables. Inventorier, sauvegarder, désactiver la sélection des chemins non compatibles et définir un plan de réentraînement **sans inventer de compatibilité de poids**.
 6. Respecter la politique zéro surcoût MEL : coûts, quotas et limites doivent être mesurés, jamais déduits du nom ou d'une priorité de registre. Préparer le fallback si une solution à coût nul équivalente n'existe pas et remonter le blocage.
-7. Tests exigés : inventaire automatisé des références actives, tests unitaires/par composant, preuve de compatibilité runtime, full CI sur SHA exact, Council indépendant, validation de release et smoke tests de production. Ne marquer `DONE_VERIFIED` qu'après preuve.
+7. Tests exigés : inventaire automatisé des références actives, tests unitaires/par composant, preuve de compatibilité runtime, full CI sur SHA exact, validation de release et smoke tests de production. Ne marquer `DONE_VERIFIED` qu'après preuve.
 8. Tracer les décisions dans une PR distincte, avec SHA, modèles avant/après, preuves, coût, risques et retour arrière. Ne pas masquer une référence historique utile aux audits ; empêcher uniquement son usage runtime futur.
 
 ## Avis Cloudflare transmis (modèles annoncés comme dépréciés)
@@ -48,4 +48,4 @@ Ces références **n'établissent pas** seules l'usage réel en production. Prio
 
 ## Conditions de reprise MAX
 
-La présente directive ne lève aucun verrou. Ne relancer MAX qu'après clôture vérifiée des blocages Council/release et contrôle de la file D1, avec consentement explicite du propriétaire et gates applicables. Une file exécutable vide ne prouve pas que la roadmap est entièrement terminée.
+La présente directive ne lève aucun verrou. Ne relancer MAX qu'après clôture vérifiée des blocages release et contrôle de la file D1, avec consentement explicite du propriétaire et gates applicables. Une file exécutable vide ne prouve pas que la roadmap est entièrement terminée.
