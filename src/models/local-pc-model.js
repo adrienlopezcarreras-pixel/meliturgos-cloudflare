@@ -20,9 +20,9 @@ import { assertPermissionGrant } from '../security/permission-broker.js';
 // Modes Conversation et Code utilisent le même modèle MiMo 9B (mimo-v2.6:9b).
 // Distinction explicite : pinCoder=true verrouille le codeur (pas de préférence locale),
 // pinCoder=false (conversation) autorise local-model.txt.
-export const LOCAL_PC_MODEL = 'mimo-v2.6:9b';
+export const LOCAL_PC_MODEL = 'mimo-v2.6:9b-q4_K_M';
 // Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
-export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b';
+export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b-q4_K_M';
 export const ONLINE_CODER_MODEL = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const POLL_MS = 700;
 // Bound PC inference below MAX's 240s tick, leaving time for an online fallback.
