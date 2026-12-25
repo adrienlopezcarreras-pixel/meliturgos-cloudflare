@@ -145,9 +145,9 @@ function objectiveMessage(message){
   if(objectiveNotice){objectiveNotice.textContent=message;objectiveNotice.hidden=!message}
 }
 function renderObjective(plan){
-  if(!objectiveTitle||!objectiveSteps)return;
   if(plan&&plan.id===objectivePlan?.id&&plan.updated_at===objectivePlan?.updated_at)return;
   objectivePlan=plan||null;
+  if(!objectiveTitle||!objectiveSteps)return;
   const hasPlan=Boolean(plan?.steps?.length);
   objectivePanel?.classList.toggle('has-plan',hasPlan);
   if(objectiveField){
@@ -267,7 +267,7 @@ function maybeTrackObjective(text){
   if(!/^(?:objectif|but|mission)\\s*[:\\-–]|^(?:je veux|j'aimerais|fais(?:-moi)?|fait|crée|cree|construis|développe|developpe|prépare|prepare|mets en place)\\b/i.test(value))return;
   saveObjective(value).catch(()=>{});
 }
-document.getElementById('objectiveAdd').addEventListener('submit',async event=>{
+document.getElementById('objectiveAdd')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const label=String(objectiveField?.value||'').trim();
   if(!label||objectiveWriting)return;

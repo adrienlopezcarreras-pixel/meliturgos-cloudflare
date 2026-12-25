@@ -718,6 +718,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   if (isMax) {
     const body = signed?.body ?? await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
+    // UI clients may bind an action to the expected engine. Never launch a
+    // different generation after a stale read or deployment change.
+    if(Object.hasOwn(body||{},'expected_engine')&&(body.expected_engine!=='MAX3_ONLY'||env?.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'))
+      return Response.json({ok:false,code:'MAX_ENGINE_CHANGED'},{status:409,headers:{'cache-control':'no-store'}});
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
     const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
     const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
