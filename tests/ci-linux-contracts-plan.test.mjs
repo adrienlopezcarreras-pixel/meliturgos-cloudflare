@@ -460,11 +460,11 @@ test('GitHub relay PR checks cannot queue behind the live production watcher',()
  assert.ok(!select([f.paths[0]],{baseRef:'other'}).families.includes(f.name));
 });
 
-test('runtime tick and Teacher handoff PR tests share Linux without touching autonomous execution',()=>{
+test('runtime tick PR tests share Linux without touching autonomous execution',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('linux-contracts-ci');
- const tick=read('gen2-42-runtime-tick'),teacher=read('mel-council-03-teacher-handoff-ci');
- for(const [name,count] of [['gen2-42-runtime-tick',3],['mel-council-03-teacher-handoff-ci',4]]){
+ const tick=read('gen2-42-runtime-tick');
+ for(const [name,count] of [['gen2-42-runtime-tick',3]]){
   const f=families.find(x=>x.name===name),legacy=read(name);assert.ok(f);
   assert.equal(f.paths.length,count);
   assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
@@ -486,10 +486,7 @@ test('runtime tick and Teacher handoff PR tests share Linux without touching aut
  assert.match(tick,/run: node scripts\/mel-release-reconcile-needed\.mjs/);
  assert.doesNotMatch(entry,/id-token:\s*write|actions:\s*write/);
  assert.ok(!select(['src/dev/runtime-api.js'],{baseRef:'other'}).families.includes('gen2-42-runtime-tick'));
- assert.ok(select(['src/teachers/example.js'],{baseRef:'other'}).families.includes('mel-council-03-teacher-handoff-ci'));
- const both=select(['src/dev/runtime-api.js','src/teachers/runtime-teacher-bridge.js']);
- assert.ok(both.families.includes('gen2-42-runtime-tick')&&both.families.includes('mel-council-03-teacher-handoff-ci'));
- assert.equal(both.tests.length,new Set(both.tests).size);
+ assert.ok(!select(['src/teachers/example.js'],{baseRef:'other'}).families.includes('mel-council-03-teacher-handoff-ci'));
 });
 
 test('candidate synchronization edits have a focused read-only PR gate',()=>{

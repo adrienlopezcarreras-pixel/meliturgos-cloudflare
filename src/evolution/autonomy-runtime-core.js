@@ -17,12 +17,11 @@ import {beginAutomaticRepair} from './autonomy-repair.js';
 import {getAutonomyControl} from './autonomy-control.js';
 import { MAX_AUTONOMOUS_REPAIR_ATTEMPTS as MAX_OWNER_MAX_REPAIR_ATTEMPTS } from './autonomy-repair-policy.js';
 import { fetchFounderMissionTestEvidence } from './founder-mission-test-evidence.js';
-import { staleCouncilDeferral } from '../teachers/council-inference-policy.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
-import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
+import { activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import {isResumableMax2Round} from './max2-retry-round.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
@@ -849,11 +848,6 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
         ...(current.optional_context && typeof current.optional_context === 'object' ? current.optional_context : {}),
         job_id: current.id,
         origin: 'autonomy-runtime-cron',
-        council_excluded_providers: (!staleCouncilDeferral(current) && Array.isArray(current.result_json?.council_model_exclusions)
-          ? current.result_json.council_model_exclusions : [])
-          .filter(row => row && typeof row.id === 'string' && Number(row.until) > Date.now())
-          .slice(0, 40),
-        rule: 'AI_COUNCIL_BEFORE_CODE',
         teacher_revision: priorReview ? {
           previous_request_id: priorReview.request_id || null,
           verdict: priorReview.verdict || null,
@@ -1841,75 +1835,18 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       if (!deferred) throw error;
       const latest = await jobRepository.get(job.id);
       if (latest && !['FAILED', 'CANCELLED', 'COMPLETED'].includes(String(latest.status))) {
-        const existing = !staleCouncilDeferral(latest) && Array.isArray(latest.result_json?.council_model_exclusions)
-          ? latest.result_json.council_model_exclusions : [];
         const now = Date.now();
-        const quarantine = new Map(existing
-          .filter(row => row && typeof row.id === 'string' && Number(row.until) > now)
-          .map(row => [row.id, { id: row.id, until: Number(row.until) }]));
-        for (const id of (Array.isArray(error?.council_model_exclusions) ? error.council_model_exclusions : [])) {
-          if (typeof id === 'string' && /^[a-zA-Z0-9_.:@/\-]{1,160}$/.test(id) && !quarantine.has(id)) {
-            quarantine.set(id, { id, until: now + 10 * 60_000 });
-          }
-        }
-        const freshAttempts = (Array.isArray(error?.council_model_attempts) ? error.council_model_attempts : [])
-          .slice(-80).map(row => ({
-            provider_id: String(row.provider_id || '').slice(0, 100),
-            model_id: String(row.model_id || '').slice(0, 100),
-            role: String(row.role || '').slice(0, 70),
-            status: String(row.status || '').slice(0, 20),
-            duration_ms: Math.max(0, Number(row.duration_ms) || 0),
-            error: row.error ? String(row.error).slice(0, 100) : null,
-          }));
-        // Zero new calls during provider cooldown must never erase the
-        // previous *real* model failures, which explain the outage to MAX.
-        const attempts = freshAttempts.length
-          ? freshAttempts
-          : (Array.isArray(latest.result_json?.council_model_attempts)
-            ? latest.result_json.council_model_attempts.slice(-80) : []);
         const isCooldown = code === 'COUNCIL_PROVIDER_COOLDOWN_PENDING';
         const requestedRetry = Number(error?.retry_after);
         const retryAt = isCooldown && Number.isFinite(requestedRetry)
           ? Math.max(now + 1_000, Math.min(now + 30 * 60_000, requestedRetry))
           : deferred.retry_after;
-        const councilDeferral = boundedCouncilDeferral({ job: latest, deferred, retryAt, freshAttempts, now });
-        const persistedCouncilJob = await jobRepository.update(job.id, {
-          // A claimed PLANNING mission must release the lane after three
-          // review windows, preserving its proof and lower-priority requeue.
-          ...(councilDeferral.exhausted ? { status: 'QUEUED' } : {}),
+        await jobRepository.update(job.id, {
           result_json: {
             ...latest.result_json,
-            ...(staleCouncilDeferral(latest) ? { council_previous_policy_failure: { deferral: latest.result_json?.autonomy_deferral, attempts: latest.result_json?.council_model_attempts || [], exclusions: latest.result_json?.council_model_exclusions || [] } } : {}),
-            autonomy_deferral: councilDeferral,
-            council_model_attempts: attempts,
-            council_model_exclusions: [...quarantine.values()].slice(0, 40),
-            ...(isCooldown ? { council_provider_cooldown: {
-              status: 'WAITING_FOR_AUTHORIZED_PROVIDERS',
-              authorized: Number(error?.authorized_count || 0),
-              eligible: Number(error?.eligible_count || 0),
-              required: Number(error?.required || 2),
-              retry_after: retryAt,
-            } } : { council_provider_cooldown: null }),
+            autonomy_deferral: { ...deferred, retry_after: retryAt },
           },
         }, { expected: latest });
-        // Carry only the newly persisted, non-exhausted Council window.
-        // A cancelled or rotated mission cannot authorize a fresh retry.
-        const persistedDelay = persistedCouncilJob?.result_json?.autonomy_deferral;
-        if (persistedCouncilJob?.id === latest.id
-          && ['PLANNING', 'CLAIMED', 'COUNCIL_COMPLETE', 'READY_FOR_REVIEW'].includes(String(persistedCouncilJob.status || '').toUpperCase())
-          && persistedDelay?.phase === 'council'
-          && persistedDelay.code === code
-          && persistedDelay.exhausted !== true
-          && persistedDelay.context === providerRetryContext(persistedCouncilJob)
-          && !staleCouncilDeferral(persistedCouncilJob)
-          && Number.isSafeInteger(persistedDelay.retry_after)
-          && persistedDelay.retry_after > Date.now()) {
-          councilProviderProgress = {
-            job_id: persistedCouncilJob.id, reason: code, phase: 'council',
-            retry_after: persistedDelay.retry_after,
-            attempts: persistedDelay.attempts, max_attempts: persistedDelay.max_attempts,
-          };
-        }
       }
       teacher = { status: 'NOT_READY', code };
       job = null;

@@ -385,7 +385,6 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
 
 async function routeResolvedRequest(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === '/api/internal/council-review' && request.method === 'POST') return handleCouncilReviewRequest(request, env);
     const githubRelayResponse = githubActionRelayApi(request, env);
     if (githubRelayResponse) return await githubRelayResponse;
     const cloudflareRelayResponse = cloudflareApiRelay(request, env);

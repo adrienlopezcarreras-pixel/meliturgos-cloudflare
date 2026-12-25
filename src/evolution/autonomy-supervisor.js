@@ -2,7 +2,6 @@ import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob } from '..
 import { ROADMAP_RETIRED_IDS } from '../roadmap/roadmap-code-contracts.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { roadmapCodeMissionContext, roadmapCodeMissionGoal, refreshRoadmapCodeMissions } from './roadmap-code-missions.js';
-import { staleCouncilDeferral } from '../teachers/council-inference-policy.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { approvedEvolutionRoadmap } from '../roadmap/evolution-autonomy-queue.js';
 import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
@@ -119,7 +118,6 @@ export function currentRoadmap() {
 
 // CODEX: a durable, bounded provider delay is passive, not a global MAX lock.
 function providerDeferred(job) {
-  if (staleCouncilDeferral(job)) return false;
   const delay = job?.result_json?.autonomy_deferral;
   if (delay?.context && delay.context !== providerRetryContext(job)) return false;
   // One recorded failure is enough. The slot goes to the next mission.
