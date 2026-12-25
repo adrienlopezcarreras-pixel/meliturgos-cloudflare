@@ -12,7 +12,6 @@ import { getAutonomyControl, setAutonomyControl, isLegacyOwnerMaxStop } from '..
 import { beginAutomaticRepair, repairLane } from '../evolution/autonomy-repair.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
 import { jobActivityTimestamp } from '../evolution/autonomy-job-epoch.js';
-import { prepareDevelopmentRequest } from '../evolution/development-preflight.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest, applyRuntimeTeacherReply } from '../teachers/runtime-teacher-bridge.js';
 import { mirrorRuntimeTeacherRequestToGitHub } from '../teachers/github-request-mirror.js';
@@ -254,20 +253,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
         'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
-      const preflight = await prepareDevelopmentRequest({
-        env,
-        goal: job.goal,
-        context: {
-          ...(job.optional_context && typeof job.optional_context === 'object' ? job.optional_context : {}),
-          job_id: job.id,
-          origin: 'dev-bridge-runtime',
-        },
-        minResponses: Math.max(2, Math.min(12, Number(body.minResponses) || 2)),
-      });
-      const plan = job.plan_json && typeof job.plan_json === 'object' ? { ...job.plan_json } : {};
-      plan.preflight = preflight;
-      return Response.json({ ok: false, code: 'COUNCIL_REMOVED', job_id: job.id, preflight }, { status: 410 });
-
+      return Response.json({ ok: false, code: 'COUNCIL_REMOVED', job_id: job.id }, { status: 410 });
     }
 
     if (path === '/api/dev-bridge/teacher/request' && request.method === 'POST') {
