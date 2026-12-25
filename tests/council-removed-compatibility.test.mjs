@@ -4,6 +4,7 @@ import { isCouncilApproved, readCouncilStatus, reviewCandidate, reviewVerificati
 import { planCouncilDiffBatches as planBatchReview, reviewBatch } from '../src/evolution/council-batch-review.js';
 import { planCouncilDiffBatches } from '../src/evolution/council-diff-batches.js';
 import { evaluateCouncilReleaseProof } from '../src/models/model-council-evidence.js';
+import { requireStateOfPlayCouncil } from '../src/teachers/model-council.js';
 
 test('removed Council compatibility exports never manufacture approval or proof', async () => {
   for (const result of [
@@ -14,6 +15,7 @@ test('removed Council compatibility exports never manufacture approval or proof'
     planBatchReview(),
     planCouncilDiffBatches(),
     evaluateCouncilReleaseProof(),
+    requireStateOfPlayCouncil(),
   ]) {
     assert.equal(result.ok, false);
     assert.equal(result.removed, true);
