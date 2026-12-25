@@ -32,3 +32,12 @@ Les six scénarios et les preuves attendues restent décrits dans
 `docs/MEL_CORE_OWNER_CHAT_QUALIFICATION.md`. Aucune commande de démarrage
 physique sûre n'est actuellement qualifiée ; ne pas assimiler cette préparation
 à une qualification ou à une autorisation de déploiement.
+
+## Précontrôle local, sans démarrage
+
+Sur un checkout propre du SHA à examiner, `node scripts/check-mel-core-isolation.mjs`
+lit uniquement `wrangler.jsonc` et liste certains risques statiques connus. Il
+retourne toujours `NO_GO` et un code non nul, même si cette liste est vide :
+il ne vérifie ni les appels réseau effectifs, ni les données et identifiants
+locaux, ni Companion, ni les CI ou l'autorisation du propriétaire. Ne pas
+utiliser son résultat pour démarrer la preview ou qualifier l'environnement.
