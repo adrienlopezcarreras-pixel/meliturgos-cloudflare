@@ -171,7 +171,7 @@ test('Council approval alone, a rejected review, or a non-green CI never complet
   }
 });
 
-test('a VERIFY_EXISTING decision is completed once the Council approved its evidence on a green SHA', async () => {
+test('VERIFY_EXISTING is not completed after Council removal', async () => {
   const repository = await approvedRepository();
   const job = await repository.get(JOB);
   await repository.update(JOB, {
@@ -187,19 +187,10 @@ test('a VERIFY_EXISTING decision is completed once the Council approved its evid
     const current = await repository.get(JOB);
     const implementation = { ...current.result_json.implementation_proposal, candidate_sha: SHA };
     const first = await reviewVerificationEvidence({ DB }, { job: current, implementation, ciRunId: 4242, review });
-    assert.equal(first.decision, 'APPROVED');
-    assert.match(calls[0].diff, /AUCUN DIFF/);
-    const again = await reviewVerificationEvidence({ DB }, { job: current, implementation, ciRunId: 4242, review });
-    assert.equal(again.cached, true);
-    assert.equal(calls.length, 1, 'an approved verification is not re-reviewed every minute');
-    const result = await reconcileRuntimeCompletions({
-      repository,
-      env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH, DB },
-      fetchImpl: councilFetch(),
-    });
-    assert.equal(result.completed.length, 1, JSON.stringify(result.rejected));
-    assert.equal((await repository.get(JOB)).status, 'COMPLETED');
-    assert.equal((await repository.get(JOB)).result_json.verify_existing.objective_assessment, 'ALREADY_IMPLEMENTED_VERIFIED');
+    assert.equal(first.decision, 'REMOVED');
+    assert.equal(first.ok, false);
+    assert.equal(calls.length, 0);
+    assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
   } finally { DB.close(); }
 });
 
@@ -217,7 +208,7 @@ test('an external completion cannot certify VERIFY_EXISTING without its real per
   assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
 });
 
-test('VERIFY_EXISTING runs the plan production reads and gives only their outcome to the Council', async () => {
+test('VERIFY_EXISTING runs the plan production reads and gives only their outcome', async () => {
   const { requestedLiveChecks, runLiveChecks } = await import('../src/evolution/verify-existing-live-checks.js');
   const plan = 'DECISION: VERIFY_EXISTING\nLIVE_CHECKS: gmail.messages.search, calendar.events.read, drive.files.list, gmail.messages.send';
   assert.deepEqual(requestedLiveChecks(plan), ['gmail.messages.search', 'calendar.events.read', 'drive.files.list'], 'only read-only checks');
@@ -235,17 +226,6 @@ test('VERIFY_EXISTING runs the plan production reads and gives only their outcom
   ]);
   assert.doesNotMatch(JSON.stringify(checks), /private-subject/);
 
-  const { reviewVerificationEvidence } = await import('../src/evolution/council-review.js');
-  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
-  const DB = sqliteD1();
-  try {
-    await DB.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
-    const seen = [];
-    const review = async (_env, input) => { seen.push(input.diff); return { decision: 'REJECTED', reviews: [] }; };
-    await reviewVerificationEvidence({ DB }, { job: { id: JOB, goal: 'x' }, implementation: { candidate_sha: SHA, selected: { text: plan } }, ciRunId: 4242, liveChecks: checks, review });
-    assert.match(seen[0], /drive\.files\.list : ÉCHEC GOOGLE_AUTH_REQUIRED/);
-    assert.match(seen[0], /gmail\.messages\.search : OK/);
-  } finally { DB.close(); }
 });
 
 test('VERIFY_EXISTING closes only on successful production reads matching the objective', async () => {

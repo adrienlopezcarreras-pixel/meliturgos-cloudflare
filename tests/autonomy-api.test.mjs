@@ -97,7 +97,7 @@ test('autonomy state reports canonical candidate/deployed branches and lifecycle
   assert.equal(JSON.stringify(body).includes('PRIVATE AUTONOMY GOAL'), false);
 });
 
-test('manual autonomy tick executes the same Council-first heartbeat and returns refreshed state', async () => {
+test('manual autonomy tick executes the supervised heartbeat and returns refreshed state', async () => {
   const f = fixture();
   const response = await maybeHandleAutonomyApi(
     new Request('http://mel/api/gen2/autonomy/tick', { method: 'POST', headers: { authorization: authHeader() } }),
@@ -108,12 +108,8 @@ test('manual autonomy tick executes the same Council-first heartbeat and returns
   const body = await response.json();
   assert.equal(body.ok, true);
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.roadmap_id, FIRST_AUTONOMY_ID);
-  assert.equal(body.tick.job.status, 'WAITING_TEACHER');
-  assert.ok(body.tick.teacher.request_id);
-  assert.ok(f.aiCalls.length >= 2, 'manual tick must preserve multi-AI Council-first rule');
-  assert.equal(body.state.counts.waiting_teacher, 1);
-  assert.equal(body.state.active_jobs[0].teacher.status, 'WAITING_TEACHER');
+  assert.equal(body.tick.job.status, 'QUEUED');
+  assert.equal(body.state.counts.waiting_teacher, 0);
 });
 
 test('autonomy routes enforce method contracts', async () => {
@@ -169,9 +165,7 @@ test('owner can request a real runtime cycle when no mission is active', async (
   const body = await response.json();
   assert.equal(body.mission_request, 'RUNTIME_TICK');
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.roadmap_id, FIRST_AUTONOMY_ID);
-  assert.equal(body.tick.job.status, 'TEACHER_APPROVED');
-  assert.ok(f.aiCalls.length >= 2, 'the real runtime must retain Council-first admission');
+  assert.equal(body.tick.job.status, 'QUEUED');
 });
 
 test('an idle manual mission request reports a disabled MAX2 runtime without scheduling work', async () => {

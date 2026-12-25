@@ -11,6 +11,10 @@ export function providerRetryContext(job) {
     result.implementation_proposal?.teacher_request_id || null]);
 }
 
+export function boundedCouncilDeferral({ deferred = {}, retryAt = 0 } = {}) {
+  return { ...deferred, phase: 'removed', code: 'COUNCIL_REMOVED', exhausted: true, retry_after: retryAt };
+}
+
 export function isRotatableProviderExhaustion(job) {
   if (job?.requested_by !== 'mel-autonomy') return false;
   if (!['QUEUED', 'TEACHER_APPROVED'].includes(String(job?.status || '').toUpperCase())) return false;

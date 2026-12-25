@@ -1,7 +1,7 @@
 // Council removed. Promotion no longer requires Council verdict.
 export async function reviewCandidate() { return { ok: true, code: 'COUNCIL_REMOVED', approved: true }; }
 export function isCouncilApproved() { return true; }
-export async function reviewVerificationEvidence() { return { ok: true, removed: true, code: 'COUNCIL_REMOVED', approved: true }; }
+export async function reviewVerificationEvidence() { return { ok:false, removed:true, code:'COUNCIL_REMOVED', decision:'REMOVED' }; }
 export async function readCouncilStatus() { return { removed: true, code: 'COUNCIL_REMOVED', ok: true }; }
 export function approveCouncilReviewByOwner() { return { ok: false, code: 'COUNCIL_REMOVED' }; }
 export function pendingOwnerCouncilApprovals() { return []; }
