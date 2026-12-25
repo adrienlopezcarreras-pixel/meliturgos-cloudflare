@@ -64,7 +64,8 @@ for (const stream of [false,true]) {
     const {ask,calls} = await chat(t);
     const body = await ask('Écris un test unitaire en JavaScript pour la fonction somme.',stream);
     assert.match(body,/assert\.equal/);
-    assert.match(body,/qwen2\.5-coder:7b/);
+    const terminal = stream ? body.trim().split('\n').map(JSON.parse).find(event => event.type === 'done') : JSON.parse(body);
+    assert.equal(terminal?.model,'pc:mimo-v2.6:9b-q4_K_M');
     assert.equal((await calls()).length,1);
   });
 
@@ -172,6 +173,7 @@ test('older servers surface an uncertain action without a retry on JSON or NDJSO
 test('a tool keyword with no operation can still use the local coder without remote inference',async t=>{
   const {ask,calls}=await chat(t);
   const body=await ask('Donne une analogie pour le terme test.',true);
-  assert.match(body,/qwen2\.5-coder:7b/);
+  const terminal = body.trim().split('\n').map(JSON.parse).find(event => event.type === 'done');
+  assert.equal(terminal?.model,'pc:mimo-v2.6:9b-q4_K_M');
   assert.equal((await calls()).length,1);
 });
