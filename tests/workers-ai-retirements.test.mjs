@@ -23,13 +23,13 @@ test('the official removal inventory is excluded from all selectable catalogs, e
   const automatic = [
     ...standardRegistry.list().map(row => row.id), ...ALLOWED_MODELS, DEFAULT_CONVERSATION_MODEL,
     ...STREAM_MODELS.map(row => row.id), ...streamModelCandidates([], config, [old, active]),
-    ...tournamentCandidates(config), ...topModelIds(config), ...freeCouncilCatalog(config),
+    ...tournamentCandidates(config), ...topModelIds(config),
     ...CLOUDFLARE_LORA_RUNTIME_MODELS,
   ];
   assert.deepEqual(automatic.filter(isRetiredWorkersAIModel), []);
   assert.deepEqual(streamModelCandidates([], config, [old, active]), [active]);
   assert.deepEqual(preferTopModels([{ id:old }, { id:active }], config), [{ id:active }]);
-  assert.equal(freeCouncilCatalog(config).length, 4);
+  assert.deepEqual(freeCouncilCatalog(config), { removed: true, code: 'COUNCIL_REMOVED', operations: [] });
   const stale = new ModelRegistry([{ id:'alias', model_id:old, capabilities:['CODE'], enabled:true }]);
   assert.equal(stale.update('alias', { enabled:true }).enabled, false);
   assert.deepEqual(stale.modelsByCapability('CODE'), []);
@@ -72,16 +72,15 @@ test('retired models are stopped before provider dispatch, PC substitution and m
   assert.equal((await readNeuronBudget(DB)).calls, 0);
 });
 
-test('a pinned retired Council seat yields no vote, never a substitute or an approval', async () => {
+test('removed Council invokes neither active nor retired models and yields no approval', async () => {
   const calls = [];
   const env = { AI:{ run:async model => {
     calls.push(model);
     return { response: JSON.stringify({ verdict:'APPROVE', summary:'fixture', blocking:[] }) };
   } } };
   const result = await runCouncilReview(env, { diff:'diff --git a/src/sample.js b/src/sample.js\n+export const n = 1;', models:[old, active] });
-  assert.deepEqual(calls, [active]);
-  assert.equal(result.decision, 'INSUFFICIENT_REVIEWERS');
-  assert.equal(result.reviews.find(r => r.model === old)?.error, 'WORKERS_AI_MODEL_RETIRED');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(result, { ok: false, removed: true, code: 'COUNCIL_REMOVED' });
 });
 
 test('the three retired LoRA bases never become trainable or compatible by changing the catalog', () => {
