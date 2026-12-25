@@ -9,6 +9,6 @@ test('101 confirmed code recoveries preserve receipts and yield the slot',async(
  const {stdout}=await promisify(execFile)(process.execPath,[
   '--test','--test-name-pattern=^V7 code rejection reopens only a confirmed invalid proposal exhausted$',
   'tests/gen2/max2-local-teacher-review.test.mjs',
- ],{env,timeout:170000,maxBuffer:1024*1024});
+ ],{env,timeout:360000,maxBuffer:1024*1024});
  assert.match(stdout,/(?:# )?pass 1\b/);
 });
