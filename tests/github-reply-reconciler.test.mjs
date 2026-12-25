@@ -18,6 +18,7 @@ function makeRequest(jobId) {
     council: completeTeacherCouncil(),
     inspection: { status: 'COMPLETE', evidence: [{ path: 'src/teachers/github-reply-reconciler.js' }] },
     spec: { candidate_only: true },
+    candidate: { branch: TEST_CANDIDATE_BRANCH, sha: TEST_CANDIDATE_SHA },
   });
 }
 
