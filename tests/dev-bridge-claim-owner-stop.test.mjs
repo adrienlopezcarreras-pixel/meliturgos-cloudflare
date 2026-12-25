@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { devRuntime } from '../src/dev/runtime-api.js';
 import { setAutonomyControl, setOwnerMaxAutonomy } from '../src/evolution/autonomy-control.js';
+import { rememberCouncilRejectedPackage } from '../src/evolution/council-rejected-package.js';
 
 function fixture(db, requester = 'mel-autonomy') {
   let claims = 0;
@@ -81,6 +82,45 @@ test('OIDC precommit cannot proceed while MAX owner stop is persisted', async t 
     { repository: { get: async () => job } });
   assert.equal(result.status, 403, 'bearer must not impersonate cloud OIDC for publication');
   assert.equal((await result.json()).code, 'PRECOMMIT_OIDC_REQUIRED');
+});
+
+test('authenticated claim and precommit reject historically vetoed bytes without a new Council decision', async t => {
+  const db = sqliteD1(); t.after(() => db.close());
+  await setAutonomyControl(db, { paused: false, max_autonomy: true, source: 'owner-ui-launch-gate' });
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey); jwk.kid = 'replay-test'; jwk.alg = 'RS256';
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000), sha = 'a'.repeat(40);
+  const unsigned = encode({ alg: 'RS256', kid: jwk.kid }) + '.' + encode({
+    iss: 'https://token.actions.githubusercontent.com', aud: 'meliturgos-worker', repository: 'o/r',
+    workflow_ref: 'o/r/.github/workflows/gen2-42-apply-ready-bridge.yml@refs/heads/main',
+    event_name: 'workflow_dispatch', actor: 'owner', sha, run_id: 99, iat: now, exp: now + 300,
+  });
+  const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(unsigned));
+  const token = unsigned + '.' + Buffer.from(signature).toString('base64url');
+  const previous = globalThis.fetch;
+  globalThis.fetch = async url => Response.json(String(url).includes('openid-configuration')
+    ? { issuer: 'https://token.actions.githubusercontent.com', jwks_uri: 'https://token.actions.githubusercontent.com/keys' } : { keys: [jwk] });
+  t.after(() => { globalThis.fetch = previous; });
+  const files = [{ path: 'src/example.js', content: 'export const ready = true;\n' }];
+  const history = await rememberCouncilRejectedPackage({ files_json: files, result_json: { council_review: { head: sha } } }, '2026-11-05T15:00:00Z');
+  const job = { id: 'historical-rejection', requested_by: 'mel-autonomy', status: 'CLAIMED', files_json: files,
+    result_json: { bridge_preparation: { status: 'READY' }, council_rejected_packages: history } };
+  let claims = 0;
+  const repository = { get: async () => job, claimPrepared: async () => { claims++; return job; } };
+  const run = path => devRuntime(new Request('https://mel.test/api/dev-bridge/' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-mel-github-oidc': token },
+    body: JSON.stringify({ job_id: job.id }),
+  }), { DB: db, MEL_GITHUB_REPOSITORY: 'o/r' }, { repository });
+  for (const path of ['claim', 'precommit']) {
+    const response = await run(path);
+    assert.equal(response.status, 409, path);
+    assert.equal((await response.json()).code, 'COUNCIL_REJECTED_PACKAGE_REPLAY');
+  }
+  assert.equal(claims, 0);
+  job.files_json = [{ ...files[0], content: 'export const ready = false;\n' }];
+  assert.equal((await run('precommit')).status, 200);
 });
 
 async function reportBridgeFailure(db, requester = 'mel-autonomy') {

@@ -5,9 +5,37 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { recoverNoopReview } from '../src/evolution/noop-review-recovery.js';
 import { roadmapContractRevision } from '../src/roadmap/roadmap-code-contracts.js';
-import { packageContentFingerprint } from '../src/evolution/council-rejected-package.js';
+import { isCouncilRejectedPackage, packageContentFingerprint, rememberCouncilRejectedPackage } from '../src/evolution/council-rejected-package.js';
 const sha = 'a'.repeat(40);
 const files = JSON.parse(fs.readFileSync('prepared/MEL-MANIFEST-01.json', 'utf8')).changes;
+
+test('historical rejected content remains blocked without inventing a current Council decision', async () => {
+  const history = await rememberCouncilRejectedPackage({
+    files_json: files,
+    result_json: { council_review: { head: sha } },
+  }, '2026-11-05T15:00:00Z');
+  const job = { result_json: { council_rejected_packages: history } };
+  assert.match(history[0].content_sha256, /^[a-f0-9]{64}$/);
+  assert.equal(history[0].candidate_sha, sha);
+  assert.equal(await isCouncilRejectedPackage(job, [...files].reverse().map(file => ({ ...file, reason: 'different metadata' }))), true);
+  assert.equal(await isCouncilRejectedPackage(job, files.map((file, index) => index ? file : { ...file, content: file.content + '\n' })), false);
+  assert.equal(await isCouncilRejectedPackage({ result_json: {} }, files), false);
+  assert.equal(await packageContentFingerprint([]), null);
+});
+
+test('historical rejection receipts stay bounded and do not invent an empty-package fingerprint', async () => {
+  let history = [];
+  for (let i = 0; i < 10; i++) {
+    history = await rememberCouncilRejectedPackage({
+      files_json: [{ path: 'src/example.js', content: String(i) }],
+      result_json: { council_rejected_packages: history },
+    }, '2026-11-05T15:00:00Z');
+  }
+  assert.equal(history.length, 8);
+  assert.equal(new Set(history.map(row => row.content_sha256)).size, 8);
+  assert.deepEqual(await rememberCouncilRejectedPackage({ result_json: { council_rejected_packages: history } }, 'later'), history);
+});
+
 async function fixture(db = null) {
   const repository = new D1DevJobRepository(db, { memoryStore: new Map() });
   const created = await repository.create({ id: 'manifest-noop', requested_by: 'mel-autonomy',
