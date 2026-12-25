@@ -139,7 +139,7 @@ export function prepareLocalDevelopmentRequest({ goal, context = {}, signal } = 
   };
 }
 
-/** Second gate: code generation is allowed only after code inspection is supplied. */
+/** Inspection alone cannot authorize code generation. */
 export function authorizeDevelopmentPlan(preflight, inspection) {
   if (!preflight || preflight.stage !== 'AI_STATE_OF_PLAY_COMPLETE' || preflight.code_inspection_allowed !== true) {
     throw Object.assign(new Error('AI_PREFLIGHT_REQUIRED'), { code: 'AI_PREFLIGHT_REQUIRED' });
@@ -147,23 +147,12 @@ export function authorizeDevelopmentPlan(preflight, inspection) {
   if (!inspection || inspection.status !== 'COMPLETE' || !Array.isArray(inspection.evidence) || inspection.evidence.length === 0) {
     throw Object.assign(new Error('CODE_INSPECTION_REQUIRED'), { code: 'CODE_INSPECTION_REQUIRED' });
   }
-  if (preflight.council?.removed === true || preflight.council?.ok === false) {
-    throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
-      code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'
-    });
-  }
   if (preflight?.council?.degraded === true || preflight?.council?.status === 'DEGRADED') {
     throw Object.assign(new Error('TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'), {
       code: 'TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'
     });
   }
-  return {
-    ok: true,
-    stage: 'DEVELOPMENT_PLAN_AUTHORIZED',
-    development_allowed: true,
-    code_generation_allowed: true,
-    council: preflight.council,
-    inspection,
-    next: 'SPEC_THEN_MODULE_LAB'
-  };
+  throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+    code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'
+  });
 }

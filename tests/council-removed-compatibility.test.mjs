@@ -42,6 +42,19 @@ test('removed Council cannot authorize generation merely because inspection was 
   assert.equal(generated, false);
 });
 
+test('absent or historical Council evidence cannot authorize a development plan', () => {
+  const inspection = { status: 'COMPLETE', evidence: [{ path: 'fixture.js' }] };
+  for (const council of [undefined, {}, { status: 'COMPLETE', approved: true }]) {
+    const preflight = {
+      stage: 'AI_STATE_OF_PLAY_COMPLETE',
+      code_inspection_allowed: true,
+      council,
+    };
+    assert.throws(() => authorizeDevelopmentPlan(preflight, inspection),
+      { code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED' });
+  }
+});
+
 test('a removed or fabricated Council result cannot authorize the Module Lab need adapter', async () => {
   let calls = 0;
   const goal = 'analyser automatiquement un format stellaire totalement nouveau';
