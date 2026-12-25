@@ -15,9 +15,6 @@ import {
   conversationCapabilities
 } from './native-chat-intents.js';
 
-export function shouldEscalateNativeChatToCouncil() {
-  return false;
-}
 export {
   inferChatGPTHistoryCapability,
   isPersonalProfileRecall,
