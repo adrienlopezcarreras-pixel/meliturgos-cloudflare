@@ -19,7 +19,6 @@ import { generateCompletionMatrix } from '../roadmap/completion-matrix.js';
 import { generateFinalStatusReport, FINAL_STATUS_REPORT_SCHEMA } from '../roadmap/final-status-report.js';
 import { buildMelIdentityPrompt, MEL_IDENTITY } from '../identity/mel-persona.js';
 import { systemPrompt } from '../identity/identity.js';
-import { councilOperationalCatalog } from '../council/operational-catalog.js';
 import { computeRoadmapTruth, ROADMAP_TRUTH_WINDOW_MS } from '../roadmap/roadmap-truth.js';
 import { selectAuthorizedWindowsCompanion } from '../devices/companion-relay-selection.js';
 import { registerDeclaredRoadmapProofs } from '../roadmap/declared-roadmap-proofs.js';
@@ -62,8 +61,6 @@ import { getRoadmapPayload } from '../roadmap/master-roadmap.js';
 import { getHumanActionsRequired } from '../roadmap/human-actions-required.js';
 import { normalizeChatGPTArchive } from '../persistence/chatgpt-archive-importer.js';
 import { createConversationService } from '../conversations/conversation-service.js';
-import { runAugmentioStateOfPlay } from '../teachers/augmentio-council.js';
-import { runModelCouncil } from '../models/model-council.js';
 import { prepareDevelopmentRequest } from '../evolution/development-preflight.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { createProviderEscapeCapsule, providerEscapeSummary } from '../portability/provider-escape-capsule.js';
@@ -107,19 +104,7 @@ function capabilityError(message, code = message, status) {
   return error;
 }
 
-const modelCouncilInputSchema = {
-  type: 'object',
-  properties: {
-    request: { type: 'object', additionalProperties: true },
-    capability: { type: 'string', minLength: 1, maxLength: 100 },
-    maxCandidates: { type: 'integer', minimum: 1, maximum: 12 },
-    timeoutMs: { type: 'integer', minimum: 100, maximum: 120000 }
-  },
-  required: ['request'],
-  additionalProperties: false
-};
-
-const councilInputSchema = {
+const developmentPreflightInputSchema = {
   type: 'object',
   properties: {
     goal: { type: 'string', minLength: 0, maxLength: 4000 },
@@ -334,47 +319,6 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     output_schema: { type: 'object', properties: { value: { type: 'string', minLength: 0, maxLength: 1000 } }, required: ['value'], additionalProperties: false },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
   }, async input => ({ value: input.value }));
-
-  // GEN2-05 auxiliary proof: real Model Council logic under isolated, zero-cost
-  // in-memory adapters. Never call Workers AI or certify an external provider.
-  bus.discover({
-    id:'models.council-contract.verify', name:'Model Council isolated contract',
-    category:'diagnostic',version:'1.0.0',provider:'core',
-    description:'Exercises distinct independent critiques, separate synthesis, contradiction and zero-cost denial using in-memory adapters.',
-    input_schema:{type:'object',additionalProperties:false},
-    output_schema:{type:'object',properties:{ok:{type:'boolean'},critiques:{type:'integer'},syntheses:{type:'integer'},rejected:{type:'integer'}},required:['ok','critiques','syntheses','rejected'],additionalProperties:false},
-    risk:'LOW',permissions:[],health:'HEALTHY',enabled:true,
-  },async()=>{
-    const calls=[];
-    const mock=(id, stance, addedCost=0)=>({
-      id,providerId:id,modelId:'isolated-'+id,capabilities:['GENERAL'],enabled:true,
-      healthStatus:'HEALTHY',estimatedCost:addedCost,
-      costProvenance:{verified:true,source:'isolated-runtime-contract',addedCost,
-        authorization:{approved:true,policy:'MEL_ZERO_EURO_V1',authority:'local-diagnostic',adapter_id:id,provider:id,model:'isolated-'+id}},
-      async invoke({context}){
-        calls.push({id,purpose:context?.purpose});
-        return context?.purpose==='model-council-synthesis'
-          ? {text:'separate isolated synthesis'} : {text:'isolated critique '+id,stance};
-      },
-    });
-    const a=mock('council-proof-a','APPROVE');
-    const b=mock('council-proof-b','REJECT');
-    const paid=mock('council-proof-paid','APPROVE',1);
-    const pool={async refreshHealth(){},list(){return [a,b,paid];}};
-    const result=await runModelCouncil({pool,request:{prompt:'isolated council contract'},maxCandidates:3,timeoutMs:3000});
-    const critiques=calls.filter(row=>row.purpose==='model-council-independent-critique').length;
-    const syntheses=calls.filter(row=>row.purpose==='model-council-synthesis').length;
-    const rejected=result.rejections.filter(row=>row.identity==='council-proof-paid::isolated-council-proof-paid').length;
-    const ok=result.status==='COMPLETE' && result.independent_response_count===2
-      && result.unique_model_count===2 && result.consensus.status==='CONTRADICTORY'
-      && result.consensus.inferred_consensus===false && result.synthesis?.status==='COMPLETE'
-      && critiques===2 && syntheses===1 && rejected===1
-      && [a,b].every(provider=>calls.filter(row=>row.id===provider.id && row.purpose==='model-council-independent-critique').length===1)
-      && calls.every(row=>[a.id,b.id].includes(row.id) && ['model-council-independent-critique','model-council-synthesis'].includes(row.purpose))
-      && result.critiques.every(row=>row.cost?.allowed===true);
-    if(!ok)throw Object.assign(new Error('GEN2_05_COUNCIL_CONTRACT_FAILED'),{code:'GEN2_05_COUNCIL_CONTRACT_FAILED'});
-    return {ok:true,critiques,syntheses,rejected};
-  });
 
   // MEL-COUNCIL-03: verify the real Teacher escalation payload contract (not external round-trip).
   bus.discover({
@@ -1157,45 +1101,9 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   });
 
   bus.discover({
-    id: 'model.council', name: 'Model Council générique', category: 'orchestration', version: '1.0.0', provider: 'mel',
-    description: 'Collects one independent critique per unique provider/model through the zero-euro pool, then runs a separate MEL synthesis.',
-    input_schema: modelCouncilInputSchema,
-    output_schema: { type: 'object', additionalProperties: true },
-    risk: 'LOW', permissions: [], health: 'DEGRADED', healthcheck: zeroCostHealth(runtimeEnv, 2), enabled: true
-  }, async (input, context = {}) => {
-    if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
-    return runModelCouncil({
-      env: runtimeEnv,
-      request: input.request,
-      operationalCatalog:councilOperationalCatalog(bus,runtimeEnv),
-      capability: String(input.capability || 'GENERAL'),
-      maxCandidates: Math.min(12, Math.max(1, Number(input.maxCandidates) || 4)),
-      timeoutMs: Math.min(120000, Math.max(100, Number(input.timeoutMs) || 30000)),
-      signal: context.signal,
-    });
-  });
-
-  bus.discover({
-    id: 'council.state-of-play', name: 'Council multi-IA — état des lieux', category: 'evolution', version: '1.1.0', provider: 'mel',
-    description: 'Asks multiple explicitly zero-added-cost AIs for an independent state-of-play before development starts.',
-    input_schema: councilInputSchema,
-    output_schema: { type: 'object', additionalProperties: true },
-    risk: 'LOW', permissions: [], health: 'DEGRADED', healthcheck: zeroCostHealth(runtimeEnv, 2), enabled: true
-  }, async input => {
-    if (!String(input.goal || '').trim()) throw capabilityError('COUNCIL_GOAL_REQUIRED', 'COUNCIL_GOAL_REQUIRED', 400);
-    if (!runtimeEnv.AI) throw capabilityError('AI_BINDING_MISSING');
-    return runAugmentioStateOfPlay({
-      env: runtimeEnv,
-      goal: input.goal,
-      context: { ...(input.context || {}), operational_catalog:councilOperationalCatalog(bus,runtimeEnv) },
-      minResponses: Math.max(2, Number(input.minResponses) || 2)
-    });
-  });
-
-  bus.discover({
     id: 'evolution.preflight', name: 'Préflight de nouvelle compétence', category: 'evolution', version: '1.1.0', provider: 'mel',
     description: 'Enforces AI-first state-of-play and stops before code generation until existing code is inspected.',
-    input_schema: councilInputSchema,
+    input_schema: developmentPreflightInputSchema,
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'DEGRADED', healthcheck: zeroCostHealth(runtimeEnv, 2), enabled: true
   }, async input => {
