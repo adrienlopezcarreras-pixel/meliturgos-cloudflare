@@ -281,7 +281,7 @@ test('long history gives way to the complete current question and instructions a
 
 test('a local coding task too large to send intact is not admitted from its tail',async t=>{
   const {db,env,now}=await timeoutFixture(t);
-  const result=await runLocalPcModel({env,now,model:'qwen2.5-coder:7b',
+  const result=await runLocalPcModel({env,now,model:'mimo-v2.6:9b-q4_K_M',
     messages:[{role:'user',content:'Conserver cette interface. '+'x'.repeat(8000)}],
     sleep:async()=>{throw Error('PARTIAL_TASK_ENQUEUED');}});
   assert.equal(result.code,'LOCAL_PROMPT_TOO_LARGE');

@@ -38,7 +38,7 @@ test('a coding question the PC cannot answer is asked to the online coder', asyn
   const seen = [];
   const env = { DB: {}, AI: { run: async model => { seen.push(model); return { response: 'function patch(){return 1}' }; } } };
   bindLocalPcWorkersAi(env, async (call) => {
-    assert.equal(call.model, 'qwen2.5-coder:7b');
+    assert.equal(call.model, 'mimo-v2.6:9b-q4_K_M');
     return { ok: false, code: 'LOCAL_MODEL_EMPTY' };
   });
   const answer = await env.AI.run('@cf/meta/llama', { messages: [{ role: 'user', content: 'écris la fonction patch' }] });
@@ -49,7 +49,7 @@ test('a coding question the PC cannot answer is asked to the online coder', asyn
 
 test('a coding command reads the coder file, not the chat model', () => {
   assert.equal(chooseLocalModel([{ role: 'user', content: 'bonjour' }]), 'qwen3:8b');
-  const command = localPcCommand({ model: 'qwen2.5-coder:7b', messages: [{ role: 'user', content: 'function add' }] }).command;
+  const command = localPcCommand({ model: 'mimo-v2.6:9b-q4_K_M', messages: [{ role: 'user', content: 'function add' }] }).command;
   assert.match(command, /local-coder\.txt/);
   assert.doesNotMatch(command, /local-model\.txt/);
 });

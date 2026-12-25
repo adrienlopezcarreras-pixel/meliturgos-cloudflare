@@ -1,6 +1,6 @@
 // En mode Code explicite, seul le codeur PC est admis. Toute substitution
 // est refusée. Les règles suivantes concernent les autres parcours.
-// 1. Le code part d'abord sur qwen2.5-coder:7b quand le PC est connecté.
+// 1. Le code part d'abord sur mimo-v2.6:9b-q4_K_M quand le PC est connecté.
 //    Le codeur en ligne n'est appelé que si cette proposition est refusée
 //    ou si GitHub a déjà refusé le changement.
 // 2. Quand le quota cloud est épuisé, le reste du texte part aussi sur le PC.
@@ -19,7 +19,7 @@ import { assertPermissionGrant } from '../security/permission-broker.js';
 
 export const LOCAL_PC_MODEL = 'qwen3:8b';
 // Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
-export const LOCAL_PC_CODER_MODEL = 'qwen2.5-coder:7b';
+export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b-q4_K_M';
 export const ONLINE_CODER_MODEL = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const POLL_MS = 700;
 // Bound PC inference below MAX's 240s tick, leaving time for an online fallback.
@@ -146,14 +146,14 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       messages: compact,
       stream: false,
       think: false,
-      options: { num_ctx: interactive ? interactiveContext(compact) : 32768, num_predict: LOCAL_PREDICT, ...(interactive ? { temperature: 0.2 } : {}) },
+      options: { num_ctx: interactive ? interactiveContext(compact) : 8192, num_predict: LOCAL_PREDICT, ...(interactive ? { temperature: 0.2 } : {}) },
     }));
     return [
       "$ErrorActionPreference='Stop'",
       "$body=[Convert]::FromBase64String('" + payload + "')",
       // Code requests are pinned. A machine preference may not substitute a different model.
       ...(pinCoder?[]:[
-      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (String(model).includes('coder') ? 'local-coder.txt' : 'local-model.txt') + "'",
+      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (model === LOCAL_PC_CODER_MODEL ? 'local-coder.txt' : 'local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       ]),
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
