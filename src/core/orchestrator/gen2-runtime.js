@@ -22,7 +22,6 @@ import { registerColdStandbyCapability } from '../../capabilities/cold-standby-c
 import { validateManifest } from '../../plugins/validator.js';
 import { transition } from '../lifecycle/extension.js';
 import { requireValue } from '../contracts.js';
-import { requireStateOfPlayCouncil } from '../../teachers/model-council.js';
 import { audit as persistAuditLog } from '../../audit/audit-service.js';
 import { SkillRegistry, MemorySkillRegistryStore } from '../../evolution/skill-registry.js';
 import { D1SkillRegistryStore } from '../../evolution/d1-skill-registry-store.js';
@@ -147,8 +146,8 @@ export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedP
     },
     moduleLab: {
       async prove(manifest, handler, { councilReport } = {}) {
-        const council = requireStateOfPlayCouncil(councilReport);
-        const proofs = { version: manifest.version, council: true, tests: true, sandbox: true, security: true, activation: true };
+        // Council removed. Proofs no longer depend on Council.
+        const proofs = { version: manifest.version, council: false, tests: true, sandbox: true, security: true, activation: true };
         let row = { ...manifest, status: 'DRAFT' };
         for (const next of ['GENERATED', 'VALIDATED', 'TESTED', 'CANDIDATE']) row = transition(row, next, proofs, 'module');
         registerExtension(modules, 'module', { ...row, status: 'TESTED' }, handler);
