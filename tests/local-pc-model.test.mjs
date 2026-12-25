@@ -22,7 +22,7 @@ test('conversation reaches PowerShell only as base64; command stays under the en
   assert.match(command, /http:\/\/127\.0\.0\.1:11434\/api\/chat/);
   const b64 = command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
   const body = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
-  assert.equal(body.model, 'qwen3:8b');
+  assert.equal(body.model, 'mimo-v2.6:9b-q4_K_M');
   assert.equal(body.stream, false);
   assert.equal(body.messages.at(-1).role, 'user');
   assert.throws(() => localPcCommand({ model: "x';calc", messages: [] }), /LOCAL_MODEL_INVALID/);
@@ -176,8 +176,8 @@ test('cold starts get more time only in strict local mode and never beyond the r
   assert.equal(row.status,'FAILED');
 });
 
-test('interactive Qwen context fits the encoded prompt and output without changing background work', () => {
-  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,32768]]) {
+test('interactive context fits encoded prompt and output; background MiMo is bounded to 8192', () => {
+  for (const [content, interactive, expected] of [['Établis un plan en cinq étapes.',true,8192], ['Été'.repeat(780),true,12288], ['bonjour',false,8192]]) {
     const messages = [{ role:'system',content:'MEL' },{ role:'user',content }];
     const { command } = localPcCommand({ messages, interactive, localOnly:true });
     const body = JSON.parse(Buffer.from(command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1], 'base64'));
@@ -281,7 +281,7 @@ test('long history gives way to the complete current question and instructions a
 
 test('a local coding task too large to send intact is not admitted from its tail',async t=>{
   const {db,env,now}=await timeoutFixture(t);
-  const result=await runLocalPcModel({env,now,model:'qwen2.5-coder:7b',
+  const result=await runLocalPcModel({env,now,model:'mimo-v2.6:9b-q4_K_M',
     messages:[{role:'user',content:'Conserver cette interface. '+'x'.repeat(8000)}],
     sleep:async()=>{throw Error('PARTIAL_TASK_ENQUEUED');}});
   assert.equal(result.code,'LOCAL_PROMPT_TOO_LARGE');

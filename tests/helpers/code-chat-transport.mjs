@@ -3,7 +3,7 @@ import {assertPermissionGrant} from '../../src/security/permission-broker.js';
 
 // Isolated SQLite only. Exercise the real model selection, enqueue, receipt
 // decoder and archive. No process is started and no PC is contacted.
-export async function codeChatTransport(env, text, reportedModel='qwen2.5-coder:7b'){
+export async function codeChatTransport(env, text, reportedModel='mimo-v2.6:9b-q4_K_M'){
   const db=env.DB;
   assert.equal(typeof db.prepare('SELECT 1').runSync,'function');
   const owner=env.MELITURGOS_USER||'test-owner';
@@ -30,7 +30,7 @@ export async function codeChatTransport(env, text, reportedModel='qwen2.5-coder:
       assert.doesNotMatch(command,/local-(?:coder|model)\.txt/);
       const b64=command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
       const body=JSON.parse(Buffer.from(b64,'base64'));
-      assert.equal(body.model,'qwen2.5-coder:7b');
+      assert.equal(body.model,'mimo-v2.6:9b-q4_K_M');
       return body;
     });
   };
