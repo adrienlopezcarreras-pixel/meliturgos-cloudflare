@@ -62,6 +62,23 @@ class Integration(unittest.TestCase):
         self.assertEqual(sha(html),self.manifest['resources']['via.VIA-ONE.html'])
         self.assertEqual(build,self.manifest['component_id'])
         with self.assertRaises(ValueError):prepare(self.inputs,self.out)
+    def test_refresh_missing_asset_is_truthful_and_throttled(self):
+        refresh=self.cs.split('public static bool MaybeRefreshCompanionEngine(bool force)',1)[1].split('private static bool FinishEngineRefresh()',1)[0]
+        self.assertIn('catch (WebException ex)',refresh)
+        self.assertIn('LastEngineRefreshStatus = "FAILED";',refresh)
+        self.assertIn('"ENGINE_DOWNLOAD_HTTP_" + (int)http.StatusCode',refresh)
+        self.assertIn('"ENGINE_DOWNLOAD_TRANSPORT_FAILED"',refresh)
+        self.assertIn('!force && LastEngineRefreshError == "ENGINE_DOWNLOAD_HTTP_404") ? 300.0 : 30.0',refresh)
+        self.assertIn('MaybeRefreshCompanionEngine(force: false);',self.cs)
+        self.assertIn('MelApp.MaybeRefreshCompanionEngine(force: true)',self.cs)
+        self.assertIn('Le moteur demandé n’est pas distribué par le serveur',self.cs)
+    def test_refresh_security_gates_preserved(self):
+        refresh=self.cs.split('public static bool MaybeRefreshCompanionEngine(bool force)',1)[1].split('private static bool FinishEngineRefresh()',1)[0]
+        for gate in ('ViaHome.MatchesIntegratedEngine(a)','ValidateEnginePublisher(CompanionPath)','ValidateEnginePublisher(text2)','ValidatePowerShellFile(text2)','File.Replace(text2, CompanionPath, text3, ignoreMetadataErrors: true)'):
+            self.assertIn(gate,refresh)
+        self.assertLess(refresh.index('ViaHome.MatchesIntegratedEngine(a)'),refresh.index('File.WriteAllBytes(text2, bytes)'))
+        self.assertLess(refresh.index('ValidateEnginePublisher(text2)'),refresh.index('File.Replace(text2, CompanionPath, text3, ignoreMetadataErrors: true)'))
+        self.assertLess(refresh.index('ValidatePowerShellFile(text2)'),refresh.index('File.Replace(text2, CompanionPath, text3, ignoreMetadataErrors: true)'))
     def test_javascript_syntax(self):
         scripts=re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',self.html,re.S)
         self.assertEqual(len(scripts),1)

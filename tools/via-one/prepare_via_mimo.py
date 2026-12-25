@@ -25,6 +25,23 @@ def transform(cs_bytes, html_bytes):
     if sha(cs_bytes) != SOURCE_SHA or sha(html_bytes) != HTML_SHA:
         raise ValueError('Wrong baseline: only the exact 6.0.12 signed-engine review inputs are accepted')
     cs, html = cs_bytes.decode('utf-8'), html_bytes.decode('utf-8')
+    # Missing distribution is a recoverable, truthful failure. Never bypass engine pins.
+    cs = replace(cs,
+        'if ((!force || EngineRefreshRestartPending || LastEngineRefreshStatus == "SIGNATURE_REJECTED" || LastEngineRefreshStatus == "INTEGRATED_PACKAGE_REQUIRED") && LastEngineRefreshUtc != DateTime.MinValue && utcNow.Subtract(LastEngineRefreshUtc).TotalSeconds < 30.0)',
+        'if (LastEngineRefreshUtc != DateTime.MinValue && utcNow.Subtract(LastEngineRefreshUtc).TotalSeconds < ((!force && LastEngineRefreshError == "ENGINE_DOWNLOAD_HTTP_404") ? 300.0 : 30.0))')
+    cs = replace(cs, '\t\t\tcatch (DecoderFallbackException)\n\t\t\t{\n\t\t\t\tLastEngineRefreshStatus = "INVALID_REMOTE_PAYLOAD";\n\t\t\t\treturn false;\n\t\t\t}',
+        '\t\t\tcatch (DecoderFallbackException)\n\t\t\t{\n\t\t\t\tLastEngineRefreshStatus = "INVALID_REMOTE_PAYLOAD";\n\t\t\t\treturn false;\n\t\t\t}\n'
+        '\t\t\tcatch (WebException ex)\n\t\t\t{\n'
+        '\t\t\t\tLastEngineRefreshStatus = "FAILED";\n'
+        '\t\t\t\tusing (WebResponse response = ex.Response)\n\t\t\t\t{\n'
+        '\t\t\t\t\tHttpWebResponse http = response as HttpWebResponse;\n'
+        '\t\t\t\t\tLastEngineRefreshError = http != null ? "ENGINE_DOWNLOAD_HTTP_" + (int)http.StatusCode : "ENGINE_DOWNLOAD_TRANSPORT_FAILED";\n'
+        '\t\t\t\t}\n\t\t\t\treturn false;\n\t\t\t}')
+    cs = replace(cs, '\t\t\t\tMaybeRefreshCompanionEngine(force: true);', '\t\t\t\tMaybeRefreshCompanionEngine(force: false);')
+    cs = replace(cs, '\t\t\tMessageBox.Show(text, "MEL Companion");',
+        '\t\t\tif (MelApp.LastEngineRefreshStatus == "FAILED" && MelApp.LastEngineRefreshError == "ENGINE_DOWNLOAD_HTTP_404")\n'
+        '\t\t\t{\n\t\t\t\ttext += "\\nLe moteur demandé n’est pas distribué par le serveur. Le moteur intégré actuel est conservé. Un paquet complet avec moteur approuvé est nécessaire.";\n\t\t\t}\n'
+        '\t\t\tMessageBox.Show(text, "MEL Companion");')
     # The automatic route never guesses or loads a different installed model.
     start = cs.index('\tinternal static string Choose608(bool dev)')
     end = cs.index('\n\tinternal static void Warm610', start)
