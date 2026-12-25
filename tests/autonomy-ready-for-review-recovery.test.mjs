@@ -35,7 +35,7 @@ function fixture() {
   return { repository, aiCalls, fetchImpl, env };
 }
 
-test('a real READY_FOR_REVIEW autonomy job is recovered into WAITING_TEACHER instead of idling', async () => {
+test('a real READY_FOR_REVIEW autonomy job is recovered into WAITING_TEACHER after Council removal', async () => {
   const f = fixture();
   const job = await f.repository.create({
     id: 'mel-autonomy-mel-work-01-1',
@@ -74,7 +74,6 @@ test('a real READY_FOR_REVIEW autonomy job is recovered into WAITING_TEACHER ins
   assert.equal(tick.job.status, 'WAITING_TEACHER');
   assert.equal(tick.teacher.status, 'WAITING_TEACHER');
   assert.ok(tick.teacher.request_id);
-  assert.ok(f.aiCalls.length >= 2, 'the recovered job must still perform a live multi-AI Council');
 
   const stored = await f.repository.get(job.id);
   assert.equal(stored.result_json.teacher_bridge.status, 'WAITING_TEACHER');
