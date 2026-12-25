@@ -18,7 +18,7 @@ Distinction : implémenté (code) · testé (tests avec exécuteurs simulés + S
 6. Git local : signature/co-auteur actifs ; worktree propre, branche de travail dédiée, aucune écriture sur main/candidate/release.
 7. Cibles #4403/#4409 : isolation du compte de signature qualifiée si la mission doit toucher un artefact signé (MEL-AUDIT-03 n'en touche pas).
 
-## Commandes de vérification physique (ChatGPT via Companion, PowerShell 5.1, lecture seule)
+## Commandes de vérification physique (ChatGPT via Companion, PowerShell 5.1)
 
 Remplacer `<S>` par le SHA exact.
 
@@ -27,10 +27,27 @@ git -C <dépôt> rev-parse HEAD                # doit afficher <S>
 git -C <dépôt> status --porcelain            # doit être vide
 Get-Process | Where-Object { $_.ProcessName -match 'ollama' } | Select-Object Name,Id
 (Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object name,digest   # seul qwen2.5-coder:7b
-$m = New-Object System.Threading.Mutex($false,'Local\MEL.DevExecutor'); try { $m.WaitOne(0) } finally { if ($m) { $m.Dispose() } }   # attendu : True si Companion est inactif
+$m = New-Object System.Threading.Mutex($false,'Local\MEL.DevExecutor')
+$acquired = $false
+$abandoned = $false
+try {
+  try { $acquired = $m.WaitOne(0) }
+  catch [System.Threading.AbandonedMutexException] { $acquired = $true; $abandoned = $true }
+  if ($abandoned) { throw 'MUTEX_ABANDONNE_ARRET' }
+  if (-not $acquired) { throw 'MUTEX_OCCUPE_ARRET' }
+  Write-Output 'MUTEX_LIBRE_A_L_INSTANT'
+} finally {
+  if ($acquired) { $m.ReleaseMutex() }
+  $m.Dispose()
+}
 ```
 
-Le dernier test ne doit pas être exécuté pendant une mission. Conserver : sortie complète, SHA, digest du modèle.
+La sonde prend brièvement le mutex dans la session Windows courante : elle
+n'est pas en lecture seule et ne doit pas être exécutée pendant une mission.
+Une acquisition abandonnée impose l'arrêt et l'examen du propriétaire, même
+si la sonde libère ensuite le mutex. Un résultat libre ne prouve ni l'unicité
+des superviseurs dans d'autres sessions ni l'absence de concurrence après la
+sonde. Conserver : sortie complète, SHA, digest du modèle.
 
 ## Exécution (propriétaire)
 
