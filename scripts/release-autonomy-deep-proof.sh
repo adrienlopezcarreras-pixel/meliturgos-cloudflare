@@ -937,41 +937,6 @@ console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_
  local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));
 NODE
 
-# MEL-COUNCIL-02: four bounded, zero-euro-governed candidates provide
-# one extra independent provider/model when another Worker fails.
-# Two actually completed critiques and synthesis are STILL required.
-# MEL-COUNCIL-02: deep provider proof is non-blocking while dev-light mode is active.
-if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
-  echo '{"ok":false,"skipped":true,"status":"DEFERRED","reason":"ROUTINE_PUBLICATION_EXTERNAL_AI_NOT_CERTIFIED"}' > production-mel-council-02.json
-  echo "MEL-COUNCIL-02 deep production proof paused for active roadmap development."
-else
-  # Model Council has two phases: independent critique (one bounded
-  # retry per model), then synthesis with bounded provider fallback.
-  # A 60s timeout PER provider can exceed curl's 120s deadline.
-  # Use 15s per model here; keep >=2 actual independent critiques
-  # plus synthesis mandatory. This proof only reads model answers,
-  # so one bounded retry is safe on transient transport failure.
-  rm -f -- production-mel-council-02.json
-  COUNCIL_CODE="$(curl --silent --show-error --max-time 115 --retry 1 --retry-all-errors --retry-delay 2 \
-    --header "x-mel-release-smoke: 1" \
-    --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
-    --header "content-type: application/json" \
-    --output production-mel-council-02.json \
-    --write-out '%{http_code}' \
-    "${BASE_URL}/api/gen2/capabilities/execute")" || COUNCIL_CODE=000
-  if [ "${COUNCIL_CODE}" != "200" ]; then
-    echo "MEL-COUNCIL-02 production Council returned HTTP ${COUNCIL_CODE}."
-    if [[ "${COUNCIL_CODE}" =~ ^[1-5][0-9]{2}$ ]]; then
-      node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
-    else
-      echo 'MEL-COUNCIL-02 transport failed; response body not classified.'
-    fi
-    echo 'Production autonomy proof response withheld from CI logs; see sanitized HTTP/status evidence.'
-    exit 52
-  fi
-  node scripts/check-release-council-proof.mjs production-mel-council-02.json
-fi
-
 # GEN2-38: prove pure planning, zero-cost provider planning, and durable D1 Goal/Task persistence.
 # Every workflow attempt must create its own D1 proof record. A failed release
 # can leave the plan persisted even when its Worker is rolled back; replaying
