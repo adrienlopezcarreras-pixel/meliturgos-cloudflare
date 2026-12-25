@@ -2,6 +2,10 @@
 
 Statut : **préparés, non exécutés**. Aucune qualification physique n'existe à ce jour. Les tests Node et la CI ne les remplacent pas.
 
+**NO_GO environnement isolé** : la configuration preview actuelle comporte des
+indicateurs MAX2 activés et des services distants. Ne pas exécuter ces essais
+en preview avant résolution des prérequis de `MEL_CORE_ISOLATED_QUALIFICATION_ENV.md`.
+
 ## Prérequis communs (à prouver avant l'essai 1)
 
 1. SHA exact `S` = HEAD de `fix/mel-core-conversation-routing-p0`, **déployé** sur l'environnement testé (la fusion et le déploiement exigent l'autorisation du propriétaire ; sans eux, les essais ne qualifient que le SHA déployé réel, à consigner).
