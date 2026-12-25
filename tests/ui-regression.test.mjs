@@ -23,7 +23,7 @@ async function verifyInterface(app){
   const anonymous=await read(path,false);
   assert.equal(anonymous.status,401,'anonymous access to '+path);
   const response=await read(path,true);
-  assert.equal(response.status,200,path);
+  assert.equal(response.status,200,String(path));
   assert.match(response.headers.get('content-type')||'',type);
   assert.match(response.headers.get('cache-control')||'',/no-store/);
   return response.text();
