@@ -10,10 +10,10 @@ Distinction : implémenté (code) · testé (tests avec exécuteurs simulés + S
 
 ## Préalables (tous requis, à prouver avant le lancement)
 
-1. SHA exact `S` de `feat/max3-functional-core` : CI verte sur `S` (Linux Contracts, Portability Restore, Windows). Les runs `action_required` ont été approuvés par le propriétaire.
+1. SHA exact `S` de `feat/max3-functional-core` : CI verte sur `S` (Linux Contracts, Portability Restore, Windows). Les runs `action_required` d’anciens SHA ne constituent pas une preuve du HEAD ; conserver les résultats exacts du SHA qualifié.
 2. L'échec `tests/gen2/max2-101-retries.test.mjs` (délai de 170 s) est résolu avec #4406 ; il n'est pas masqué.
 3. Companion à l'engine exécutant `S`, mutex `Local\MEL.DevExecutor` unique, un seul superviseur (aucun processus MAX2).
-4. Ollama sert `mimo-v2.6:9b-q4_K_M` seulement ; `MAX3_MIMO_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
+4. Le codeur MAX3 sélectionne exclusivement `mimo-v2.6:9b-q4_K_M` ; `MAX3_MIMO_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
 5. `MAX3_CODER_ENABLED=true`, mission MEL-AUDIT-03 affectée et autorisée par le propriétaire, STOP propriétaire testé (voir critère d'arrêt).
 6. Git local : signature/co-auteur actifs ; worktree propre, branche de travail dédiée, aucune écriture sur main/candidate/release.
 7. Cibles #4403/#4409 : isolation du compte de signature qualifiée si la mission doit toucher un artefact signé (MEL-AUDIT-03 n'en touche pas).
@@ -52,14 +52,14 @@ sonde. Conserver : sortie complète, SHA, digest du modèle.
 ## Exécution (propriétaire)
 
 1. Activer `MAX3_ORCHESTRATOR_ENABLED=true` pour le seul tick de qualification.
-2. Laisser MAX3 traiter MEL-AUDIT-03 : lecture du contexte → Qwen → application dans le worktree par mission → tests → commit local signé.
+2. Laisser MAX3 traiter MEL-AUDIT-03 : lecture du contexte → MiMo → application dans le worktree par mission → tests → commit local signé.
 3. Désactiver `MAX3_ORCHESTRATOR_ENABLED` dès la fin ou au premier critère d'arrêt.
 
 ## Résultat attendu
 
 - Un seul commit sur `refs/max3/<commande>` modifiant `src/diagnostics/domain-audit.js` uniquement, parent = base enregistrée, signature et co-auteur valides.
 - Tests exécutés par Companion verts ; `max3_mission_report` (dans `dev_jobs.result_json`) cite les reçus et marque la CI du SHA exact et la qualification physique comme **non vérifiées** tant qu'ils ne le sont pas. Statut jamais « terminé » automatiquement.
-- `max3_checkpoint` cohérent avec le journal ; aucune tentative dupliquée ; aucun second commit.
+- `max3_checkpoint` cohérent avec le journal ; aucune tentative dupliquée ; aucun second commit. Un nouveau tick après le checkpoint terminal renvoie le même rapport, sans nouvelle lecture ni commande.
 
 ## Critères de réussite
 
@@ -67,7 +67,7 @@ Toutes les conditions du résultat attendu + CI verte sur le commit produit (vé
 
 ## Critères d'arrêt (immédiats, sans nouvelle tentative)
 
-STOP propriétaire (`MAX3_OWNER_STOPPED`) ; chemin hors périmètre (`MAX3_CODER_EDIT_SCOPE_INVALID`, `MAX3_GIT_PATH_INVALID`) ; base/parent modifié ; mutex déjà détenu ou lease D1 occupé (`MAX3_RUNTIME_LEASE_BUSY`) ; tout `*_RECONCILIATION_REQUIRED` ; modèle ≠ digest ; échec de signature/co-auteur Git ; budget de réparation épuisé ; toute écriture sur une branche de production. Aucun contournement : l'arrêt est consigné dans le rapport.
+STOP propriétaire (`MAX3_OWNER_STOPPED`) ; chemin hors périmètre (`MAX3_CODER_EDIT_SCOPE_INVALID`, `MAX3_GIT_PATH_INVALID`) ; base/parent modifié ; mutex déjà détenu ou lease D1 occupé (`MAX3_RUNTIME_LEASE_BUSY`) ; tout `*_RECONCILIATION_REQUIRED` ; tout échec ou résultat invalide de la commande Git (le ref peut déjà avoir été écrit : conserver le reçu, vérifier l’effet indépendamment et ne pas relancer) ; modèle ≠ digest ; échec de signature/co-auteur Git ; budget de réparation épuisé ; toute écriture sur une branche de production. Aucun contournement : l'arrêt est consigné dans le rapport.
 
 ## Risques
 
@@ -75,7 +75,7 @@ Modification de code local (limitée à un worktree isolé et à un fichier) ; c
 
 ## Preuves à conserver
 
-Commandes et sorties ci-dessus, SHA `S`, digest Qwen, reçus Companion (coder et git), SHA du commit produit, rapport `max3_mission_report`, `max3_checkpoint`, journal D1, URL des runs CI.
+Commandes et sorties ci-dessus, SHA `S`, digest MiMo, reçus Companion (coder et git), SHA du commit produit, rapport `max3_mission_report`, `max3_checkpoint`, journal D1, URL des runs CI.
 
 ## Limites connues
 

@@ -24,13 +24,18 @@ async function fixture(fn) {
 
 const state = async db => JSON.parse((await db.prepare("SELECT result_json FROM dev_jobs WHERE id='drv-1'").first()).result_json);
 
-// Fake Companion/Qwen: results are keyed on the receipt stored in D1 like the real adapters.
+// Fake Companion/MiMo: results are keyed on the receipt stored in D1 like the real adapters.
 function executors(script) {
   const calls = { coder: 0, git: 0, prompts: [] };
   const runCoder = async (env, job, t, { promptOverride }) => {
     calls.coder += 1; calls.prompts.push(promptOverride);
     const step = script.coder.shift();
-    if (step.status !== 'MAX3_CODER_ANSWERED') return step;
+    if (step.status !== 'MAX3_CODER_ANSWERED') {
+      if (step.status === 'MAX3_CODER_EDIT_INVALID')
+        await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?)) WHERE id=?`)
+          .bind(JSON.stringify({ command_id: `c${calls.coder}` }), job.id).run();
+      return step;
+    }
     await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?`)
       .bind(JSON.stringify({ command_id: `c${calls.coder}` }), JSON.stringify({ proposal: { path: 'src/a.js' } }), job.id).run();
     return step;
@@ -38,7 +43,7 @@ function executors(script) {
   const runGit = async (env, job) => {
     calls.git += 1;
     const step = script.git.shift();
-    if (step.status === 'MAX3_GIT_COMMITTED')
+    if (['MAX3_GIT_COMMITTED', 'MAX3_GIT_FAILED', 'MAX3_GIT_RESULT_INVALID'].includes(step.status))
       await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_git',json(?)) WHERE id=?`)
         .bind(JSON.stringify({ command_id: `g${calls.git}` }), job.id).run();
     return step;
@@ -63,12 +68,17 @@ test('the driver stops on a pending Companion step, resumes the same attempt and
   assert.equal(saved.max3_mission_report.done, false);
   assert.equal(saved.max3_mission_report.model, 'mimo-v2.6:9b-q4_K_M');
   assert.match(ex.calls.prompts[0], /FICHIER src\/a\.js/);
+  const third = await driveMax3Mission(env, job, task, common(ex));
+  assert.deepEqual(third, second);
+  assert.deepEqual(await state(db), saved);
+  assert.equal(ex.calls.coder, 2);
+  assert.equal(ex.calls.git, 1);
+
 }));
 
-test('a failed Companion test run is archived, the next attempt carries the error and then commits', () => fixture(async ({ db, env, job }) => {
-  const ex = executors({ coder: [{ status: 'MAX3_CODER_ANSWERED', response: 'bad' }, { status: 'MAX3_CODER_ANSWERED', response: 'good' }],
-    git: [{ status: 'MAX3_GIT_FAILED', code: 'AssertionError: expected 2' },
-      { status: 'MAX3_GIT_COMMITTED', commit_sha: 'c'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/y' }] });
+test('a rejected coder proposal is archived atomically with the checkpoint and the new attempt commits', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_EDIT_INVALID', code: 'AssertionError: expected 2' }, { status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_COMMITTED', commit_sha: 'c'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/y' }] });
   const result = await driveMax3Mission(env, job, task, common(ex));
   assert.equal(result.status, 'MAX3_GIT_COMMITTED');
   const saved = await state(db);
@@ -90,4 +100,42 @@ test('an unverified Companion result blocks instead of retrying, and the owner s
   const after = await driveMax3Mission(env, await db.prepare("SELECT * FROM dev_jobs WHERE id='drv-1'").first(), task, common(stopped));
   assert.equal(after.status, 'MAX3_STOPPED');
   assert.equal(stopped.calls.coder, 0);
+}));
+
+
+test('uncertain Git outcomes preserve the receipt and block repeated commands across ticks', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_RESULT_INVALID' }] });
+  const result = await driveMax3Mission(env, job, task, common(ex));
+  assert.equal(result.status, 'MAX3_BLOCKED');
+  assert.equal(result.waiting_on, 'MAX3_GIT_RESULT_INVALID');
+  const saved = await state(db);
+  assert.equal(saved.max3_git.command_id, 'g1');
+  assert.equal(saved.max3_attempt_archive, undefined);
+  assert.deepEqual(await driveMax3Mission(env, job, task, common(ex)), result);
+  assert.deepEqual(await state(db), saved);
+  assert.equal(ex.calls.git, 1);
+  assert.equal(ex.calls.coder, 1);
+}));
+
+test('the persisted checkpoint retires a rejected coder receipt before a new attempt can dispatch', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_EDIT_INVALID', code: 'SyntaxError' }], git: [] });
+  let calls = 0;
+  const interrupted = { ...common(ex), runCoder: async (...args) => {
+    if (++calls === 1) return ex.runCoder(...args);
+    const saved = await state(db);
+    assert.equal(saved.max3_coder, undefined);
+    assert.equal(saved.max3_attempt_archive[0].max3_coder.command_id, 'c1');
+    assert.equal(saved.max3_checkpoint.attempts[0].result, 'FAILED');
+    assert.equal(saved.max3_checkpoint.attempts[1].result, 'PENDING');
+    throw new Error('simulated restart');
+  } };
+  await assert.rejects(driveMax3Mission(env, job, task, interrupted), /simulated restart/);
+  const resumed = executors({ coder: [{ status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_COMMITTED', commit_sha: 'd'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/z' }] });
+  const result = await driveMax3Mission(env, job, task, common(resumed));
+  assert.equal(result.status, 'MAX3_GIT_COMMITTED');
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 2);
+  assert.equal(resumed.calls.coder, 1);
+  assert.equal(resumed.calls.git, 1);
 }));

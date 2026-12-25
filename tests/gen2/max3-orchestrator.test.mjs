@@ -183,3 +183,34 @@ test('answered advice and its consultation receipt survive pending Companion wor
  assert.ok(prompts.every(content=>content.includes('bounded advice')));
  assert.deepEqual(second.report.consultations,[{id:'expected',status:'ANSWERED',advisory:true}]);
 });
+
+
+test('published terminal checkpoint is returned read-only after restart with an identical report', async () => {
+  const { deps, log } = fakes([{ proposal: 'good', ok: true }]);
+  const first = await runMax3Mission({ mission, deps });
+  const resumed = await runMax3Mission({ mission, checkpoint: log.saved.at(-1), deps: {
+    ownerStopped: async () => false,
+    readFiles: async () => assert.fail('terminal mission must not read or execute'),
+    saveCheckpoint: async () => assert.fail('terminal mission must not rewrite checkpoint'),
+  } });
+  assert.deepEqual(resumed, first);
+  assert.equal(log.commits, 1);
+});
+
+test('legacy terminal checkpoint lacking a commit receipt blocks instead of replaying', async () => {
+  const { deps, log } = fakes([{ proposal: 'good', ok: true }]);
+  const result = await runMax3Mission({ mission, deps, checkpoint: { attempts: [{ result: 'COMMITTED', tests_ok: true }], consultation: null } });
+  assert.equal(result.waitingOn, 'MAX3_TERMINAL_CHECKPOINT_RECONCILIATION_REQUIRED');
+  assert.equal(log.commits, 0);
+  assert.equal(log.prompts.length, 0);
+});
+
+test('invalid commit evidence is not reported as COMMITTED and must not trigger another attempt', async () => {
+  const { deps, log } = fakes([{ proposal: 'good', ok: true }], { commit: async () => null });
+  const result = await runMax3Mission({ mission, deps });
+  assert.equal(result.outcome, 'BLOCKED');
+  assert.equal(result.waitingOn, 'MAX3_COMMIT_RECEIPT_INVALID');
+  const resumed = await runMax3Mission({ mission, deps, checkpoint: log.saved.at(-1) });
+  assert.deepEqual(resumed, result);
+  assert.equal(log.prompts.length, 1);
+});

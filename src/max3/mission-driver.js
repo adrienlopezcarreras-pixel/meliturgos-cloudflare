@@ -1,8 +1,6 @@
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
-import { runMax3Coder } from './coder.js';
-import { runMax3Git } from './git-runner.js';
 import { runMax3Mission } from './orchestrator.js';
 
 // Connects the MAX3 correction loop to the fenced runtime. The Companion round
@@ -13,7 +11,9 @@ import { runMax3Mission } from './orchestrator.js';
 
 const PENDING = new Set(['MAX3_CODER_QUEUED', 'MAX3_CODER_RUNNING', 'MAX3_CODER_NOT_SUBMITTED',
   'MAX3_GIT_QUEUED', 'MAX3_GIT_RUNNING', 'MAX3_GIT_NOT_SUBMITTED']);
-const RETRYABLE = new Set(['MAX3_CODER_EDIT_INVALID', 'MAX3_CODER_FAILED', 'MAX3_GIT_FAILED', 'MAX3_GIT_RESULT_INVALID']);
+// A Git command can fail after writing its result ref. Without independent
+// reconciliation its outcome is uncertain; never archive it and dispatch again.
+const RETRYABLE = new Set(['MAX3_CODER_EDIT_INVALID', 'MAX3_CODER_FAILED']);
 const FOCUS = /const week = events\.filter/;
 
 async function loadJob(db, id) {
@@ -36,7 +36,9 @@ async function ownerStopped(db) {
 }
 
 export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchImpl = fetch, consult = null,
-  readFile = null, maxAttempts = 4, runCoder = runMax3Coder, runGit = runMax3Git } = {}) {
+  readFile = null, maxAttempts = 4, runCoder = null, runGit = null } = {}) {
+  const executeCoder = runCoder || (async (...args) => (await import('./coder.js')).runMax3Coder(...args));
+  const executeGit = runGit || (async (...args) => (await import('./git-runner.js')).runMax3Git(...args));
   const db = env.DB;
   let job = await loadJob(db, jobInput.id);
   if (!job || job.status !== 'MAX3_ASSIGNED') return { status: 'MAX3_DRIVER_JOB_REQUIRED', advanced: false };
@@ -68,11 +70,13 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
   };
 
   // A failed attempt archives its receipts so the next attempt can dispatch fresh commands.
-  const archiveAttempt = async () => {
-    const { max3_coder, max3_coder_result, max3_git, ...rest } = job.result_json;
-    if (!max3_coder && !max3_coder_result && !max3_git) return;
-    const archive = [...(rest.max3_attempt_archive || []), { max3_coder, max3_coder_result, max3_git }];
-    const next = JSON.stringify({ ...rest, max3_attempt_archive: archive });
+  const archiveAttempt = async checkpoint => {
+    const { max3_coder, max3_coder_result, ...rest } = job.result_json;
+    if (rest.max3_git || rest.max3_git_result || rest.max3_report)
+      throw Object.assign(new Error('MAX3_GIT_RECONCILIATION_REQUIRED'), { code: 'MAX3_GIT_RECONCILIATION_REQUIRED' });
+    if (!max3_coder && !max3_coder_result) return saveCheckpoint(checkpoint);
+    const archive = [...(rest.max3_attempt_archive || []), { max3_coder, max3_coder_result }];
+    const next = JSON.stringify({ ...rest, max3_checkpoint: checkpoint, max3_attempt_archive: archive });
     const result = await db.prepare(`UPDATE dev_jobs SET result_json=?,updated_at=?
       WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?`)
       .bind(next, Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at).run();
@@ -91,7 +95,7 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     journal: async () => {},
     consult: typeof consult === 'function' ? consult : undefined,
     generate: async ({ content }) => {
-      const result = await runCoder(env, job, task, { workerSha, fetchImpl, promptOverride: content });
+      const result = await executeCoder(env, job, task, { workerSha, fetchImpl, promptOverride: content });
       await refresh();
       if (result.status !== 'MAX3_CODER_ANSWERED') return classify(result);
       return result.response;
@@ -102,7 +106,7 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
       return { changedPaths: proposal ? [proposal.path] : task.files };
     },
     runTests: async () => {
-      const result = await runGit(env, job, { workerSha, fetchImpl });
+      const result = await executeGit(env, job, { workerSha, fetchImpl });
       await refresh();
       if (result.status === 'MAX3_GIT_COMMITTED') {
         committed = { sha: result.commit_sha, paths: [result.path], result_ref: result.result_ref };
@@ -121,10 +125,13 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     checkpoint: stored(), maxAttempts });
   await refresh();
   if (outcome.outcome === 'COMMITTED') {
-    const saved = await db.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_mission_report',json(?)),updated_at=?
+    const existing = job.result_json.max3_mission_report;
+    if (existing && JSON.stringify(existing) !== JSON.stringify(outcome.report))
+      return { status: 'MAX3_REPORT_CONFLICT', advanced: false };
+    const saved = existing ? null : await db.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_mission_report',json(?)),updated_at=?
       WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?`)
       .bind(JSON.stringify(outcome.report), Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at).run();
-    if (Number(saved?.meta?.changes) !== 1 && !job.result_json.max3_mission_report)
+    if (!existing && Number(saved?.meta?.changes) !== 1)
       return { status: 'MAX3_REPORT_CONFLICT', advanced: false };
     return { status: 'MAX3_GIT_COMMITTED', advanced: false, commit_sha: committed?.sha || outcome.report.commit?.sha,
       report: outcome.report, ci_verified: false, outcome: outcome.outcome };

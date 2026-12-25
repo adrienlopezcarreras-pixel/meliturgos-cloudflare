@@ -345,8 +345,12 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       const driven = await (driver || driveMax3Mission)(env, job, task,
         { workerSha: control.launch_approved_sha, fetchImpl, consult });
       const fresh = await repository.get(job.id);
-      if (fresh?.result_json?.max3_coder?.command_id && !['CODING', 'APPLYING', 'TESTING', 'COMMITTING'].includes(mission.state))
-        await syncMissionJournal(env.DB, fresh, task, authorization, 'CODING', { coder: `command:${fresh.result_json.max3_coder.command_id}` });
+      // A reserved or queued command is not a verified coder result. Recording
+      // it as CODING would pin the journal to an attempt that can still fail.
+      const coderReceipt = fresh?.result_json?.max3_coder?.command_id;
+      if (coderReceipt && fresh.result_json.max3_coder_result?.command_id === coderReceipt &&
+          !['CODING', 'APPLYING', 'TESTING', 'COMMITTING'].includes(mission.state))
+        await syncMissionJournal(env.DB, fresh, task, authorization, 'CODING', { coder: `command:${coderReceipt}` });
       if (driven.status === 'MAX3_GIT_COMMITTED' && fresh?.result_json?.max3_git?.command_id)
         await syncMissionJournal(env.DB, fresh, task, authorization, 'COMMITTING', {
           // The ledger keeps the first CODING evidence; failed attempts stay archived in the job, never rewritten.

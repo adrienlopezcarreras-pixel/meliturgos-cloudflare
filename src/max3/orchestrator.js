@@ -34,10 +34,22 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   const acceptAdvice = row => { advice = String(row.answer || '').slice(0, 1500); cp.advice = advice; cp.consultation = null; };
   // Repair/consult events live in the checkpoint: the runtime journal is a strict linear ledger.
   const note = async (state, detail) => { (cp.events ??= []).push({ state, ...detail }); await deps.journal?.(state, detail); };
+  const terminal = (outcome, commit = null, waitingOn = null) => ({ outcome, commit, waitingOn, at: Date.now() });
+  const report = ({ outcome, commit = null, waitingOn = null, at = Date.now() }) => ({ outcome, waitingOn, checkpoint: cp,
+    report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations, simulated, at }) });
   const finish = async (outcome, commit = null, waitingOn = null) => {
+    if (outcome === 'COMMITTED' || outcome === 'ESCALATED' || (outcome === 'BLOCKED' && !cp.consultation))
+      cp.terminal ??= terminal(outcome, commit, waitingOn);
     await deps.saveCheckpoint(cp);
-    return { outcome, waitingOn, checkpoint: cp, report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations, simulated }) };
+    return report(cp.terminal || { outcome, commit, waitingOn });
   };
+  // Once a scoped commit or definitive failure has been recorded, subsequent
+  // ticks only return the same evidence. Older checkpoints lacking that
+  // evidence require reconciliation rather than executing again.
+  if (await deps.ownerStopped()) return report({ outcome: 'STOPPED' });
+  if (cp.terminal) return report(cp.terminal);
+  if (['COMMITTED', 'BLOCKED', 'CONTEXT_REJECTED'].includes(cp.attempts.at(-1)?.result))
+    return finish('BLOCKED', null, 'MAX3_TERMINAL_CHECKPOINT_RECONCILIATION_REQUIRED');
 
   if (cp.consultation) {
     if (await deps.ownerStopped()) return finish('STOPPED');
@@ -81,25 +93,32 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       await deps.saveCheckpoint(cp); // an interruption after this point resumes this very attempt
     }
     let failureOutput = '';
+    if (await deps.ownerStopped()) return finish('STOPPED');
     const generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
     if (generated?.pending) return finish('WAITING', null, generated.status);
     if (generated?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = generated.status; return finish('BLOCKED', null, generated.status); }
     const proposal = clean(generated?.failure ? '' : generated);
     if (!proposal) failureOutput = generated?.failure ? String(generated.failure) : '';
     else {
+      if (await deps.ownerStopped()) return finish('STOPPED');
       const applied = await deps.apply(proposal);
-      if (!inScope(applied.changedPaths, mission.files)) { await deps.revert(); failureOutput = 'scope violation: path outside the allowed set'; }
+      if (!inScope(applied.changedPaths, mission.files)) { failureOutput = 'scope violation: path outside the allowed set'; }
       else {
+        if (await deps.ownerStopped()) return finish('STOPPED');
         const tests = await deps.runTests();
         if (tests?.pending) return finish('WAITING', null, tests.status);
         if (tests?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = tests.status; return finish('BLOCKED', null, tests.status); }
         attempt.tests_ok = tests.ok === true;
         if (tests.ok) {
           const commit = await deps.commit();
+          if (!/^[a-f0-9]{40}$/.test(commit?.sha || '') || !Array.isArray(commit?.paths) || !commit.paths.length || !inScope(commit.paths, mission.files)) {
+            attempt.result = 'BLOCKED';
+            attempt.failure_kind = 'MAX3_COMMIT_RECEIPT_INVALID';
+            return finish('BLOCKED', null, attempt.failure_kind);
+          }
           attempt.result = 'COMMITTED';
           return finish('COMMITTED', commit);
         }
-        await deps.revert();
         failureOutput = String(tests.output || 'tests failed');
       }
     }
@@ -108,16 +127,26 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     cp.lastFailure = failure;
     const decision = decideNextStep({ history: cp.attempts.slice(0, -1), current: { strategy }, failure, maxAttempts, chatgptAvailable: typeof deps.consult === 'function', ownerStopped: false });
     await note('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
-    if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
+    if (decision.action === 'ESCALATE_OWNER') cp.terminal = terminal('ESCALATED');
+    cp.nextStrategy = decision.strategy === 'CONSULT_CHATGPT' ? 'RETRY_WITH_ERROR' : decision.strategy;
+    if (decision.strategy === 'CONSULT_CHATGPT' && await deps.ownerStopped()) {
+      await deps.revert(cp);
+      return finish('STOPPED');
+    }
     if (decision.strategy === 'CONSULT_CHATGPT') {
-      if (await deps.ownerStopped()) return finish('STOPPED');
       const key = `${mission.id}:${cp.attempts.length}`;
       // Commit the request identity BEFORE invoking the external adapter.
       // An interrupted submit remains unresolved, never retried blindly.
       cp.consultation = { id: null, key };
-      cp.nextStrategy = 'RETRY_WITH_ERROR';
-      await deps.saveCheckpoint(cp);
+    }
+    // Persist the failed attempt and retire its command receipts together.
+    // In production revert(cp) uses a single compare-and-swap SQL update.
+    await deps.revert(cp);
+    await deps.saveCheckpoint(cp);
+    if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
+    if (decision.strategy === 'CONSULT_CHATGPT') {
       if (await deps.ownerStopped()) return finish('STOPPED');
+      const key = cp.consultation.key;
       let consult;
       try { consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key }); }
       catch { return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED'); }
