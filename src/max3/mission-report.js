@@ -9,7 +9,7 @@ export function buildMissionReport({ mission, attempts, outcome, commit = null, 
     schema: 'mel.max3-report.v1',
     mission_id: mission.id, goal: mission.goal, generated_at: at,
     outcome, // COMMITTED | WAITING | WAITING_CHATGPT | BLOCKED | ESCALATED | STOPPED
-    model: 'qwen2.5-coder:7b',
+    model: 'mimo-v2.6:9b-q4_K_M',
     attempts: attempts.map((row, index) => ({ n: index + 1, strategy: row.strategy, result: row.result,
       failure_kind: row.failure_kind || null, tests_ok: row.tests_ok === true, context: row.context || null })),
     commit: commit ? { sha: commit.sha, paths: commit.paths } : null,

@@ -1,8 +1,8 @@
 import { sha256Hex } from './sha256.js';
 
-// Real context of the single local coder (qwen2.5-coder:7b). Admission is
+// Real context of the single local coder (mimo-v2.6:9b-q4_K_M). Admission is
 // deterministic: bytes are counted, never guessed, and nothing is silently cut.
-export const MAX3_MODEL = 'qwen2.5-coder:7b';
+export const MAX3_MODEL = 'mimo-v2.6:9b-q4_K_M';
 export const MAX3_CONTEXT_BYTES = 12_000;
 const encoder = new TextEncoder();
 const bytes = text => encoder.encode(text).length;

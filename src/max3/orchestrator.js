@@ -36,7 +36,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     cp.consultation = null;
   }
 
-  // A previous call may have stopped on a pending Companion/Qwen step: resume that attempt, never open a second one.
+  // A previous call may have stopped on a pending Companion/MiMo step: resume that attempt, never open a second one.
   const resuming = () => cp.attempts[cp.attempts.length - 1]?.result === 'PENDING';
   let strategy = resuming() ? cp.attempts[cp.attempts.length - 1].strategy
     : cp.attempts.length ? cp.nextStrategy || 'RETRY_WITH_ERROR' : 'MINIMAL_EDIT';

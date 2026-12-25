@@ -39,7 +39,7 @@ async function observe(env, receipt) {
     schema: 'mel.max3.mission-report/v1', mission_id: fence.raw.id,
     roadmap_id: fence.task.roadmapId, objective: fence.task.goal,
     state: 'COMMIT_REPORTED_CI_UNVERIFIED', mission_completed: false,
-    model: 'qwen2.5-coder:7b', model_evidence: 'COMPANION_REPORTED',
+    model: 'mimo-v2.6:9b-q4_K_M', model_evidence: 'COMPANION_REPORTED',
     recorded_steps: ['ASSIGNMENT', 'CODER_RESULT', 'GIT_RECEIPT'],
     files_reported: [output.path],
     tests_reported: output.tests.map(name => ({ name, reported_outcome: 'PASSED',

@@ -82,7 +82,7 @@ $config = @{
     MELITURGOS_USER = 'max3-lab'; MEL_DEPLOYED_GIT_SHA = $sha
     MEL_AUTONOMY_ENGINE = 'MAX3_ONLY'; MAX3_ASSIGNMENT_ENABLED = 'true'
     MAX3_CODER_ENABLED = 'true'
-    MAX3_QWEN_MODEL_DIGEST = 'dae161e27b0e90dd1856c8bb3209201fd6736d8eb66298e75ed87571486f4364'
+    MAX3_MIMO_MODEL_DIGEST = 'cc58eacf0e3e4a96556657fe6f29c80ca38401bf242eec83f4eee074dd02bc86'
     MEL_GITHUB_REPOSITORY = 'adrienlopezcarreras-pixel/meliturgos-cloudflare'
     MEL_GITHUB_BRANCH = 'candidate/mel-clean-autonomy'
   }

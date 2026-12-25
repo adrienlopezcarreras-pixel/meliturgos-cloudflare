@@ -61,7 +61,7 @@ test('the driver stops on a pending Companion step, resumes the same attempt and
   assert.equal(ex.calls.git, 1);
   assert.equal(saved.max3_mission_report.outcome, 'COMMITTED');
   assert.equal(saved.max3_mission_report.done, false);
-  assert.equal(saved.max3_mission_report.model, 'qwen2.5-coder:7b');
+  assert.equal(saved.max3_mission_report.model, 'mimo-v2.6:9b-q4_K_M');
   assert.match(ex.calls.prompts[0], /FICHIER src\/a\.js/);
 }));
 

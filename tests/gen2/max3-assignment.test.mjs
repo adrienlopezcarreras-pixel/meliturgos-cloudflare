@@ -330,7 +330,7 @@ async function startCoder({ db, env, repository, authorize }, { fetchImpl } = {}
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
-  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
   const tick = runAutonomyRuntimeTick(env, { repository, fetchImpl });
   let command;
   for (let i = 0; i < 100; i++) {
@@ -382,7 +382,7 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
   const answer = '```js\nconst week=events.filter(row => time(row?.created_at)>=now-WEEK_MS && time(row?.created_at)<=now);\n```';
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: answer, network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
   assert.equal(response.status, 200);
@@ -413,7 +413,7 @@ async function prepareAuditGit(context, { source, sha, beforeGit } = {}) {
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
       network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
@@ -475,7 +475,7 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   assert.deepEqual(replay.report, report);
   assert.deepEqual(await journal.get('max3-assignment-test'), mission);
   assert.deepEqual((await repository.get(job.id)).result_json.max3_report, report);
-  env.MAX3_QWEN_MODEL_DIGEST = 'b'.repeat(64);
+  env.MAX3_MIMO_MODEL_DIGEST = 'b'.repeat(64);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_GIT_COMMITTED');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
   await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_report.ci_verified',json('true')) WHERE id=?")
@@ -613,7 +613,7 @@ test('MAX3 does not dispatch an audit edit without an approved launch SHA', () =
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
-  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_CODER_LAUNCH_SHA_REQUIRED');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
 }, { roadmapId: 'MEL-AUDIT-03' }));
@@ -626,7 +626,7 @@ test('MAX3 does not dispatch when the pinned audit source cannot be read', () =>
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
-  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
   const fetchImpl = async url => new URL(url).pathname.includes('/git/ref/heads/')
     ? Response.json({ object: { sha: 'c'.repeat(40) } }) : new Response('', { status: 404 });
   const result = await runAutonomyRuntimeTick(env, { repository, fetchImpl });
@@ -643,7 +643,7 @@ test('MAX3 does not dispatch when the candidate branch advances during source pr
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
-  env.MAX3_QWEN_MODEL_DIGEST = 'a'.repeat(64);
+  env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
   const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
   const sourceFetch = auditSourceFetch(source);
   let headReads = 0;
@@ -665,7 +665,7 @@ test('MAX3 rejects a Qwen edit containing extra code', () => fixture(async conte
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now); extra();',
       network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
@@ -683,7 +683,7 @@ test('MAX3 does not publish an edit after the approved launch changes during inf
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
       network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
@@ -704,14 +704,14 @@ test('MAX3 dispatches one Qwen command through actual claim and records the answ
   const payload = await claim.json();
   assert.equal(payload.command.id, command.id, JSON.stringify(payload));
   assert.equal(payload.command.plan.origin_engine, 'MAX3');
-  assert.equal(payload.command.plan.steps[0].payload.model, 'qwen2.5-coder:7b');
+  assert.equal(payload.command.plan.steps[0].payload.model, 'mimo-v2.6:9b-q4_K_M');
   assert.equal(isMax2PinnedCommand(payload.command.plan), false);
   assert.equal((await readMax2LocalCommandClaimFence({ env, row: command, plan: payload.command.plan })).ok, false);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command, null);
   const control = await maybeHandleComputerApi(deviceRequest('control-state?command_id=' + command.id), env);
   assert.equal((await control.json()).permitted, true);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: 'Inspecter le test existant.', network_scope: 'localhost-only',
       ollama_cloud_disabled: true }],
   } }), env);
@@ -813,7 +813,7 @@ test('revocation before result processing prevents publishing the answer to MEL'
   const { tick, command, deviceRequest } = await startCoder(context);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'qwen2.5-coder:7b',
+    outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
       model_digest: 'a'.repeat(64), text: 'proposition', network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
   assert.equal(response.status, 200);
@@ -830,7 +830,7 @@ test('the runtime hands an assigned mission to the correction-loop driver only w
     calls.push({ job: driverJob.id, roadmap: task.roadmapId, workerSha: options.workerSha });
     return { status: 'MAX3_WAITING', advanced: false, waiting_on: 'MAX3_CODER_QUEUED' };
   };
-  const base = { ...env, MAX3_CODER_ENABLED: 'true', MAX3_QWEN_MODEL_DIGEST: 'a'.repeat(64) };
+  const base = { ...env, MAX3_CODER_ENABLED: 'true', MAX3_MIMO_MODEL_DIGEST: 'a'.repeat(64) };
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('d'.repeat(40)).run();
   // Flag off: the legacy single-edit path runs and the driver is never consulted.

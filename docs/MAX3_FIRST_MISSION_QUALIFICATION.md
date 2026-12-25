@@ -13,7 +13,7 @@ Distinction : implémenté (code) · testé (tests avec exécuteurs simulés + S
 1. SHA exact `S` de `feat/max3-functional-core` : CI verte sur `S` (Linux Contracts, Portability Restore, Windows). Les runs `action_required` ont été approuvés par le propriétaire.
 2. L'échec `tests/gen2/max2-101-retries.test.mjs` (délai de 170 s) est résolu avec #4406 ; il n'est pas masqué.
 3. Companion à l'engine exécutant `S`, mutex `Local\MEL.DevExecutor` unique, un seul superviseur (aucun processus MAX2).
-4. Ollama sert `qwen2.5-coder:7b` seulement ; `MAX3_QWEN_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
+4. Ollama sert `mimo-v2.6:9b-q4_K_M` seulement ; `MAX3_MIMO_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
 5. `MAX3_CODER_ENABLED=true`, mission MEL-AUDIT-03 affectée et autorisée par le propriétaire, STOP propriétaire testé (voir critère d'arrêt).
 6. Git local : signature/co-auteur actifs ; worktree propre, branche de travail dédiée, aucune écriture sur main/candidate/release.
 7. Cibles #4403/#4409 : isolation du compte de signature qualifiée si la mission doit toucher un artefact signé (MEL-AUDIT-03 n'en touche pas).
@@ -26,7 +26,7 @@ Remplacer `<S>` par le SHA exact.
 git -C <dépôt> rev-parse HEAD                # doit afficher <S>
 git -C <dépôt> status --porcelain            # doit être vide
 Get-Process | Where-Object { $_.ProcessName -match 'ollama' } | Select-Object Name,Id
-(Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object name,digest   # seul qwen2.5-coder:7b
+(Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object name,digest   # seul mimo-v2.6:9b-q4_K_M
 $m = New-Object System.Threading.Mutex($false,'Local\MEL.DevExecutor')
 $acquired = $false
 $abandoned = $false
