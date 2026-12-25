@@ -108,8 +108,8 @@ test('manual autonomy tick executes the supervised heartbeat and returns refresh
   const body = await response.json();
   assert.equal(body.ok, true);
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.status, 'QUEUED');
-  assert.equal(body.state.counts.waiting_teacher, 0);
+  assert.equal(body.tick.job.status, 'WAITING_TEACHER');
+  assert.equal(body.state.counts.waiting_teacher, 1);
 });
 
 test('autonomy routes enforce method contracts', async () => {
@@ -165,7 +165,7 @@ test('owner can request a real runtime cycle when no mission is active', async (
   const body = await response.json();
   assert.equal(body.mission_request, 'RUNTIME_TICK');
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.status, 'QUEUED');
+  assert.equal(body.tick.job.status, 'TEACHER_APPROVED');
 });
 
 test('an idle manual mission request reports a disabled MAX2 runtime without scheduling work', async () => {
