@@ -7,6 +7,7 @@ import { evaluateCouncilReleaseProof } from '../src/models/model-council-evidenc
 import { requireStateOfPlayCouncil } from '../src/teachers/model-council.js';
 import { authorizeDevelopmentPlan, prepareDevelopmentRequest } from '../src/evolution/development-preflight.js';
 import { runModuleLabPipeline } from '../src/modules/module-development-pipeline.js';
+import { enterModuleLabForGap, proposeModuleDraft } from '../src/capabilities/module-proposal-capability.js';
 
 test('removed Council compatibility exports never manufacture approval or proof', async () => {
   for (const result of [
@@ -39,4 +40,18 @@ test('removed Council cannot authorize generation merely because inspection was 
     spec: async () => { generated = true; },
   }), { code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED' });
   assert.equal(generated, false);
+});
+
+test('a removed or fabricated Council result cannot authorize the Module Lab need adapter', async () => {
+  let calls = 0;
+  const goal = 'analyser automatiquement un format stellaire totalement nouveau';
+  const draft = proposeModuleDraft({ goal, capabilities: [] });
+  assert.ok(draft.activation_requirements.includes('INDEPENDENT_DEVELOPMENT_AUTHORIZATION'));
+  assert.ok(!draft.activation_requirements.includes('AI_COUNCIL_BEFORE_CODE'));
+  for (const councilReport of [null, { ok: false, removed: true }, { status: 'COMPLETE', approved: true }]) {
+    await assert.rejects(enterModuleLabForGap({ goal, capabilities: [], councilReport,
+      moduleLab: { need: async () => { calls++; } },
+    }), { code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED' });
+  }
+  assert.equal(calls, 0);
 });

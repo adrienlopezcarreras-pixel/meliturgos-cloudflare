@@ -73,7 +73,7 @@ function proposeExtensionDraft({ goal, capabilities = [], threshold = 2, kind = 
       'production activation remains human-approved',
     ],
     activation_allowed: false,
-    activation_requirements: ['AI_COUNCIL_BEFORE_CODE', 'SANDBOX_TESTS', 'SECURITY_REVIEW', 'HUMAN_PRODUCTION_APPROVAL'],
+    activation_requirements: ['INDEPENDENT_DEVELOPMENT_AUTHORIZATION', 'SANDBOX_TESTS', 'SECURITY_REVIEW', 'HUMAN_PRODUCTION_APPROVAL'],
     next_action: 'Run evolution.preflight, then Mentor proposal and candidate tests. Do not activate directly from this draft.',
   };
 }
@@ -88,9 +88,8 @@ export function proposePluginDraft(options = {}) {
 
 /**
  * MEL-EVOL-02 bridge: only a genuine detected gap may enter the existing
- * Module Lab. The Council gate is reused rather than duplicated, and this
- * bridge stops at the non-mutating `need` stage: it never generates code,
- * registers a capability or activates a module.
+ * Module Lab. This bridge stops at the non-mutating `need` stage: it never
+ * generates code, registers a capability or activates a module.
  */
 export async function enterModuleLabForGap({
   goal,
@@ -112,13 +111,13 @@ export async function enterModuleLabForGap({
     };
   }
 
-  const councilGate = authorizeModuleDevelopment(councilReport);
   if (!moduleLab || typeof moduleLab.need !== 'function') {
     throw Object.assign(new Error('MODULE_LAB_NEED_ADAPTER_REQUIRED'), {
       code: 'MODULE_LAB_NEED_ADAPTER_REQUIRED',
       status: 503,
     });
   }
+  const councilGate = authorizeModuleDevelopment(councilReport);
 
   const needInput = {
     goal: String(goal || '').trim(),

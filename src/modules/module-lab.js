@@ -3,25 +3,24 @@ import { port } from '../core/contracts.js';
 
 /**
  * Development policy:
- * 0. 
- * 1. Synthesize what already exists, missing information, options, risks and tests.
- * 2. Only then enter need/spec/generation.
+ * Independent authorization remains unavailable until its evidence is qualified.
+ * Reuse existing components and collect a test plan before generation.
  *
- * Each stage stores immutable artifact hashes + version + input/output + failure code.
- * Resume from last successful stage. Never rerun side effects without idempotency key.
- * TODO adapters persist stages in module_lab_stages using (run_id,stage) uniqueness.
+ * Stage persistence and idempotent resumption still require implementation.
  */
 export const MODULE_DEVELOPMENT_POLICY = Object.freeze({
-  first_stage: 'AI_STATE_OF_PLAY',
-  coding_before_state_of_play: false,
-  minimum_independent_ai_responses: 2,
-  synthesis_required: true,
+  first_stage: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION',
+  authorization_available: false,
+  code_generation_requires_authorization: true,
   reuse_existing_components_first: true,
   evidence_and_test_plan_required: true
 });
 
-export function authorizeModuleDevelopment(councilReport) {
-  return { authorized: true, next: 'need' };
+export function authorizeModuleDevelopment() {
+  throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+    code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
+    status: 409,
+  });
 }
 
 export const methods = ['need','spec','manifest','generate','validate','test','sandbox','securityReview','candidate','activate','monitor','rollback'];
