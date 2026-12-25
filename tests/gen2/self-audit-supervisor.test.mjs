@@ -53,7 +53,6 @@ function fakeBus(overrides = {}) {
     { id: 'system.integrity', health: 'HEALTHY', enabled: true },
     { id: 'system.maturity', health: 'HEALTHY', enabled: true },
     { id: 'capability.audit', health: 'HEALTHY', enabled: true },
-    { id: 'model.council', health: 'HEALTHY', enabled: true },
   ];
   return {
     calls,
@@ -70,17 +69,6 @@ function fakeBus(overrides = {}) {
         production_access_used:false,
         activation_performed:false,
         teardown_completed:true,
-      };
-      if (id === 'model.council') return {
-        status: 'COMPLETE',
-        critiques: ['first', 'second'].map(model => ({
-          identity: 'workers-ai::' + model,
-          provenance: { provider: 'workers-ai', model },
-          cost: { allowed: true, policy: 'MEL_ZERO_EURO_V1' },
-        })),
-        independent_response_count: 2,
-        unique_model_count: 2,
-        synthesis: { status: 'COMPLETE', text: 'Verified safe corrective analysis.' },
       };
       throw new Error('UNEXPECTED_CAPABILITY:' + id);
     },
@@ -266,7 +254,7 @@ test('weekly audit refreshes daily controls and starts durable full stress', asy
   assert.ok(bus.calls.some(row => row.id === 'capability.audit' && row.input.deep === true));
 });
 
-test('two consecutive anomalies trigger Council and one idempotent MAX repair handoff', async () => {
+test('two consecutive anomalies trigger one idempotent repair handoff', async () => {
   const store = new MemoryStateStore({
     schema: 'mel.self-audit-supervisor/v1',
     last_runs: { HEARTBEAT: 0, DAILY: 0, WEEKLY: Date.now(), MONTHLY: Date.now() },
@@ -297,7 +285,7 @@ test('two consecutive anomalies trigger Council and one idempotent MAX repair ha
     now: Date.UTC(2026, 9, 2, 12, 0, 0),
     deps,
   });
-  assert.equal(first.report.council.ok, true);
+  assert.equal(first.report.council, null);
   assert.equal(first.report.repair.queued, true);
   assert.equal(queued, 1);
 
@@ -314,7 +302,7 @@ test('two consecutive anomalies trigger Council and one idempotent MAX repair ha
 });
 
 
-test('Council fallback never starts a correction or consumes its repair fingerprint', async () => {
+test('removed Council has no fallback and never consumes a repair fingerprint', async () => {
   const store = new MemoryStateStore({
     schema: 'mel.self-audit-supervisor/v1',
     last_runs: { HEARTBEAT: 0, DAILY: 0, WEEKLY: Date.now(), MONTHLY: Date.now() },
@@ -324,16 +312,6 @@ test('Council fallback never starts a correction or consumes its repair fingerpr
     updated_at: 0,
   });
   const bus = fakeBus();
-  const originalExecute = bus.execute;
-  bus.execute = (id, input) => id === 'model.council'
-    ? Promise.resolve({
-        status: 'DEGRADED_SINGLE_MODEL',
-        critiques: [{ identity: 'workers-ai::single', provenance: { provider: 'workers-ai', model: 'single' },
-          cost: { allowed: true, policy: 'MEL_ZERO_EURO_V1' } }],
-        independent_response_count: 1, unique_model_count: 1,
-        synthesis: { status: 'COMPLETE', text: 'Not independent.' },
-      })
-    : originalExecute(id, input);
   let queued = 0;
   const result = await runMelSelfAuditSupervisor({}, {
     bus,
@@ -346,12 +324,10 @@ test('Council fallback never starts a correction or consumes its repair fingerpr
       enqueueDevelopment: async () => { queued += 1; return { job_id: 'should-not-be-created' }; },
     }),
   });
-  assert.equal(result.report.council.ok, false);
-  assert.equal(result.report.council.reason, 'MEL_COUNCIL_02_STATUS_NOT_COMPLETE');
-  assert.equal(result.report.repair.queued, false);
-  assert.equal(result.report.repair.reason, 'COUNCIL_INDEPENDENCE_NOT_PROVEN');
-  assert.equal(queued, 0);
-  assert.deepEqual(store.state.repair_fingerprints, []);
+  assert.equal(result.report.council, null);
+  assert.equal(result.report.repair.queued, true);
+  assert.equal(queued, 1);
+  assert.equal(store.state.repair_fingerprints.length, 1);
 });
 
 test('a release pause skips Council correction and permits a later retry', async () => {
@@ -611,18 +587,13 @@ test('stale self-audit owner cannot overwrite the durable state after takeover',
   } finally { db.close(); }
 });
 
-test('owner STOP during Council blocks repair admission and retains the retry fingerprint', async () => {
+test('owner STOP during repair preparation blocks admission and retains the retry fingerprint', async () => {
   const store = new MemoryStateStore({
     last_runs: {}, failure_streaks: { 'lora-heartbeat': 1 }, repair_fingerprints: [],
   });
-  let paused = false, queued = 0;
+  const paused = true;
+  let queued = 0;
   const bus = fakeBus();
-  const execute = bus.execute;
-  bus.execute = async (id, input) => {
-    const result = await execute(id, input);
-    if (id === 'model.council') paused = true;
-    return result;
-  };
   const result = await runMelSelfAuditSupervisor({}, {
     bus, stateStore: store, forceLevel: 'DAILY', maxLevel: 'DAILY',
     deps: baseDeps({
@@ -631,7 +602,7 @@ test('owner STOP during Council blocks repair admission and retains the retry fi
       enqueueDevelopment: async () => { queued++; return { job_id: 'forbidden' }; },
     }),
   });
-  assert.equal(result.report.council.ok, true);
+  assert.equal(result.report.council, null);
   assert.equal(result.report.repair.reason, 'AUTONOMY_PAUSED');
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
@@ -959,7 +930,7 @@ test('expired outcome grace cannot re-admit an active or missing canonical repai
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.attempts, 2);
 });
 
-test('busy or unreadable repair admission skips Council without consuming the repair fingerprint', async () => {
+test('busy or unreadable repair admission skips work without consuming the repair fingerprint', async () => {
   const store = new MemoryStateStore({last_runs:{},failure_streaks:{'lora-heartbeat':1},repair_fingerprints:[]});
   const bus = fakeBus();
   let admission = {available:false,reason:'REPAIR_ADMISSION_BUSY'}, queued=0;
@@ -983,7 +954,7 @@ test('busy or unreadable repair admission skips Council without consuming the re
   const result=await runMelSelfAuditSupervisor({},options);
   assert.equal(result.report.repair.queued,true);
   assert.equal(queued,1);
-  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,1);
+  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,0);
 });
 
 test('repair admission uses the canonical lane and checks passive duplicate objectives', async () => {
