@@ -14,7 +14,6 @@ Ports use `src/core/contracts.js`: `method(input, context)`, fail-closed `NOT_IM
 | Knowledge Graph/Timeline | `src/memory/knowledge-graph.js`, `timeline.js` | contract test | SCAFFOLDED |
 | RAG | `src/search/rag-service.js`, `src/core/orchestrator/conversation-context.js` | MEL + phase6 tests | WORKING_INTEGRATED (lexical) |
 | Model Registry/Router/Fallback | `src/models/ModelRegistry.js`, `ModelRouter.js`, `fallback.js`; `worker.js:askAI` | MEL + phase4/5 + contracts | WORKING_INTEGRATED (mock AI) |
-| Model Council | `src/models/model-council.js` | port contract | SCAFFOLDED |
 | Capability Bus | `src/capabilities/capability-bus.js`, `src/capabilities/default-bus.js` | MEL + contract tests | WORKING_INTEGRATED (echo only) |
 | Plugins | `src/plugins/sdk.js`, validator/registry/loader facades, lifecycle | contract test | SCAFFOLDED |
 | Modules/Module Lab | `src/modules/`, `src/core/orchestrator/gen2-runtime.js`, lifecycle | MEL + module/contract tests | WORKING_MOCK_ONLY; `moduleLab.prove` requiert un chargeur serveur de preuves exactes (tests, sandbox, sécurité et activation), non configuré par défaut |
@@ -31,5 +30,7 @@ Ports use `src/core/contracts.js`: `method(input, context)`, fail-closed `NOT_IM
 | UI/PWA | `src/pages/mvp-interface.js`; manifest route in worker | MVP/UI/PWA tests | PARTIAL |
 
 Connector status is never `CONNECTED` without a successful real probe. Secrets are environment names only. No secret values are documented or committed.
+
+`teacher.escalation.verify` vérifie uniquement un contrat isolé. Le reçu d'aller-retour externe Teacher reste requis et non raccordé à la preuve courante ; les reçus Council historiques ne le remplacent pas.
 
 La chaîne de développement autonome (MAX) est décrite dans `docs/MEL-AUTONOMY-PIPELINE.md`.

@@ -172,7 +172,6 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
     invariants: {
       unknown_cost_is_not_free: true,
       catalog_zero_cost_is_not_runtime_authorization: true,
-      ai_council_before_development: true,
       code_inspection_before_generation: true,
       owner_shutdown_wins: true,
       no_automatic_d1_rollback: true,

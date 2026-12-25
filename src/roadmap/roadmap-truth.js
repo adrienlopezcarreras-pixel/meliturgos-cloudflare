@@ -41,7 +41,7 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-MEM-02': { capabilities: ['memory.exchange-sync.verify'] },
   'MEL-COUNCIL-04': { capabilities: ['models.task-learning.verify'] },
   'GEN2-32': { capabilities: ['connectors.sdk-catalog.verify'] },
-  'MEL-COUNCIL-03': { capabilities: ['council.teacher-escalation.verify'] },
+  'MEL-COUNCIL-03': { capabilities: ['teacher.escalation.verify'], external_receipt_required: 'teacher.external-roundtrip' },
   'GEN2-06': { capabilities: ['conversation.list', 'conversation.get'] },
   'GEN2-08': { capabilities: ['conversation.messages.list'] },
   'MEL-CONTEXT-03': { capabilities: ['openloop.resume', 'openloop.due'] },
@@ -269,6 +269,7 @@ export function classifyRoadmapItem(itemId, evidence) {
     ...(evidence.supplementary?.has(itemId) ? [evidence.supplementary.get(itemId)] : []),
     ...[...(source.capabilities || []), ...(source.requiredCapabilities || [])].map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
     ...(source.computerActions || []).map(id => ({ kind: 'computer', id, ...(evidence.computer.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
+    ...(source.external_receipt_required ? [{ kind: 'external', id: source.external_receipt_required, ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }] : []),
   ];
   // A more recent failed execution overrides an older success; historic success
   // alone cannot certify the capability as currently operational.

@@ -30,7 +30,7 @@ export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({
   "MEL-MEM-06": "memory.unified-operational.verify",
   "MEL-COUNCIL-04": "models.task-learning.verify",
   "GEN2-32": "connectors.sdk-catalog.verify",
-  "MEL-COUNCIL-03": "council.teacher-escalation.verify",
+  "MEL-COUNCIL-03": "teacher.escalation.verify",
   "MEL-CONTEXT-01": "context.queue.verify",
   "MEL-CONN-01": "wordpress.public-boundary.verify",
   "MEL-CONN-02": "connectors.installable-catalog.verify",

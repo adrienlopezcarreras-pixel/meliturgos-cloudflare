@@ -59,7 +59,11 @@ test('strict offline MEL stress resumes the real registry with migrated memory a
   assert.deepEqual(job.report.capabilities.map(row => row.id), ids);
   assert.equal(job.report.contracts.valid, ids.length);
   const coverage = summarizeStressCoverage({ report:job.report, progress:{ total:ids.length } });
-  assert.equal(coverage.in_memory_contract_checks_passed, 28);
+  assert.equal(coverage.in_memory_contract_checks_passed, 27);
+  for (const id of ['models.council-contract.verify', 'council.teacher-escalation.verify']) {
+    assert.equal(ids.includes(id), false, id);
+  }
+  assert.equal(job.report.capabilities.find(row => row.id === 'teacher.escalation.verify')?.execution?.ok, true);
   for (const id of ['memory.retrieve','memory.consolidate','work.open','system.bindings']) {
     assert.equal(job.report.capabilities.find(row => row.id === id)?.execution?.ok, true, id);
   }

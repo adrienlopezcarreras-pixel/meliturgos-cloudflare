@@ -49,6 +49,17 @@ test('without a database the roadmap says so instead of inventing a status', asy
   assert.equal(empty.truth, 'UNPROVEN');
 });
 
+test('Teacher diagnostic and historical Council receipts cannot certify a real external round-trip', () => {
+  const success = { ok: 1, ko: 0, last_ok: now, last_ko: null, error: null };
+  const evidence = { capabilities: new Map([['council.teacher-escalation.verify', success]]), computer: new Map() };
+  assert.equal(classifyRoadmapItem('MEL-COUNCIL-03', evidence).truth, 'UNPROVEN');
+  evidence.capabilities.set('teacher.escalation.verify', success);
+  const result = classifyRoadmapItem('MEL-COUNCIL-03', evidence);
+  assert.equal(result.truth, 'PARTIAL_LIVE');
+  assert.deepEqual(result.proofs.map(proof => proof.id), ['teacher.escalation.verify', 'teacher.external-roundtrip']);
+  assert.equal(result.proofs[1].ok, 0);
+});
+
 test('roadmap.read returns the real truth next to the declared roadmap', async () => {
   const { createDefaultCapabilityBus } = await import('../src/capabilities/default-bus.js');
   const d = await db();

@@ -322,7 +322,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
 
   // MEL-COUNCIL-03: verify the real Teacher escalation payload contract (not external round-trip).
   bus.discover({
-    id:'council.teacher-escalation.verify',name:'Teacher escalation payload contract',
+    id:'teacher.escalation.verify',name:'Teacher escalation payload contract',
     category:'diagnostic',version:'1.0.0',provider:'core',
     description:'Checks deterministic Teacher handoff data, candidate provenance and missing-best rejection without external Teacher calls.',
     input_schema:{type:'object',additionalProperties:false},
