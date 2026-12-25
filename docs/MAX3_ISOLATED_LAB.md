@@ -20,6 +20,13 @@ Les propositions signées, le pipe d'observation, l'actualisation automatique
 et le moteur d'image sont également désactivés dans ce contexte.
 La transmission de ce contexte aux enfants n'est pas encore implémentée.
 
+Le contexte natif rejette maintenant, en lecture seule, une racine laboratoire
+non canonique/non locale, un point de réanalyse dans ses ancêtres ou dans
+les chemins de configuration/moteur, et les mauvais types de fichiers.
+Cette vérification ne crée rien et ne ferme pas les courses de substitution
+ni les liens physiques ; les ACL, l'identité séparée, la création sûre et
+la propagation aux enfants restent exigées. Le refus de démarrer reste actif.
+
 L'absence de déploiement et de mutation des données ou secrets de production
 est un prérequis, pas une propriété déjà démontrée. Ce laboratoire ne démontre
 pas à lui seul l'accès de Companion ou l'exécution du codeur MiMo.

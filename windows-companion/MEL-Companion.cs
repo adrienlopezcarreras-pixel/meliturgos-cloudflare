@@ -26,6 +26,10 @@ internal sealed class CompanionExecutionContext
     {
         if (String.IsNullOrWhiteSpace(localAppData) || !Path.IsPathRooted(localAppData))
             throw new ArgumentException("COMPANION_LOCAL_APPDATA_INVALID");
+        // The laboratory must not resolve a different directory via a
+        // relative path, UNC path, junction or symbolic link. Production's
+        // existing path is deliberately not changed by this check.
+        if (laboratory) localAppData = ValidateLabRoot(localAppData);
         IsLaboratory = laboratory;
         DataDirectory = Path.Combine(localAppData, laboratory ? "MEL-Max3-Lab" : "MEL");
         ConfigPath = Path.Combine(DataDirectory, "computer.json");
@@ -33,6 +37,43 @@ internal sealed class CompanionExecutionContext
         DesktopMutexName = laboratory ? @"Global\MEL.Companion.Desktop.Max3Lab.v2" : @"Global\MEL.Companion.Desktop.v2";
         RequiredServer = laboratory ? "http://127.0.0.1:17693" : null;
         RequiredComputerIdPrefix = laboratory ? "max3-lab-" : null;
+        if (laboratory) {
+            CheckLabPath(DataDirectory, true, true);
+            CheckLabPath(ConfigPath, false, true);
+            CheckLabPath(EnginePath, false, true);
+        }
+    }
+
+    // Read-only structural check, not an authorization or a proof of ACL,
+    // hard-link, child-process isolation or race-free provisioning. The
+    // startup gate remains closed until those independent checks exist.
+    static string ValidateLabRoot(string localAppData)
+    {
+        bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+        if (windows && (localAppData.StartsWith(@"\\", StringComparison.Ordinal) ||
+            localAppData.Length < 3 || localAppData[1] != ':' ||
+            (localAppData[2] != '\\' && localAppData[2] != '/')))
+            throw new ArgumentException("MAX3_LAB_ROOT_NOT_LOCAL_ABSOLUTE");
+        string canonical = Path.GetFullPath(localAppData);
+        StringComparison comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!String.Equals(localAppData.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            canonical.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), comparison))
+            throw new ArgumentException("MAX3_LAB_ROOT_NOT_CANONICAL");
+        for (DirectoryInfo directory = new DirectoryInfo(canonical); directory != null; directory = directory.Parent)
+            CheckLabPath(directory.FullName, true, false);
+        return canonical;
+    }
+
+    static void CheckLabPath(string path, bool directory, bool mayBeAbsent)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { if (mayBeAbsent) return; throw; }
+        catch (DirectoryNotFoundException) { if (mayBeAbsent) return; throw; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("MAX3_LAB_REPARSE_POINT");
+        if (((attributes & FileAttributes.Directory) != 0) != directory)
+            throw new IOException("MAX3_LAB_PATH_WRONG_TYPE");
     }
 
     public static bool IsLaboratoryRequested(string[] args)

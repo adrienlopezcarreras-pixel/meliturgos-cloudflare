@@ -42,6 +42,48 @@ public static class CompanionExecutionContextSmoke
         try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, ""); }
         catch (ArgumentException) { rejected = true; }
         Check(rejected, "invalid root");
+        string fixture = Path.Combine(root, "mel-lab-context-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try {
+            var clean = CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture);
+            Check(!Directory.Exists(clean.DataDirectory), "preflight must not create storage");
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, Path.Combine(fixture, "..")); }
+            catch (ArgumentException) { rejected = true; }
+            Check(rejected, "noncanonical lab root");
+            File.WriteAllText(clean.DataDirectory, "fixture");
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+            catch (IOException) { rejected = true; }
+            Check(rejected, "laboratory path must be directory");
+            File.Delete(clean.DataDirectory);
+            Directory.CreateDirectory(clean.DataDirectory);
+            Directory.CreateDirectory(clean.ConfigPath);
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+            catch (IOException) { rejected = true; }
+            Check(rejected, "configuration must be a regular file");
+            Directory.Delete(clean.ConfigPath);
+            Directory.Delete(clean.DataDirectory);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                string target = Path.Combine(fixture, "junction-target");
+                Directory.CreateDirectory(target);
+                var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                    "/d /c mklink /J \"" + clean.DataDirectory + "\" \"" + target + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (var proc = System.Diagnostics.Process.Start(psi)) {
+                    proc.WaitForExit();
+                    Check(proc.ExitCode == 0, "temporary junction creation");
+                }
+                try {
+                    rejected = false;
+                    try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+                    catch (IOException error) { rejected = error.Message == "MAX3_LAB_REPARSE_POINT"; }
+                    Check(rejected, "laboratory junction is rejected");
+                } finally { Directory.Delete(clean.DataDirectory); }
+            }
+        } finally { Directory.Delete(fixture, true); }
         Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");
         Check(CompanionExecutionContext.IsLaboratoryRequested(null), "environment laboratory gate");
         var inherited = CompanionExecutionContext.FromArguments(new string[0], root);
