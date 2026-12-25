@@ -147,6 +147,11 @@ export function authorizeDevelopmentPlan(preflight, inspection) {
   if (!inspection || inspection.status !== 'COMPLETE' || !Array.isArray(inspection.evidence) || inspection.evidence.length === 0) {
     throw Object.assign(new Error('CODE_INSPECTION_REQUIRED'), { code: 'CODE_INSPECTION_REQUIRED' });
   }
+  if (preflight.council?.removed === true || preflight.council?.ok === false) {
+    throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+      code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'
+    });
+  }
   if (preflight?.council?.degraded === true || preflight?.council?.status === 'DEGRADED') {
     throw Object.assign(new Error('TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'), {
       code: 'TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'
