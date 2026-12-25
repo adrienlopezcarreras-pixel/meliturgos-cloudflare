@@ -355,30 +355,13 @@ function councilRecoveryPrompt({ userText, responseText, assessment, toolResults
 }
 
 async function runCouncilRecovery({ runtime, env, userText, responseText, assessment, toolResults, capabilityManifest }) {
-  try {
-    const result = await runtime.bus.execute('model.council', {
-      request: { prompt: councilRecoveryPrompt({ userText, responseText, assessment, toolResults, capabilityManifest }) },
-      capability: 'REASONING',
-      maxCandidates: 4,
-      timeoutMs: 30_000,
-    }, nativeCapabilityContext(env));
-    const guidance = String(result?.synthesis?.text || '').trim();
-    if (!guidance) return { attempted:true, succeeded:false, code:'COUNCIL_RECOVERY_EMPTY' };
-    return {
-      attempted:true,
-      succeeded:true,
-      guidance,
-      status:String(result?.status || ''),
-      independent_response_count:Number(result?.independent_response_count || 0),
-      provider_failure_count:Number(result?.provider_failure_count || 0),
-    };
-  } catch (error) {
-    return {
-      attempted:true,
-      succeeded:false,
-      code:String(error?.code || error?.message || 'COUNCIL_RECOVERY_FAILED').slice(0, 180),
-    };
-  }
+  // Council removed. Recovery no longer uses Council.
+  return {
+    attempted: false,
+    succeeded: false,
+    code: 'COUNCIL_REMOVED',
+    removed: true,
+  };
 }
 
 async function persistCouncilRecoveryXp(env, {
