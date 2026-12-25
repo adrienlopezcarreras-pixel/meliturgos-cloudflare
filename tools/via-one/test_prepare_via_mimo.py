@@ -25,8 +25,8 @@ class Integration(unittest.TestCase):
         cls.inputs=Path(BASE)
         cls.out=Path(cls.tmp.name)/'candidate'
         cls.manifest=prepare(cls.inputs,cls.out)
-        cls.cs=(cls.out/'VIA.6013.mimo.review.cs').read_text()
-        cls.html=(cls.out/'resources'/'VIA-ONE.html').read_text()
+        cls.cs=(cls.out/'VIA.6013.mimo.review.cs').read_text(encoding='utf-8')
+        cls.html=(cls.out/'resources'/'VIA-ONE.html').read_text(encoding='utf-8')
     @classmethod
     def tearDownClass(cls): cls.tmp.cleanup()
     def test_exact_model_no_fallback(self):
@@ -65,6 +65,6 @@ class Integration(unittest.TestCase):
     def test_javascript_syntax(self):
         scripts=re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',self.html,re.S)
         self.assertEqual(len(scripts),1)
-        p=Path(self.tmp.name)/'page.js';p.write_text(scripts[0]);subprocess.run(['node','--check',str(p)],check=True)
+        p=Path(self.tmp.name)/'page.js';p.write_text(scripts[0],encoding='utf-8');subprocess.run(['node','--check',str(p)],check=True)
 
 if __name__=='__main__':unittest.main()

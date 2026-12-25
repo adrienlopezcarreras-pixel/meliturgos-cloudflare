@@ -35,3 +35,9 @@ Choix automatique exact MiMo, absence bloquante, aucun fallback automatique, con
 Directive IA : `docs/WORKERS_AI_DEPRECATION_20261106.md` reste applicable aux futurs changements Cloudflare ; ce lot est strictement Ollama loopback et ne change aucun fournisseur cloud.
 
 Statut IN_PROGRESS / XP MEL : NON (règles existantes : preuve intégrée, sélection locale explicite et anti-fallback).
+
+
+## Qualification Windows et diagnostic de rafraîchissement — 26 décembre
+- Le poste réel confirme HTTP 404 / `ASSET_NOT_FOUND` sur la route authentifiée de téléchargement de Companion. La branche candidate actuelle contient bien les deux fichiers assets/ et dist/ de même blob Git `e6b5a84110ed5df9f149e224300435da4684ee43`; le code annonce le moteur 1.5.51. Le serveur ne fournit pas le fichier : identifier la provenance du déploiement et le manifeste effectivement servi avant de réparer. Le reçu d'inventaire source ne constitue pas cette preuve.
+- Ne pas remplacer le moteur intégré signé 1.5.50 par un téléchargement non signé ; l'hôte doit refuser tout moteur intégré dont les octets diffèrent.
+- Qualification privée Windows : commit initial `1b9c8709a2d8f45f6b60ae2e5b8001d27093c41a`, run 51862714006. Defender actif et checkout réussis, première exécution arrêtée par l'encodage Windows implicite des tests Python, avant compilation. Correction explicite UTF-8 ; relancer sur le même patch source, puis vérifier compilation, inventaire statique et scan. Ne pas traiter la CI comme un résultat de recette fonctionnelle.
