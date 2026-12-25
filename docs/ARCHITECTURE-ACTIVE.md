@@ -17,7 +17,7 @@ Ports use `src/core/contracts.js`: `method(input, context)`, fail-closed `NOT_IM
 | Model Council | `src/models/model-council.js` | port contract | SCAFFOLDED |
 | Capability Bus | `src/capabilities/capability-bus.js`, `src/capabilities/default-bus.js` | MEL + contract tests | WORKING_INTEGRATED (echo only) |
 | Plugins | `src/plugins/sdk.js`, validator/registry/loader facades, lifecycle | contract test | SCAFFOLDED |
-| Modules/Module Lab | `src/modules/`, `src/core/orchestrator/gen2-runtime.js`, lifecycle | MEL + module/contract tests | WORKING_MOCK_ONLY |
+| Modules/Module Lab | `src/modules/`, `src/core/orchestrator/gen2-runtime.js`, lifecycle | MEL + module/contract tests | WORKING_MOCK_ONLY; `moduleLab.prove` requiert un chargeur serveur de preuves exactes (tests, sandbox, sécurité et activation), non configuré par défaut |
 | Connectors | `src/connectors/sdk.js`, registry, connection runner, provider adapters | `scripts/test-connections.mjs`, connector tests | SCAFFOLDED; OAuth BLOCKED_EXTERNAL |
 | Media | `src/media/media-service.js`, `media-generation-service.js` | existing media tests | PARTIAL; R2/auth dependent |
 | Professor/Teachers | `src/professor/`, `src/teachers/teacher-interface.js` | professor + contract tests | PARTIAL |

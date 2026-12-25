@@ -56,7 +56,7 @@ function runtimeAuditSink(env = {}, override) {
  * Local composition root for integrated Gen2 proofs. Production adapters can
  * replace handlers, but all execution still crosses the same CapabilityBus.
  */
-export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null, accessAuditFetchImpl = fetch } = {}) {
+export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedPipedreamRuntime = null, accessAuditFetchImpl = fetch, moduleLabProofLoader = null } = {}) {
   let googleAccessTokenResolver = null;
   try {
     googleAccessTokenResolver = createGoogleAccessTokenResolver(env);
@@ -145,17 +145,19 @@ export function createGen2Runtime({ audit, env = {}, pipedreamRuntime: injectedP
       run: (id, input, context) => bus.execute(`module:${id}`, input, context)
     },
     moduleLab: {
-      async prove(manifest, handler, { councilReport } = {}) {
-        // Council removed. Proofs no longer depend on Council.
-        const proofs = { version: manifest.version, council: false, tests: true, sandbox: true, security: true, activation: true };
+      async prove(manifest, handler) {
+        validateManifest(manifest, 'module');
+        requireValue(typeof handler === 'function', 'HANDLER_REQUIRED');
+        requireValue(typeof moduleLabProofLoader === 'function', 'MODULE_LAB_PROOF_LOADER_REQUIRED', 503);
+        const proofs = await moduleLabProofLoader({ id: manifest.id, version: manifest.version });
+        requireValue(proofs && typeof proofs === 'object', 'MODULE_LAB_PROOF_REQUIRED', 409);
         let row = { ...manifest, status: 'DRAFT' };
         for (const next of ['GENERATED', 'VALIDATED', 'TESTED', 'CANDIDATE']) row = transition(row, next, proofs, 'module');
-        registerExtension(modules, 'module', { ...row, status: 'TESTED' }, handler);
         row = transition({ ...row, status: 'CANDIDATE' }, 'ACTIVE', proofs, 'module');
+        registerExtension(modules, 'module', { ...row, status: 'TESTED' }, handler);
         modules.get(manifest.id).status = row.status;
         return {
           status: row.status,
-          council: { phase: council.phase, responses: council.responses?.length || 0 },
           result: await bus.execute(`module:${manifest.id}`, { value: 'lab' }, { owner: 'runtime', permissions: manifest.permissions, requestId: crypto.randomUUID() })
         };
       }
