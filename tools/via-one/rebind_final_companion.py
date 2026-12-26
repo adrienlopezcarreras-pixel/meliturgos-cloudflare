@@ -53,6 +53,38 @@ def replace_exact(raw, old, new, count):
     return raw.replace(old, new)
 
 
+def harden_classic_receipts(cs):
+    """Bind ClassicTabs confirmations to delivered commands and exact targets.
+
+    Apply only to the independently pinned review source (verify_review).
+    The addon sends total=c.targets.length after processing every target.
+    No change to addon, named pipe, UI, permissions or STOP.
+    """
+    begin = b"internal sealed class ClassicTabs\n{"
+    end = b"internal static class MelApp"
+    require(cs.count(begin) == 1 and cs.count(end) == 1, "VIA_CLASSIC_SOURCE_SHAPE")
+    start = cs.index(begin)
+    stop = cs.index(end, start)
+    old = cs[start:stop]
+    new = old
+    edits = (
+        (b"\tprivate object pending;", b"\tprivate object pending;\n\n\tprivate int expectedTotal;"),
+        (b"\t\t\tpending = null;\n\t\t\tmessage = ", b"\t\t\tpending = null;\n\t\t\texpectedTotal = 0;\n\t\t\tmessage = "),
+        (b"\t\t\tpending = null;\n\t\t\treceipt = ", b"\t\t\tpending = null;\n\t\t\texpectedTotal = 0;\n\t\t\treceipt = "),
+        (b"\t\t\treceipt = Guid.NewGuid().ToString(\"N\");", b"\t\t\texpectedTotal = array.Length;\n\t\t\treceipt = Guid.NewGuid().ToString(\"N\");"),
+        (b'if (receipt == "" || receipt != MissionHub.Str(d, "receipt"))', b'if (receipt == "" || pending != null || receipt != MissionHub.Str(d, "receipt"))'),
+        (b"if (num < 1 || num > 30 || num2 < 0 || num2 > num)", b"if (num != expectedTotal || num < 1 || num > 30 || num2 < 0 || num2 > num)"),
+        (b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;", b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;\n\t\t\t\texpectedTotal = 0;"),
+    )
+    for before, after in edits:
+        require(new.count(before) == 1, "VIA_CLASSIC_SOURCE_SHAPE")
+        new = new.replace(before, after)
+    require(new.count(b"expectedTotal") == 6 and
+            new.count(b"pending != null || receipt !=") == 1,
+            "VIA_CLASSIC_READBACK")
+    return cs[:start] + new + cs[stop:]
+
+
 def replace_embedded(cs, old_engine, new_engine, old_id):
     """Pure byte transformation. Caller must independently verify inputs."""
     old_sha, new_sha = digest(old_engine).encode(), digest(new_engine).encode()
@@ -107,6 +139,7 @@ def prepare(target, release, root, output):
     manifest, cs, resources = verify_review(root, gate.read_plain)
     signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
     require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
+    cs = harden_classic_receipts(cs)
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
                                           REVIEW_COMPONENT.encode())
     resources["via."+ENGINE] = signed
@@ -179,6 +212,34 @@ class RebindTests(unittest.TestCase):
     def test_already_present(self):
         with self.assertRaisesRegex(ValueError, "ALREADY_PRESENT"):
             replace_embedded(self.cs+base64.b64encode(self.new),self.old,self.new,self.ident)
+
+    def classic_fixture(self):
+        return (b"prefix\ninternal sealed class ClassicTabs\n{\n"
+                b"\tprivate object pending;\n"
+                b"\t\t\tpending = null;\n\t\t\tmessage = \"expired\";\n"
+                b"\t\t\tpending = null;\n\t\t\treceipt = \"\";\n"
+                b"\t\t\treceipt = Guid.NewGuid().ToString(\"N\");\n"
+                b'if (receipt == "" || receipt != MissionHub.Str(d, "receipt"))\n'
+                b"if (num < 1 || num > 30 || num2 < 0 || num2 > num)\n"
+                b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;\n"
+                b"}\ninternal static class MelApp\nsuffix")
+
+    def test_classic_receipt_constraints(self):
+        raw = self.classic_fixture()
+        changed = harden_classic_receipts(raw)
+        self.assertIn(b"expectedTotal = array.Length;", changed)
+        self.assertIn(b"pending != null || receipt !=", changed)
+        self.assertIn(b"num != expectedTotal ||", changed)
+        self.assertEqual(changed.count(b"expectedTotal = 0;"), 3)
+        self.assertTrue(changed.startswith(b"prefix"))
+        self.assertTrue(changed.endswith(b"suffix"))
+
+    def test_classic_wrong_shape_and_reapplication_refused(self):
+        raw = self.classic_fixture()
+        for bad in (raw.replace(b"private object pending;", b"private object changed;"),
+                    raw + b"internal static class MelApp", harden_classic_receipts(raw)):
+            with self.assertRaisesRegex(ValueError, "CLASSIC_SOURCE_SHAPE"):
+                harden_classic_receipts(bad)
 
     def test_duplicate_json(self):
         with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON"):
