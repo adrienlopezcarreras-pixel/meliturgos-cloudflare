@@ -73,3 +73,24 @@ test('expired receipt is preserved rather than disguised as an answer', async ()
   const f = fixture({ rows: [receipt({ status: 'EXPIRED' })] });
   assert.deepEqual(await f.consult(poll), { id, status: 'EXPIRED' });
 });
+
+test('MAX3 rejects a non-boolean authority verdict before loading or calling the bus', async () => {
+  for (const verdict of [1, 'true', {}, []]) {
+    const f = fixture({ authority: () => verdict });
+    await assert.rejects(f.consult(request), { code: 'MAX3_CHATGPT_AUTHORITY_REVOKED' });
+    assert.equal(f.loads(), 0);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('revocation while a request or poll is in flight refuses its receipt without dispatching again', async () => {
+  for (const operation of [request, poll]) {
+    let checks = 0;
+    const f = fixture({ authority: () => ++checks <= 2,
+      rows: [receipt({status:'ANSWERED',provenance:'chatgpt-companion',answer:'late advice'})] });
+    await assert.rejects(f.consult(operation), { code: 'MAX3_CHATGPT_AUTHORITY_REVOKED' });
+    assert.equal(f.calls.length, 1);
+    await assert.rejects(f.consult(operation), { code: 'MAX3_CHATGPT_AUTHORITY_REVOKED' });
+    assert.equal(f.calls.length, 1);
+  }
+});

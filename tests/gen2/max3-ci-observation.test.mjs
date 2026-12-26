@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {inspectMax3GitHubCI,parseMax3CiPolicy,reconcileMax3CiObservation} from '../../src/max3/ci-observation.js';
 import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
 
@@ -145,4 +146,20 @@ test('migration of a historical green is receipt-bound and revoked observation c
   assert.equal(wrong.lastVerified,null);
   assert.equal(reconcileMax3CiObservation({proof,repository,observed:{status:'MAX3_CI_AUTHORITY_REQUIRED',verified:false},
     previous:green,lastVerified:green}),null);
+});
+
+
+test('the qualification runbook enumerates the ten admitted contracts and a valid seven-workflow candidate policy',()=>{
+  const doc=readFileSync(new URL('../../docs/MAX3_FIRST_MISSION_QUALIFICATION.md',import.meta.url),'utf8');
+  const raw=readFileSync(new URL('../../docs/MAX3_CI_QUALIFICATION_POLICY.json',import.meta.url),'utf8');
+  const rules=parseMax3CiPolicy(raw);
+  assert.equal(rules?.length,7);
+  const rows=[...doc.matchAll(/^\| (MEL-[A-Z]+-\d+) \| `([^\x60]+)` \| (.+) \|$/gm)];
+  assert.deepEqual(rows.map(row=>row[1]),['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01']);
+  for(const [,id,path,tests] of rows){
+    const c=auditEditContract(id);
+    assert.equal(c.path,path);
+    assert.deepEqual([...tests.matchAll(/`([^\x60]+)`/g)].map(m=>m[1]),c.testPaths);
+  }
+  assert.match(doc,/Désactiver uniquement `MAX3_ORCHESTRATOR_ENABLED` n'est pas une procédure d'arrêt/);
 });

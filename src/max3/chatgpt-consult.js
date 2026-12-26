@@ -22,17 +22,21 @@ export function createMax3ChatGPTConsult({ missionId, owner, loadBus, checkAutho
     if (poll ? !validId(id) : (id != null || typeof question !== 'string' || !question.trim() ||
         question.length > 8000 || typeof context !== 'string' || context.length > 6000))
       fail('MAX3_CHATGPT_REQUEST_INVALID');
-    if (!await checkAuthority()) fail('MAX3_CHATGPT_AUTHORITY_REVOKED');
+    if (await checkAuthority() !== true) fail('MAX3_CHATGPT_AUTHORITY_REVOKED');
     bus ??= await loadBus();
     if (!bus || typeof bus.execute !== 'function' || typeof bus.list !== 'function' ||
         ![REQUEST, GET].every(capability => bus.list().some(row => row.id === capability &&
           row.enabled === true && row.health === 'HEALTHY')))
       fail('MAX3_CHATGPT_TRANSPORT_UNAVAILABLE');
     // Loading the canonical bus can take time; recheck the owner/device fence.
-    if (!await checkAuthority()) fail('MAX3_CHATGPT_AUTHORITY_REVOKED');
+    if (await checkAuthority() !== true) fail('MAX3_CHATGPT_AUTHORITY_REVOKED');
     const row = await bus.execute(poll ? GET : REQUEST, poll ? { id } : {
       question, context, conversation_id: correlation, request_key: correlation,
     }, { owner, requestId: correlation });
+    // A real queue operation may already have completed while STOP changed.
+    // Do not accept its receipt or advice after revocation; the orchestrator
+    // retains its durable correlation key and never blindly resubmits.
+    if (await checkAuthority() !== true) fail('MAX3_CHATGPT_AUTHORITY_REVOKED');
     if (!row || !validId(row.id) || (poll && row.id !== id) ||
         row.conversation_id !== correlation || row.answer_is_advisory !== true ||
         !ESTABLISHED.has(row.status) ||
