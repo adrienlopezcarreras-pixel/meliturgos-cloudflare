@@ -29,13 +29,17 @@ async function command(program, args, cwd, { trim = true, testProcess = false } 
         TMP:profile,TEMP:profile,TMPDIR:profile,GIT_CONFIG_NOSYSTEM:'1',
         GIT_CONFIG_GLOBAL:path.join(profile,'gitconfig'),GIT_TERMINAL_PROMPT:'0' });
     }else{
-      env={...process.env,GIT_TERMINAL_PROMPT:'0'};
-      delete env.NODE_TEST_CONTEXT;
-      delete env.NODE_OPTIONS;
-      delete env.NODE_PATH;
-      delete env.GIT_DIR;
-      delete env.GIT_WORK_TREE;
-      delete env.GIT_INDEX_FILE;
+      // Git-specific environment can redirect object databases, refs, config
+      // and signing/transport commands even when all argv are explicit.
+      // Scope the effective Git configuration to this repository; retain
+      // the separately provisioned OpenPGP home (when applicable).
+      env=Object.fromEntries(Object.entries(process.env).filter(([key])=> {
+        const name=key.toUpperCase();
+        return !name.startsWith('GIT_') && !name.startsWith('SSH_') &&
+          !['NODE_TEST_CONTEXT','NODE_OPTIONS','NODE_PATH'].includes(name);
+      }));
+      Object.assign(env,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:devNull,
+        GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'});
     }
     const result = await execFileAsync(program, args, {
       cwd, timeout: 110_000, maxBuffer: 1024 * 1024,

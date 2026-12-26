@@ -765,3 +765,32 @@ test('MAX3 rejects a different directory substituted during an authority callbac
   assert.ok((await readFile(path.join(root+'.original',commandId,'src/diagnostics/domain-audit.js'),'utf8')).includes(originalLine));
   assert.equal(run(f.repo,'for-each-ref','--format=%(refname)',`refs/max3/${commandId}`),'');
 });
+
+
+test('MAX3 Git execution and reconciliation ignore inherited repository and config overrides',async t=>{
+  const f=await fixture(t);
+  const hostile={
+    GIT_COMMON_DIR:path.join(f.root,'nonexistent-common'),
+    GIT_OBJECT_DIRECTORY:path.join(f.root,'nonexistent-objects'),
+    GIT_CONFIG_COUNT:'1',
+    GIT_CONFIG_KEY_0:'gpg.format',
+    GIT_CONFIG_VALUE_0:'x509',
+    GIT_CONFIG_GLOBAL:path.join(f.root,'foreign-config'),
+    GIT_SSH_COMMAND:'false',
+    SSH_AUTH_SOCK:path.join(f.root,'foreign-agent'),
+  };
+  await writeFile(hostile.GIT_CONFIG_GLOBAL,'[core]\n\tbare = true\n');
+  const previous=Object.fromEntries(Object.keys(hostile).map(k=>[k,process.env[k]]));
+  let result;
+  try {
+    Object.assign(process.env,hostile);
+    result=await executeMax3AuditEdit(options(f));
+    assert.deepEqual(await executeMax3AuditEdit(options(f)),result);
+    for(const [k,v] of Object.entries(hostile))assert.equal(process.env[k],v);
+  } finally {
+    for(const [k,v] of Object.entries(previous))if(v===undefined)delete process.env[k];else process.env[k]=v;
+  }
+  assert.equal(result.signer_fingerprint,f.signer.fingerprint);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref),result.commit_sha);
+  assert.equal(run(f.repo,'rev-parse','HEAD'),f.baseSha);
+});
