@@ -189,6 +189,23 @@ test('a report only claims real CI verification for the exact commit of a non si
   const ok = buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit, ci: { conclusion: 'success', sha: commit.sha } });
   assert.equal(ok.qualification, 'REAL_CI_VERIFIED');
   assert.equal(ok.done, false);
+  for (const [invalidCommit, ci] of [
+    [null, { conclusion: 'success' }],
+    [{}, { conclusion: 'success' }],
+    [{ sha: '' }, { conclusion: 'success', sha: '' }],
+    [{ sha: 'malformed' }, { conclusion: 'success', sha: 'malformed' }],
+  ]) {
+    const report = buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit: invalidCommit, ci });
+    assert.equal(report.qualification, 'REAL_UNVERIFIED');
+    assert.equal(report.verification.ci.matches_commit, false);
+    assert.equal(report.done, false);
+  }
+  for (const badAttempts of [[], [{ result: 'COMMITTED', tests_ok: false }], [{ result: 'PENDING', tests_ok: true }]]) {
+    assert.equal(buildMissionReport({ mission, attempts: badAttempts, outcome: 'COMMITTED', commit,
+      ci: { conclusion: 'success', sha: commit.sha } }).qualification, 'REAL_UNVERIFIED');
+  }
+  assert.equal(buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit, simulated: true,
+    ci: { conclusion: 'success', sha: commit.sha } }).qualification, 'SIMULATED_NOT_QUALIFYING');
 });
 
 test('MAX3 modules hash without Node built-ins and match node:crypto, so the Worker bundle stays valid', async () => {
