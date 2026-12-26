@@ -23,9 +23,30 @@ La transmission de ce contexte aux enfants n'est pas encore implémentée.
 Le contexte natif rejette maintenant, en lecture seule, une racine laboratoire
 non canonique/non locale, un point de réanalyse dans ses ancêtres ou dans
 les chemins de configuration/moteur, et les mauvais types de fichiers.
-Cette vérification ne crée rien et ne ferme pas les courses de substitution
-ni les liens physiques ; les ACL, l'identité séparée, la création sûre et
-la propagation aux enfants restent exigées. Le refus de démarrer reste actif.
+Cette première vérification ne crée rien et ne ferme pas les courses de substitution.
+Le contrôle natif de stockage suivant est désormais disponible **en lecture seule** :
+il exige deux SID de comptes distincts, le SID effectif du compte laboratoire,
+un volume local fixe NTFS, le propriétaire du laboratoire pour chaque entrée,
+une DACL protégée à la racine et des ACE d'autorisation limitées à ce compte
+et à SYSTEM (accès complet du compte laboratoire). Il refuse les points de
+réanalyse, les ACE inconnues, les répertoires/fichiers de type incorrect, et,
+via le handle de chaque fichier, tout nombre de liens physiques différent de 1.
+Le parcours est borné à 4 096 entrées ; un échec d'accès ou de lecture refuse
+le contrôle.
+
+La commande dédiée `--max3-lab-storage-check <SID_LAB> <SID_PRODUCTION>`
+est traitée avant toute initialisation de production et quitte avec code 0
+uniquement après ces contrôles, code 2 sinon. Elle ne crée ni répertoire,
+ni configuration, ni processus enfant. Les SID doivent provenir d'une
+identification réellement indépendante des deux comptes, pas d'une valeur
+inventée ; la commande n'atteste pas leur provenance. Elle exige les fichiers
+de configuration et moteur déjà présents, sans lire leur contenu.
+La fixture Windows utilise uniquement un répertoire temporaire, un SID
+synthétique distinct et des fichiers sans secrets. Elle ne prouve pas une
+isolation multi-comptes réelle ni une absence de privilèges administrateur.
+La vérification est ponctuelle : les courses de substitution, la création
+sécurisée, le confinement des enfants et les autorisations restent à qualifier.
+Le refus de démarrer reste actif.
 
 L'absence de déploiement et de mutation des données ou secrets de production
 est un prérequis, pas une propriété déjà démontrée. Ce laboratoire ne démontre

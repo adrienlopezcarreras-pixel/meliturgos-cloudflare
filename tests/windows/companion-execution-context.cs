@@ -8,6 +8,108 @@ public static class CompanionExecutionContextSmoke
         if (!condition) throw new Exception(message);
     }
 
+    static void Reject(Action action, string expected)
+    {
+        try { action(); }
+        catch (Exception error) { Check(error.Message == expected, "expected " + expected + ", got " + error.Message); return; }
+        throw new Exception("expected refusal: " + expected);
+    }
+
+    static System.Security.AccessControl.DirectorySecurity PrivateDirectoryAcl(
+        System.Security.Principal.SecurityIdentifier owner)
+    {
+        var acl = new System.Security.AccessControl.DirectorySecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(owner,
+            System.Security.AccessControl.FileSystemRights.FullControl,
+            System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+            System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        return acl;
+    }
+
+    static System.Security.AccessControl.FileSecurity PrivateFileAcl(
+        System.Security.Principal.SecurityIdentifier owner)
+    {
+        var acl = new System.Security.AccessControl.FileSecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(owner,
+            System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        return acl;
+    }
+
+    static void CreateLink(string mode, string link, string target)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/d /c mklink " + mode + " \"" + link + "\" \"" + target + "\"");
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        using (var proc = System.Diagnostics.Process.Start(psi)) {
+            proc.WaitForExit();
+            Check(proc.ExitCode == 0, "temporary link creation");
+        }
+    }
+
+    // One-account synthetic ACL/NTFS fixture; not a qualification of actual
+    // production-vs-lab Windows identities. Never touches an installed engine.
+    static void InspectStorageFixture(string parent)
+    {
+        var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+        System.Security.Principal.SecurityIdentifier current;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) current = identity.User;
+        // A non-existent fixture SID, not a claimed production user.
+        var other = new System.Security.Principal.SecurityIdentifier("S-1-5-21-555055501-555055502-555055503-55505");
+        if (current.Equals(other)) throw new Exception("synthetic SID collision");
+        Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(current));
+        File.WriteAllText(context.ConfigPath, "{}");
+        File.WriteAllText(context.EnginePath, "# fixture only");
+        File.SetAccessControl(context.ConfigPath, PrivateFileAcl(current));
+        File.SetAccessControl(context.EnginePath, PrivateFileAcl(current));
+        Func<int> inspect = () => context.InspectIsolatedStorage(current.Value, other.Value);
+        try {
+            Check(inspect() == 3, "private NTFS tree checked");
+            Reject(() => context.InspectIsolatedStorage(current.Value, current.Value), "MAX3_LAB_STORAGE_IDENTITIES_NOT_DISTINCT");
+            Reject(() => context.InspectIsolatedStorage(other.Value, current.Value), "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+            var broad = PrivateDirectoryAcl(current);
+            broad.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null),
+                System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Allow));
+            Directory.SetAccessControl(context.DataDirectory, broad);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE"); }
+            finally { Directory.SetAccessControl(context.DataDirectory, PrivateDirectoryAcl(current)); }
+            var unprotected = PrivateDirectoryAcl(current);
+            unprotected.SetAccessRuleProtection(false, true);
+            Directory.SetAccessControl(context.DataDirectory, unprotected);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNPROTECTED"); }
+            finally { Directory.SetAccessControl(context.DataDirectory, PrivateDirectoryAcl(current)); }
+            var foreignFile = PrivateFileAcl(current);
+            foreignFile.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(other,
+                System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Allow));
+            File.SetAccessControl(context.ConfigPath, foreignFile);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE"); }
+            finally { File.SetAccessControl(context.ConfigPath, PrivateFileAcl(current)); }
+            string externalFixture = Path.Combine(parent, "outside-lab.txt");
+            string alias = Path.Combine(context.DataDirectory, "alias.txt");
+            File.WriteAllText(externalFixture, "synthetic outside file");
+            File.SetAccessControl(externalFixture, PrivateFileAcl(current));
+            CreateLink("/H", alias, externalFixture);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_FILE_ALIAS"); }
+            finally { File.Delete(alias); }
+            Check(File.ReadAllText(externalFixture) == "synthetic outside file", "outside fixture unchanged");
+            string nestedTarget = Path.Combine(parent, "outside-lab-directory");
+            Directory.CreateDirectory(nestedTarget);
+            string nestedLink = Path.Combine(context.DataDirectory, "nested-link");
+            CreateLink("/J", nestedLink, nestedTarget);
+            try { Reject(() => inspect(), "MAX3_LAB_REPARSE_POINT"); }
+            finally { Directory.Delete(nestedLink); }
+            Check(inspect() == 3, "clean tree remains valid");
+            Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only",
+                "storage check never changes fixture bytes");
+            Console.WriteLine("COMPANION_LAB_STORAGE_NTFS_FIXTURE_OK");
+        } finally { Directory.Delete(context.DataDirectory, true); }
+    }
+
     public static void Main()
     {
         string previousLabMode = Environment.GetEnvironmentVariable("MEL_LAB_MODE");
@@ -82,6 +184,7 @@ public static class CompanionExecutionContextSmoke
                     catch (IOException error) { rejected = error.Message == "MAX3_LAB_REPARSE_POINT"; }
                     Check(rejected, "laboratory junction is rejected");
                 } finally { Directory.Delete(clean.DataDirectory); }
+                InspectStorageFixture(fixture);
             }
         } finally { Directory.Delete(fixture, true); }
         Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");

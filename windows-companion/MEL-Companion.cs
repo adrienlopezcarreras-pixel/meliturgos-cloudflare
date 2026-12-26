@@ -76,6 +76,119 @@ internal sealed class CompanionExecutionContext
             throw new IOException("MAX3_LAB_PATH_WRONG_TYPE");
     }
 
+    // Point-in-time read-only storage inspection. This is not permission to
+    // start a process. The two account SIDs must come from an independently
+    // reviewed lab/production identity record; this method checks only the
+    // effective account and the supplied distinction, not that record's origin.
+    public int InspectIsolatedStorage(string approvedLabSid, string productionSid)
+    {
+        if (!IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_STORAGE_WINDOWS_ONLY");
+        var lab = new System.Security.Principal.SecurityIdentifier(approvedLabSid);
+        var production = new System.Security.Principal.SecurityIdentifier(productionSid);
+        if (!lab.IsAccountSid() || !production.IsAccountSid() || lab.Equals(production))
+            throw new InvalidOperationException("MAX3_LAB_STORAGE_IDENTITIES_NOT_DISTINCT");
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            if (identity.User == null || !identity.User.Equals(lab))
+                throw new InvalidOperationException("MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+        var drive = new DriveInfo(Path.GetPathRoot(DataDirectory));
+        if (drive.DriveType != DriveType.Fixed || !String.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("MAX3_LAB_STORAGE_NTFS_REQUIRED");
+        // Repeat structural checks; construction may have happened earlier.
+        ValidateLabRoot(Path.GetDirectoryName(DataDirectory));
+        CheckLabPath(DataDirectory, true, false);
+        CheckLabPath(ConfigPath, false, false);
+        CheckLabPath(EnginePath, false, false);
+        var system = new System.Security.Principal.SecurityIdentifier(
+            System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        const int maxEntries = 4096;
+        int discovered = 1, checkedEntries = 0;
+        var pending = new Stack<string>();
+        pending.Push(DataDirectory);
+        while (pending.Count != 0) {
+            string path = pending.Pop();
+            FileAttributes attributes = File.GetAttributes(path);
+            bool directory = (attributes & FileAttributes.Directory) != 0;
+            CheckLabPath(path, directory, false);
+            CheckLabAcl(path, directory, String.Equals(path, DataDirectory, StringComparison.OrdinalIgnoreCase), lab, system);
+            if (directory) {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(path)) {
+                    if (++discovered > maxEntries)
+                        throw new IOException("MAX3_LAB_STORAGE_ENTRY_LIMIT");
+                    pending.Push(entry);
+                }
+            } else {
+                CheckSingleFileLink(path);
+            }
+            checkedEntries++;
+        }
+        // No changes made. A subsequent launch still needs race-free opening,
+        // restricted process identity, separate secrets and independent proof.
+        return checkedEntries;
+    }
+
+    static void CheckLabAcl(string path, bool directory, bool root,
+        System.Security.Principal.SecurityIdentifier lab, System.Security.Principal.SecurityIdentifier system)
+    {
+        const System.Security.AccessControl.AccessControlSections sections =
+            System.Security.AccessControl.AccessControlSections.Owner | System.Security.AccessControl.AccessControlSections.Access;
+        System.Security.AccessControl.FileSystemSecurity acl = directory
+            ? (System.Security.AccessControl.FileSystemSecurity)Directory.GetAccessControl(path, sections)
+            : File.GetAccessControl(path, sections);
+        // Inspect the raw DACL. Do not accept an empty/null ACL, unsupported
+        // callbacks/object ACEs, broad principals or a different owner.
+        var raw = new System.Security.AccessControl.RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        if (raw.Owner == null || !raw.Owner.Equals(lab))
+            throw new IOException("MAX3_LAB_STORAGE_OWNER_MISMATCH");
+        var flags = raw.ControlFlags;
+        if ((flags & System.Security.AccessControl.ControlFlags.DiscretionaryAclPresent) == 0 ||
+            raw.DiscretionaryAcl == null ||
+            (root && (flags & System.Security.AccessControl.ControlFlags.DiscretionaryAclProtected) == 0))
+            throw new IOException("MAX3_LAB_STORAGE_DACL_UNPROTECTED");
+        bool labFullControl = false;
+        int fullControl = (int)System.Security.AccessControl.FileSystemRights.FullControl;
+        foreach (System.Security.AccessControl.GenericAce entry in raw.DiscretionaryAcl) {
+            var ace = entry as System.Security.AccessControl.CommonAce;
+            if (ace == null || ace.IsCallback ||
+                ace.AceType != System.Security.AccessControl.AceType.AccessAllowed ||
+                (!ace.SecurityIdentifier.Equals(lab) && !ace.SecurityIdentifier.Equals(system)))
+                throw new IOException("MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE");
+            if (ace.SecurityIdentifier.Equals(lab) &&
+                (ace.AceFlags & System.Security.AccessControl.AceFlags.InheritOnly) == 0 &&
+                (ace.AccessMask & fullControl) == fullControl)
+                labFullControl = true;
+        }
+        if (!labFullControl) throw new IOException("MAX3_LAB_STORAGE_ACCOUNT_ACCESS_INCOMPLETE");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LabFileInformation
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out LabFileInformation information);
+
+    static void CheckSingleFileLink(string path)
+    {
+        // A regular path may nevertheless be a hard link outside this tree.
+        // Query link count from a real file handle, not the filename or Get-Item.
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            LabFileInformation information;
+            if (!GetFileInformationByHandle(stream.SafeFileHandle, out information))
+                throw new IOException("MAX3_LAB_STORAGE_LINK_COUNT_UNAVAILABLE");
+            if ((information.FileAttributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                information.NumberOfLinks != 1)
+                throw new IOException("MAX3_LAB_STORAGE_FILE_ALIAS");
+        }
+    }
+
     public static bool IsLaboratoryRequested(string[] args)
     {
         return String.Equals(Environment.GetEnvironmentVariable("MEL_LAB_MODE"), "1", StringComparison.Ordinal) ||
@@ -3750,6 +3863,24 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // Reserved read-only storage check. Even invalid arguments exit here;
+        // never fall through to startup, configuration loading or provisioning.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 3 || !String.Equals(args[0], "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                int entries = context.InspectIsolatedStorage(args[1], args[2]);
+                Console.WriteLine("MAX3_LAB_STORAGE_INSPECTED " + entries);
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                // Stable code only. Exception details may include local paths.
+                Console.Error.WriteLine("MAX3_LAB_STORAGE_CHECK_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
         if (CompanionExecutionContext.IsLaboratoryRequested(args))
         {
             MessageBox.Show("Le mode laboratoire isolé n'est pas encore disponible. Aucun démarrage n'a été effectué.",

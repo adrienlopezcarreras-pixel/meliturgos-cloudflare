@@ -54,3 +54,22 @@ test('PowerShell laboratory opt-in refuses before reading production credentials
   assert.ok(planCheck >= 0 && planCheck < command.indexOf("mel.companion.desktop-view-request/v1"));
   assert.ok(planCheck < command.indexOf('Perform-Step $step'));
 });
+
+test('the native storage check is read-only and exits before production setup', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('static void Main(string[] args)'));
+  const check = main.indexOf('"--max3-lab-storage-check"');
+  const gate = main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)');
+  const region = main.slice(check,gate);
+  assert.ok(check >= 0 && check < gate);
+  assert.match(region,/Environment\.ExitCode = 2/);
+  assert.match(region,/context\.InspectIsolatedStorage\(args\[1\], args\[2\]\)/);
+  assert.match(region,/return;/);
+  assert.doesNotMatch(region,/MelApp\.|Process\.Start|Directory\.CreateDirectory|File\.Write/);
+  const storage = source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
+  for(const marker of ['identity.User.Equals(lab)','lab.Equals(production)','DriveType.Fixed','"NTFS"',
+    'DiscretionaryAclProtected','AceType.AccessAllowed','NumberOfLinks != 1','FileMode.Open','FileAccess.Read',
+    'MAX3_LAB_STORAGE_ENTRY_LIMIT','CheckLabPath(path, directory, false)'])
+    assert.ok(storage.includes(marker),marker);
+  assert.doesNotMatch(storage,/Directory\.CreateDirectory|File\.Write|SetAccessControl|Process\.Start/);
+});
