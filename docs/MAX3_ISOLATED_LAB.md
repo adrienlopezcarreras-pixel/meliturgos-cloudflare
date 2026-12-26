@@ -104,6 +104,58 @@ est un prérequis, pas une propriété déjà démontrée. Ce laboratoire ne dé
 pas à lui seul l'accès de Companion ou l'exécution du codeur MiMo.
 Le codeur prévu sur la base MAX3 actuelle est `mimo-v2.6:9b-q4_K_M` ; son digest et son utilisation réelle sont à qualifier, sans réutiliser les anciens reçus Qwen.
 
+### Préparation de l'appairage indépendant (sans mise en service)
+
+`src/max3/lab-pairing.js` contient un point d'entrée de worker **distinct,
+non importé par le worker principal**. Il n'est pas déployé. Ce composant
+d'appairage ne sert aucune commande de travail. Il exige un binding local
+`LAB_DB` et refuse un environnement contenant `DB` ou les identifiants
+MEL ordinaires. Le nom du binding ne prouve pas sa destination physique :
+une D1 locale dédiée et son absence d'accès à la production sont à
+qualifier indépendamment avant de le lancer. Le point d'entrée n'est
+accessible que par les deux routes POST de preuve et confirmation à
+l'origine exacte du laboratoire. Le worker ordinaire refuse désormais la
+namespace entière `max3-lab-` dans l'association et l'authentification
+device, avant consommation du code, écriture ou lecture des credentials.
+
+La préparation opérateur devra fournir séparément aux deux identités un
+secret aléatoire de 32 octets à usage unique et un ticket exact : identifiant
+d'appairage (32 hex), device laboratoire (80 caractères max), SHA source
+(40 hex), expiration UTC en ms (10 min max) et nonce client (32 octets).
+Le secret et le Bearer dérivé ne sont jamais sérialisés dans les requêtes ou
+réponses HTTP. Le secret n'est pas persisté dans la base. Les variables de
+composition du worker sont `MAX3_LAB_PAIRING_ENABLED`,
+`MAX3_LAB_PAIRING_ID`, `MAX3_LAB_PAIRING_DEVICE_ID`,
+`MAX3_LAB_PAIRING_SOURCE_SHA`, `MAX3_LAB_PAIRING_EXPIRES_AT` et
+`MAX3_LAB_PAIRING_SECRET` ; elles ne doivent pas être reprises de la
+production, ni exposées en ligne de commande ou dans les journaux.
+
+Le transcript HMAC-SHA-256 est l'UTF-8 du tableau JSON compact
+`[schema,origin,purpose,pairing_id,device_id,source_sha,expires_at,nonce]`,
+avec schema `mel.max3.lab-pairing/v1` et origin `http://127.0.0.1:17693`.
+Les domaines distincts sont `worker-proof`, `device-confirmation`,
+`device-token` et `worker-confirmed-halted`. Les preuves utilisent l'hex
+minuscule ; le token utilise Base64URL sans padding. Le client de référence
+JS vérifie la preuve du worker avant d'établir la confirmation, et le reçu
+authentifié après enregistrement. Les deux écritures D1 (reçu unique et
+device) appartiennent à un même batch, avec refus des tickets rejoués ou
+identifiants déjà présents : aucune réassociation, aucun unhalt, aucune
+commande, aucun grant implicite. Seul le hash SHA-256 du token est conservé
+dans la base, et le device est enregistré en STOP, sans capacités, chemins,
+applications, heartbeat ou permission locale.
+
+Les tests SQLite couvrent les scopes erronés, la preuve falsifiée, la
+concurrence, l'interruption transactionnelle et l'absence de mutation après
+refus. Cette preuve d'appairage ne qualifie ni le stockage DPAPI du client
+Windows, ni la provenance indépendante du SHA ou du secret, ni les
+opérations ultérieures. Un relais local pourrait retransmettre les preuves ;
+un transport de commandes authentifiant requêtes et réponses sans exposer
+le Bearer à un faux peer reste à raccorder et à qualifier. Un résultat HTTP
+perdu après confirmation doit être réconcilié par lecture du reçu de la base
+dédiée, jamais par réassociation automatique. Aucun démarrage Companion
+laboratoire, activation MAX3, installation ou mutation production n'est
+autorisé.
+
 ## Résultat déjà observé
 
 Sur Linux, un worker local au SHA

@@ -1,3 +1,4 @@
+import { isReservedLabComputerId } from '../max3/lab-device-identity.js';
 import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
 import { readHistoricalFenceRegistry, recordHistoricalFenceRegistry, historicalFenceClaimGuard, historicalFenceRegistryRequired, inspectHistoricalFenceAnchor, historicalFenceBootstrapObjectId, provisionHistoricalFenceAnchor } from "./companion-historical-fence-registry.js";
 import { isCompanionReceiptReason, isCompanionQueueState, isCompanionReceiptDeliveryState } from "./companion-receipt-diagnostics.js";
@@ -189,7 +190,9 @@ function hasInteractiveWindowsSession(device){
 function normalizeCommand(r){if(!r)return null;return {id:r.id,device_id:r.device_id,session_id:r.session_id,status:r.status,created_at:Number(r.created_at||0),claimed_at:r.claimed_at==null?null:Number(r.claimed_at),finished_at:r.finished_at==null?null:Number(r.finished_at),result:parse(r.result_json,null),error_code:r.error_code||null}}
 
 async function authDevice(request,env){
- await tables(env); const id=safe(request.headers.get("x-mel-computer-id")); const token=bearer(request);
+ const id=safe(request.headers.get("x-mel-computer-id"));
+ if(isReservedLabComputerId(id))return {ok:false,response:json({ok:false,code:"MAX3_LAB_DEVICE_ROUTE_REQUIRED"},403)};
+ await tables(env); const token=bearer(request);
  if(!id||!token)return {ok:false,response:json({ok:false,code:"COMPUTER_AUTH_REQUIRED"},401)};
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? AND token_hash=? LIMIT 1").bind(id,await sha(token)).first();
  if(!row)return {ok:false,response:json({ok:false,code:"COMPUTER_AUTH_INVALID"},401)};
@@ -214,6 +217,7 @@ async function consumePairCode(env,raw){
 
 async function pair(request,env){
  const b=await request.json().catch(()=>({}));
+ if(isReservedLabComputerId(safe(b.computer_id)))return json({ok:false,code:"MAX3_LAB_PAIRING_ROUTE_REQUIRED"},403);
  const owner=requireAuth(request,env);
  const requestedPairCode=safe(b.pair_code,32);
  if(!owner.ok&&!requestedPairCode)return owner.response;
