@@ -261,9 +261,11 @@ public static class CompanionExecutionContextSmoke
                 using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
                 using (var impersonation = identity.Impersonate()) {
                     Reject(() => job.Start(image, new[] {"--invalid-impersonation-probe"}, expectedImageSha), "MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
+                    Reject(() => context.InspectIsolatedStorageForAdmission(current.Value, other.Value), "MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
                 }
                 Check(!File.Exists(Path.Combine(temp, "child.ready")), "impersonated launch started no child");
                 Console.WriteLine("MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED");
+                Console.WriteLine("MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED");
                 // Real Windows PowerShell 5.1 under the same native job and
                 // account. No engine script, no network, no production data.
                 string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
@@ -419,14 +421,14 @@ public static class CompanionExecutionContextSmoke
             bool refused = false;
             try {
                 var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
-                otherContext.InspectIsolatedStorage(lab.Value, foreign.Value);
+                otherContext.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value);
             } catch (UnauthorizedAccessException) { refused = true; }
-              catch (InvalidOperationException error) { refused = error.Message == "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH"; }
+              catch (InvalidOperationException error) { refused = error.Message == "MAX3_LAB_CHILD_ACCOUNT_MISMATCH"; }
             Check(refused, "native storage inspector accepted a foreign account");
             bool relabelRefused = false;
             try {
                 var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
-                otherContext.InspectIsolatedStorage(foreign.Value, lab.Value);
+                otherContext.InspectIsolatedStorageForAdmission(foreign.Value, lab.Value);
             } catch (UnauthorizedAccessException) { relabelRefused = true; }
               catch (IOException error) { relabelRefused = error.Message == "MAX3_LAB_STORAGE_OWNER_MISMATCH"; }
             Check(relabelRefused, "foreign account relabelled the lab storage as its own");
@@ -443,8 +445,9 @@ public static class CompanionExecutionContextSmoke
             File.SetAccessControl(context.ConfigPath, PrivateFileAcl(lab));
             File.SetAccessControl(context.EnginePath, PrivateFileAcl(lab));
         }
-        Check(context.InspectIsolatedStorage(lab.Value, foreign.Value) == 3, "actual lab storage not accepted");
-        Reject(() => context.InspectIsolatedStorage(foreign.Value, lab.Value), "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+        Check(context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value) == 3, "actual non-admin lab storage not accepted");
+        Reject(() => context.InspectIsolatedStorageForAdmission(foreign.Value, lab.Value), "MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
+        Console.WriteLine("MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK");
         Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only", "fixture bytes changed");
         Console.WriteLine(phase == "create" ? "MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK" : "MAX3_NATIVE_STORAGE_LAB_RECHECK_OK");
     }
@@ -452,9 +455,28 @@ public static class CompanionExecutionContextSmoke
     public static void Main(string[] args)
     {
         if (args.Length != 0 && args[0] == "--native-storage-privileged-check") {
-            Check(args.Length == 3, "privileged fixture arguments");
+            Check(args.Length == 4, "privileged fixture arguments");
             Reject(() => CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]), "MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
             Console.WriteLine("MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED");
+            string parent = Path.GetFullPath(args[3]);
+            Check(Path.GetFileName(parent) == "work" &&
+                Path.GetFileName(Path.GetDirectoryName(parent)).StartsWith("max3-native-storage-fixture-", StringComparison.Ordinal),
+                "privileged storage fixture root");
+            var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+            var owner = new System.Security.Principal.SecurityIdentifier(args[1]);
+            Check(!Directory.Exists(context.DataDirectory), "privileged fixture root already exists");
+            Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(owner));
+            try {
+                File.WriteAllText(context.ConfigPath, "{}");
+                File.WriteAllText(context.EnginePath, "# fixture only");
+                File.SetAccessControl(context.ConfigPath, PrivateFileAcl(owner));
+                File.SetAccessControl(context.EnginePath, PrivateFileAcl(owner));
+                Check(context.InspectIsolatedStorage(args[1], args[2]) == 3, "privileged ACL-only control");
+                Reject(() => context.InspectIsolatedStorageForAdmission(args[1], args[2]), "MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+                Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only",
+                    "privileged storage admission altered fixture");
+                Console.WriteLine("MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED");
+            } finally { Directory.Delete(context.DataDirectory, true); }
             return;
         }
         if (args.Length != 0 && args[0] == "--native-storage-account") { NativeStorageAccountFixture(args); return; }

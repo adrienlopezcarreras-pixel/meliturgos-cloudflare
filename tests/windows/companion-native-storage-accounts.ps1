@@ -55,10 +55,14 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {
-      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
         if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
         Write-Output $required
       }
+    }
+    if ($phase -ceq 'create' -or $phase -ceq 'recheck') {
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK\s*$') { throw 'MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_MISSING' }
+      Write-Output 'MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK'
     }
     Write-Output $marker
   } finally {
@@ -76,11 +80,15 @@ try {
   $null=[IO.Directory]::CreateDirectory($work,(New-StorageFixtureAcl $true))
   [IO.File]::Copy((Resolve-Path -LiteralPath $FixtureExecutable).Path,$exe,$false)
   [IO.File]::WriteAllText((Join-Path $work 'positive-control.txt'),'native-storage-fixture')
-  $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value
+  $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value $work
   if ($LASTEXITCODE -ne 0 -or ($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED\s*$') {
     throw 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_NOT_REFUSED'
   }
   Write-Output 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED'
+  if (($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED\s*$') {
+    throw 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_MISSING'
+  }
+  Write-Output 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED'
   Invoke-StorageFixture 'child-job' $lab $labPassword 'MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK'
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
   Invoke-StorageFixture 'foreign' $foreign $foreignPassword 'MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED'

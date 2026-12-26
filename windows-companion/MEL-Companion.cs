@@ -127,6 +127,18 @@ internal sealed class CompanionExecutionContext
         return checkedEntries;
     }
 
+    // The operator-visible read-only admission must reject an otherwise
+    // valid ACL tree when the current identity is privileged or impersonated.
+    // Reuse the native process-token gate, but never start a child here.
+    internal int InspectIsolatedStorageForAdmission(string approvedLabSid, string productionSid)
+    {
+        if (!IsLaboratory) throw new InvalidOperationException("MAX3_LAB_STORAGE_WINDOWS_ONLY");
+        CompanionLabChildJob.AssertLaunchIdentity(approvedLabSid, productionSid);
+        int entries = InspectIsolatedStorage(approvedLabSid, productionSid);
+        CompanionLabChildJob.AssertLaunchIdentity(approvedLabSid, productionSid);
+        return entries;
+    }
+
     static void CheckLabAcl(string path, bool directory, bool root,
         System.Security.Principal.SecurityIdentifier lab, System.Security.Principal.SecurityIdentifier system)
     {
@@ -4381,7 +4393,7 @@ class Program
             try {
                 var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-                int entries = context.InspectIsolatedStorage(args[1], args[2]);
+                int entries = context.InspectIsolatedStorageForAdmission(args[1], args[2]);
                 Console.WriteLine("MAX3_LAB_STORAGE_INSPECTED " + entries);
                 Environment.ExitCode = 0;
             } catch (Exception ex) {

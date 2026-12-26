@@ -63,7 +63,7 @@ test('the native storage check is read-only and exits before production setup', 
   const region = main.slice(check,gate);
   assert.ok(check >= 0 && check < gate);
   assert.match(region,/Environment\.ExitCode = 2/);
-  assert.match(region,/context\.InspectIsolatedStorage\(args\[1\], args\[2\]\)/);
+  assert.match(region,/context\.InspectIsolatedStorageForAdmission\(args\[1\], args\[2\]\)/);
   assert.match(region,/return;/);
   assert.doesNotMatch(region,/MelApp\.|Process\.Start|Directory\.CreateDirectory|File\.Write/);
   const storage = source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
@@ -236,4 +236,22 @@ test('actual second-account fixture is confined to disposable hosted Windows CI,
   assert.ok(script.includes(`$psi.Arguments=('-NoProfile -NonInteractive -File "{0}"' -f $childFile)`),'credentialed process must receive a quoted path, not a literal variable');
   assert.match(script,/WriteAllText\(\$childFile,\$child/);
   assert.doesNotMatch(script,/EncodedCommand|Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
+});
+
+test('public storage admission refuses privileged and impersonated tokens even if ACL inspection would pass',async()=>{
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const main=source.slice(source.indexOf('static void Main(string[] args)'));
+  const check=main.slice(main.indexOf('"--max3-lab-storage-check"'),main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)'));
+  assert.match(check,/context\.InspectIsolatedStorageForAdmission\(args\[1\], args\[2\]\)/);
+  assert.doesNotMatch(check,/context\.InspectIsolatedStorage\(/);
+  const admission=source.slice(source.indexOf('internal int InspectIsolatedStorageForAdmission'),source.indexOf('static void CheckLabAcl'));
+  assert.match(admission,/CompanionLabChildJob\.AssertLaunchIdentity\(approvedLabSid, productionSid\);[\s\S]*InspectIsolatedStorage\(approvedLabSid, productionSid\);/);
+  assert.doesNotMatch(admission,/Process\.Start|Directory\.CreateDirectory|File\.Write/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED/);
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED/);
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  for(const marker of ['MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK'])
+    assert.ok(harness.includes(marker),marker);
 });

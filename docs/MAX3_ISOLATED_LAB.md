@@ -103,8 +103,11 @@ le contrôle.
 
 La commande dédiée `--max3-lab-storage-check <SID_LAB> <SID_PRODUCTION>`
 est traitée avant toute initialisation de production et quitte avec code 0
-uniquement après ces contrôles, code 2 sinon. Elle ne crée ni répertoire,
-ni configuration, ni processus enfant. Les SID doivent provenir d'une
+uniquement après ces contrôles **et** la vérification du jeton natif
+du processus (avant et après le contrôle ACL), code 2 sinon. Les jetons
+administrateur, UAC filtrés ou impersonés sont refusés même lorsque
+l'arbre NTFS serait accepté par l'inspecteur ACL seul. Elle ne crée
+ni répertoire, ni configuration, ni processus enfant. Les SID doivent provenir d'une
 identification réellement indépendante des deux comptes, pas d'une valeur
 inventée ; la commande n'atteste pas leur provenance. Elle exige les fichiers
 de configuration et moteur déjà présents, sans lire leur contenu.
@@ -1009,3 +1012,19 @@ Elle exige le marqueur `MAX3_LAB_PERSISTENT_NATIVE_PROVISION_OK` avant
 l'appairage et le redémarrage en lecture seule, y compris dans le
 scénario à deux identités Windows distinctes. La nouvelle exécution
 native reste à qualifier en CI ; cela ne vérifie pas un poste physique.
+
+
+### Admission du stockage et refus des comptes privilégiés
+
+La commande de précontrôle publique utilise désormais
+`InspectIsolatedStorageForAdmission`, qui applique la même vérification
+de l'identité native que le job d'enfants, sans lancer de processus.
+Le test Windows hébergé construit un arbre ACL valide sous le compte
+privilégié du runner et vérifie que l'inspecteur ACL seul l'accepte,
+mais que l'admission le refuse. Il vérifie également le refus d'une
+impersonation (même SID) et l'acceptation du contrôle sous le vrai compte
+non administrateur du scénario à deux identités. Ces trois verdicts
+sont des marqueurs obligatoires dans le harness ; ils restent à
+qualifier sur la CI du nouveau commit. Aucune preuve de provenance du
+SID physique, de signature, d'appairage ou d'autorisation de démarrage
+n'est produite par ce précontrôle.
