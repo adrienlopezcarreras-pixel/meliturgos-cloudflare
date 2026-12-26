@@ -4,7 +4,7 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { readMax3CommandFence } from './command-authority.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
-import { MAX3_CONTEXT_BYTES } from './context-budget.js';
+import { fitsCoderPrompt } from './context-budget.js';
 import { auditEditContract, auditContractForTask, validAuditReplacement } from './audit-edit-contracts.js';
 
 const model = 'mimo-v2.6:9b-q4_K_M';
@@ -98,6 +98,7 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   const profile = metadata.local_compute_profile;
   if (!['light', 'balanced', 'performance'].includes(profile)) return wait('MAX3_CODER_PROFILE_REQUIRED');
   let content = `Propose une petite tâche de développement pour cette mission, sans générer de code :\n${task.goal}`;
+  const hasPromptOverride = typeof promptOverride === 'string' && !!promptOverride.trim();
   let editBaseSha, editWorkerSha;
   const contract=auditContractForTask(task);
   if (auditEditContract(task.roadmapId) && !contract) return wait('MAX3_CODER_SCOPE_INVALID');
@@ -107,7 +108,7 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
     // The correction-loop prompt must describe the very same remote revision
     // as the edit plan. A branch can advance between the driver's read and
     // this independently fenced preparation. Never bind stale context to it.
-    if (typeof promptOverride === 'string' && promptOverride.trim() &&
+    if (hasPromptOverride &&
         contextBaseSha !== prepared.baseSha)
       return wait('MAX3_CODER_CONTEXT_BASE_MISMATCH');
     content = prepared.content;
@@ -115,8 +116,8 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
     editWorkerSha = prepared.workerSha;
   }
   // The orchestrator's admitted context replaces the prompt but never the source pinning, model, or edit validation.
-  if (typeof promptOverride === 'string' && promptOverride.trim()) content = promptOverride;
-  if (new TextEncoder().encode(content).length > (promptOverride ? MAX3_CONTEXT_BYTES : 1200)) return wait('MAX3_CODER_CONTEXT_TOO_LARGE');
+  if (hasPromptOverride) content = promptOverride;
+  if (!fitsCoderPrompt(content, { scoped: Boolean(contract) || hasPromptOverride })) return wait('MAX3_CODER_CONTEXT_TOO_LARGE');
   const execute = createCompanionSovereigntyExecutor(env, {
     deviceId, timeoutMs: 120000, originEngine: 'MAX3', bindReceiptToPlan: true,
     persistReceipt: async receipt => {

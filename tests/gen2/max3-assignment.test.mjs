@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
 import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
+import { MAX3_CONTEXT_BYTES } from '../../src/max3/context-budget.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 import { Max3MissionJournal } from '../../src/max3/mission-journal.js';
 
@@ -436,6 +437,13 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   source ||= await readFile(new URL('../../'+contract.path, import.meta.url), 'utf8');
   const fetchImpl = auditSourceFetch(source, sha,contract.path);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
+  if (contract.roadmapId === 'MEL-AUDIT-06') {
+    const prompt = JSON.parse(command.plan_json).steps[0].payload.messages[0].content;
+    assert.ok(Buffer.byteLength(prompt) > 1200 && Buffer.byteLength(prompt) <= MAX3_CONTEXT_BYTES);
+    assert.ok(prompt.includes(contract.before));
+    assert.ok(prompt.includes('function catalogCandidates('));
+    assert.ok(prompt.includes(contract.regression));
+  }
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
     outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',

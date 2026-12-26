@@ -8,6 +8,13 @@ const encoder = new TextEncoder();
 const bytes = text => encoder.encode(text).length;
 const sha = sha256Hex;
 
+// The short advice path is intentionally distinct from source-reviewed edits.
+// Both initial and repair prompts for a scoped edit use the same byte ceiling.
+export function fitsCoderPrompt(content, { scoped = false } = {}) {
+  return typeof content === 'string' && bytes(content) <= (scoped ? MAX3_CONTEXT_BYTES : 1200);
+}
+
+
 /**
  * `files` is ordered by priority (most useful first). Files that do not fit are
  * either kept as an explicit, labelled excerpt around `focus` lines or omitted;

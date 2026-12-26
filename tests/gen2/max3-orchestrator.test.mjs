@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { admitContext, MAX3_MODEL } from '../../src/max3/context-budget.js';
+import { admitContext, MAX3_MODEL, MAX3_CONTEXT_BYTES, fitsCoderPrompt } from '../../src/max3/context-budget.js';
 import { analyzeFailure, decideNextStep } from '../../src/max3/repair-loop.js';
 import { runMax3Mission } from '../../src/max3/orchestrator.js';
 import { buildMissionReport } from '../../src/max3/mission-report.js';
@@ -269,4 +269,15 @@ for(const phase of ['source','coder','tests'])test('STOP during '+phase+' preven
     assert.deepEqual(result.checkpoint,log.saved.at(-1));
     assert.equal(log.saved.length,1);
   }
+});
+
+test('scoped initial and repair prompts share a bounded UTF-8 budget; advice stays short', () => {
+  const advice = 'é'.repeat(600);
+  assert.equal(fitsCoderPrompt(advice), true);
+  assert.equal(fitsCoderPrompt(advice + 'a'), false);
+  assert.equal(fitsCoderPrompt(advice + 'a', { scoped: true }), true);
+  const ceiling = 'é'.repeat(MAX3_CONTEXT_BYTES / 2);
+  assert.equal(fitsCoderPrompt(ceiling, { scoped: true }), true);
+  assert.equal(fitsCoderPrompt(ceiling + 'a', { scoped: true }), false);
+  assert.equal(fitsCoderPrompt(null, { scoped: true }), false);
 });
