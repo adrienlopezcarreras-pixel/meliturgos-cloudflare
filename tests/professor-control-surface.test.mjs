@@ -100,6 +100,9 @@ test('Professor Work routes remain usable with owner auth while privileged bridg
   assert.ok(index.includes("'/api/work/health'"), 'owner Work health route must use /api/work namespace');
   assert.ok(index.includes("'/api/work/jobs'"), 'owner Work jobs route must use /api/work namespace');
   assert.ok(index.includes("mode: 'preflight-only'"), 'owner Work route must remain preflight-only');
+  assert.ok(index.includes("rule: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION'"), 'Work health and preflight must declare the independent gate');
+  assert.ok(index.includes('...verified.preflightContext'), 'only the redacted context may reach preflight');
+  assert.ok(!index.includes('verified.councilContext'), 'no active Council context remains');
   assert.ok(index.includes('requireAuth(request, env)'), 'owner Work route must retain owner authentication');
 });
 
@@ -188,7 +191,7 @@ test('MEL Work keeps verified screenshot analysis inside Work behind explicit co
 
 test('MEL Work is wired to the authorized Windows Companion view-only channel', async () => {
   const page = await read('src/pages/full-interface-v2.js');
-  for (const id of ['workComputerCard','workComputerState','workComputerSelect','workComputerPermission','workComputerWindow','workComputerView','workComputerOpen','workComputerInterpretConsent','workComputerShareText','workComputerAnalysis','workComputerScreen','workComputerScreenState','workComputerOut']) {
+  for (const id of ['workComputerCard','workComputerState','workComputerSelect','workComputerPermission','workComputerWindow','workComputerView','workComputerOpen','workComputerInterpretConsent','workComputerAnalysis','workComputerScreen','workComputerScreenState','workComputerOut']) {
     assert.ok(sourceHasHtmlId(page,id), `MEL Work missing Companion control #${id}`);
   }
   assert.ok(page.includes("qs('#workComputerState').onclick=()=>loadWorkComputer().catch(()=>{})"), 'Work must refresh the Companion state without adding a redundant button');
@@ -205,7 +208,8 @@ test('MEL Work is wired to the authorized Windows Companion view-only channel', 
   assert.ok(page.includes("'/api/work/screen-interpretation'"), 'Work uses the server-verified vision route');
   assert.ok(page.includes("qs('#workComputerInterpretConsent')?.checked===true"), 'Work-job screen interpretation requires opt-in');
   assert.ok(!page.includes('id=\\"workComputerInterpretConsent\\" type=\\"checkbox\\" checked'), 'screen interpretation consent must default off');
-  assert.ok(page.includes("share_screen_interpretation_with_council:qs('#workComputerShareText')?.checked===true"), 'Council sharing requires separate opt-in');
+  assert.ok(!sourceHasHtmlId(page,'workComputerShareText'), 'retired Council consent must not appear');
+  assert.ok(!page.includes('share_screen_interpretation_with_council'), 'no Council sharing flag may leave the UI');
   assert.ok(page.includes('await loadWorkComputer()'), 'refreshing the Work view must load Companion state');
 });
 

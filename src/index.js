@@ -311,7 +311,7 @@ async function maybeHandleWorkPreflight(request, env) {
       status: 'ONLINE',
       mode: 'preflight-only',
       protected_write_bridge: true,
-      rule: 'AI_COUNCIL_BEFORE_CODE'
+      rule: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION'
     }, { headers: { 'cache-control': 'no-store' } });
   }
 
@@ -355,7 +355,7 @@ async function maybeHandleWorkPreflight(request, env) {
       const runtime = createGen2Runtime({ env });
       const preflight = await runtime.bus.execute('evolution.preflight', {
         goal,
-        context: { ...verified.councilContext, origin: 'work-ui', rule: 'AI_COUNCIL_BEFORE_CODE' },
+        context: { ...verified.preflightContext, origin: 'work-ui', rule: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION' },
         minResponses: Math.max(2, Math.min(12, Number(body.minResponses) || 2))
       }, busContext(env, request));
       const lastSafeWorkJob = {
