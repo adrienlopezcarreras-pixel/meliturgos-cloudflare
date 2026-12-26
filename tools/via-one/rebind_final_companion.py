@@ -327,6 +327,71 @@ class RebindTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CLASSIC_SOURCE_SHAPE"):
                 harden_classic_receipts(bad)
 
+    def test_prepare_propagates_final_preflight_refusal(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        gate = SimpleNamespace(preflight=Mock(side_effect=ValueError("fixture gate refused")))
+        with TemporaryDirectory() as root:
+            out = Path(root) / "not-created"
+            with patch.dict(sys.modules, {"preflight_final_companion": gate}), \
+                 patch.object(sys.modules[__name__], "verify_green_review") as review:
+                with self.assertRaisesRegex(ValueError, "fixture gate refused"):
+                    prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
+                review.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_prepare_rejects_wrong_preflight_status_or_target(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        for proof in ({"status": "NOT_APPROVED", "target_sha": "a"*40},
+                      {"status": "VIA_FINAL_ENGINE_INPUT_VERIFIED", "target_sha": "b"*40}):
+            gate = SimpleNamespace(preflight=Mock(return_value=proof))
+            with TemporaryDirectory() as root:
+                out = Path(root) / "not-created"
+                with patch.dict(sys.modules, {"preflight_final_companion": gate}), \
+                     patch.object(sys.modules[__name__], "verify_green_review") as review:
+                    with self.assertRaisesRegex(ValueError, "PREFLIGHT_MISMATCH"):
+                        prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
+                    review.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_prepare_requires_green_review_not_legacy(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        gate = SimpleNamespace(preflight=Mock(return_value={"status": "VIA_FINAL_ENGINE_INPUT_VERIFIED",
+                                                             "target_sha": "a"*40}), read_plain=Mock())
+        with TemporaryDirectory() as root:
+            out = Path(root) / "not-created"
+            with patch.dict(sys.modules, {"preflight_final_companion": gate}), \
+                 patch.object(sys.modules[__name__], "verify_review") as legacy, \
+                 patch.object(sys.modules[__name__], "verify_green_review",
+                              side_effect=ValueError("fixture green review refused")) as green:
+                with self.assertRaisesRegex(ValueError, "fixture green review refused"):
+                    prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
+                green.assert_called_once_with(Path(root), gate.read_plain)
+                legacy.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_prepare_rejects_changed_signed_engine_before_rebind(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        gate = SimpleNamespace(preflight=Mock(return_value={"status": "VIA_FINAL_ENGINE_INPUT_VERIFIED",
+                             "target_sha": "a"*40, "signed_engine_sha256": digest(self.new)}),
+                             read_plain=Mock(return_value=self.old))
+        with TemporaryDirectory() as root:
+            out = Path(root) / "not-created"
+            with patch.dict(sys.modules, {"preflight_final_companion": gate}), \
+                 patch.object(sys.modules[__name__], "verify_green_review", return_value=({}, b"", {})), \
+                 patch.object(sys.modules[__name__], "rebind_green") as rebind:
+                with self.assertRaisesRegex(ValueError, "FINAL_ENGINE_CHANGED"):
+                    prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
+                rebind.assert_not_called()
+            self.assertFalse(out.exists())
+
     def test_duplicate_json(self):
         with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON"):
             json.loads('{"a":1,"a":2}',object_pairs_hook=unique)
