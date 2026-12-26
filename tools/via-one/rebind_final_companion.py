@@ -85,6 +85,21 @@ def harden_classic_receipts(cs):
     return cs[:start] + new + cs[stop:]
 
 
+def persistent_firefox_install_help(cs):
+    """Update only verified native install guidance for the signed XPI."""
+    changes = (
+        ('Dans Firefox, ouvre about:debugging#/runtime/this-firefox puis charge VIA-Firefox.xpi comme module complémentaire temporaire.',
+         'Dans Firefox, ouvre about:addons, puis le menu engrenage et « Installer un module depuis un fichier… ». Sélectionne VIA-Firefox.xpi.'),
+        ('Passerelle prête. Charge VIA-Firefox.xpi dans Firefox.',
+         'Passerelle prête. Installe le VIA-Firefox.xpi signé depuis about:addons si nécessaire.'),
+        ('Clipboard.SetText("about:debugging#/runtime/this-firefox");',
+         'Clipboard.SetText("about:addons");'),
+    )
+    for before, after in changes:
+        cs = replace_exact(cs, before.encode("utf-8"), after.encode("utf-8"), 1)
+    return cs
+
+
 def replace_embedded(cs, old_engine, new_engine, old_id):
     """Pure byte transformation. Caller must independently verify inputs."""
     old_sha, new_sha = digest(old_engine).encode(), digest(new_engine).encode()
@@ -151,6 +166,7 @@ def prepare(target, release, root, output, mozilla_xpi):
     metadata = mozilla.verify_payload(unsigned, moz_raw, mozilla_sha)
     cs = firefox.swap(cs, mozilla.UNSIGNED_SHA.encode(), mozilla_sha.encode())
     resources[firefox.XPI] = moz_raw
+    cs = persistent_firefox_install_help(cs)
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
                                           REVIEW_COMPONENT.encode())
     resources["via."+ENGINE] = signed
@@ -195,6 +211,19 @@ class RebindTests(unittest.TestCase):
         self.ident = b"0123456789abcdef"
         self.cs = b"|".join((base64.b64encode(self.old), digest(self.old).encode(),
                             self.ident, b"unrelated", base64.b64encode(self.old), self.ident))
+
+    def test_persistent_firefox_install_help(self):
+        original = ('Dans Firefox, ouvre about:debugging#/runtime/this-firefox puis charge VIA-Firefox.xpi comme module complémentaire temporaire.\\n'
+                    'Passerelle prête. Charge VIA-Firefox.xpi dans Firefox.\\n'
+                    'Clipboard.SetText("about:debugging#/runtime/this-firefox");').encode("utf-8")
+        out = persistent_firefox_install_help(original)
+        self.assertIn(b'Clipboard.SetText("about:addons");', out)
+        self.assertNotIn(b'about:debugging', out)
+        self.assertNotIn(b'temporaire', out)
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            persistent_firefox_install_help(out)
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            persistent_firefox_install_help(original + original)
 
     def test_exact(self):
         out, ident = replace_embedded(self.cs, self.old, self.new, self.ident)
