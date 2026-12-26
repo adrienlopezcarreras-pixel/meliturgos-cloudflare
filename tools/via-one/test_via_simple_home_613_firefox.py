@@ -33,7 +33,12 @@ document.documentElement.dataset.result=JSON.stringify(result);
 '''
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('firefox',type=pathlib.Path);p.add_argument('out',type=pathlib.Path);a=p.parse_args()
- verified_firefox(a.firefox);no_native_registration()
+ try:verified_firefox(a.firefox)
+ except subprocess.CalledProcessError as e:
+  print("FIREFOX_TRUST_CHECK_STDOUT:",e.stdout or "")
+  print("FIREFOX_TRUST_CHECK_STDERR:",e.stderr or "")
+  raise
+ no_native_registration()
  a.out.mkdir();profile=a.out/'profile';profile.mkdir();mp=port()
  (profile/'user.js').write_text(f'user_pref("marionette.port", {mp});\n',encoding='utf-8')
  fixture=a.out/'fixture.html';fixture.write_text(HTML+SIMPLE+'\n'+TEST+'</script>',encoding='utf-8')
