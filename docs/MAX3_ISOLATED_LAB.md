@@ -762,3 +762,25 @@ Les tests séparés de deux vrais comptes Windows et de refus de rejeu restent
 inchangés. Cette nouvelle étape doit réussir sur le SHA exact avant de
 revendiquer la qualification de ce parcours ; elle n'atteste pas l'autorité
 propriétaire, la machine physique ou le transport de commandes.
+
+### Schéma SQLite local exact et reprise de provisioning
+
+Le listener autonome compare désormais l'inventaire SQLite complet
+(tables, contraintes DDL, auto-index et définition SQL) à une référence
+en mémoire construite avec `LAB_DATABASE_IDENTITY_SQL` et
+`LAB_PAIRING_TABLE_SQL` exportés par le protocole. Le marqueur
+préprovisionné doit utiliser exactement ce DDL ; une autre mise en forme
+ou une variante historique est refusée, et aucune migration automatique
+n'est effectuée. L'administrateur doit vérifier l'origine du fichier avant
+une éventuelle intervention. Un schéma incomplet ne peut être repris en
+mode appairage que si les tables d'appairage existantes sont vides ; le mode
+état exige les quatre tables. Aucun reçu partiel ne doit être reconstruit.
+
+`trusted_schema=OFF` et un contrôle dans la même transaction que chaque
+lecture, écriture ou batch protègent aussi contre les changements de DDL
+après démarrage. Toute discordance bloque avant l'opération. Les tests
+exécutent une vraie deuxième connexion SQLite, ajoutent un trigger et
+vérifient l'absence de reçu et de device après le refus. Ceci ne remplace
+pas l'ACL ni la provenance indépendante du fichier ; un acteur disposant
+de l'écriture sur les données elles-mêmes n'est pas isolé par ce contrôle.
+Le transport reste strictement arrêté, sans commande ou activation.

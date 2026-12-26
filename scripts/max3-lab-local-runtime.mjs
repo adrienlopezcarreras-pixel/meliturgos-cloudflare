@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import worker from '../src/max3/lab-pairing.js';
+import worker, { LAB_DATABASE_IDENTITY_SQL, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
 import { LAB_DEVICE_ID } from '../src/max3/lab-device-identity.js';
 
 const HOST='127.0.0.1', PORT=17693, ORIGIN='http://127.0.0.1:17693';
@@ -58,25 +58,70 @@ function canonicalExistingFile(path) {
   return canonical;
 }
 
+// Compare complete stored DDL and index inventory, not merely table names.
+// A fresh SQLite reference uses the exact same DDL as the protocol. No
+// data from the candidate database is executed to construct the reference.
+function schemaObjects(sqlite){
+  return sqlite.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name").all();
+}
+function expectedSchema(){
+  const reference=new DatabaseSync(':memory:',{allowExtension:false});
+  try{
+    reference.exec(LAB_DATABASE_IDENTITY_SQL);
+    for(const sql of LAB_PAIRING_TABLE_SQL)reference.exec(sql);
+    return schemaObjects(reference);
+  }finally{reference.close();}
+}
+function assertSchema(sqlite,expected,pairing){
+  const objects=schemaObjects(sqlite);
+  const present=new Set(objects.filter(row=>row.type==='table').map(row=>row.name));
+  if(!present.has('max3_lab_database_identity')||[...present].some(name=>!TABLES.has(name))||
+      (!pairing&&present.size!==TABLES.size))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_SCHEMA');
+  const required=expected.filter(row=>present.has(row.tbl_name));
+  if(JSON.stringify(objects)!==JSON.stringify(required))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_SCHEMA');
+  // Interrupted schema initialization may be resumed only if every existing
+  // pairing table is empty. Never rebuild a partial persisted association.
+  if(present.size!==TABLES.size){
+    for(const name of present){
+      if(name!=='max3_lab_database_identity'&&sqlite.prepare('SELECT 1 FROM '+name+' LIMIT 1').get())
+        refuse('MAX3_LAB_LOCAL_DB_PARTIAL_ASSOCIATION');
+    }
+  }
+}
+
 // The file and marker must already exist and have independently qualified
 // permissions. The listener never provisions a DB or copies production data.
 function openDatabase(path,config,pairing){
   const sqlite=new DatabaseSync(canonicalExistingFile(path),{readOnly:!pairing,allowExtension:false});
   try{
-    const objects=sqlite.prepare("SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").all();
-    if(objects.some(row=>row.type!=='table'||!TABLES.has(row.name)))
-      refuse('MAX3_LAB_LOCAL_DB_FOREIGN_SCHEMA');
-    const marker=sqlite.prepare('SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1').get();
+    sqlite.exec('PRAGMA trusted_schema=OFF');
+    const expected=expectedSchema();
+    const guard=()=>assertSchema(sqlite,expected,pairing);
+    // Guard reads/writes within their own transaction: an external schema
+    // change after startup cannot interleave with a guarded SQL operation.
+    function transaction(write,operation){
+      if(write&&!pairing)refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
+      sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
+      try{
+        guard();
+        const result=operation();
+        if(write)guard();
+        sqlite.exec('COMMIT');
+        return result;
+      }catch(error){sqlite.exec('ROLLBACK');throw error;}
+    }
+    const marker=transaction(false,()=>sqlite.prepare('SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1').get());
     if(marker?.lab_id!==config.MAX3_LAB_DB_ID||marker.scope!=='MAX3_LAB_PAIRING_ONLY'||
       marker.source_sha!==config.MAX3_LAB_PAIRING_SOURCE_SHA)
       refuse('MAX3_LAB_LOCAL_DB_IDENTITY_INVALID');
+    const execution=new WeakMap();
     const db={
       prepare(sql){
         let bindings=[];
         const statement={
           bind(...args){bindings=args;return statement;},
-          async first(){return sqlite.prepare(sql).get(...bindings)||null;},
-          async run(){return run();},
+          async first(){return transaction(false,()=>sqlite.prepare(sql).get(...bindings)||null);},
+          async run(){return transaction(true,run);},
         };
         function run(){
           const result=sqlite.prepare(sql).run(...bindings);
@@ -90,15 +135,9 @@ function openDatabase(path,config,pairing){
       async batch(statements){
         if(!pairing||statements.some(statement=>!execution.has(statement)))
           refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
-        sqlite.exec('BEGIN IMMEDIATE');
-        try{
-          const result=statements.map(statement=>execution.get(statement)());
-          sqlite.exec('COMMIT');
-          return result;
-        }catch(error){sqlite.exec('ROLLBACK');throw error;}
+        return transaction(true,()=>statements.map(statement=>execution.get(statement)()));
       },
     };
-    const execution=new WeakMap();
     return {db,close:()=>sqlite.close()};
   }catch(error){sqlite.close();throw error;}
 }

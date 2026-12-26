@@ -168,18 +168,22 @@ export async function verifyLabHaltedStatus({token,request,response,now=Date.now
   return true;
 }
 
-async function prepareTables(db) {
-  await db.prepare(`CREATE TABLE IF NOT EXISTS computer_devices(
+export const LAB_DATABASE_IDENTITY_SQL = "CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)";
+export const LAB_PAIRING_TABLE_SQL = Object.freeze([
+  `CREATE TABLE IF NOT EXISTS computer_devices(
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, name TEXT NOT NULL,
     platform TEXT NOT NULL, capabilities TEXT NOT NULL, allowed_apps TEXT NOT NULL,
     halted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
-    last_seen_at INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT "{}")`).run();
-  await db.prepare(`CREATE TABLE IF NOT EXISTS max3_lab_pairing_receipts(
+    last_seen_at INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT "{}")`,
+  `CREATE TABLE IF NOT EXISTS max3_lab_pairing_receipts(
     pairing_id TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, source_sha TEXT NOT NULL,
     nonce TEXT NOT NULL, token_hash TEXT NOT NULL, confirmed_at INTEGER NOT NULL,
-    attempt_id TEXT NOT NULL UNIQUE)`).run();
-  await db.prepare(`CREATE TABLE IF NOT EXISTS max3_lab_status_keys(
-    pairing_id TEXT PRIMARY KEY, credential TEXT NOT NULL)`).run();
+    attempt_id TEXT NOT NULL UNIQUE)`,
+  `CREATE TABLE IF NOT EXISTS max3_lab_status_keys(
+    pairing_id TEXT PRIMARY KEY, credential TEXT NOT NULL)`,
+]);
+async function prepareTables(db) {
+  for(const sql of LAB_PAIRING_TABLE_SQL) await db.prepare(sql).run();
 }
 
 export function createLabPairingService({labDb,configured,secret,databaseIdentity,now=()=>Date.now()}={}) {

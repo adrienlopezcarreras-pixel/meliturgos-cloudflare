@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { startLabPairingListener } from '../scripts/max3-lab-local-runtime.mjs';
 import { acceptLabPairingProof, verifyLabPairingReceipt, makeLabPairingReconciliation,
-  makeLabHaltedStatusRequest, verifyLabHaltedStatus } from '../src/max3/lab-pairing.js';
+  makeLabHaltedStatusRequest, verifyLabHaltedStatus, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
 
 const secret='ab'.repeat(32), labId='fe'.repeat(32);
 const ORIGIN='http://127.0.0.1:17693/api/max3/lab/';
@@ -142,4 +142,64 @@ test('missing DB, foreign schema, wrong marker, hardlinked DB and ambiguous mode
   const result=spawnSync(process.execPath,[cli],{env:systemEnv(),encoding:'utf8',timeout:5000});
   assert.equal(result.status,1);
   assert.match(result.stderr,/MAX3_LAB_LOCAL_LISTENER_REFUSED/);
+});
+
+
+test('exact SQLite schema is required; matching names without constraints and extra indexes are refused',async t=>{
+  const f=fixture(t);f.provision();
+  const db=new DatabaseSync(f.databasePath);
+  try{
+    db.exec('CREATE TABLE computer_devices(id TEXT,token_hash TEXT)');
+    await assert.rejects(startLabPairingListener(f),/FOREIGN_SCHEMA/);
+    db.exec('DROP TABLE computer_devices');
+    db.exec(LAB_PAIRING_TABLE_SQL[0]);
+    db.exec('CREATE INDEX unexpected_token_index ON computer_devices(token_hash)');
+    await assert.rejects(startLabPairingListener(f),/FOREIGN_SCHEMA/);
+    db.exec('DROP INDEX unexpected_token_index');
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+    await assert.rejects(startLabPairingListener({...f,config:{...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'}}),/FOREIGN_SCHEMA/);
+    db.prepare("INSERT INTO computer_devices VALUES('foreign','hash','name','windows','[]','[]',1,1,0,'{}')").run();
+    await assert.rejects(startLabPairingListener(f),/PARTIAL_ASSOCIATION/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM computer_devices').get().n,1);
+  }finally{db.close();}
+});
+
+test('empty interrupted schema initialization resumes with the exact receipt and halted device',async t=>{
+  const f=fixture(t);f.provision();
+  const db=new DatabaseSync(f.databasePath);
+  db.exec(LAB_PAIRING_TABLE_SQL[0]);db.close();
+  const listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(result.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket:f.ticket,receipt:result.body}),true);
+    const read=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{
+      assert.equal(read.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').get().n,1);
+      assert.equal(read.prepare('SELECT halted FROM computer_devices').get().halted,1);
+    }finally{read.close();}
+  }finally{await listener.close();}
+});
+
+test('schema changed by a second SQLite connection after startup prevents confirmation and writes',async t=>{
+  const f=fixture(t);f.provision();
+  const listener=await startLabPairingListener(f);
+  const external=new DatabaseSync(f.databasePath);
+  try{
+    const proof=await post('pairing/proof',f.ticket);assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    external.exec(LAB_PAIRING_TABLE_SQL[0]);
+    external.exec('CREATE TRIGGER foreign_trigger AFTER INSERT ON computer_devices BEGIN UPDATE computer_devices SET halted=0; END');
+    const refused=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(refused.status,503);
+    assert.equal(external.prepare('SELECT COUNT(*) AS n FROM computer_devices').get().n,0);
+    assert.equal(external.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name='max3_lab_pairing_receipts'").get().n,0);
+    external.exec('DROP TRIGGER foreign_trigger');
+    // No implicit retry, new confirmation is safe here only because the
+    // fixture explicitly proved no receipt/device was created.
+    const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(result.status,200);
+  }finally{external.close();await listener.close();}
 });
