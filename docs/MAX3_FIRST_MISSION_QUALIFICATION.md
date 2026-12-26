@@ -140,10 +140,16 @@ réussie dans chaque tentative. Un run absent, échoué, relancé, incomplet,
 une étape ignorée ou un défaut d'autorité bloque. Le STOP et le reçu
 sont revérifiés avant chaque appel et avant la sauvegarde CAS D1.
 
-`max3_ci_observation` conserve une observation horodatée des IDs de runs,
-tentatives, jobs et étapes, sans remplacer le reçu ou le rapport immuables.
-Un tick doit revérifier l'état distant; une ancienne observation n'autorise
-jamais le travail. Cette observation ne vérifie pas indépendamment
+`max3_ci_observation` conserve la dernière observation autorisée, avec
+les IDs de runs, tentatives, jobs et étapes lorsque la CI est vérifiée.
+Un nouveau run rouge, absent ou non vérifiable remplace l'état courant
+par une observation négative liée au SHA et au reçu. La dernière preuve
+verte reste distincte dans `max3_ci_last_verified` : c'est un historique,
+pas une autorisation ni une preuve de l'état présent. Les observations
+identiques n'écrasent pas leur horodatage. L'absence d'autorité interdit
+toute écriture, même de statut négatif. Le reçu et le rapport immuables
+restent inchangés. Un tick doit revérifier l'état distant; une ancienne
+observation n'autorise jamais le travail. Cette observation ne vérifie pas indépendamment
 l'empreinte du signataire, le mode de fichier, le poste, l'exécution MiMo
 ni la qualification physique ; elle ne termine pas la mission et ne lève
 aucun STOP. Les tests de transport GitHub utilisent des réponses HTTP de

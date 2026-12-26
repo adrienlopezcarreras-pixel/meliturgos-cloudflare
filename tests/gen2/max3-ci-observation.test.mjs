@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectMax3GitHubCI,parseMax3CiPolicy} from '../../src/max3/ci-observation.js';
+import {inspectMax3GitHubCI,parseMax3CiPolicy,reconcileMax3CiObservation} from '../../src/max3/ci-observation.js';
 import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
 
 const repository='owner/repo',contract=auditEditContract('MEL-AUDIT-05');
@@ -106,4 +106,43 @@ test('the final listing must retain the exact SHA, repository, workflow and even
     if(k.startsWith('actions/runs?')&&calls.filter(p=>p===k).length===2)v.workflow_runs.reverse();
   }});
   assert.equal((await reordered.run()).verified,true);
+});
+
+test('a later red/unknown CI replaces current green without destroying historical receipt',async()=>{
+  const green=await fixture().run();
+  assert.equal(green.verified,true);
+  const scope={proof,repository};
+  const old=reconcileMax3CiObservation({...scope,observed:green});
+  assert.deepEqual(old.lastVerified,green);
+  const failed=await fixture({mutate:(k,v)=>{if(k.startsWith('actions/runs?'))v.workflow_runs[0].conclusion='failure';}}).run();
+  assert.equal(failed.status,'MAX3_CI_RUN_NOT_SUCCESSFUL');
+  const red=reconcileMax3CiObservation({...scope,observed:failed,previous:old.current,lastVerified:old.lastVerified,at:green.observed_at+1});
+  assert.equal(red.changed,true);
+  assert.equal(red.current.verified,false);
+  assert.equal(red.current.commit_sha,proof.commit_sha);
+  assert.equal(red.current.command_id,proof.command_id);
+  assert.equal(red.current.mission_completed,false);
+  assert.deepEqual(red.lastVerified,green);
+  const repeated=reconcileMax3CiObservation({...scope,observed:failed,previous:red.current,lastVerified:red.lastVerified,at:green.observed_at+2});
+  assert.equal(repeated.changed,false);
+  assert.deepEqual(repeated.current,red.current);
+  const unavailable=reconcileMax3CiObservation({...scope,observed:{status:'MAX3_CI_REMOTE_UNAVAILABLE',verified:false},
+    previous:red.current,lastVerified:red.lastVerified});
+  assert.equal(unavailable.current.verified,false);
+  assert.deepEqual(unavailable.lastVerified,green);
+  const recovered=reconcileMax3CiObservation({...scope,observed:{...green,observed_at:green.observed_at+5},
+    previous:unavailable.current,lastVerified:unavailable.lastVerified});
+  assert.equal(recovered.current.verified,true);
+  assert.deepEqual(recovered.lastVerified,recovered.current);
+});
+test('migration of a historical green is receipt-bound and revoked observation cannot write',async()=>{
+  const green=await fixture().run();
+  const failed={status:'MAX3_CI_REMOTE_UNAVAILABLE',verified:false};
+  const migrated=reconcileMax3CiObservation({proof,repository,observed:failed,previous:green});
+  assert.deepEqual(migrated.lastVerified,green);
+  const wrong=reconcileMax3CiObservation({proof,repository,observed:failed,
+    previous:{...green,command_id:'another-command'},lastVerified:{...green,commit_sha:base}});
+  assert.equal(wrong.lastVerified,null);
+  assert.equal(reconcileMax3CiObservation({proof,repository,observed:{status:'MAX3_CI_AUTHORITY_REQUIRED',verified:false},
+    previous:green,lastVerified:green}),null);
 });

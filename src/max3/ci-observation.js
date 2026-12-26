@@ -19,6 +19,29 @@ export function parseMax3CiPolicy(raw) {
   } catch{return null;}
 }
 
+// A green attempt is historical evidence, not the current state forever.
+// Persist a failed or unavailable re-observation only under live authority,
+// and retain the last successful observation separately without promoting it.
+export function reconcileMax3CiObservation({observed,proof,repository,previous,lastVerified,at=Date.now()}) {
+  if(observed?.status==='MAX3_CI_AUTHORITY_REQUIRED')return null;
+  const current=observed?.verified===true?observed:{
+    status:observed.status,verified:false,repository,commit_sha:proof.commit_sha,
+    base_sha:proof.base_sha,roadmap_id:proof.roadmap_id,command_id:proof.command_id,
+    observed_at:at,physical_qualification_verified:false,mission_completed:false,
+  };
+  const equivalent=(a,b)=>a&&b&&JSON.stringify({...a,observed_at:undefined})===JSON.stringify({...b,observed_at:undefined});
+  const latest=equivalent(previous,current)?previous:current;
+  const sameReceipt=value=>value?.verified===true&&value.repository===repository&&
+    value.commit_sha===proof.commit_sha&&value.base_sha===proof.base_sha&&
+    value.roadmap_id===proof.roadmap_id&&value.command_id===proof.command_id;
+  // Migrate old records with only max3_ci_observation, but never borrow
+  // a green observation from another command/commit.
+  const historical=latest.verified===true?latest:
+    sameReceipt(previous)?previous:sameReceipt(lastVerified)?lastVerified:null;
+  return {current:latest,lastVerified:historical,
+    changed:!equivalent(previous,latest)||JSON.stringify(lastVerified??null)!==JSON.stringify(historical)};
+}
+
 export async function inspectMax3GitHubCI({repository,task,proposal,proof,policy,token,fetchImpl=fetch,
   checkAuthority=async()=>false}={}) {
   if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository||'')||

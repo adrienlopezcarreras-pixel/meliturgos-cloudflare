@@ -997,6 +997,7 @@ test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt 
   env.MEL_GITHUB_TOKEN='inert-fixture-token';
   let calls=0;
   let available=false;
+  let conclusion='success';
   const fetchImpl=async url=>{
     calls++;
     const u=new URL(url),path=u.pathname;
@@ -1011,7 +1012,7 @@ test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt 
       return Response.json({path:p.proposal.path,type:'file',encoding:'base64',sha:isBase?'f'.repeat(40):blob,size:Buffer.byteLength(content),content:Buffer.from(content).toString('base64')});
     }
     if(path.endsWith('/actions/runs'))return Response.json({total_count:2,workflow_runs:[11,12].map(id=>({
-      workflow_id:id,id:id+100,run_attempt:1,head_sha:commit,repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},event:'pull_request',status:'completed',conclusion:'success'}))});
+      workflow_id:id,id:id+100,run_attempt:1,head_sha:commit,repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},event:'pull_request',status:'completed',conclusion}))});
     const match=/\/actions\/runs\/(111|112)\/attempts\/1\/jobs$/.exec(path);
     assert.ok(match,path);
     const id=Number(match[1]);
@@ -1019,22 +1020,46 @@ test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt 
       status:'completed',conclusion:'success',steps:[{name:id===111?'Suite':'Native',status:'completed',conclusion:'success'}]}]});
   };
   assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_REMOTE_UNAVAILABLE');
-  assert.equal((await repository.get(jobId)).result_json.max3_ci_observation,undefined);
+  const unavailable=(await repository.get(jobId)).result_json;
+  assert.equal(unavailable.max3_ci_observation.verified,false);
+  assert.equal(unavailable.max3_ci_observation.status,'MAX3_CI_REMOTE_UNAVAILABLE');
+  assert.equal(unavailable.max3_ci_last_verified,null);
   available=true;
   const observed=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
   assert.equal(observed.status,'MAX3_CI_OBSERVED');
   assert.equal(observed.ci_observation.verified,true);
   const persisted=await repository.get(jobId);
   assert.deepEqual(persisted.result_json.max3_ci_observation,observed.ci_observation);
+  assert.deepEqual(persisted.result_json.max3_ci_last_verified,observed.ci_observation);
   assert.deepEqual(persisted.result_json.max3_report,originalReport);
   assert.equal(persisted.status,'MAX3_ASSIGNED');
   assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_OBSERVED');
   assert.equal((await repository.get(jobId)).updated_at,persisted.updated_at);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
+  conclusion='failure';
+  const red=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
+  assert.equal(red.status,'MAX3_CI_RUN_NOT_SUCCESSFUL');
+  const redPersisted=await repository.get(jobId);
+  assert.equal(redPersisted.result_json.max3_ci_observation.verified,false);
+  assert.equal(redPersisted.result_json.max3_ci_observation.commit_sha,commit);
+  assert.deepEqual(redPersisted.result_json.max3_ci_last_verified,observed.ci_observation);
+  assert.deepEqual(redPersisted.result_json.max3_report,originalReport);
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_RUN_NOT_SUCCESSFUL');
+  assert.equal((await repository.get(jobId)).updated_at,redPersisted.updated_at);
+  available=false;
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_REMOTE_UNAVAILABLE');
+  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_last_verified,observed.ci_observation);
+  available=true;conclusion='success';
+  const recovered=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
+  assert.equal(recovered.status,'MAX3_CI_OBSERVED');
+  assert.equal(recovered.ci_observation.verified,true);
+  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_last_verified,recovered.ci_observation);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
   const before=calls;
   await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
   assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'PAUSED');
   assert.equal(calls,before);
+  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_observation,recovered.ci_observation);
 },{roadmapId:'MEL-AUDIT-03'}));
 
 test('MAX3 correction loop receives a live authority check and cannot advance after owner revocation',()=>fixture(async({db,env,repository,job,authorize})=>{

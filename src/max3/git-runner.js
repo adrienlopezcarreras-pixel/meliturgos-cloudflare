@@ -157,7 +157,7 @@ export async function observeMax3Ci(env,job,{fetchImpl=fetch}={}) {
   if(!receipt||!job.result_json?.max3_git_result)return wait('MAX3_CI_RECEIPT_REQUIRED');
   const validated=await observe(env,receipt);
   if(validated.status!=='MAX3_GIT_COMMITTED')return validated;
-  const {inspectMax3GitHubCI,parseMax3CiPolicy}=await import('./ci-observation.js');
+  const {inspectMax3GitHubCI,parseMax3CiPolicy,reconcileMax3CiObservation}=await import('./ci-observation.js');
   const policy=parseMax3CiPolicy(env.MAX3_CI_REQUIRED_POLICY_JSON);
   if(!policy)return wait('MAX3_CI_POLICY_REQUIRED');
   const row=await env.DB.prepare('SELECT * FROM computer_commands WHERE id=? AND device_id=?')
@@ -192,23 +192,22 @@ export async function observeMax3Ci(env,job,{fetchImpl=fetch}={}) {
   const observed=await inspectMax3GitHubCI({repository:initial.assignment.repository,task:initial.task,
     proposal:stored.max3_coder_result.proposal,proof,policy,token:env.MEL_GITHUB_TOKEN,
     fetchImpl,checkAuthority:async()=>!!await readFence()});
-  if(!observed.verified)return {...wait(observed.status),ci_observation:observed};
+  const update=reconcileMax3CiObservation({observed,proof,repository:initial.assignment.repository,
+    previous:stored.max3_ci_observation,lastVerified:stored.max3_ci_last_verified});
+  if(!update)return wait('MAX3_CI_AUTHORITY_REQUIRED');
   const fence=await readFence();
   if(!fence)return wait('MAX3_CI_AUTHORITY_REQUIRED');
-  const {observed_at,...identity}=observed;
-  const previous=stored.max3_ci_observation;
-  // Do not write every tick if the exact observed workflow attempts and jobs
-  // are unchanged; the historical timestamp stays on the saved observation.
-  const same=previous&&JSON.stringify({...previous,observed_at:undefined})===JSON.stringify(identity);
-  if(!same) {
+  // The exact receipt and current authorization guard both the latest
+  // observation and its historical green evidence in one atomic write.
+  if(update.changed) {
     const saved=await env.DB.prepare(`UPDATE dev_jobs
-      SET result_json=json_set(result_json,'$.max3_ci_observation',json(?)),updated_at=?
+      SET result_json=json_set(result_json,'$.max3_ci_observation',json(?),'$.max3_ci_last_verified',json(?)),updated_at=?
       WHERE id=? AND EXISTS (SELECT 1 FROM computer_commands
         WHERE id=? AND device_id=? AND session_id=? AND plan_json=? AND status='SUCCEEDED'
           AND finished_at=? AND result_json=?) ${fence.sql}`)
-      .bind(JSON.stringify(observed),Math.max(Date.now(),Number(fence.raw.updated_at)+1),job.id,
+      .bind(JSON.stringify(update.current),JSON.stringify(update.lastVerified),Math.max(Date.now(),Number(fence.raw.updated_at)+1),job.id,
         row.id,row.device_id,row.session_id,row.plan_json,row.finished_at,row.result_json,...fence.bindings).run();
     if(Number(saved?.meta?.changes)!==1)return wait('MAX3_CI_AUTHORITY_REQUIRED');
   }
-  return {...wait('MAX3_CI_OBSERVED'),ci_observation:observed,mission_completed:false};
+  return {...wait(update.current.status),ci_observation:update.current,mission_completed:false};
 }
