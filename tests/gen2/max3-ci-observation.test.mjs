@@ -112,7 +112,7 @@ test('the final listing must retain the exact SHA, repository, workflow and even
 test('a later red/unknown CI replaces current green without destroying historical receipt',async()=>{
   const green=await fixture().run();
   assert.equal(green.verified,true);
-  const scope={proof,repository};
+  const scope={proof,repository,policy};
   const old=reconcileMax3CiObservation({...scope,observed:green});
   assert.deepEqual(old.lastVerified,green);
   const failed=await fixture({mutate:(k,v)=>{if(k.startsWith('actions/runs?'))v.workflow_runs[0].conclusion='failure';}}).run();
@@ -139,12 +139,12 @@ test('a later red/unknown CI replaces current green without destroying historica
 test('migration of a historical green is receipt-bound and revoked observation cannot write',async()=>{
   const green=await fixture().run();
   const failed={status:'MAX3_CI_REMOTE_UNAVAILABLE',verified:false};
-  const migrated=reconcileMax3CiObservation({proof,repository,observed:failed,previous:green});
+  const migrated=reconcileMax3CiObservation({proof,repository,policy,observed:failed,previous:green});
   assert.deepEqual(migrated.lastVerified,green);
-  const wrong=reconcileMax3CiObservation({proof,repository,observed:failed,
+  const wrong=reconcileMax3CiObservation({proof,repository,policy,observed:failed,
     previous:{...green,command_id:'another-command'},lastVerified:{...green,commit_sha:base}});
   assert.equal(wrong.lastVerified,null);
-  assert.equal(reconcileMax3CiObservation({proof,repository,observed:{status:'MAX3_CI_AUTHORITY_REQUIRED',verified:false},
+  assert.equal(reconcileMax3CiObservation({proof,repository,policy,observed:{status:'MAX3_CI_AUTHORITY_REQUIRED',verified:false},
     previous:green,lastVerified:green}),null);
 });
 
@@ -165,20 +165,20 @@ test('malformed green history and incoming observations cannot be retained as qu
     {...green,observed_at:0},
     {...green,status:'MAX3_CI_REMOTE_UNAVAILABLE'},
   ]){
-    const stale=reconcileMax3CiObservation({proof,repository,observed:failed,previous:bad,lastVerified:bad});
+    const stale=reconcileMax3CiObservation({proof,repository,policy,observed:failed,previous:bad,lastVerified:bad});
     assert.equal(stale.lastVerified,null);
-    const incoming=reconcileMax3CiObservation({proof,repository,observed:bad,previous:green,lastVerified:green});
+    const incoming=reconcileMax3CiObservation({proof,repository,policy,observed:bad,previous:green,lastVerified:green});
     assert.equal(incoming.current.verified,false);
     assert.equal(incoming.current.status,'MAX3_CI_OBSERVATION_INVALID');
     assert.equal(incoming.current.physical_qualification_verified,false);
     assert.equal(incoming.current.mission_completed,false);
     assert.deepEqual(incoming.lastVerified,green);
   }
-  const mismatch=reconcileMax3CiObservation({proof,repository,observed:{...green,commit_sha:base}});
+  const mismatch=reconcileMax3CiObservation({proof,repository,policy,observed:{...green,commit_sha:base}});
   assert.equal(mismatch.current.verified,false);
   assert.equal(mismatch.lastVerified,null);
-  const oldFailure=reconcileMax3CiObservation({proof,repository,observed:failed}).current;
-  const repaired=reconcileMax3CiObservation({proof,repository,observed:failed,previous:{...oldFailure,observed_at:0}});
+  const oldFailure=reconcileMax3CiObservation({proof,repository,policy,observed:failed}).current;
+  const repaired=reconcileMax3CiObservation({proof,repository,policy,observed:failed,previous:{...oldFailure,observed_at:0}});
   assert.equal(repaired.changed,true);
   assert.ok(repaired.current.observed_at>0);
 });
@@ -197,4 +197,27 @@ test('the qualification runbook enumerates the ten admitted contracts and a vali
     assert.deepEqual([...tests.matchAll(/`([^\x60]+)`/g)].map(m=>m[1]),c.testPaths);
   }
   assert.match(doc,/Désactiver uniquement `MAX3_ORCHESTRATOR_ENABLED` n'est pas une procédure d'arrêt/);
+});
+
+// An old green under a different rule set must not qualify the current policy.
+test('a green observation must match every workflow, job and step in the active policy',async()=>{
+ const green=await fixture().run();
+ const failed={status:'MAX3_CI_REMOTE_UNAVAILABLE',verified:false};
+ const policies=[
+  [...policy,{workflow_id:13,job:'package',step:'Signed package check'}],
+  [{...policy[0],job:'other'},policy[1]],
+  [policy[0],{...policy[1],step:'different check'}],
+  [{...policy[0],workflow_id:14},policy[1]],
+ ];
+ for(const active of policies){
+  const stale=reconcileMax3CiObservation({proof,repository,policy:active,observed:failed,previous:green,lastVerified:green});
+  assert.equal(stale.lastVerified,null);
+  const incoming=reconcileMax3CiObservation({proof,repository,policy:active,observed:green});
+  assert.equal(incoming.current.verified,false);
+  assert.equal(incoming.lastVerified,null);
+ }
+ const reordered=reconcileMax3CiObservation({proof,repository,policy:[...policy].reverse(),observed:green});
+ assert.equal(reordered.current.verified,true);
+ const missing=reconcileMax3CiObservation({proof,repository,observed:green});
+ assert.equal(missing.current.verified,false);
 });

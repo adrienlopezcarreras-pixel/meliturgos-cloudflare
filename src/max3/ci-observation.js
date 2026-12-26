@@ -22,8 +22,13 @@ export function parseMax3CiPolicy(raw) {
 // A green attempt is historical evidence, not the current state forever.
 // Persist a failed or unavailable re-observation only under live authority,
 // and retain the last successful observation separately without promoting it.
-export function reconcileMax3CiObservation({observed,proof,repository,previous,lastVerified,at=Date.now()}) {
+export function reconcileMax3CiObservation({observed,proof,repository,policy,previous,lastVerified,at=Date.now()}) {
   if(observed?.status==='MAX3_CI_AUTHORITY_REQUIRED')return null;
+  const required=parseMax3CiPolicy(JSON.stringify(policy));
+  // Historical greens are meaningful only for the current qualification contract.
+  const matchesPolicy=workflows=>required!==null&&workflows.length===required.length&&
+    required.every(rule=>workflows.some(w=>w.workflow_id===rule.workflow_id&&
+      w.job===rule.job&&w.step===rule.step));
   // Both incoming successful observations and persisted historical greens
   // must be complete, receipt-bound evidence. A bare verified boolean is
   // neither a workflow attestation nor permission to complete a mission.
@@ -38,7 +43,8 @@ export function reconcileMax3CiObservation({observed,proof,repository,previous,l
       positiveId(w.run_attempt)&&positiveId(w.job_id)&&typeof w.job==='string'&&
       w.job.trim().length>0&&w.job.length<=150&&typeof w.step==='string'&&
       w.step.trim().length>0&&w.step.length<=150)&&
-    ['workflow_id','run_id','job_id'].every(key=>new Set(value.workflows.map(w=>w[key])).size===value.workflows.length);
+    ['workflow_id','run_id','job_id'].every(key=>new Set(value.workflows.map(w=>w[key])).size===value.workflows.length)&&
+    matchesPolicy(value.workflows);
   const current=sameReceipt(observed)?observed:{
     status:observed?.verified===false&&/^MAX3_CI_[A-Z_]+$/.test(observed.status||'')&&
       observed.status!=='MAX3_CI_OBSERVED'?observed.status:'MAX3_CI_OBSERVATION_INVALID',
