@@ -211,6 +211,20 @@ public static class CompanionExecutionContextSmoke
                         Check(!signer.VerifyData(transcript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
                             System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe proof refuses altered nonce");
                         client.WriteByte(6);
+                        byte[] confirmation=new byte[384];offset=0;
+                        while(offset<confirmation.Length){
+                            var confirmRead=client.BeginRead(confirmation,offset,confirmation.Length-offset,null,null);
+                            int left=2500-(int)Math.Min(2500,clock.ElapsedMilliseconds);
+                            Check(left>0&&confirmRead.AsyncWaitHandle.WaitOne(left),"native pipe confirmation deadline");
+                            int count=client.EndRead(confirmRead);Check(count>0,"native pipe incomplete confirmation");offset+=count;
+                        }
+                        byte[] finalDomain=System.Text.Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0");
+                        byte[] finalTranscript=new byte[finalDomain.Length+64];Buffer.BlockCopy(finalDomain,0,finalTranscript,0,finalDomain.Length);
+                        Buffer.BlockCopy(challenge,0,finalTranscript,finalDomain.Length,64);
+                        Check(signer.VerifyData(finalTranscript,confirmation,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe signed confirmation");
+                        Check(!signer.VerifyData(finalTranscript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"initial proof cannot substitute for confirmation");
                     }
                     System.Threading.Thread.Sleep(100); // allow the first fixture client to disconnect
                     Check(!listener.DiagnosticStopped,"native pipe stopped after local probe: "+listener.DiagnosticFailure);
