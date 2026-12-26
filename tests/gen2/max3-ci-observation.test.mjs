@@ -75,3 +75,35 @@ test('refuses a run changed while checking jobs, redirect or revoked authority',
   assert.equal((await fixture({mutate:()=>new Response(null,{status:302,headers:{location:'https://other.invalid'}})}).run()).status,'MAX3_CI_REMOTE_UNAVAILABLE');
   let n=0;assert.equal((await fixture({authority:async()=>++n<4}).run()).status,'MAX3_CI_AUTHORITY_REQUIRED');
 });
+
+test('contradictory duplicate runs or reused job IDs cannot establish independent CI evidence',async()=>{
+  for(const mutate of [
+    (k,v)=>{if(k.startsWith('actions/runs?')){
+      v.workflow_runs.push({...v.workflow_runs[0],conclusion:'failure'});v.total_count++;
+    }},
+    (k,v)=>{if(k.startsWith('actions/runs?'))v.workflow_runs[1].id=v.workflow_runs[0].id;},
+  ])assert.equal((await fixture({mutate}).run()).status,'MAX3_CI_RUN_IDENTITY_INVALID');
+  const duplicateJob=fixture({mutate:(k,v)=>{if(k.includes('/101/attempts/'))v.jobs[0].id=200;}});
+  assert.equal((await duplicateJob.run()).status,'MAX3_CI_TEST_STEP_NOT_SUCCESSFUL');
+});
+
+test('the final listing must retain the exact SHA, repository, workflow and event identities',async()=>{
+  for(const change of [
+    r=>{r.head_sha=base;},
+    r=>{r.repository.full_name='other/repo';},
+    r=>{r.head_repository.full_name='fork/repo';},
+    r=>{r.workflow_id=999;},
+    r=>{r.event='schedule';},
+  ]){
+    const f=fixture({mutate:(k,v,calls)=>{
+      if(k.startsWith('actions/runs?')&&calls.filter(p=>p===k).length===2)change(v.workflow_runs[0]);
+    }});
+    const result=await f.run();
+    assert.equal(result.status,'MAX3_CI_RUNS_CHANGED');
+    assert.equal(result.verified,false);
+  }
+  const reordered=fixture({mutate:(k,v,calls)=>{
+    if(k.startsWith('actions/runs?')&&calls.filter(p=>p===k).length===2)v.workflow_runs.reverse();
+  }});
+  assert.equal((await reordered.run()).verified,true);
+});

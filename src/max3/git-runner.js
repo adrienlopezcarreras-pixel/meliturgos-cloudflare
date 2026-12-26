@@ -27,7 +27,7 @@ async function observe(env, receipt) {
   const payload = plan?.steps?.[0]?.payload;
   const contract=auditEditContract(payload?.max3_roadmap_id);
   if (!await auditProposalMatches(contract,payload?.proposal) || output?.action !== 'sovereignty.source_control.max3_audit' ||
-      !/^[a-f0-9]{40}$/.test(output.commit_sha || '') ||
+      !/^[a-f0-9]{40}$/.test(output.commit_sha || '') || output.commit_sha === payload?.max3_base_sha ||
       output.base_sha !== payload?.max3_base_sha || output.worker_sha !== payload?.max3_worker_sha ||
       output.roadmap_id !== contract.roadmapId || output.path !== contract.path ||
       output.signature_verified !== true || !signerPattern.test(output.signer_fingerprint || '') ||

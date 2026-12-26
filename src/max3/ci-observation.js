@@ -79,6 +79,13 @@ export async function inspectMax3GitHubCI({repository,task,proposal,proof,policy
     const list=await get(query);
     if(!Array.isArray(list.workflow_runs)||list.total_count!==list.workflow_runs.length||list.total_count>100)
       return wait('MAX3_CI_RUNS_INCOMPLETE');
+    if(list.workflow_runs.some(r=>!r||!positiveId(r.id))||
+       new Set(list.workflow_runs.map(r=>r.id)).size!==list.workflow_runs.length)
+      return wait('MAX3_CI_RUN_IDENTITY_INVALID');
+    // Preserve every identity field used to qualify an attempt, not only
+    // mutable status fields. The listing order itself is not evidence.
+    const snapshot=runs=>runs.map(r=>JSON.stringify([r.id,r.workflow_id,r.run_attempt,
+      r.head_sha,r.repository?.full_name,r.head_repository?.full_name,r.event,r.status,r.conclusion])).sort();
     const observations=[];
     for(const required of policy) {
       // Never use a stale successful run when a newer one is queued/failed.
@@ -96,7 +103,7 @@ export async function inspectMax3GitHubCI({repository,task,proposal,proof,policy
       const selected=jobs.jobs.filter(j=>j.name===required.job);
       const job=selected[0];
       const steps=job?.steps?.filter(s=>s.name===required.step);
-      if(selected.length!==1||!positiveId(job.id)||job.run_id!==run.id||
+      if(selected.length!==1||!positiveId(job.id)||observations.some(o=>o.job_id===job.id)||job.run_id!==run.id||
          job.head_sha!==proof.commit_sha||job.status!=='completed'||job.conclusion!=='success'||
          steps?.length!==1||steps[0].status!=='completed'||steps[0].conclusion!=='success')
         return wait('MAX3_CI_TEST_STEP_NOT_SUCCESSFUL');
@@ -106,8 +113,9 @@ export async function inspectMax3GitHubCI({repository,task,proposal,proof,policy
     // A rerun can replace a result while fetching jobs. Re-read the run list
     // and refuse a different attempt or changed status.
     const recheck=await get(query);
-    if(JSON.stringify(recheck.workflow_runs?.map(r=>[r.id,r.run_attempt,r.status,r.conclusion]).sort())!==
-       JSON.stringify(list.workflow_runs.map(r=>[r.id,r.run_attempt,r.status,r.conclusion]).sort())||
+    if(!Array.isArray(recheck.workflow_runs)||recheck.workflow_runs.some(r=>!r)||
+       recheck.workflow_runs.length!==list.workflow_runs.length||
+       JSON.stringify(snapshot(recheck.workflow_runs))!==JSON.stringify(snapshot(list.workflow_runs))||
        recheck.total_count!==list.total_count)return wait('MAX3_CI_RUNS_CHANGED');
     if(await checkAuthority()!==true)return wait('MAX3_CI_AUTHORITY_REQUIRED');
     return {status:'MAX3_CI_OBSERVED',verified:true,repository,commit_sha:proof.commit_sha,

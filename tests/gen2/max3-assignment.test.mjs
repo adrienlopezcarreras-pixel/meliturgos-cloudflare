@@ -534,6 +534,27 @@ test('MAX3 refuses a reported Git success without the pinned signature evidence'
   assert.equal((await repository.get('max3-assignment-test')).result_json.max3_git_result,undefined);
 }, {roadmapId:'MEL-AUDIT-03'}));
 
+test('MAX3 preserves an uncertain Git receipt when the reported commit is its own parent', () => fixture(async context => {
+  const {db,env,repository}=context;
+  const {gitTick,gitCommand,deviceRequest}=await prepareAuditGit(context);
+  const p=JSON.parse(gitCommand.plan_json).steps[0].payload;
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'),env)).json()).command.id,gitCommand.id);
+  const response=await maybeHandleComputerApi(deviceRequest('result',{command_id:gitCommand.id,ok:true,result:{
+    outputs:[{action:'sovereignty.source_control.max3_audit',roadmap_id:p.max3_roadmap_id,commit_sha:p.max3_base_sha,
+      base_sha:p.max3_base_sha,worker_sha:p.max3_worker_sha,path:p.proposal.path,
+      tests:['max3-audit-regression','domain-audit'],result_ref:`refs/max3/${gitCommand.id}`,
+      signature_verified:true,signer_fingerprint:env.MAX3_GIT_SIGNER_FINGERPRINT}]
+  }}),env);
+  assert.equal(response.status,200);
+  assert.equal((await gitTick).status,'MAX3_GIT_RESULT_INVALID');
+  const job=await repository.get('max3-assignment-test');
+  assert.equal(job.result_json.max3_git.command_id,gitCommand.id);
+  assert.equal(job.result_json.max3_git_result,undefined);
+  assert.equal(job.result_json.max3_report,undefined);
+  assert.equal((await runAutonomyRuntimeTick(env,{repository})).status,'MAX3_GIT_RESULT_INVALID');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
+}, {roadmapId:'MEL-AUDIT-03'}));
+
 test('MAX3 git admission and running authority do not depend on inference readiness', () => fixture(async context => {
   const { db, env } = context;
   const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context, { beforeGit: async () => {
