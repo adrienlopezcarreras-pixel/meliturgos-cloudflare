@@ -420,6 +420,16 @@ async function loadPanel(name,force=false){
   await loader();
   panelLoadedAt.set(name,Date.now());
 }
+function syncNavigationSelection(target,mode){
+  qsa('#nav button[data-view],#mobileMoreMenu [data-jump]').forEach(button=>{
+    const active=button.dataset.openMode
+      ?target==='multi'&&button.dataset.openMode===mode
+      :(button.dataset.view||button.dataset.jump)===target;
+    button.classList.toggle('active',active);
+    if(active)button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  });
+}
 async function setUnifiedMode(mode){
   const normalized=mode==='development'?'development':'meeting';
   const development=normalized==='development';
@@ -430,11 +440,10 @@ async function setUnifiedMode(mode){
     const title=qs('#viewTitle'),sub=qs('#viewSubtitle');
     if(title)title.textContent=heading[0];
     if(sub)sub.textContent=heading[1];
+    syncNavigationSelection('multi',normalized);
   }
   const local=qs('#multiHeading'); if(local) local.textContent=heading[0];
   const intro=qs('#multiIntro'); if(intro) intro.textContent=heading[1];
-  qsa('#nav button[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===normalized));
-  qsa('#mobileMoreMenu [data-open-mode]').forEach(b=>b.classList.toggle('active',b.dataset.openMode===normalized));
   const modeTabs=qsa('#melUnifiedTabs [data-mode]');
   modeTabs.forEach(x=>{const active=x.dataset.mode===normalized;x.classList.toggle('active',active);x.setAttribute('aria-selected',String(active));x.tabIndex=active?0:-1;});
   const meeting=qs('[data-mode-panel="meeting"]'),dev=qs('[data-mode-panel="development"]');
@@ -446,8 +455,8 @@ function show(name){
   let target=alias?.panel||name;
   if(!titles[target]||!qs('.view[data-panel="'+target+'"]'))target='overview';
   qsa('.view').forEach(v=>v.classList.toggle('active',v.dataset.panel===target));
-  qsa('#nav button[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===target));
-  qsa('#mobileMoreMenu [data-jump]').forEach(b=>b.classList.toggle('active',b.dataset.openMode?b.dataset.openMode===(alias?.mode||''):b.dataset.jump===target));
+  const selectedMode=alias?.mode||qs('#melUnifiedTabs [aria-selected="true"]')?.dataset.mode||'meeting';
+  syncNavigationSelection(target,selectedMode);
   qs('#viewTitle').textContent=titles[target][0];
   qs('#viewSubtitle').textContent=titles[target][1];
   const menu=qs('#mobileMoreMenu'),more=qs('#mobileMoreNav');

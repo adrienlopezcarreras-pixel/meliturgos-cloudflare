@@ -240,3 +240,50 @@ test('Code mode displays the exact MiMo pin without restoring the retired Counci
   assert.doesNotMatch(source,/id="melRoleStatus"[^>]*>qwen/);
   assert.doesNotMatch(source,/id="councilOwner"/);
 });
+
+test('navigation marks the current page visibly and semantically, including moved Overview and unified tabs',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=source.indexOf('function syncNavigationSelection(');
+  const end=source.indexOf("qsa('#nav button[data-view]').forEach(b=>b.onclick",start);
+  assert.ok(start>=0&&end>start);
+  const button=dataset=>({dataset,active:false,attributes:{},
+    classList:{toggle(name,on){assert.equal(name,'active');this.owner.active=on;}},
+    setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];}});
+  const buttons=[button({view:'chat'}),button({view:'overview',jump:'overview'}),
+    button({view:'multi',jump:'multi',openMode:'meeting'}),button({view:'multi',jump:'multi',openMode:'development'}),
+    button({view:'skills',jump:'skills'})];
+  for(const b of buttons)b.classList.owner=b;
+  const tabs=[button({mode:'meeting'}),button({mode:'development'})];
+  for(const b of tabs)b.classList.owner=b;
+  tabs[0].attributes['aria-selected']='true';
+  const views=['chat','overview','multi','skills'].map(panel=>button({panel}));
+  for(const v of views)v.classList.owner=v;
+  const title={},subtitle={},heading={},intro={},menu={hidden:false,contains:()=>false};
+  const trigger={setAttribute(){}},panels={meeting:{},development:{}};
+  const qsa=key=>key==='#nav button[data-view],#mobileMoreMenu [data-jump]'?buttons:
+    key==='#melUnifiedTabs [data-mode]'?tabs:key==='.view'?views:[];
+  const qs=key=>{
+    if(key==='#viewTitle')return title;if(key==='#viewSubtitle')return subtitle;
+    if(key==='#multiHeading')return heading;if(key==='#multiIntro')return intro;
+    if(key==='#mobileMoreMenu')return menu;if(key==='#mobileMoreNav')return trigger;
+    if(key==='#melUnifiedTabs [aria-selected="true"]')return tabs.find(t=>t.attributes['aria-selected']==='true');
+    if(key==='.view[data-panel="multi"].active')return views.find(v=>v.dataset.panel==='multi'&&v.active);
+    if(key.startsWith('[data-mode-panel='))return panels[key.split('"')[1]];
+    if(key.startsWith('.view[data-panel='))return views.find(v=>v.dataset.panel===key.split('"')[1]);
+  };
+  const ctx={qsa,qs,document:{activeElement:null},titles:Object.fromEntries(views.map(v=>[v.dataset.panel,[v.dataset.panel,'']])),
+    legacyPanelAliases:{},surfaceAliases:{meeting:{panel:'multi',mode:'meeting'},development:{panel:'multi',mode:'development'}},
+    loadPanel:async()=>{},loadWork:async()=>{},panelLoadedAt:new Map(),refreshSupplementalPanel:()=>{}};
+  const {show,setUnifiedMode}=runInNewContext(source.slice(start,end)+';({show,setUnifiedMode})',ctx);
+  const current=index=>{buttons.forEach((b,i)=>{assert.equal(b.active,i===index);assert.equal(b.attributes['aria-current'],i===index?'page':undefined);});};
+  show('chat');current(0);
+  show('overview');current(1);
+  delete buttons[1].dataset.jump;show('overview');current(1);
+  show('multi');current(2);
+  await setUnifiedMode('development');current(3);
+  assert.equal(tabs[1].attributes['aria-selected'],'true');
+  show('skills');current(4);
+  await setUnifiedMode('meeting');current(4); // no stale off-panel tab update may steal the current page
+  show('development');current(3);
+  show('chat');current(0);
+});
