@@ -43,7 +43,13 @@ test('Professor boot is lightweight and live refresh is visibility-aware', async
   assert.match(source,/if\(document\.hidden\)return/);
   assert.match(source,/active==='roadmap'/);
   assert.match(source,/active==='multi'/);
-  assert.match(source,/active==='overview'\)loadLearningProgress/);
+  const supplemental = source.match(/function refreshSupplementalPanel\(\)\{[\s\S]*?\n\}/)?.[0] || '';
+  assert.match(supplemental,/if\(document\.hidden\)return;[\s\S]*?const panel=qs\('\.view\.active'\)\?\.dataset\?\.panel/);
+  assert.match(supplemental,/panel==='overview'\)return readSupplementalOnce\('learning',loadLearningProgress\)/);
+  assert.match(supplemental,/panel==='chat'\)return readSupplementalOnce\('owner',loadOwnerRequests\)/);
+  const interval=source.match(/let canonicalRefreshTimer=setInterval\(\(\)=>\{[\s\S]*?\n\},60000\)/)?.[0] || '';
+  assert.match(interval,/if\(document\.hidden\)return;[\s\S]*void refreshSupplementalPanel\(\)/);
+  assert.doesNotMatch(source,/setInterval\(load(?:OwnerRequests|NeuronBudget),/);
 });
 
 test('normal mode is keyboard accessible, voice-discoverable and runtime is versioned', async () => {
