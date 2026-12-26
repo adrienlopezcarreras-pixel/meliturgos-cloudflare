@@ -34,6 +34,10 @@ on:
       - 'tests/windows/companion-lab-persistent-listener-smoke.mjs'
       - 'tests/windows/companion-lab-persistent-listener-smoke.ps1'
       - 'src/max3/lab-pairing.js'
+      - 'src/max3/lab-command-auth.js'
+      - 'scripts/max3-lab-command-auth.ps1'
+      - 'tests/max3-lab-command-auth.test.mjs'
+      - 'tests/windows/companion-lab-command-auth-smoke.mjs'
       - 'src/max3/lab-device-identity.js'
       - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
@@ -95,6 +99,12 @@ jobs:
       - name: Test laboratory redirect isolation
         shell: powershell
         run: node .\tests\windows\companion-lab-transport-redirect.mjs powershell.exe
+      - name: Qualify laboratory command authentication and durable replay claim
+        shell: powershell
+        run: node --test tests/max3-lab-command-auth.test.mjs
+      - name: Verify laboratory command proofs on Windows PowerShell 5.1
+        shell: powershell
+        run: node .\tests\windows\companion-lab-command-auth-smoke.mjs powershell.exe
       - name: Test persistent isolated pairing listener and restart on Windows
         shell: powershell
         run: node --test tests/max3-lab-local-runtime.test.mjs
