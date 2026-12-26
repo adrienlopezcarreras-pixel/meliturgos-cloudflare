@@ -2,8 +2,9 @@
 """Prepare a private VIA source package with the final approved Companion.
 
 Run only after the integrated checkout passes preflight_final_companion.
-The old input is exactly the private CI review 51863522267. This operation
-never compiles, signs, installs, launches or approves a host or release.
+The final input is the exact green 4.2.5 private review 51966533752.
+Historical 51863522267 helpers remain for staging only. This operation never
+compiles, signs, installs, launches or approves a host or release.
 """
 import argparse
 import base64
@@ -24,6 +25,15 @@ REVIEW_COMPONENT = "6eea7791805d0362"
 # Canonical JSON digest of the complete manifest printed by the successful
 # private Windows review job 160344047244 (all 33 resources, not just C#).
 REVIEW_MANIFEST = "9c1714f5befbe2cf72bc15363f284462707da2a227eacf143ebf5a8314a805ae"
+# Exact latest green / direct MiMo / receipt-hardened private input.
+GREEN_REVIEW_RUN = 51966533752
+GREEN_REVIEW_SOURCE = "4e13874a9631b99391560655c8b1e3ebbfc4fabd1c1ac57a5912252598d25788"
+GREEN_REVIEW_COMPONENT = "210557182fd5ad2f"
+GREEN_REVIEW_MANIFEST = "0af7b6695767f064b0615a06087b63d8fe2467ec411a86ed830e7f741809756b"
+GREEN_HTML = "4b1453616a25f5f223ebf2b48ee0b2b5cc43389e19b5accdaa8de21ba7700808"
+GREEN_XPI = "fc7c4a6b5b1172dda19c8c6be7377e2f5affc9f4bbe8327966658ddcce2acfca"
+HTML_RESOURCE = "via.VIA-ONE.html"
+XPI_RESOURCE = "via.VIA-Firefox.xpi"
 LIMIT = 64 * 1024 * 1024
 
 
@@ -119,16 +129,17 @@ def replace_embedded(cs, old_engine, new_engine, old_id):
     return changed, component.decode()
 
 
-def verify_review(root, read_plain):
+def verify_review(root, read_plain, *, manifest_sha=REVIEW_MANIFEST,
+                  source_sha=REVIEW_SOURCE, component_id=REVIEW_COMPONENT):
     require(root.is_dir() and not root.is_symlink(), "VIA_REBIND_INPUT_INVALID")
     manifest = json.loads(read_plain(root / "input-proof.json", 1024*1024).decode("utf-8"),
                           object_pairs_hook=unique)
-    require(digest(canonical(manifest)) == REVIEW_MANIFEST, "VIA_REBIND_REVIEW_MANIFEST_MISMATCH")
-    require(manifest["source_sha256"] == REVIEW_SOURCE and
+    require(digest(canonical(manifest)) == manifest_sha, "VIA_REBIND_REVIEW_MANIFEST_MISMATCH")
+    require(manifest["source_sha256"] == source_sha and
             manifest["engine_sha256"] == REVIEW_ENGINE and
-            manifest["component_id"] == REVIEW_COMPONENT, "VIA_REBIND_REVIEW_IDENTITY_MISMATCH")
+            manifest["component_id"] == component_id, "VIA_REBIND_REVIEW_IDENTITY_MISMATCH")
     cs = read_plain(root / SOURCE, LIMIT)
-    require(digest(cs) == REVIEW_SOURCE, "VIA_REBIND_REVIEW_SOURCE_MISMATCH")
+    require(digest(cs) == source_sha, "VIA_REBIND_REVIEW_SOURCE_MISMATCH")
     resources = root / "resources"
     require(resources.is_dir() and not resources.is_symlink(), "VIA_REBIND_RESOURCES_INVALID")
     expected = manifest["resources"]
@@ -144,6 +155,43 @@ def verify_review(root, read_plain):
     return manifest, cs, data
 
 
+def verify_green_review(root, read_plain):
+    manifest, cs, resources = verify_review(
+        root, read_plain, manifest_sha=GREEN_REVIEW_MANIFEST,
+        source_sha=GREEN_REVIEW_SOURCE, component_id=GREEN_REVIEW_COMPONENT)
+    require(digest(resources[HTML_RESOURCE]) == GREEN_HTML
+            and digest(resources[XPI_RESOURCE]) == GREEN_XPI,
+            "VIA_REBIND_GREEN_RESOURCE_MISMATCH")
+    require(manifest["firefox_release"]["version"] == "4.2.5"
+            and manifest["firefox_release"]["xpi_sha256"] == GREEN_XPI
+            and manifest["firefox_release"]["mozilla_signature_verified"] is True
+            and manifest["firefox_release"]["normal_restart_verified"] is True
+            and manifest["direct_mimo_prompt_review"]["html_sha256"] == GREEN_HTML
+            and manifest["classic_native_receipts_review"]["exact_target_total_required"] is True,
+            "VIA_REBIND_GREEN_REVIEW_MISMATCH")
+    require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
+                "release_approved", "installed")), "VIA_REBIND_APPROVAL_FLAGS")
+    return manifest, cs, resources
+
+
+def rebind_green(manifest, cs, resources, signed, mozilla_xpi):
+    """Pure transformation after exact review and final engine gate validation."""
+    require(digest(canonical(manifest)) == GREEN_REVIEW_MANIFEST
+            and digest(cs) == GREEN_REVIEW_SOURCE, "VIA_REBIND_GREEN_INPUT_MISMATCH")
+    require(set(resources) == set(manifest["resources"])
+            and all(digest(v) == manifest["resources"][k] for k, v in resources.items()),
+            "VIA_REBIND_GREEN_INVENTORY_MISMATCH")
+    require(digest(mozilla_xpi) == GREEN_XPI and mozilla_xpi == resources[XPI_RESOURCE],
+            "VIA_REBIND_GREEN_XPI_MISMATCH")
+    new_source, component = replace_embedded(cs, resources["via."+ENGINE], signed,
+                                              GREEN_REVIEW_COMPONENT.encode())
+    new_resources = dict(resources)
+    new_resources["via."+ENGINE] = signed
+    require(all(new_resources[k] == v for k, v in resources.items() if k != "via."+ENGINE),
+            "VIA_REBIND_GREEN_RESOURCE_CHANGED")
+    return new_source, component, new_resources
+
+
 def prepare(target, release, root, output, mozilla_xpi):
     # No externally supplied proof or pin can replace the existing gate.
     sys.dont_write_bytecode = True
@@ -151,33 +199,26 @@ def prepare(target, release, root, output, mozilla_xpi):
     proof = gate.preflight(target, release)
     require(proof["status"] == "VIA_FINAL_ENGINE_INPUT_VERIFIED"
             and proof["target_sha"] == target, "VIA_REBIND_PREFLIGHT_MISMATCH")
-    manifest, cs, resources = verify_review(root, gate.read_plain)
+    manifest, cs, resources = verify_green_review(root, gate.read_plain)
     signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
     require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
-    cs = harden_classic_receipts(cs)
-    # Bundle the exact qualified suggestion contract in both host and Firefox resource.
-    import integrate_via_firefox as firefox
-    cs, resources = firefox.integrate(cs, resources)
     import stage_mozilla_firefox as mozilla
-    import stage_classic_firefox_424 as classic
     moz_raw = gate.read_plain(mozilla_xpi, mozilla.MAX_XPI)
-    old_unsigned = resources[firefox.XPI]
-    unsigned, metadata = classic.approved_payload(old_unsigned, moz_raw)
-    cs = classic.bind_host(cs, old_unsigned, moz_raw, classic.APPROVED_XPI_SHA)
-    resources[firefox.XPI] = moz_raw
-    cs = persistent_firefox_install_help(cs)
-    changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
-                                          REVIEW_COMPONENT.encode())
-    resources["via."+ENGINE] = signed
+    changed, component, resources = rebind_green(manifest, cs, resources, signed, moz_raw)
+    # The same independently signed XPI is retained, but all host/runtime
+    # qualifications must be repeated after changing the engine.
     manifest = dict(manifest, source_sha256=digest(changed), engine_sha256=digest(signed),
                     component_id=component, resources={k:digest(v) for k,v in resources.items()},
-                    prior_review_run=REVIEW_RUN, companion_release=proof,
-                    firefox_release={"version": classic.VERSION,
-                                     "xpi_sha256": digest(resources[firefox.XPI]),
-                                     "unsigned_xpi_sha256": digest(unsigned),
-                                     "payload_matches_qualified": True, "signature_metadata": metadata,
-                                     "mozilla_signature_verified": False,
-                                     "signed": False, "live_via_qualified": False})
+                    prior_review_run=GREEN_REVIEW_RUN, prior_review_source_sha256=GREEN_REVIEW_SOURCE,
+                    prior_review_manifest_sha256=GREEN_REVIEW_MANIFEST, companion_release=proof,
+                    firefox_release=dict(manifest["firefox_release"], engine_unchanged=False,
+                                         live_via_qualified=False),
+                    green_ui_review=dict(manifest["green_ui_review"], engine_unchanged=False,
+                                         native_webview_qualified=False),
+                    classic_native_receipts_review=dict(manifest["classic_native_receipts_review"],
+                                         all_resources_unchanged=False, native_qualified=False),
+                    direct_mimo_prompt_review=dict(manifest["direct_mimo_prompt_review"],
+                                         native_qualified=False))
     # A generated input proof is never an authorization to build/release.
     require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
                 "release_approved", "installed")), "VIA_REBIND_APPROVAL_FLAGS")
