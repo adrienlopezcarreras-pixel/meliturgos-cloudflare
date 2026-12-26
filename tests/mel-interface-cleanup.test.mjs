@@ -100,3 +100,37 @@ test('supplemental reads follow visible panels and coalesce concurrent refreshes
   assert.match(source,/advanced-controls'\)\?\.addEventListener\('toggle'/);
   assert.match(source,/if\(document\.hidden\|\|!qs\('\.advanced-controls'\)\?\.open\)return;neuronAdd.disabled=true/);
 });
+
+
+test('Work prepares a job with only screen references and never shares the screen with Council',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const begin=source.indexOf("qs('#workCreate').onclick=async()=>");
+  const end=source.indexOf('function setLoraTag(',begin);
+  assert.ok(begin>=0&&end>begin);
+  const elements={
+    '#workCreate':{disabled:false},'#workGoal':{value:'Analyser le document'},
+    '#workComputerInterpretConsent':{checked:true},'#workComputerAnalysis':{style:{}},
+    '#workOut':{}
+  };
+  const calls=[];
+  const ctx={qs:key=>{assert.ok(Object.hasOwn(elements,key),'removed or unknown UI control '+key);return elements[key];},
+    selectedWorkComputer:()=>({id:'lab-fixture'}),
+    workComputerLastView:{computer_id:'lab-fixture',command_id:'capture-id'},
+    workComputerInterpretation:null,
+    jfetch:async(url,options)=>{
+      const body=JSON.parse(options.body);calls.push({url,body});
+      if(url==='/api/work/screen-interpretation')return {ok:true,interpretation_id:'interpretation-id',analysis:'visible text',model:'fixture',image_sha256:'fixture'};
+      return {ok:true,id:'job-id'};
+    }};
+  runInNewContext(source.slice(begin,end),ctx);
+  await elements['#workCreate'].onclick();
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0],{url:'/api/work/screen-interpretation',body:{computer_id:'lab-fixture',command_id:'capture-id',consent:'INTERPRET_SCREEN_WITH_WORKERS_AI',question:'Analyser le document'}});
+  assert.deepEqual(calls[1],{url:'/api/work/jobs',body:{goal:'Analyser le document',mode:'prepare',context:{origin:'work-ui',computer:{computer_id:'lab-fixture'},screen_capture:{computer_id:'lab-fixture',command_id:'capture-id'},screen_interpretation:'interpretation-id'}}});
+  assert.equal(elements['#workComputerInterpretConsent'].checked,false);
+  assert.equal(elements['#workCreate'].disabled,false);
+  assert.ok(elements['#workOut'].textContent.includes('"executed": false'));
+  assert.doesNotMatch(source,/workComputerShareText|share_screen_interpretation_with_council|<h2>Cycle d’évolution<\/h2>/);
+  assert.match(source,/Consultation manuelle de plusieurs modèles, indépendante du développement/);
+  assert.match(source,/\/api\/gen2\/augmentio\/fanout/,'independent manual consultation still available');
+});

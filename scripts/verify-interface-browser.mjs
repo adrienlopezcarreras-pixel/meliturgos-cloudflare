@@ -152,6 +152,31 @@ try{
    await navigateAuditDocument({send,evaluate,pause});
    const quotaHidden=await evaluate("document.querySelector('#neuronAddDay')?.hidden===true&&!document.querySelector('#neuronAddDay')?.getClientRects().length");
    record(path,'cleanup:unverified-cloud-quota','inspect initial unverified quota','Extra-day action is hidden until a valid low quota is proven',quotaHidden,quotaHidden?'PASS':'FAIL','browser-results.json');
+   // Real keyboard navigation within Development/Manual consultation.
+   // Preview only: no work job, model consultation or control command.
+   const beforeWork=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length;
+   const moreOpened=await pointerClick('#mobileMoreNav');
+   const workOpened=moreOpened&&await pointerClick('#mobileMoreMenu [data-open-mode="development"]');
+   const privacy=await evaluate(`(()=>{const dev=document.querySelector('[data-mode-panel="development"]');return {
+     visible:!!dev?.getClientRects().length&&!dev.hidden,consent:!!document.querySelector('#workComputerInterpretConsent'),
+     noCouncil:!document.querySelector('#workComputerShareText'),noStaticProgress:!dev?.textContent.includes('Cycle d’évolution'),
+     checkboxOff:document.querySelector('#workComputerInterpretConsent')?.checked===false};})()`);
+   record(path,'cleanup:work-privacy','open Development from visible menu','Work visible with explicit interpretation consent and no Council sharing/static progress',JSON.stringify(privacy),
+     workOpened&&privacy.visible&&privacy.consent&&privacy.noCouncil&&privacy.noStaticProgress&&privacy.checkboxOff?'PASS':'FAIL','browser-results.json');
+   await evaluate("document.querySelector('#melUnifiedTabs [data-mode=development]').focus()");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
+   const consultation=await evaluate(`(()=>{const tab=document.querySelector('#melUnifiedTabs [data-mode="meeting"]');
+     return document.activeElement===tab&&tab.getAttribute('aria-selected')==='true'&&
+       !!document.querySelector('[data-mode-panel="meeting"]')?.getClientRects().length&&
+       document.querySelector('[data-mode-panel="development"]')?.hidden===true;})()`);
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+   const returned=await evaluate("document.activeElement?.dataset.mode==='development'&&document.activeElement.getAttribute('aria-selected')==='true'&&document.querySelector('[data-mode-panel=meeting]').hidden===true");
+   const mutations=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length-beforeWork;
+   record(path,'cleanup:development-keyboard','ArrowLeft and ArrowRight through tabs','Keyboard focus and selected panel agree, no job or consultation submitted',JSON.stringify({consultation,returned,mutations}),
+     consultation&&returned&&mutations===0?'PASS':'FAIL','browser-results.json');
+   await navigateAuditDocument({send,evaluate,pause});
    await pause(100);
   }
   if(path==='/professor'){
