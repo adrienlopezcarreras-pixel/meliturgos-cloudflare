@@ -92,20 +92,32 @@ function assertSchema(sqlite,expected,pairing){
 // The file and marker must already exist and have independently qualified
 // permissions. The listener never provisions a DB or copies production data.
 function openDatabase(path,config,pairing){
-  const sqlite=new DatabaseSync(canonicalExistingFile(path),{readOnly:!pairing,allowExtension:false});
+  const canonical=canonicalExistingFile(path);
+  const original=lstatSync(canonical,{bigint:true});
+  const sqlite=new DatabaseSync(canonical,{readOnly:!pairing,allowExtension:false});
   try{
+    // Reject a removed, substituted or newly linked database even after
+    // startup. This is a supplementary fence, not a substitute for NTFS ACLs.
+    function guardFile(){
+      const current=lstatSync(canonicalExistingFile(path),{bigint:true});
+      if(current.dev!==original.dev||current.ino!==original.ino||current.nlink!==1n)
+        refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+    }
+    guardFile();
     sqlite.exec('PRAGMA trusted_schema=OFF');
     const expected=expectedSchema();
-    const guard=()=>assertSchema(sqlite,expected,pairing);
+    const guard=()=>{guardFile();assertSchema(sqlite,expected,pairing);};
     // Guard reads/writes within their own transaction: an external schema
     // change after startup cannot interleave with a guarded SQL operation.
     function transaction(write,operation){
       if(write&&!pairing)refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
+      guardFile();
       sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
       try{
         guard();
         const result=operation();
-        if(write)guard();
+        // Recheck identity even on read-only status before returning data.
+        if(write)guard();else guardFile();
         sqlite.exec('COMMIT');
         return result;
       }catch(error){sqlite.exec('ROLLBACK');throw error;}

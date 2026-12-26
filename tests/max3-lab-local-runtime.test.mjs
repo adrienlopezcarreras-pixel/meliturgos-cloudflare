@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, realpathSync, rmSync, linkSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -202,4 +202,56 @@ test('schema changed by a second SQLite connection after startup prevents confir
     const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
     assert.equal(result.status,200);
   }finally{external.close();await listener.close();}
+});
+
+test('a hardlink added to the live database after startup prevents enrollment and halted status',async t=>{
+  const f=fixture(t);f.provision();
+  const linked=join(f.dir,'unexpected-live-link.sqlite');
+  let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const confirmation={...f.ticket,confirmation:local.confirmation};
+    linkSync(f.databasePath,linked);
+    assert.equal((await post('pairing/confirm',confirmation)).status,503);
+    rmSync(linked);
+    const read=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{
+      assert.equal(read.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name='computer_devices'").get().n,0);
+    }finally{read.close();}
+    // A confirmed absence of side effects permits this fixture-only retry.
+    assert.equal((await post('pairing/confirm',confirmation)).status,200);
+    await listener.close();listener=null;
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+    listener=await startLabPairingListener({...f,config:{...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'}});
+    const statusRequest=await makeLabHaltedStatusRequest({token:local.token,ticket:f.ticket,challenge:'66'.repeat(32)});
+    assert.equal((await post('status',statusRequest)).status,200);
+    linkSync(f.databasePath,linked);
+    const denied=await post('status',statusRequest);
+    assert.equal(denied.status,503);
+    assert.equal(denied.body.ok,false);
+    assert.equal(Object.hasOwn(denied.body,'proof'),false);
+    rmSync(linked);
+    const fresh=await makeLabHaltedStatusRequest({token:local.token,ticket:f.ticket,challenge:'77'.repeat(32)});
+    const accepted=await post('status',fresh);
+    assert.equal(accepted.status,200);
+    assert.equal(await verifyLabHaltedStatus({token:local.token,request:fresh,response:accepted.body}),true);
+  }finally{if(listener)await listener.close();}
+});
+
+
+test('replacing the live database pathname with an exact copy is refused even when the schema matches',
+  {skip:process.platform==='win32'?'open SQLite file rename is platform-dependent':false},async t=>{
+  const f=fixture(t);f.provision();
+  const listener=await startLabPairingListener(f);
+  const old=join(f.dir,'original.sqlite');
+  try{
+    assert.equal((await post('pairing/proof',f.ticket)).status,200);
+    renameSync(f.databasePath,old);
+    copyFileSync(old,f.databasePath);
+    const denied=await post('pairing/proof',f.ticket);
+    assert.equal(denied.status,503);
+    assert.equal(denied.body.ok,false);
+    assert.equal(Object.hasOwn(denied.body,'proof'),false);
+  }finally{await listener.close();}
 });

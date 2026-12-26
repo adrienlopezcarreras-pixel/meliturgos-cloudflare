@@ -784,3 +784,19 @@ vérifient l'absence de reçu et de device après le refus. Ceci ne remplace
 pas l'ACL ni la provenance indépendante du fichier ; un acteur disposant
 de l'écriture sur les données elles-mêmes n'est pas isolé par ce contrôle.
 Le transport reste strictement arrêté, sans commande ou activation.
+
+### Identité du fichier SQLite pendant le fonctionnement
+
+La validation du chemin canonique, du nombre de liens physiques et des
+fichiers auxiliaires SQLite est répétée dans le listener à chaque
+transaction. L'identité du fichier (volume et inode) est comparée à celle
+observée à l'ouverture, avant transaction puis avant commit ou retour de
+lecture. Un lien physique ajouté après le démarrage ou un fichier de
+remplacement au même chemin font refuser la requête ; un test sur disque
+vérifie l'absence d'association créée et l'absence de preuve de statut.
+Le test de remplacement par renommage est limité aux plateformes où le
+renommage d'un fichier SQLite ouvert est pris en charge.
+
+Ce contrôle complète les ACL, sans remplacer la qualification physique
+des permissions ni prétendre rendre le système de fichiers inviolable
+face à un administrateur concurrent.
