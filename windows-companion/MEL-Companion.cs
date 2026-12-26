@@ -484,8 +484,9 @@ internal sealed class CompanionLabChildJob : IDisposable
             throw new InvalidOperationException("MAX3_LAB_CHILD_CONTEXT_REQUIRED");
         string profile = Path.Combine(context.DataDirectory, "profile");
         string roaming = Path.Combine(profile, "Roaming");
+        string local = Path.Combine(profile, "Local");
         string temp = Path.Combine(context.DataDirectory, "tmp");
-        if (!Directory.Exists(profile) || !Directory.Exists(roaming) || !Directory.Exists(temp))
+        if (!Directory.Exists(profile) || !Directory.Exists(roaming) || !Directory.Exists(local) || !Directory.Exists(temp))
             throw new IOException("MAX3_LAB_CHILD_DIRECTORIES_REQUIRED");
         string system = Environment.SystemDirectory, windows = Path.GetDirectoryName(system);
         if (String.IsNullOrEmpty(windows) || !Path.IsPathRooted(system))
@@ -498,7 +499,10 @@ internal sealed class CompanionLabChildJob : IDisposable
         env["ComSpec"] = Path.Combine(system, "cmd.exe");
         env["PATH"] = system;
         env["USERPROFILE"] = profile; env["HOME"] = profile; env["APPDATA"] = roaming;
-        env["LOCALAPPDATA"] = Path.GetDirectoryName(context.DataDirectory);
+        // Legacy consumers of LOCALAPPDATA must not resolve the parent
+        // profile or its ordinary MEL directory. This is environment
+        // confinement, not a restriction on Windows known-folder APIs.
+        env["LOCALAPPDATA"] = local;
         env["TEMP"] = temp; env["TMP"] = temp;
         env["GIT_CONFIG_NOSYSTEM"] = "1";
         env["GIT_CONFIG_GLOBAL"] = Path.Combine(profile, ".gitconfig");

@@ -117,6 +117,14 @@ public static class CompanionExecutionContextSmoke
         string temp = Environment.GetEnvironmentVariable("TEMP");
         Check(!String.IsNullOrEmpty(temp) && temp == Environment.GetEnvironmentVariable("TMP"), "isolated temporary directory");
         Check(Path.GetFileName(temp) == "tmp" && Path.GetFileName(Path.GetDirectoryName(temp)) == "MEL-Max3-Lab", "temporary scope");
+        string root = Path.GetDirectoryName(temp);
+        string profile = Path.Combine(root, "profile");
+        Check(Environment.GetEnvironmentVariable("HOME") == profile &&
+            Environment.GetEnvironmentVariable("USERPROFILE") == profile &&
+            Environment.GetEnvironmentVariable("APPDATA") == Path.Combine(profile,"Roaming") &&
+            Environment.GetEnvironmentVariable("LOCALAPPDATA") == Path.Combine(profile,"Local") &&
+            Environment.GetEnvironmentVariable("GIT_CONFIG_GLOBAL") == Path.Combine(profile,".gitconfig"),
+            "all environment-based profile and Git paths stay inside the lab");
         Check(Environment.GetEnvironmentVariable("MEL_LAB_MODE") == "1", "lab context inherited");
         Check(Environment.GetEnvironmentVariable("MEL_COMPANION_HEADLESS") == "1", "headless context inherited");
         Check(Environment.GetEnvironmentVariable("GIT_CONFIG_NOSYSTEM") == "1" &&
@@ -134,12 +142,14 @@ public static class CompanionExecutionContextSmoke
         if (args[0] == "--job-grandchild") {
             Check(args.Length == 3, "grandchild arguments");
             CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]);
+            File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "grandchild.profile"), "grandchild");
             File.WriteAllText(Path.Combine(temp, "grandchild.ready"), "ready");
             System.Threading.Thread.Sleep(60000);
             return;
         }
         Check(args.Length == 5 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
         CompanionLabChildJob.AssertLaunchIdentity(args[3], args[4]);
+        File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "child.profile"), "child");
         string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
         var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild " + args[3] + " " + args[4]);
         psi.UseShellExecute = false; psi.CreateNoWindow = true;
@@ -169,6 +179,9 @@ public static class CompanionExecutionContextSmoke
             string profile = Path.Combine(context.DataDirectory, "profile");
             foreach(string path in new[]{temp, profile, Path.Combine(profile,"Roaming")})
                 Directory.CreateDirectory(path, PrivateDirectoryAcl(current));
+            string local = Path.Combine(profile,"Local");
+            Reject(() => CompanionLabChildJob.BuildEnvironment(context), "MAX3_LAB_CHILD_DIRECTORIES_REQUIRED");
+            Directory.CreateDirectory(local, PrivateDirectoryAcl(current));
             string source = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             string image = Path.Combine(context.DataDirectory, "job probe.exe");
             string expectedImageSha;
@@ -178,9 +191,10 @@ public static class CompanionExecutionContextSmoke
             File.Copy(source, image);
             foreach(string path in new[]{context.ConfigPath,context.EnginePath,image})
                 File.SetAccessControl(path, PrivateFileAcl(current));
-            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 7, "prelaunch fixture tree");
+            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 8, "prelaunch fixture tree");
             var env = CompanionLabChildJob.BuildEnvironment(context);
-            Check(env["TEMP"] == temp && env["HOME"] == profile && !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
+            Check(env["TEMP"] == temp && env["HOME"] == profile && env["LOCALAPPDATA"] == local &&
+                !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
             var production = CompanionExecutionContext.FromArguments(new string[0], parent);
             Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
             // Exercise the same lease used by suspended creation, using only
@@ -244,7 +258,11 @@ public static class CompanionExecutionContextSmoke
                     Check(rejected, "closed job cannot create new child");
                 }
             }
-            Check(!Directory.Exists(Path.Combine(parent, "MEL")), "production root untouched");
+            Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
+                File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
+            Check(!File.Exists(Path.Combine(parent, "child.profile")) && !File.Exists(Path.Combine(parent, "grandchild.profile")) &&
+                !Directory.Exists(Path.Combine(parent, "MEL")), "parent and production root untouched");
+            Console.WriteLine("MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK");
             Console.WriteLine("COMPANION_LAB_CHILD_JOB_FIXTURE_OK");
         } finally {
             Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", previous);
