@@ -1,3 +1,4 @@
+import { isLegacyMax2Job } from '../evolution/max2-job-identity.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
 import { max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
 import { isCouncilRejectedPackage } from '../evolution/council-rejected-package.js';
@@ -284,7 +285,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
-      if(max2LegacyExecutionRetired(env)&&job.requested_by==='mel-autonomy')
+      if(max2LegacyExecutionRetired(env)&&isLegacyMax2Job(job))
         return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
@@ -382,7 +383,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (requestedJobId) {
         const candidateJob = await repo.get(requestedJobId);
         if (isDedicatedMelWorkJob(candidateJob)) return Response.json({ job: null, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
-        if(retiredMax2&&candidateJob?.requested_by==='mel-autonomy')
+        if(retiredMax2&&isLegacyMax2Job(candidateJob))
           return Response.json({job:null,code:MAX2_RETIRED},{status:409});
         if(requireLocal&&candidateJob?.requested_by==='mel-autonomy'){
           const authority=await verifyMax2BridgeAuthorization(env.DB,candidateJob,{requireLocal,env:oidcBridge?env:null});
@@ -433,7 +434,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (isDedicatedMelWorkJob(job)) return Response.json({ ok: false, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
       if (!job || job.status !== 'CLAIMED' || job?.result_json?.bridge_preparation?.status !== 'READY')
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
-      if(max2LegacyExecutionRetired(env)&&job.requested_by==='mel-autonomy')
+      if(max2LegacyExecutionRetired(env)&&isLegacyMax2Job(job))
         return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       const requireLocal=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       if(isMax2ReceiptMission(job)||(requireLocal&&job.requested_by==='mel-autonomy')){

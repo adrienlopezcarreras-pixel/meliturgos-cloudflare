@@ -1,3 +1,4 @@
+import { isLegacyMax2Job, NON_RETIRED_MAX2_JOB_SQL } from '../evolution/max2-job-identity.js';
 import {expiredPlanStep,deadlinePlanStep} from '../evolution/max2-plan-expiry.js';
 import {isEmptyTeacherCpuAbort} from '../evolution/max2-teacher-cpu-receipt.js';
 import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
@@ -1311,7 +1312,7 @@ export class D1DevJobRepository {
   async claimPrepared(id,{requireLocal=false,env=null,excludeAutonomy=false}={}) {
     await this.init();
     const job = await this.get(id);
-    if(excludeAutonomy&&job?.requested_by==='mel-autonomy')return null;
+    if(excludeAutonomy&&isLegacyMax2Job(job))return null;
     const approved = isPreparedDevBridgeJob(job);
     const unapplied = isUnappliedReadyReviewJob(job);
     if (!approved && !unapplied) return null;
@@ -1323,7 +1324,7 @@ export class D1DevJobRepository {
 
     if (!this.db) {
       const current = this.memory.get(id);
-      if (String(current?.status || '').toUpperCase() !== expected || isDedicatedMelWorkJob(current)) return null;
+      if (String(current?.status || '').toUpperCase() !== expected || isDedicatedMelWorkJob(current) || (excludeAutonomy && isLegacyMax2Job(current))) return null;
       if (current.requested_by === 'mel-autonomy' && singleFlightAutonomyMission([...this.memory.values()])?.id !== id) return null;
       const claimed = { ...current, status: 'CLAIMED', updated_at: Date.now() };
       this.memory.set(id, claimed);
@@ -1334,7 +1335,7 @@ export class D1DevJobRepository {
     const pilotFence=pilot?" AND updated_at=? AND json(result_json)=json(?) AND json(files_json)=json(?) AND json(tests_json)=json(?) AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=? AND ?>CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))":'';
     const pilotBindings=pilot?[job.updated_at,JSON.stringify(job.result_json),JSON.stringify(job.files_json),JSON.stringify(job.tests_json),authority.controlRow.status,authority.controlRow.last_seen,authority.controlRow.metadata_json,authority.grant.expiresAt]:[];
     const retiredAutonomyFence=excludeAutonomy
-      ? " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-autonomy'"
+      ? " AND " + NON_RETIRED_MAX2_JOB_SQL
       : '';
     const r = await this.prepareRuntimeMutation(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
@@ -1353,7 +1354,7 @@ export class D1DevJobRepository {
    */
   async claim({requireLocal=false,excludeAutonomy=false}={}) {
     await this.init();
-    const eligible=job=>(!excludeAutonomy||job?.requested_by!=='mel-autonomy')
+    const eligible=job=>(!excludeAutonomy||!isLegacyMax2Job(job))
       &&(!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job));
     if (!this.db) {
       const holder = singleFlightAutonomyMission([...this.memory.values()]);
@@ -1368,7 +1369,7 @@ export class D1DevJobRepository {
     }
 
     const retiredAutonomyFilter=excludeAutonomy
-      ? " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-autonomy'"
+      ? " AND " + NON_RETIRED_MAX2_JOB_SQL
       : '';
     const rows = ((await this.db.prepare(`
       SELECT * FROM dev_jobs
@@ -1385,7 +1386,7 @@ export class D1DevJobRepository {
     if (!candidate) return null;
     if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal,excludeAutonomy});
     const expectedStatus = String(candidate.status || '').toUpperCase();
-    const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
+    const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'" + retiredAutonomyFilter)
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)
       .run();
     return r.meta?.changes === 1 ? this.get(candidate.id) : null;

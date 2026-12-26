@@ -1,3 +1,4 @@
+import { isLegacyMax2Job, NON_RETIRED_MAX2_JOB_SQL } from './max2-job-identity.js';
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from './max2-owner-cutover.js';
 import { max2LegacyExecutionRetired } from './max2-retirement.js';
 // CODEX: approved READY work uses the existing cloud relay as its normal path.
@@ -17,7 +18,7 @@ export function companionFallbackAuthorized(env = {}) {
 }
 
 function retiredLegacyJob(env,job) {
-  return max2LegacyExecutionRetired(env) && (String(job?.requested_by||'').trim().toLowerCase() === 'mel-autonomy' || isMax2ReceiptMission(job));
+  return max2LegacyExecutionRetired(env) && isLegacyMax2Job(job);
 }
 
 export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } = {}) {
@@ -39,10 +40,12 @@ export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } 
 export async function readyJobsFromD1(db,{requireLocal=false,env=null}={}) {
   try {
     // Exclude the retired autonomous backlog before LIMIT so it cannot starve independent work.
-    const retiredFilter = max2LegacyExecutionRetired(env) ? "AND LOWER(TRIM(COALESCE(requested_by,''))) <> 'mel-autonomy'" : '';
+    const retiredFilter = max2LegacyExecutionRetired(env) ? "AND " + NON_RETIRED_MAX2_JOB_SQL : '';
     const rows = (await db.prepare(`SELECT id,status,requested_by,result_json,files_json,tests_json FROM dev_jobs
-      WHERE json_extract(result_json,'$.bridge_preparation.status')='READY'
-        AND json_extract(result_json,'$.implementation_proposal.status')='READY'
+      WHERE CASE WHEN json_valid(result_json) THEN
+          json_extract(result_json,'$.bridge_preparation.status')='READY'
+          AND json_extract(result_json,'$.implementation_proposal.status')='READY'
+        ELSE 0 END
         AND status IN ('TEACHER_APPROVED','READY_FOR_REVIEW')
         ${retiredFilter}
       ORDER BY CASE status WHEN 'TEACHER_APPROVED' THEN 0 ELSE 1 END, updated_at ASC
