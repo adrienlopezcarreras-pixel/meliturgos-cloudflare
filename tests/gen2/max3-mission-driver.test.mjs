@@ -403,7 +403,7 @@ for (const stage of ['checkpoint UPDATE','GitHub HEAD','first GitHub file','GitH
 // Real adapter reservation/dispatch on SQLite. The Git case starts from a
 // scoped proposal fixture, never from a physical or substituted model run.
 for (const kind of ['coder','git']) for (const denial of [
-  'revocation','owner STOP','device binding revoked',null,'before source','during HEAD',
+  'revocation','owner STOP','device binding revoked','maintenance paused lowercase',null,'before source','during HEAD',
   ...(kind==='coder'?['during file','during file fallback']:[])
 ]) test(
   'MAX3 '+kind+' adapter '+(denial?'refuses '+denial:'admits a valid owner and dispatches exactly once'), async t => {
@@ -461,6 +461,7 @@ for (const kind of ['coder','git']) for (const denial of [
           atReservation++;
           if(denial==='revocation')assert.equal((await revokeMax3Authorization({env,owner:'owner',actor:'owner'})).changed,true);
           if(denial==='owner STOP')await prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+          if(denial==='maintenance paused lowercase')await prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'paused','{}')").run();
           if(denial==='device binding revoked')await prepare("UPDATE permission_device_bindings SET revoked_at=1 WHERE device_id='pc-1'").run();
           const result=await run();
           if(denial && Number(result.meta.changes)===1)advance=true;
@@ -521,4 +522,66 @@ for (const kind of ['coder','git']) for (const denial of [
       assert.equal(result.status,kind==='coder'?'MAX3_CODER_FAILED':'MAX3_GIT_FAILED');
     }
   }finally{db.close();}
+});
+
+for (const stage of ['assignment','resume']) test('atomic '+stage+' refuses mixed-case maintenance pause', async () => {
+  const {runMax3RuntimeTick,setMax3Authorization}=await import('../../src/max3/runtime.js');
+  const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
+  const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
+  const {Max3MissionJournal}=await import('../../src/max3/mission-journal.js');
+  const db=sqliteD1();
+  try {
+    const repository=new D1DevJobRepository(db); await repository.init();
+    const worker='a'.repeat(40),now=Date.now();
+    const env={DB:db,MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'test-only',
+      MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',
+      MEL_GITHUB_REPOSITORY:'owner/repo',MEL_GITHUB_BRANCH:'main',
+      MAX3_GIT_SIGNER_FINGERPRINT:'SHA256:'+'x'.repeat(43)};
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
+      .bind(JSON.stringify({max_autonomy:true,paused:false,owner_control_version:1,launch_approved_sha:worker})).run();
+    await db.prepare('CREATE TABLE permission_device_bindings(owner_id TEXT,device_id TEXT,token_hash TEXT,revoked_at INTEGER)').run();
+    await db.prepare('CREATE TABLE permission_audit(event_id TEXT PRIMARY KEY,owner_id TEXT,actor_id TEXT,grant_id TEXT,action TEXT,event_at INTEGER,details_json TEXT)').run();
+    await db.prepare("INSERT INTO permission_device_bindings VALUES('owner','pc-1','hash',NULL)").run();
+    const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
+      engine_version:'1.5.52',engine_heartbeat_at:now,local_only_ollama_contract:'v1',
+      local_only_model_digest_contract:'v1',max2_observed_cpu_guard_contract:'v3',
+      local_compute_telemetry:{observed_at:now,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+    await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES('pc-1','hash','PC','windows','[]','[]',0,1,?,?)").bind(now,JSON.stringify(metadata)).run();
+    const item=flattenRoadmap().find(row=>row.id==='MEL-AUDIT-03');
+    const job=await repository.create({id:'maintenance-'+stage,requested_by:'mel-autonomy',
+      goal:roadmapCodeMissionGoal(item),optional_context:{roadmap_id:item.id,
+        ...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof,source:'autonomy-supervisor'}});
+    await setMax3Authorization({env,owner:'owner',actor:'owner',deviceId:'pc-1',repository:'owner/repo',baseRef:'main',roadmapIds:[item.id]});
+    if (stage === 'resume') {
+      assert.equal((await runMax3RuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+      await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_control_version',3) WHERE bridge_id='mel-autonomy-control'").run();
+    }
+    const before=await repository.get(job.id);
+    const journal=new Max3MissionJournal(db);
+    await journal.initialize();
+    const priorJournal=await journal.get(job.id);
+    const prepare=db.prepare.bind(db), batch=db.batch.bind(db);
+    let injected=false;
+    db.prepare=sql=>{
+      const statement=prepare(sql);
+      statement.target=stage==='assignment'
+        ? sql.includes("SET status='MAX3_ASSIGNED', result_json=json_object")
+        : sql.includes("SET result_json=json_set(result_json,'$.max3_assignment.owner_control_version'");
+      return statement;
+    };
+    db.batch=async statements=>{
+      if(statements.some(s=>s.target)){
+        injected=true;
+        await prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'pAuSeD','{}')").run();
+      }
+      return batch(statements);
+    };
+    const result=await runMax3RuntimeTick(env,{repository});
+    assert.equal(injected,true);
+    assert.equal(result.advanced,false);
+    assert.deepEqual(await repository.get(job.id),before);
+    assert.deepEqual(await journal.get(job.id),priorJournal);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action=?").bind(stage==='assignment'?'MAX3_JOB_ASSIGNED':'MAX3_ASSIGNMENT_RESUMED').first()).n,0);
+  } finally {db.close();}
 });

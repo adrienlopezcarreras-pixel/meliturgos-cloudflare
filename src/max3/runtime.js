@@ -221,7 +221,7 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
         AND json_extract(c.metadata_json,'$.max_autonomy')=1
         AND json_extract(c.metadata_json,'$.owner_control_version')=?
         AND json_extract(c.metadata_json,'$.repair') IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')
       AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'
         AND status=? AND last_seen>?)
       AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id<>? AND requested_by='mel-autonomy'
@@ -283,7 +283,7 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
           AND json_extract(c.metadata_json,'$.max_autonomy')=1
           AND json_extract(c.metadata_json,'$.owner_control_version')=?
           AND json_extract(c.metadata_json,'$.repair') IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+        AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')
         AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'
           AND status=? AND last_seen>?)`)
       .bind(control.owner_control_version, Math.max(now, Number(job.updated_at) + 1), job.id,

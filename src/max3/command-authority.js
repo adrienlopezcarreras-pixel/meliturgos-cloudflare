@@ -112,7 +112,7 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running', r
         AND json_extract(c.metadata_json,'$.repair') IS NULL
         AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
         ${p.max3_base_sha !== undefined ? "AND json_extract(c.metadata_json,'$.launch_approved_sha')=?" : ''})
-      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')
       ${mode === 'result' ? '' : `AND ?>${nowSql}`}`;
     return { ok: true, required: true, sql, bindings: [
       owner, raw.id, raw.created_at, raw.updated_at, raw.goal, raw.optional_context, raw.result_json,
