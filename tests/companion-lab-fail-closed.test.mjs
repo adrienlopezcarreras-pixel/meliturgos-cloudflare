@@ -124,16 +124,37 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
 test('lab child image proof uses explicit expected digest and keeps non-following handles through suspended creation', async () => {
   const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const lease = source.slice(source.indexOf('internal sealed class LabImageLease'),source.indexOf('public static bool IsLaboratoryRequested'));
-  for (const needle of ['MAX3_LAB_IMAGE_SHA_REQUIRED','MAX3_LAB_IMAGE_ANCESTRY_LIMIT','MAX3_LAB_IMAGE_ANCESTRY_INVALID',
+  for (const needle of ['MAX3_LAB_IMAGE_SHA_REQUIRED',
     'MAX3_LAB_IMAGE_FILE_ALIAS','MAX3_LAB_IMAGE_SIZE_INVALID','MAX3_LAB_IMAGE_SHA_MISMATCH',
     'FILE_FLAG_OPEN_REPARSE_POINT','FILE_LIST_DIRECTORY','FILE_SHARE_READ | FILE_SHARE_WRITE',
     'CreateFile(image, GENERIC_READ, FILE_SHARE_READ','GetFileInformationByHandle',
     'info.NumberOfLinks != 1','SHA256.Create()','digest.ComputeHash(imageStream)','expectedSha256',
     'directories[i].Dispose()','imageStream.Dispose()'])
     assert.ok(lease.includes(needle), needle);
+  // The refactor shares the exact ancestor traversal between image and
+  // working-directory leases; error identities are assembled from the prefix.
+  const pin = lease.slice(lease.indexOf('internal static void PinDirectoryChain'),lease.indexOf('internal LabImageLease('));
+  assert.ok(pin.includes('ancestry.Count >= 64'));
+  for (const suffix of ['_ANCESTRY_LIMIT','_HANDLE_UNAVAILABLE','_ANCESTRY_INVALID'])
+    assert.ok(pin.includes('errorPrefix + "'+suffix+'"'),suffix);
+  assert.match(pin,/CreateFile\(ancestry\.Pop\(\), FILE_LIST_DIRECTORY, FILE_SHARE_READ \| FILE_SHARE_WRITE/);
+  assert.match(pin,/FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT/);
+  assert.match(pin,/!HasAttribute\(info, FileAttributes.Directory\) \|\| HasAttribute\(info, FileAttributes.ReparsePoint\)/);
+  assert.match(lease,/PinDirectoryChain\(Path.GetDirectoryName\(image\), directories, "MAX3_LAB_IMAGE"\)/);
+  const working=lease.slice(lease.indexOf('internal sealed class LabWorkingDirectoryLease'));
+  for (const folder of ['Path.Combine(root,"tmp")','Path.Combine(profile,"Roaming")','Path.Combine(profile,"Local")'])
+    assert.ok(working.includes(folder),folder);
+  assert.match(working,/LabImageLease.PinDirectoryChain\(path, handles, "MAX3_LAB_DIRECTORY"\)/);
+  assert.match(working,/catch \{ Dispose\(\); throw; \}/);
+  assert.match(working,/handles\[i\]\.Dispose\(\)/);
   assert.doesNotMatch(lease,/FILE_SHARE_DELETE|File\.Write|Process\.Start/);
   const start = source.slice(source.indexOf('internal Child Start('),source.indexOf('internal bool Contains('));
   assert.match(start,/string expectedImageSha256/);
+  const workingStart=start.indexOf('using (var workingLease');
+  assert.ok(workingStart>=0 && workingStart<start.indexOf('context.InspectIsolatedStorage'));
+  assert.ok(workingStart<start.indexOf('CreateProcess(image, command'));
+  assert.ok(start.indexOf('// keep image and ancestor handles through assignment and resume')<
+    start.indexOf('// keep environment directory handles through assignment and resume'));
   assert.ok(start.indexOf('using (var imageLease') < start.indexOf('CreateProcess(image, command'));
   assert.ok(start.indexOf('ResumeThread(thread)') < start.indexOf('// keep image and ancestor handles through assignment and resume'));
   const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
@@ -144,6 +165,10 @@ test('lab child image proof uses explicit expected digest and keeps non-followin
   assert.match(fixture,/image rename denied while leased/);
   assert.match(fixture,/parent directory rename denied while leased/);
   assert.match(fixture,/COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK/);
+  assert.match(fixture,/working directory rename denied while leased/);
+  assert.match(fixture,/MAX3_LAB_DIRECTORY_ANCESTRY_INVALID/);
+  assert.match(fixture,/MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK/);
+  assert.match(fixture,/MAX3_NATIVE_POWERSHELL51_CONTEXT_OK/);
 });
 
 test('credential storage is create-once, handle-checked, ACL-bound, profile-scoped and never starts the lab', async()=>{
