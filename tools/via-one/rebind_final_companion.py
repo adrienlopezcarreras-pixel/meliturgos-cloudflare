@@ -129,7 +129,7 @@ def verify_review(root, read_plain):
     return manifest, cs, data
 
 
-def prepare(target, release, root, output):
+def prepare(target, release, root, output, mozilla_xpi):
     # No externally supplied proof or pin can replace the existing gate.
     sys.dont_write_bytecode = True
     import preflight_final_companion as gate
@@ -143,6 +143,14 @@ def prepare(target, release, root, output):
     # Bundle the exact qualified suggestion contract in both host and Firefox resource.
     import integrate_via_firefox as firefox
     cs, resources = firefox.integrate(cs, resources)
+    import stage_mozilla_firefox as mozilla
+    mozilla_sha = "775d09d1adca3e96a1a138555df06990035a63f6ec0ff4ef5b87ce1962805bfe"
+    moz_raw = gate.read_plain(mozilla_xpi, mozilla.MAX_XPI)
+    unsigned = resources[firefox.XPI]
+    require(digest(unsigned) == mozilla.UNSIGNED_SHA, "VIA_REBIND_UNSIGNED_XPI_MISMATCH")
+    metadata = mozilla.verify_payload(unsigned, moz_raw, mozilla_sha)
+    cs = firefox.swap(cs, mozilla.UNSIGNED_SHA.encode(), mozilla_sha.encode())
+    resources[firefox.XPI] = moz_raw
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
                                           REVIEW_COMPONENT.encode())
     resources["via."+ENGINE] = signed
@@ -151,6 +159,9 @@ def prepare(target, release, root, output):
                     prior_review_run=REVIEW_RUN, companion_release=proof,
                     firefox_release={"version": firefox.NEW_VERSION,
                                      "xpi_sha256": digest(resources[firefox.XPI]),
+                                     "unsigned_xpi_sha256": mozilla.UNSIGNED_SHA,
+                                     "payload_matches_qualified": True, "signature_metadata": metadata,
+                                     "mozilla_signature_verified": False,
                                      "signed": False, "live_via_qualified": False})
     # A generated input proof is never an authorization to build/release.
     require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
@@ -258,14 +269,15 @@ if __name__ == "__main__":
     parser.add_argument("--release", type=Path)
     parser.add_argument("--review", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--mozilla-xpi", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
-    values = (args.target,args.release,args.review,args.output)
+    values = (args.target,args.release,args.review,args.output,args.mozilla_xpi)
     if args.self_test:
         if any(values):
             parser.error("--self-test is isolated")
         unittest.main(argv=[__file__],verbosity=2)
     else:
         if not all(values):
-            parser.error("--target, --release, --review and --output are required")
+            parser.error("--target, --release, --review, --output and --mozilla-xpi are required")
         print(json.dumps(prepare(*values),indent=2))
