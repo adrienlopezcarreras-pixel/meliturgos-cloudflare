@@ -121,6 +121,25 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
   assert.match(fixture,/job\.Dispose\(\);\s*Check\(child\.WaitForExit\(10000\) && grandchild\.WaitForExit\(10000\)/);
 });
 
+test('lab job distinguishes confirmed descendant termination from handle-close fallback', async () => {
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const job=source.slice(source.indexOf('internal sealed class CompanionLabChildJob'),source.indexOf('static class MelApp'));
+  const stop=job.slice(job.indexOf('internal void StopAndConfirm()'),job.indexOf('public void Dispose()'));
+  assert.ok(stop.length>100);
+  assert.match(stop,/lock \(gate\)/);
+  assert.match(stop,/TerminateJobObject\(job, 2\)/);
+  assert.match(stop,/QueryInformationJobObject\(job, 1,/);
+  assert.match(stop,/accounting.ActiveProcesses == 0/);
+  assert.match(stop,/stopConfirmed = true/);
+  assert.match(stop,/MAX3_LAB_CHILD_STOP_UNCONFIRMED/);
+  assert.match(stop,/finally \{ job.Dispose\(\); \}/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/job.StopAndConfirm\(\);/);
+  assert.match(fixture,/MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  assert.match(harness,/'MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK'/);
+});
+
 test('lab child image proof uses explicit expected digest and keeps non-following handles through suspended creation', async () => {
   const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const lease = source.slice(source.indexOf('internal sealed class LabImageLease'),source.indexOf('public static bool IsLaboratoryRequested'));

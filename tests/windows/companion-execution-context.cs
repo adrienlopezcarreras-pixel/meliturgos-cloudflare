@@ -325,8 +325,40 @@ public static class CompanionExecutionContextSmoke
                     try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
                     catch (ObjectDisposedException) { rejected=true; }
                     Check(rejected, "closed job cannot create new child");
+                    Reject(() => job.StopAndConfirm(), "MAX3_LAB_CHILD_STOP_UNCONFIRMED");
                 }
             }
+            // Repeat with a fresh native job to qualify an explicit stop
+            // independently of the already tested kill-on-close fallback.
+            File.Delete(Path.Combine(temp, "child.ready"));
+            File.Delete(Path.Combine(temp, "grandchild.ready"));
+            using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
+                    string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    int grandchildId=0;
+                    while (clock.ElapsedMilliseconds < 10000) {
+                        if (File.Exists(ready) && File.Exists(second) &&
+                            Int32.TryParse(File.ReadAllText(ready), out grandchildId) && grandchildId > 0) break;
+                        if (child.WaitForExit(0)) throw new Exception("inert child exited before explicit stop");
+                        System.Threading.Thread.Sleep(100);
+                    }
+                    Check(grandchildId > 0 && File.Exists(second), "explicit stop probes ready");
+                    using (var direct = System.Diagnostics.Process.GetProcessById(child.Id))
+                    using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
+                        Check(job.Contains(direct) && job.Contains(grandchild), "explicit stop job membership");
+                        Check(!direct.HasExited && !grandchild.HasExited, "explicit stop starts with active descendants");
+                        job.StopAndConfirm();
+                        Check(child.WaitForExit(1000) && grandchild.WaitForExit(1000), "explicit stop confirms descendant exit");
+                        job.StopAndConfirm(); // only a previously confirmed stop is idempotent
+                    }
+                    bool rejected = false;
+                    try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
+                    catch (ObjectDisposedException) { rejected=true; }
+                    Check(rejected, "confirmed stop cannot create new child");
+                }
+            }
+            Console.WriteLine("MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK");
             Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
                 File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
             Check(!File.Exists(Path.Combine(parent, "child.profile")) && !File.Exists(Path.Combine(parent, "grandchild.profile")) &&

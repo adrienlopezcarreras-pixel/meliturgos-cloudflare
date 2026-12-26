@@ -36,6 +36,22 @@ Le test Windows emploie uniquement un EXE de fixture, un enfant et un
 petit-enfant, vérifie les valeurs de contexte et les arguments, l'absence
 de variables ambiantes, leur appartenance au même job puis leur fin à la
 fermeture du job. Il n'exécute ni moteur Companion ni commande de production.
+
+La primitive `StopAndConfirm()` ajoute un arrêt explicite et borné du job :
+`TerminateJobObject`, puis lecture de `ActiveProcesses` via
+`QueryInformationJobObject` jusqu'à zéro (10 secondes maximum). Le verrou
+interdit un nouveau lancement pendant l'arrêt et le handle est fermé en
+toute issue. Une erreur, un délai dépassé ou une fermeture sans lecture
+confirmée ne produit pas de preuve positive ; seul un arrêt déjà confirmé
+est idempotent. La fermeture kill-on-close reste le filet de sécurité.
+La fixture native conserve le test de fermeture et ajoute un second job
+réel avec un enfant et un petit-enfant, vérification de leur sortie,
+refus de relance et marqueur `MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK` obligatoire
+sur le runner Windows sous compte non administrateur. Les tests de structure
+locaux ne prouvent pas cette exécution Windows ; elle doit être confirmée
+par la CI du commit. Ce mécanisme reste une primitive de durée de vie,
+non raccordée à l'autorité STOP du moteur complet.
+
 Un job est un mécanisme de durée de vie, **pas** un sandbox d'accès :
 il ne prouve pas l'isolement de jeton/compte, des chemins face à une course,
 des clés, du réseau, ni l'absence de services externes. Le code de démarrage

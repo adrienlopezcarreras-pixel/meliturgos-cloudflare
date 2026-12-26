@@ -364,6 +364,14 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly string labSid, productionSid;
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
     readonly object gate = new object();
+    bool stopConfirmed;
+
+    // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION (JobObjectBasicAccountingInformation = 1).
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicAccounting {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct BasicLimits {
@@ -404,6 +412,13 @@ internal sealed class CompanionLabChildJob : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, int informationClass, ref ExtendedLimits limits, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool TerminateJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool QueryInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, int informationClass,
+        out BasicAccounting accounting, uint length, out uint returnLength);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool CreateProcess(string application, StringBuilder commandLine, IntPtr processAttributes,
@@ -654,6 +669,36 @@ internal sealed class CompanionLabChildJob : IDisposable
             return IsProcessInJob(process.Handle, job, out belongs) && belongs;
         }
     }
+    // Explicit, bounded stop receipt for this native job only. Closing the
+    // handle is still the fail-safe, but is not itself proof of termination.
+    // The gate excludes new starts until the handle is irrevocably closed.
+    internal void StopAndConfirm()
+    {
+        lock (gate) {
+            if (stopConfirmed) return;
+            if (job.IsClosed || job.IsInvalid)
+                throw new InvalidOperationException("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+            try {
+                if (!TerminateJobObject(job, 2))
+                    throw NativeFailure("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+                var clock = Stopwatch.StartNew();
+                uint size = (uint)Marshal.SizeOf(typeof(BasicAccounting));
+                while (clock.ElapsedMilliseconds < 10000) {
+                    BasicAccounting accounting;
+                    uint returned;
+                    if (!QueryInformationJobObject(job, 1, out accounting, size, out returned) || returned != size)
+                        throw NativeFailure("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+                    if (accounting.ActiveProcesses == 0) {
+                        stopConfirmed = true;
+                        return;
+                    }
+                    Thread.Sleep(25);
+                }
+                throw new InvalidOperationException("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+            } finally { job.Dispose(); }
+        }
+    }
+
     public void Dispose() { lock (gate) { job.Dispose(); } }
 
     internal sealed class Child : IDisposable

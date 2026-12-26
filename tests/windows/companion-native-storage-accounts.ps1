@@ -44,7 +44,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
     # as well as native descendant start/termination checks. Other phases
     # retain their original bounds.
     $timeout=30000
-    if ($phase -ceq 'child-job') { $timeout=90000 }
+    if ($phase -ceq 'child-job') { $timeout=120000 }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+[Regex]::Escape($marker)+'\s*$')) {
@@ -55,7 +55,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {
-      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
         if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
         Write-Output $required
       }
