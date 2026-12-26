@@ -59,6 +59,21 @@ function view(row, now) {
   };
 }
 
+// Legacy fallback keys shortened the question and ignored conversation
+// identity. Never let a colliding key recover a different conversation or
+// question. New fallback keys bind the full redacted question and exact
+// conversation without exposing question text in the key.
+async function consultationKey(question, conversationId) {
+  const bytes = new TextEncoder().encode(JSON.stringify([conversationId, question]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return 'q2:' + Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
+}
+
+function assertRequestIdentity(row, question, conversationId) {
+  if (row?.question !== question || row?.conversation_id !== conversationId)
+    throw fail('CONSULTATION_REQUEST_KEY_CONFLICT', 409);
+}
+
 export function createChatGPTConsultationService({ db, owner, now = () => Date.now(), uuid = () => crypto.randomUUID() } = {}) {
   const ready = async () => {
     if (!db) throw fail('DB_BINDING_MISSING', 503);
@@ -72,33 +87,63 @@ export function createChatGPTConsultationService({ db, owner, now = () => Date.n
       await ready();
       const q = redactForConsultation(question, MAX_QUESTION);
       if (!q) throw fail('CONSULTATION_QUESTION_REQUIRED');
-      const key = String(requestKey || '').slice(0, 200) || `q:${q.slice(0, 120)}`;
-      const existing = await db.prepare('SELECT * FROM chatgpt_consultations WHERE owner=? AND request_key=?').bind(owner, key).first();
-      if (existing) return { ...view(existing, now()), reused: true };
+      if (typeof requestKey !== 'string' || requestKey.length > 200 ||
+          typeof conversationId !== 'string' || conversationId.length > 200)
+        throw fail('CONSULTATION_IDENTITY_INVALID');
+      const key = requestKey || await consultationKey(q, conversationId);
+      const byKey = value => db.prepare('SELECT * FROM chatgpt_consultations WHERE owner=? AND request_key=?').bind(owner, value).first();
+      const existing = await byKey(key);
+      if (existing) {
+        assertRequestIdentity(existing, q, conversationId);
+        return { ...view(existing, now()), reused: true };
+      }
+      if (!requestKey) {
+        // Reconcile legacy rows only when BOTH full question and conversation
+        // match; otherwise they represent a distinct historical consultation.
+        const legacy = await byKey(`q:${q.slice(0, 120)}`);
+        if (legacy?.question === q && legacy?.conversation_id === conversationId)
+          return { ...view(legacy, now()), reused: true };
+      }
       const t = now();
       const id = 'gptc_' + uuid().replace(/-/g, '').slice(0, 24);
       await db.prepare(`INSERT OR IGNORE INTO chatgpt_consultations
         (id, owner, request_key, question, context, conversation_id, status, created_at, expires_at)
         VALUES (?,?,?,?,?,?, 'PENDING', ?, ?)`)
-        .bind(id, owner, key, q, redactForConsultation(context, MAX_CONTEXT), String(conversationId).slice(0, 200), t, t + TTL_MS).run();
-      const row = await db.prepare('SELECT * FROM chatgpt_consultations WHERE owner=? AND request_key=?').bind(owner, key).first();
+        .bind(id, owner, key, q, redactForConsultation(context, MAX_CONTEXT), conversationId, t, t + TTL_MS).run();
+      const row = await byKey(key);
+      if (!row) throw fail('CONSULTATION_REQUEST_UNCONFIRMED', 409);
+      // The INSERT may have lost a concurrent race for the same key. Verify
+      // the winning row just as strictly as the initial lookup.
+      assertRequestIdentity(row, q, conversationId);
       return { ...view(row, t), reused: row.id !== id };
     },
     async list({ status = 'PENDING', limit = 20 } = {}) {
       await ready();
       const t = now();
-      const rows = (await db.prepare('SELECT * FROM chatgpt_consultations WHERE owner=? AND status=? ORDER BY created_at ASC LIMIT ?')
-        .bind(owner, status, Math.max(1, Math.min(50, Number(limit) || 20))).all()).results || [];
-      return { consultations: rows.map(row => view(row, t)).filter(item => status !== 'PENDING' || item.status === 'PENDING') };
+      if (!['PENDING', 'ANSWERED', 'EXPIRED'].includes(status)) throw fail('CONSULTATION_STATUS_INVALID');
+      const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit) || 20)));
+      // Expiry is derived from expires_at rather than a mutation. Apply it
+      // before LIMIT, so expired rows cannot hide later pending questions.
+      const statement = status === 'PENDING'
+        ? db.prepare("SELECT * FROM chatgpt_consultations WHERE owner=? AND status='PENDING' AND expires_at>? ORDER BY created_at ASC LIMIT ?").bind(owner, t, cap)
+        : status === 'EXPIRED'
+          ? db.prepare("SELECT * FROM chatgpt_consultations WHERE owner=? AND (status='EXPIRED' OR (status='PENDING' AND expires_at<=?)) ORDER BY created_at ASC LIMIT ?").bind(owner, t, cap)
+          : db.prepare("SELECT * FROM chatgpt_consultations WHERE owner=? AND status='ANSWERED' ORDER BY created_at ASC LIMIT ?").bind(owner, cap);
+      const rows = (await statement.all()).results || [];
+      return { consultations: rows.map(row => view(row, t)) };
     },
-    // Hands each answer to the owner conversation exactly once.
+    // One claim per answer, exclusively within the exact conversation.
+    // Unscoped requests remain accessible to their owner via get/list; they
+    // are not consumed by an unrelated chat turn.
     async takeAnswered({ conversationId = '', limit = 3 } = {}) {
       await ready();
+      if (typeof conversationId !== 'string' || conversationId.length > 200)
+        throw fail('CONSULTATION_IDENTITY_INVALID');
       const rows = (await db.prepare(`SELECT * FROM chatgpt_consultations WHERE owner=? AND status='ANSWERED' AND delivered_at IS NULL
-        AND (conversation_id=? OR conversation_id='') ORDER BY answered_at ASC LIMIT ?`).bind(owner, String(conversationId).slice(0, 200), Math.max(1, Math.min(10, Number(limit) || 3))).all()).results || [];
+        AND conversation_id=? ORDER BY answered_at ASC LIMIT ?`).bind(owner, conversationId, Math.max(1, Math.min(10, Math.trunc(Number(limit) || 3)))).all()).results || [];
       const taken = [];
       for (const row of rows) {
-        const result = await db.prepare('UPDATE chatgpt_consultations SET delivered_at=? WHERE id=? AND delivered_at IS NULL').bind(now(), row.id).run();
+        const result = await db.prepare("UPDATE chatgpt_consultations SET delivered_at=? WHERE id=? AND owner=? AND conversation_id=? AND status='ANSWERED' AND delivered_at IS NULL").bind(now(), row.id, owner, conversationId).run();
         if (result?.meta?.changes > 0) taken.push(view(row, now()));
       }
       return taken;
@@ -135,7 +180,7 @@ export function registerChatGPTConsultationCapabilities(bus, { env = {} } = {}) 
 
   define({
     id: 'chatgpt.consult.request', name: 'Consulter ChatGPT', category: 'conversation',
-    description: 'MEL CORE records one question for ChatGPT (Companion/MCP channel). Idempotent per request_key; secrets are redacted; the reply is advisory only.',
+    description: 'MEL CORE records one question for ChatGPT (Companion/MCP channel). Idempotent per exact question, conversation and request_key; collisions are refused, secrets are redacted; the reply is advisory only.',
     input_schema: { type: 'object', properties: {
       question: { type: 'string', minLength: 1, maxLength: MAX_QUESTION },
       context: { type: 'string', maxLength: MAX_CONTEXT },

@@ -122,3 +122,34 @@ test('continuity: the ChatGPT answer returns once in the same conversation, and 
     assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n, 0);
   } finally { DB.close(); }
 });
+
+test('end to end: a collided consultation request is visibly refused, not delivered from another conversation', async () => {
+  const DB = sqliteD1({ maintenanceFence: true });
+  const env = {
+    DB, MELITURGOS_USER: 'fixture', MELITURGOS_PASSWORD: 'local-only',
+    MEL_AUTONOMY_ENGINE: 'DISABLED', MEL_MAX2_RUNTIME_ENABLED: 'false',
+    MEL_MAX2_LOCAL_RUNTIME_ENABLED: 'false', MAX3_ORCHESTRATOR_ENABLED: 'false',
+    AI: { async run() { return {response:'Je transmets.'}; } },
+  };
+  const turn = async conversation_id => worker.fetch(new Request('https://mel.example/api/chat', {
+    method:'POST', headers:{authorization:'Basic '+btoa('fixture:local-only'),'content-type':'application/json'},
+    body:JSON.stringify({text:'Demande à ChatGPT la meilleure structure de test.', conversation_id, request_id:'fixture-shared-request'}),
+  }),env);
+  try {
+    const first = await turn('conv-original');
+    assert.equal(first.status,200);
+    const svc = createChatGPTConsultationService({db:DB,owner:'fixture'});
+    const [row] = (await svc.list()).consultations;
+    assert.equal(row.conversation_id,'conv-original');
+    const second = await turn('conv-other');
+    const body = await second.json();
+    assert.equal(second.status,200,JSON.stringify(body));
+    assert.match(body.text,/consultation de ChatGPT n’a pas été confirmée/);
+    const event = body.tool_results.find(item=>item.capability==='chatgpt.consult.request');
+    assert.equal(event.status,'FAILED');
+    assert.equal(event.error,'CONSULTATION_REQUEST_KEY_CONFLICT');
+    assert.doesNotMatch(JSON.stringify(body),new RegExp(row.id));
+    assert.equal((await svc.list()).consultations.length,1);
+    assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n,0);
+  } finally { DB.close(); }
+});

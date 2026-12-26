@@ -35,3 +35,29 @@ Prérequis : SHA exact déployé = SHA de la branche ; session propriétaire. Ch
 5. Réponse contenant une page web → aucune balise HTML visible.
 6. Interrompre (couper le réseau) puis reprendre dans la même conversation → conversation et réponse ChatGPT en attente préservées.
 Succès : 6/6 conformes, aucun job non demandé. Risques : aucun (lecture/conversation). Preuves : transcription, `tool_results`, comptage `dev_jobs`.
+
+## Corrélation des consultations entre MEL CORE et MAX3
+
+La clé explicite est unique par propriétaire et doit reprendre la même
+question expurgée et le même identifiant de conversation. Une collision
+(question ou conversation différente) est refusée, y compris si deux
+requêtes arrivent en concurrence. Aucun reçu de l'autre conversation
+n'est renvoyé. Sans clé explicite, l'identité de secours est le SHA-256 de
+la question expurgée complète et de la conversation ; une ancienne clé
+courte n'est réutilisée que lorsque ces deux valeurs correspondent
+exactement. Les identifiants trop longs sont refusés, pas tronqués.
+La liste PENDING applique l'expiration avant la limite des résultats ;
+EXPIRED liste les expirations dérivées sans modifier la base.
+Une consultation sans conversation reste lisible par son propriétaire
+via get/list mais ne peut plus être consommée par un chat non corrélé.
+La route du chat expose un refus de consultation explicite, sans renvoi
+automatique ni identifiant appartenant à une autre conversation.
+
+Tests locaux : 8/8 contrats de service sur SQLite en mémoire, compatibilité
+inter-PR avec l'adaptateur exact #4401 (requête, reprise, redaction et refus
+du changement de conversation ou tentative), vérification syntaxique.
+Le test de la route complète a été ajouté ; il nécessite le checkout complet
+et la CI, car la copie locale ne contient pas src/index.js. La prise unique
+du reçu en base ne prouve pas sa livraison au navigateur en cas de perte
+après la prise ; cela reste à qualifier séparément. Aucune consultation
+réelle, activation autonome, mutation de production ou release.

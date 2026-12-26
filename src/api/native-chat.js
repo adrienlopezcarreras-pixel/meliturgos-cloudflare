@@ -2746,7 +2746,11 @@ export async function handleNativeChat(request, env, options = {}) {
         toolResults.push({ capability: 'chatgpt.consult.request', status: 'SUCCEEDED', result: { id: consult.id, status: consult.status, reused: consult.reused === true } });
         capabilitiesUsed.push('chatgpt.consult.request');
         if (!consult.reused) responseText += `\n\nJ’ai soumis ${explicitConsult ? 'ta question' : 'cette difficulté'} à ChatGPT via Companion (consultation ${consult.id}) ; son avis sera ajouté ici dès qu’il sera reçu.`;
-      } catch {}
+      } catch (error) {
+        const code = error?.code === 'CONSULTATION_REQUEST_KEY_CONFLICT' ? error.code : 'CHATGPT_CONSULTATION_FAILED';
+        toolResults.push({ capability:'chatgpt.consult.request', status:'FAILED', error:code });
+        if (explicitConsult) responseText += '\n\nLa consultation de ChatGPT n’a pas été confirmée. Aucun renvoi automatique.';
+      }
     }
   }
   if (!toolResults.length && !ai.inference_unavailable && !ai.truncated && !isTruncationFinishReason(ai.finish_reason))
