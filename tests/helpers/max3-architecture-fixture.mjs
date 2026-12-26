@@ -46,3 +46,11 @@ export async function copyDevelopmentMissionSources(repo){
     await cp(new URL('../../'+file,import.meta.url),target);
   }
 }
+
+export async function copyLifeMissionSources(repo){
+  for(const file of ['src/continuity/life-contingency.js','src/continuity/contingency-plan.js','tests/life-contingency.test.mjs']){
+    const target=path.join(repo,file);
+    await mkdir(path.dirname(target),{recursive:true});
+    await cp(new URL('../../'+file,import.meta.url),target);
+  }
+}

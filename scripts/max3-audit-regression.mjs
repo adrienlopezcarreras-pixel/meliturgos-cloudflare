@@ -102,4 +102,24 @@ if(roadmapId==='MEL-AUDIT-03') {
     assert.deepEqual(benchmarkProposals({result:[good,good]}).map(x=>x.model),[good.name]);
     assert.deepEqual(benchmarkProposals({result:[good]},{measured:[good.name]}),[]);
   });
+} else if(roadmapId==='MEL-LIFE-01') {
+  const {dueLifeEvents,applyDueLifeCountermeasures}=await import(pathToFileURL(resolve(process.cwd(),'src/continuity/life-contingency.js')).href);
+  test('inherited recovery signals cannot dispatch a countermeasure',async()=>{
+    const inherited=Object.create({pausedByMistake:true,ownerAbsent:true,detected:['EVOLUTION_IDLE']});
+    assert.deepEqual(dueLifeEvents(inherited),[]);
+    assert.deepEqual(await applyDueLifeCountermeasures(inherited,{
+      restoreMax:async()=>{throw Error('unexpected restore');},
+      keepMax:async()=>{throw Error('unexpected keep');},
+      ensureNextJob:async()=>{throw Error('unexpected job');},
+    }),[]);
+    for(const input of [null,false,'idle',[],42])assert.deepEqual(dueLifeEvents(input),[]);
+  });
+  test('own recovery and safety signals preserve the existing pause precedence',async()=>{
+    const own=Object.assign(Object.create({ownerAbsent:true}),{pausedByMistake:true,pausedBySafety:true});
+    const result=await applyDueLifeCountermeasures(own,{restoreMax:async()=>{throw Error('unexpected restore');}});
+    assert.deepEqual(result.map(r=>[r.id,r.applied,r.activation_performed]),[
+      ['MAX_PAUSED_BY_MISTAKE',false,false],['MAX_PAUSED_BY_SAFETY',true,false]]);
+    assert.equal(result[0].reason,'SAFETY_PAUSE_PRESERVED');
+    assert.deepEqual(dueLifeEvents({detected:['UPDATE_CI_FAILED']}),['UPDATE_CI_FAILED']);
+  });
 } else throw new Error('MAX3_AUDIT_REGRESSION_CONTRACT_UNKNOWN');

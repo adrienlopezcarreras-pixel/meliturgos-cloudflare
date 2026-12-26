@@ -263,3 +263,26 @@ réussissent sur le nouveau : non hériter des secrets de fixture, STOP
 avant/après publication locale et au dernier contrôle de signature.
 Tests de fixture Git réels, pas de commande physique ni de signature
 propriétaire.
+
+### Septième contrat borné : MEL-LIFE-01
+
+Le registre d'édition ajoute le contrat roadmap existant de survie
+`MEL-LIFE-01`, limité à une seule déclaration de `dueLifeEvents`.
+Sur le source initial exact, des propriétés héritées (y compris
+`detected`) sont prises pour des observations de récupération. Les
+entrées nulles peuvent également interrompre la sélection.
+La correction proposée prend seulement les propriétés propres dans un
+objet sans prototype ; les entrées invalides deviennent des faits vides.
+Les faits propres et la priorité de la pause de sécurité restent inchangés.
+
+Le scénario local utilise les fichiers métier exacts et leur suite
+`tests/life-contingency.test.mjs`, un dépôt/remote jetable et une clé Git
+de fixture ; la régression doit échouer avant édition, réussir après,
+le seul fichier autorisé doit être modifié dans le commit signé, puis
+la même référence doit être réconciliée. Le source métier de la branche
+MAX3 elle-même n'est pas modifié. Un scénario D1/HTTP/Git du contrat est
+ajouté à la CI avec réponse MiMo de fixture, pas une inférence physique.
+Les tests génériques d'assignation sans proposition bornée utilisent
+désormais MEL-FOUNDER-02, qui n'est pas admis par le registre d'édition.
+Aucune activation, sept contrats bornés préparés, zéro mission physique
+supplémentaire ; dix missions réelles restent exigées.

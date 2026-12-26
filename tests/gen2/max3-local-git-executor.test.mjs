@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources,copyDevelopmentMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import { auditEditContract, auditContractForTask } from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
@@ -18,7 +18,7 @@ const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt)
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false, lifeSource = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -55,6 +55,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
   }
   if(architectureSource) await copyArchitectureMissionSources(repo);
   if(developmentSource) await copyDevelopmentMissionSources(repo);
+  if(lifeSource) await copyLifeMissionSources(repo);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -606,4 +607,22 @@ test('reconciliation rechecks owner authority after final signature verification
   await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==6)),{code:'MAX3_AUTHORITY_REQUIRED'});
   assert.equal(run(f.repo,'rev-parse',result.result_ref),result.commit_sha);
   assert.deepEqual(await executeMax3AuditEdit(options(f)),result);
+});
+
+
+test('MAX3 MEL-LIFE-01 fixes inherited survival facts in real Git without changing the owner pause rules',async t=>{
+  const f=await fixture(t,{lifeSource:true});
+  const contract=auditEditContract('MEL-LIFE-01');
+  assert.equal(auditContractForTask({roadmapId:contract.roadmapId,files:[contract.path,...contract.testPaths],tests:contract.testPaths}),contract);
+  const input={...options(f),roadmapId:contract.roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),contract.roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes('inherited recovery signals cannot dispatch'));
+  const result=await executeMax3AuditEdit(input);
+  assert.deepEqual(result.tests,contract.tests);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
 });
