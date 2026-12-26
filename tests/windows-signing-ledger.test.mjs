@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, linkSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -12,7 +12,7 @@ import { consumeApprovalPersistent, revokeApproval, verifyLedger } from '../scri
 const key = Buffer.alloc(32, 7);
 const base = { artifactSha256: 'a'.repeat(64), signerThumbprint: 'C'.repeat(40), sourceSha: 'b'.repeat(40), nonce: 'f'.repeat(32), now: 1_000_000 };
 const expected = (ledgerDir, o = {}) => ({ artifactSha256: base.artifactSha256, signerThumbprint: base.signerThumbprint, sourceSha: base.sourceSha, key, ledgerDir, now: 1_000_001, ...o });
-const withDir = fn => async () => { const d = mkdtempSync(join(tmpdir(), 'sig-ledger-')); try { await fn(d); } finally { rmSync(d, { recursive: true, force: true }); } };
+const withDir = fn => async () => { const d = realpathSync.native(mkdtempSync(join(tmpdir(), 'sig-ledger-'))); try { await fn(d); } finally { rmSync(d, { recursive: true, force: true }); } };
 
 test('a consumed approval stays consumed across a restart (new process)', withDir(async dir => {
   const approval = issueApproval(base, key);
@@ -126,4 +126,34 @@ test('asymmetric owner approvals retain cross-process anti-replay and revocation
   revokeApproval(revoked.nonce,{ledgerDir:dir});
   assert.equal(await run(revoked),'SIGNING_APPROVAL_REVOKED');
   assert.deepEqual(verifyLedger(dir),{consumed:1,interrupted:[],corrupt:[],revoked:1});
+}));
+
+test('ledger refuses redirected decision directories and writes nothing outside the registry',withDir(async dir=>{
+  const ledger=join(dir,'ledger'),outside=join(dir,'outside');
+  mkdirSync(ledger);mkdirSync(outside);
+  symlinkSync(outside,join(ledger,'decisions'),process.platform==='win32'?'junction':'dir');
+  const approval=issueApproval(base,key);
+  assert.throws(()=>consumeApprovalPersistent(approval,expected(ledger)),{message:'SIGNING_APPROVAL_LEDGER_PATH_INVALID'});
+  assert.throws(()=>revokeApproval(approval.nonce,{ledgerDir:ledger}),{message:'SIGNING_APPROVAL_LEDGER_PATH_INVALID'});
+  assert.throws(()=>verifyLedger(ledger),{message:'SIGNING_APPROVAL_LEDGER_PATH_INVALID'});
+  assert.equal(existsSync(join(outside,approval.nonce)),false);
+  assert.equal(existsSync(join(ledger,'consumed')),false);
+}));
+
+test('ledger audit identifies corrupt revocations, non-object decisions and aliased records without clearing claims',withDir(async dir=>{
+  const approval=issueApproval(base,key);
+  const a=approval.nonce,b='d'.repeat(32),c='e'.repeat(32);
+  for(const name of ['consumed','revoked','decisions'])mkdirSync(join(dir,name));
+  writeFileSync(join(dir,'revoked',a),JSON.stringify({nonce:a,revoked_at:'not-a-date'}));
+  writeFileSync(join(dir,'decisions',a),JSON.stringify({nonce:a,kind:'REVOKE'}));
+  writeFileSync(join(dir,'decisions',b),'null');
+  writeFileSync(join(dir,'outside'),JSON.stringify({nonce:c,kind:'CONSUME'}));
+  linkSync(join(dir,'outside'),join(dir,'decisions',c));
+  const result=verifyLedger(dir);
+  assert.deepEqual(new Set(result.corrupt),new Set([a,b,c]));
+  assert.equal(result.revoked,1);
+  assert.throws(()=>revokeApproval(a,{ledgerDir:dir}),{message:'SIGNING_APPROVAL_REVOKED_INVALID'});
+  assert.throws(()=>consumeApprovalPersistent(approval,expected(dir)),{message:'SIGNING_APPROVAL_REVOKED'});
+  assert.equal(existsSync(join(dir,'decisions',b)),true);
+  assert.equal(existsSync(join(dir,'decisions',c)),true);
 }));

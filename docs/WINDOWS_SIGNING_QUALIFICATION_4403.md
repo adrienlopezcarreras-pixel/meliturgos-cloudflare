@@ -211,3 +211,25 @@ d'une autorisation intacte. Aucune signature Authenticode n'est réalisée
 par ces tests Node. Ces contrôles ne qualifient ni les ACL physiques ni
 l'origine indépendante du pin et ne constituent pas une défense complète
 contre un écrivain autorisé sur le répertoire parent.
+
+### Intégrité du registre anti-rejeu et des révocations
+
+Avant toute réservation, écriture ou lecture du registre, ses répertoires
+et leurs ancêtres existants sont contrôlés : un lien symbolique ou une
+jonction vers un autre répertoire est refusé. L'existence d'une entrée de
+nonce est déterminée sans suivre un lien : une entrée suspecte ne libère
+jamais le nonce. La lecture d'audit est limitée aux fichiers réguliers à
+lien unique et à 4096 octets, avec vérification du handle avant/après.
+Les décisions non objets, révocations malformées et conflits sont
+rapportés comme corrompus ; une revendication incomplète reste bloquée.
+Une révocation corrompue ne peut plus être annoncée comme réussie par un
+nouvel appel idempotent. Aucun enregistrement n'est effacé ou réparé.
+
+Les compteurs de verifyLedger sont des nombres d'entrées, pas des
+preuves de validité cryptographique : consulter aussi les listes
+interrupted/corrupt. Les tests de régression utilisent une jonction
+(Windows) ou un lien symbolique (Linux), un lien physique et des entrées
+corrompues dans des répertoires jetables. Le contrôle par chemins reste
+une mitigation, non une défense atomique contre un écrivain privilégié.
+ACL, identité du signataire, provenance du pin et emplacement réel du
+registre restent à qualifier indépendamment.
