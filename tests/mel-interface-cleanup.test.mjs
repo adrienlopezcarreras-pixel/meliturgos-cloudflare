@@ -287,3 +287,20 @@ test('navigation marks the current page visibly and semantically, including move
   show('development');current(3);
   show('chat');current(0);
 });
+
+// Verify the actual server-rendered markup rather than a parallel fixture.
+test('unified mode tabs expose bidirectional accessible names and controlled panels before hydration',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const html=await (await onRequestGet()).text();
+  assert.match(html,/<nav class="nav" id="nav" aria-label="Navigation principale MEL">/);
+  for(const [name,mode,selected,tabindex,hidden] of [['Meeting','meeting','true','0',''],['Development','development','false','-1',' hidden']]){
+    const tabId='melUnified'+name+'Tab',panelId='melUnified'+name+'Panel';
+    const tab=html.match(new RegExp('<button id="'+tabId+'"[^>]*>'))?.[0];
+    const panel=html.match(new RegExp('<div id="'+panelId+'"[^>]*>'))?.[0];
+    assert.ok(tab&&panel,mode);
+    for(const attr of ['data-mode="'+mode+'"','role="tab"','aria-selected="'+selected+'"','aria-controls="'+panelId+'"','tabindex="'+tabindex+'"'])assert.ok(tab.includes(attr),attr);
+    for(const attr of ['data-mode-panel="'+mode+'"','role="tabpanel"','aria-labelledby="'+tabId+'"'])assert.ok(panel.includes(attr),attr);
+    assert.equal(panel.endsWith(' hidden>'),Boolean(hidden));
+    for(const id of [tabId,panelId])assert.equal(html.split('id="'+id+'"').length-1,1,id);
+  }
+});
