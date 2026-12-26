@@ -171,12 +171,14 @@ test('retired MAX2 jobs cannot be explicitly claimed while ordinary Companion jo
   const retired=await makePrepared('retired-max2-job','mel-autonomy');
   await makePrepared('ordinary-companion-job','professor');
   const retiredEnv={...env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true'};
-  const explicit=await devRuntime(new Request('http://x/api/dev-bridge/claim',{
-    method:'POST',headers:auth,body:JSON.stringify({job_id:retired.id}),
-  }),retiredEnv,{repository});
-  assert.equal(explicit.status,409);
-  assert.equal((await explicit.json()).code,'MAX2_RETIRED');
-  assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+  for(const mode of [retiredEnv,{...retiredEnv,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'false'}]){
+    const explicit=await devRuntime(new Request('http://x/api/dev-bridge/claim',{
+      method:'POST',headers:auth,body:JSON.stringify({job_id:retired.id}),
+    }),mode,{repository});
+    assert.equal(explicit.status,409);
+    assert.equal((await explicit.json()).code,'MAX2_RETIRED');
+    assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+  }
 
   const claimed=await repository.claim({excludeAutonomy:true});
   assert.equal(claimed.id,'ordinary-companion-job');
@@ -255,4 +257,21 @@ test('bridge autonomy tick still requires bridge authentication', async () => {
   assert.equal(response.status, 401);
   assert.equal(calls, 0);
   assert.equal((await response.json()).code, 'BRIDGE_AUTH_REQUIRED');
+});
+
+test('MAX3 manual tick delegates to MAX3 runtime without legacy cloud bridge dispatch',async()=>{
+  const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+  let ticks=0,dispatches=0;
+  const response=await devRuntime(new Request('http://x/api/dev-bridge/autonomy/tick',{
+    method:'POST',headers:auth,body:'{}',
+  }),{...env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}, {
+    repository,runAutonomyTick:async()=>{ticks++;return {ok:true,status:'MAX3_ASSIGNED',advanced:true};},
+    dispatchCloudBridge:async()=>{dispatches++;throw Error('legacy dispatch forbidden');},
+  });
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.tick.status,'MAX3_ASSIGNED');
+  assert.deepEqual(body.cloud_dispatch,{status:'SKIPPED',code:'MAX2_RETIRED'});
+  assert.equal(ticks,1);
+  assert.equal(dispatches,0);
 });

@@ -44,7 +44,7 @@ import { runGoogleDriveBackupRestorePrevalidationRuntime } from '../portability/
 import { authorizeGitHubActionsOidcRequest } from '../security/github-actions-oidc.js';
 import { runMelMedia02LiveProof } from '../media/media-roadmap-proof.js';
 import { readSurvivalState, releaseAutonomyPatch } from '../legacy/survival-mode.js';
-import { max2ProductionRetired, MAX2_RETIRED } from './max2-retirement.js';
+import { max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from './max2-retirement.js';
 
 const PATH = '/api/internal/release-launch-bootstrap';
 const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
@@ -480,7 +480,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
 
   if (phase === 'max2-rollback-resume') {
     if (!rollbackAuthorized) return Response.json({ok:false,code:'ROLLBACK_OIDC_REQUIRED'}, {status:401});
-    if (max2ProductionRetired(env))
+    if (max2LegacyExecutionRetired(env))
       return Response.json({ok:false,code:MAX2_RETIRED,phase,autonomy_started:false}, {status:409});
     const deployedSha=exactDeployedSha(env);
     const expectedSha=String(url.searchParams.get('expected_sha')||'').trim().toLowerCase();
@@ -984,7 +984,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   }
 
   if (phase === 'gen2-42-owner-max') {
-    if (max2ProductionRetired(env))
+    if (max2LegacyExecutionRetired(env))
       return Response.json({ok:false,code:MAX2_RETIRED,phase,autonomy_started:false},
         {status:409,headers:{'cache-control':'no-store'}});
     // Only the existing official release restores MAX. A later owner/safety

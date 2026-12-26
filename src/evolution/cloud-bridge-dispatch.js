@@ -1,4 +1,5 @@
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from './max2-owner-cutover.js';
+import { max2LegacyExecutionRetired } from './max2-retirement.js';
 // CODEX: approved READY work uses the existing cloud relay as its normal path.
 // Windows presence never delays dispatch. Queue receipts are not execution
 // proofs; the shared atomic D1 claim arbitrates every actual executor.
@@ -15,7 +16,12 @@ export function companionFallbackAuthorized(env = {}) {
   return env.MEL_COMPANION_FALLBACK_ALLOWED === true || env.MEL_COMPANION_FALLBACK_ALLOWED === 'true';
 }
 
+function retiredLegacyJob(env,job) {
+  return max2LegacyExecutionRetired(env) && (String(job?.requested_by||'').trim().toLowerCase() === 'mel-autonomy' || isMax2ReceiptMission(job));
+}
+
 export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } = {}) {
+  if (retiredLegacyJob(env,job)) return false;
   // MAX2 local execution is a separately qualified path, not MAX1's cloud-outage fallback.
   if(env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'&&job?.requested_by==='mel-autonomy')return false;
   if (!companionFallbackAuthorized(env) || !job?.id || !env?.DB?.prepare) return false;
@@ -32,10 +38,13 @@ export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } 
 
 export async function readyJobsFromD1(db,{requireLocal=false,env=null}={}) {
   try {
+    // Exclude the retired autonomous backlog before LIMIT so it cannot starve independent work.
+    const retiredFilter = max2LegacyExecutionRetired(env) ? "AND LOWER(TRIM(COALESCE(requested_by,''))) <> 'mel-autonomy'" : '';
     const rows = (await db.prepare(`SELECT id,status,requested_by,result_json,files_json,tests_json FROM dev_jobs
       WHERE json_extract(result_json,'$.bridge_preparation.status')='READY'
         AND json_extract(result_json,'$.implementation_proposal.status')='READY'
         AND status IN ('TEACHER_APPROVED','READY_FOR_REVIEW')
+        ${retiredFilter}
       ORDER BY CASE status WHEN 'TEACHER_APPROVED' THEN 0 ELSE 1 END, updated_at ASC
       LIMIT 100`).all()).results || [];
     const ready = [];
@@ -46,6 +55,8 @@ export async function readyJobsFromD1(db,{requireLocal=false,env=null}={}) {
           files_json: typeof row.files_json === 'string' ? JSON.parse(row.files_json) : row.files_json,
           tests_json: typeof row.tests_json === 'string' ? JSON.parse(row.tests_json) : row.tests_json,
         };
+        // A legacy receipt remains retired even if a historical row has another owner label.
+        if (retiredLegacyJob(env,job)) continue;
         // CODEX: dispatch and atomic claim share one eligibility predicate.
         if (isPreparedDevBridgeJob(job) || isUnappliedReadyReviewJob(job)) {
           if(requireLocal||isMax2ReceiptMission(job)){

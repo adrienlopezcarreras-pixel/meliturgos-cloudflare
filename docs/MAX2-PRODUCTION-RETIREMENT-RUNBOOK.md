@@ -150,3 +150,55 @@ previous Cloudflare version may not contain the guard. A blocked rollback is not
 successful recovery. Inspect the deployed identity and owner pause, then obtain
 explicit approval for a separately qualified recovery release that retains the
 retirement guard and shared protections.
+
+## Contrôle d'intégration Council / retrait MAX2 (26 décembre)
+
+Sur les SHA de branches `f21079cb8f03db8ac4d9a17ad94d1d4df5a05bc3`
+(#4410) et `36f60e60d13cd8e41487ee851517cef47357e51f` (#4406), les
+14 fichiers modifiés en commun ont été fusionnés à trois voies localement
+depuis leur base commune `d97e2ba0`. Chaque blob lu a été vérifié avec son
+identité Git. Un seul conflit textuel, sur les imports de
+`src/dev/runtime-api.js`, a été résolu sans changer le comportement :
+l'import du garde de retrait est rapproché de l'import MAX2 existant,
+la modification indépendante du contrôle propriétaire reste intacte.
+Les 14 fichiers se fusionnent alors sans marqueur de conflit. Dans le
+routeur assemblé, le refus MAX2, le statut Council retiré 410 et
+la lecture exacte du contrôle propriétaire coexistent.
+
+Arbre local partiel assemblé des fichiers concernés et dépendances
+récupérées : 14/14 tests ciblés Teacher, compatibilité Council retiré,
+retrait MAX2 et 24/24 contrats de récupération de release réussis.
+La suite de récupération vérifie notamment la conservation de la pause
+et le refus du redémarrage générique ; ce sont des tests locaux, pas une
+récupération Cloudflare réelle. Aucun commit de fusion, branche release,
+D1, activation ou déploiement n'a été exécuté. Répéter la fusion et la
+validation CI complète avec les SHA finaux réellement sélectionnés.
+
+### Inventaire ciblé de la mission historique (lecture seule)
+
+Pour la mission `mel-autonomy-mel-ui-audit-03-e1798038051925-50`, le script
+`node scripts/read-max2-historical-mission.mjs` accepte exclusivement la
+configuration DB du checkout et le jeton dédié
+`MAX2_CLOUDFLARE_READONLY_TOKEN` déjà provisionné (avec
+`CLOUDFLARE_ACCOUNT_ID`). Aucun jeton de déploiement de secours, aucun
+identifiant de mission arbitraire, aucune SQL fournie par l'opérateur.
+L'unique SELECT paramétré relève la mission, la forme et l'identité des
+commandes référencées dans les deux journaux bornés, leur chronologie
+terminale, les trois slots partagés et leurs liens éventuels. Il ne restitue
+aucun plan, prompt, code, identifiant de session/appareil/commande ni résultat
+brut. La réponse D1 doit confirmer zéro ligne écrite.
+
+Le mode `HISTORICAL_MISSION` du workflow de diagnostic read-only existant
+est réservé au propriétaire sur main, après intégration normale du code.
+Le contrat PR est hors ligne, sans secret. Ne pas contourner les gardes
+pour effectuer une lecture avant fusion ; si le jeton dédié est disponible
+sur un poste autorisé, la CLI fixe peut être utilisée sans déployer.
+
+Ce relevé est un inventaire d'un snapshot, pas une vérification des octets
+signés, de toutes les demandes historiques, de la stabilité de la production
+ou de l'autorité de reprise. Les flags `replay_safe`, `archive_authorized`,
+`complete_reconciliation` et `release_authorized` restent faux, même si
+les liaisons et statuts paraissent cohérents. Conserver les anciens reçus,
+rapprocher les empreintes exactes, le contrôle propriétaire et la preuve de
+production indépendamment avant toute décision d'archivage. Aucun actionneur
+de mutation n'est ajouté.
