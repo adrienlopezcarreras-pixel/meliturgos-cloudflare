@@ -49,6 +49,11 @@ test('weekly experience reaches MEL LearningEngine training bundle', async () =>
     const lesson = DEVELOPMENT_EXPERIENCE_PACK.find(row => row.id === id);
     assert.ok(corrections.some(row => row.id === id), 'corrections missing '+id);
     const pair = bundle.preference.find(row => row.id === id);
+    if (id === 'bootstrap-weekly-development-state-20260927') {
+      assert.equal(pair, undefined, 'historical handoff must not teach retired Council');
+      assert.ok(bundle.rejected_records.some(row => row.id === id && row.reason === 'RETIRED_COUNCIL_EXPERIENCE'));
+      continue;
+    }
     assert.ok(pair, 'training bundle missing '+id);
     assert.equal(pair.chosen, lesson.after);
     assert.equal(pair.rejected, lesson.before);

@@ -17,6 +17,9 @@ test('MEL identity states multi-operational self-development without inventing e
  assert.match(MEL_OPERATIONAL_IDENTITY,/agent IA multi-opérationnel/);
  assert.match(MEL_OPERATIONAL_IDENTITY,/corriger mon code/);
  assert.match(MEL_OPERATIONAL_IDENTITY,/arrêt propriétaire/);
+ assert.doesNotMatch(MEL_OPERATIONAL_IDENTITY,/\bMAX2\b/i);
+ assert.match(MEL_OPERATIONAL_IDENTITY,/consultation externe est manuelle et facultative/);
+ assert.match(MEL_OPERATIONAL_IDENTITY,/seul codeur local autorisé est mimo-v2\.6:9b-q4_K_M/);
  assert.ok(buildMelIdentityPrompt().includes(MEL_OPERATIONAL_IDENTITY));
 });
 
