@@ -33,6 +33,7 @@ function simpleHome613(i){
   #via613-home-actions button{background:#fff;color:#173b35;min-height:110px;text-align:left;justify-content:center;align-items:flex-start;display:flex;flex-direction:column;gap:7px;border:1px solid #bbd4cc;border-radius:16px;padding:20px;font-size:19px;font-weight:650;white-space:normal}
   #via613-home-actions button:first-child{background:#00675e;color:white;border-color:#00675e}
   #via613-home-actions button small{font-size:14px;font-weight:400;line-height:1.4;opacity:.88;white-space:normal}
+  #via613-home-actions button:first-child small{color:#fff!important;opacity:1}
   #via613-home-actions button:hover{border-color:#168575;box-shadow:0 2px 9px #0e4b3720}
   #via613-home-actions button:focus-visible,#via613-home-more summary:focus-visible{outline:2px solid #168575;outline-offset:3px}
   #via613-home-more{border:1px solid #c8dcd7;border-radius:14px;background:#fff;margin-top:16px;padding:15px 20px}
