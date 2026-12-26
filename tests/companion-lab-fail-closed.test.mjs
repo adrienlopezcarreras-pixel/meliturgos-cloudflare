@@ -189,6 +189,7 @@ test('actual second-account fixture is confined to disposable hosted Windows CI,
   assert.match(harness,/if\(hosted&&!recovery\)/);
   assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK/);
   assert.match(script,/Arguments.Length -gt 700/);
+  assert.ok(script.includes(`$psi.Arguments=('-NoProfile -NonInteractive -File "{0}"' -f $childFile)`),'credentialed process must receive a quoted path, not a literal variable');
   assert.match(script,/WriteAllText\(\$childFile,\$child/);
   assert.doesNotMatch(script,/EncodedCommand|Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
 });

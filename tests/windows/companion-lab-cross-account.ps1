@@ -98,7 +98,7 @@ Write-Output 'MAX3_LAB_CROSS_ACCOUNT_CHILD_OK'
     [IO.File]::WriteAllText($childFile,$child,[Text.UTF8Encoding]::new($true))
     $psi=[Diagnostics.ProcessStartInfo]::new()
     $psi.FileName=Join-Path $PSHOME 'powershell.exe'
-    $psi.Arguments='-NoProfile -NonInteractive -File +$childFile+'
+    $psi.Arguments=('-NoProfile -NonInteractive -File "{0}"' -f $childFile)
     if ($psi.Arguments.Length -gt 700) { throw 'MAX3_LAB_CROSS_ACCOUNT_ARGUMENTS_TOO_LONG' }
     $psi.UserName=$name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
     $psi.WorkingDirectory=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)

@@ -598,3 +598,10 @@ PowerShell synthétique sous l'ACL racine témoin (second compte en lecture/
 exécution uniquement), lancé par une ligne courte bornée à 700 caractères.
 Pas de modification de politique d'exécution ou de privilèges. Le succès
 réel du nouvel essai reste obligatoire.
+
+Second essai multi-comptes (run 51926749391, job 160546364801) :
+le processus sous le compte secondaire a démarré, mais PowerShell a reçu
+un nom de fichier littéral au lieu du chemin .ps1 attendu. Correction du
+formatage de la ligne de commande et nouveau contrat statique vérifiant
+explicitement le chemin entre guillemets. Aucun contrôle NTFS/DPAPI
+contourné ; la qualification multi-comptes reste en attente.
