@@ -622,3 +622,15 @@ Cette garde réduit le risque d’une erreur de binding ; elle ne constitue pas
 une attestation indépendante de la destination physique ou une autorisation
 de créer le marqueur sur la base de production. Aucun provisioning réel,
 démarrage ou activation n’est autorisé par cette modification.
+
+
+La garde d’identité de la base est également exigée dans le service de
+pairing lui-même. La création du reçu est conditionnée à la présence du
+marqueur exact **dans le batch D1 atomique**, et la réconciliation effectue
+la même vérification dans son SELECT unique. Un changement de marqueur entre
+le contrôle initial et le batch réel ne peut donc créer ni reçu ni appareil.
+La fixture SQLite force précisément cette course et vérifie zéro effet ;
+elle contrôle aussi le refus d’un reçu lorsque le marqueur a changé. Un
+contrôle préliminaire reste nécessaire avant la préparation des tables.
+Cela ne qualifie pas la base physique, un acteur capable de forger le
+marqueur ou le transport de commandes, ni l’installation du laboratoire.

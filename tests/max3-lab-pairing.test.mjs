@@ -14,10 +14,11 @@ const config={pairing_id:'11'.repeat(16),device_id:'max3-lab-fixture',source_sha
 const ticket={...config,nonce:'33'.repeat(32)};
 const sha=async token=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
 
-function setup(t) {
+async function setup(t,{identity=true}={}) {
   const db=sqliteD1(), now=()=>1_000;
   t.after(()=>db.close());
-  return {db,now,service:createLabPairingService({labDb:db,configured:config,secret,now})};
+  if(identity) await provisionFixtureIdentity(db,config.source_sha);
+  return {db,now,service:createLabPairingService({labDb:db,configured:config,secret,now,databaseIdentity:labId})};
 }
 
 async function makeConfirmation(service,ticket,now) {
@@ -27,7 +28,7 @@ async function makeConfirmation(service,ticket,now) {
 }
 
 test('proof and confirm create one exact halted laboratory association; no bearer crosses the wire',async t=>{
-  const {db,service,now}=setup(t);
+  const {db,service,now}=await setup(t);
   const {proof,local,body}=await makeConfirmation(service,ticket,now);
   assert.match(local.token,/^[A-Za-z0-9_-]{43}$/);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_devices'").first()).n,0,'proof is read-only');
@@ -60,7 +61,7 @@ test('proof and confirm create one exact halted laboratory association; no beare
 });
 
 test('wrong worker proof, secret, ticket, identity, SHA, expiry, nonce or body field cannot pair',async t=>{
-  const {service,db,now}=setup(t);
+  const {service,db,now}=await setup(t);
   const {proof,body}=await makeConfirmation(service,ticket,now);
   for(const variant of [
     {...ticket,device_id:'production-pc'}, {...ticket,device_id:'max3-lab-other'},
@@ -78,13 +79,13 @@ test('wrong worker proof, secret, ticket, identity, SHA, expiry, nonce or body f
 });
 
 test('concurrent confirmations admit one; a later independently prepared ticket cannot overwrite an existing device or lift STOP',async t=>{
-  const {service,db,now}=setup(t);
+  const {service,db,now}=await setup(t);
   const {body}=await makeConfirmation(service,ticket,now);
   const result=await Promise.allSettled([service.confirm(body),service.confirm(body)]);
   assert.equal(result.filter(x=>x.status==='fulfilled').length,1);
   const original=await db.prepare('SELECT * FROM computer_devices').first();
   const next={...config,pairing_id:'55'.repeat(16)};
-  const second=createLabPairingService({labDb:db,configured:next,secret,now});
+  const second=createLabPairingService({labDb:db,configured:next,secret,now,databaseIdentity:labId});
   const candidate=await makeConfirmation(second,{...next,nonce:'66'.repeat(32)},now);
   await assert.rejects(second.confirm(candidate.body),{code:'MAX3_LAB_PAIRING_ALREADY_USED_OR_DEVICE_EXISTS'});
   assert.deepEqual(await db.prepare('SELECT * FROM computer_devices').first(),original);
@@ -92,7 +93,7 @@ test('concurrent confirmations admit one; a later independently prepared ticket 
 });
 
 test('a failed transactional device insert leaves no receipt and allows retry',async t=>{
-  const {service,db,now}=setup(t);
+  const {service,db,now}=await setup(t);
   const initial=await makeConfirmation(service,ticket,now);
   const originalBatch=db.batch;
   // Fail the device insert after executing receipt creation in the same SQL transaction.
@@ -110,7 +111,7 @@ test('a failed transactional device insert leaves no receipt and allows retry',a
 });
 
 test('isolated worker refuses production bindings, origin, methods, extra fields and oversized requests before pairing',async t=>{
-  const {db}=setup(t);
+  const {db}=await setup(t,{identity:false});
   const live={...config,expires_at:Date.now()+60_000};
   const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,MAX3_LAB_DB_ID:labId,
     MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
@@ -175,7 +176,7 @@ test('actual ordinary pairing and device-auth functions reject lab ids before th
 
 
 test('lost confirmation is reconciled by one authenticated read, never by replaying the write',async t=>{
-  const {db,service,now}=setup(t);
+  const {db,service,now}=await setup(t);
   const challenge='77'.repeat(32);
   const request=await makeLabPairingReconciliation({secret,ticket,challenge,now:now()});
   const initial=await makeConfirmation(service,ticket,now);
@@ -219,14 +220,14 @@ test('lost confirmation is reconciled by one authenticated read, never by replay
       .bind(before.halted,before.last_seen_at,before.capabilities,before.allowed_apps,before.metadata,before.token_hash).run();
     await db.prepare('UPDATE max3_lab_pairing_receipts SET nonce=?').bind(originalReceipt.nonce).run();
   }
-  const expired=createLabPairingService({labDb:db,configured:config,secret,now:()=>ticket.expires_at});
+  const expired=createLabPairingService({labDb:db,configured:config,secret,now:()=>ticket.expires_at,databaseIdentity:labId});
   await assert.rejects(expired.reconcile(request),{code:'MAX3_LAB_PAIRING_IDENTITY_OR_EXPIRY_INVALID'});
   await db.prepare('DELETE FROM computer_devices').run();
   await assert.rejects(service.reconcile(request),{code:'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED'});
 });
 
 test('read-only HTTP reconciliation rejects old receipts and claims without fresh challenge',async t=>{
-  const {db}=setup(t);
+  const {db}=await setup(t,{identity:false});
   const live={...config,expires_at:Date.now()+60_000};
   const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,MAX3_LAB_DB_ID:labId,
     MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
@@ -246,4 +247,32 @@ test('read-only HTTP reconciliation rejects old receipts and claims without fres
   const response=await post('reconcile',request);
   assert.equal(response.status,200);
   assert.equal(await verifyLabPairingReceipt({secret,ticket:scope,receipt:await response.json(),reconciliationNonce:request.reconciliation_nonce}),true);
+});
+
+
+test('lab database identity is fenced inside the actual pairing batch, not only before it',async t=>{
+  const {db,service,now}=await setup(t);
+  const {body}=await makeConfirmation(service,ticket,now);
+  const originalBatch=db.batch;
+  db.batch=async statements=>{
+    // A real SQLite change after the earlier identity check and before the
+    // transaction starts. Neither the receipt nor the HALTED device may appear.
+    await db.prepare('UPDATE max3_lab_database_identity SET lab_id=?').bind('a'.repeat(64)).run();
+    return originalBatch(statements);
+  };
+  await assert.rejects(service.confirm(body),{code:'MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED'});
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').first()).n,0);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_devices').first()).n,0);
+  assert.equal((await db.prepare('SELECT lab_id FROM max3_lab_database_identity').first()).lab_id,'a'.repeat(64));
+});
+
+test('read-only reconciliation refuses an otherwise valid receipt if the database identity changes',async t=>{
+  const {db,service,now}=await setup(t);
+  const {body}=await makeConfirmation(service,ticket,now);
+  await service.confirm(body);
+  const request=await makeLabPairingReconciliation({secret,ticket,challenge:'7a'.repeat(32),now:now()});
+  const before=await db.prepare('SELECT * FROM computer_devices').first();
+  await db.prepare('UPDATE max3_lab_database_identity SET source_sha=?').bind('d'.repeat(40)).run();
+  await assert.rejects(service.reconcile(request),{code:'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED'});
+  assert.deepEqual(await db.prepare('SELECT * FROM computer_devices').first(),before);
 });

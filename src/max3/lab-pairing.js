@@ -129,14 +129,21 @@ async function prepareTables(db) {
     attempt_id TEXT NOT NULL UNIQUE)`).run();
 }
 
-export function createLabPairingService({labDb,configured,secret,now=()=>Date.now()}={}) {
+export function createLabPairingService({labDb,configured,secret,databaseIdentity,now=()=>Date.now()}={}) {
   // Trusted composition only; never take a database binding or secret from an
   // HTTP caller. No fallback to env.DB or to the production pair-code table.
   if (!labDb || typeof labDb.prepare!=='function' || typeof labDb.batch!=='function')
     throw fail('MAX3_LAB_PAIRING_DB_REQUIRED',503);
+  if(typeof databaseIdentity!=='string' || !HEX_64.test(databaseIdentity) || /^0+$/.test(databaseIdentity))
+    throw fail('MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED',503);
+  const identityEnv={LAB_DB:labDb,MAX3_LAB_DB_ID:databaseIdentity,MAX3_LAB_PAIRING_SOURCE_SHA:configured?.source_sha};
+  // Recheck identity in the transaction's INSERT and reconciliation SELECT.
+  // The earlier binding check alone is not a guard against a changed marker.
+  const identityFence="EXISTS (SELECT 1 FROM max3_lab_database_identity WHERE singleton=1 AND lab_id=? AND scope='MAX3_LAB_PAIRING_ONLY' AND source_sha=?)";
   return {
     async prove(body) {
       const t=ticketFrom(body,configured,now(),null);
+      await assertLabDatabaseIdentity(identityEnv);
       return {ok:true,schema:SCHEMA,proof:hex(await sign(secret,t,'worker-proof'))};
     },
     async confirm(body) {
@@ -145,6 +152,7 @@ export function createLabPairingService({labDb,configured,secret,now=()=>Date.no
         throw fail('MAX3_LAB_PAIRING_CONFIRMATION_INVALID',403);
       const hash=await tokenHash(secret,t);
       const attempt=crypto.randomUUID();
+      await assertLabDatabaseIdentity(identityEnv);
       await prepareTables(labDb);
       const at=now();
       validate(t,at);
@@ -154,16 +162,19 @@ export function createLabPairingService({labDb,configured,secret,now=()=>Date.no
       const results=await labDb.batch([
         labDb.prepare(`INSERT OR IGNORE INTO max3_lab_pairing_receipts
           (pairing_id,device_id,source_sha,nonce,token_hash,confirmed_at,attempt_id)
-          SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM computer_devices WHERE id=?)`)
-          .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,attempt,t.device_id),
+          SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM computer_devices WHERE id=?)
+            AND ${identityFence}`)
+          .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,attempt,t.device_id,databaseIdentity,t.source_sha),
         labDb.prepare(`INSERT INTO computer_devices
           (id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata)
           SELECT device_id,token_hash,'MAX3 Lab','windows','[]','[]',1,confirmed_at,0,?
           FROM max3_lab_pairing_receipts WHERE attempt_id=?`)
           .bind(haltedMetadata(t),attempt),
       ]);
-      if(results?.[0]?.meta?.changes!==1 || results?.[1]?.meta?.changes!==1)
+      if(results?.[0]?.meta?.changes!==1 || results?.[1]?.meta?.changes!==1) {
+        await assertLabDatabaseIdentity(identityEnv);
         throw fail('MAX3_LAB_PAIRING_ALREADY_USED_OR_DEVICE_EXISTS',409);
+      }
       return receipt(secret,t);
     },
     async reconcile(body) {
@@ -185,8 +196,8 @@ export function createLabPairingService({labDb,configured,secret,now=()=>Date.no
           AND r.confirmed_at>0 AND r.confirmed_at<=? AND r.confirmed_at<?
           AND d.created_at=r.confirmed_at AND d.halted=1 AND d.last_seen_at=0
           AND d.name='MAX3 Lab' AND d.platform='windows'
-          AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=?`)
-        .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t)).first();
+          AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=? AND ${identityFence}`)
+        .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
       validate(t,now());
       if(!current) throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
       return receipt(secret,t,challenge);
@@ -251,7 +262,7 @@ export default {
         throw fail('MAX3_LAB_PAIRING_ROUTE_REFUSED',404);
       const configured={pairing_id:env.MAX3_LAB_PAIRING_ID,device_id:env.MAX3_LAB_PAIRING_DEVICE_ID,
         source_sha:env.MAX3_LAB_PAIRING_SOURCE_SHA,expires_at:Number(env.MAX3_LAB_PAIRING_EXPIRES_AT)};
-      const svc=createLabPairingService({labDb:env.LAB_DB,configured,secret:env.MAX3_LAB_PAIRING_SECRET});
+      const svc=createLabPairingService({labDb:env.LAB_DB,configured,secret:env.MAX3_LAB_PAIRING_SECRET,databaseIdentity:env.MAX3_LAB_DB_ID});
       const body=await readJson(request);
       await assertLabDatabaseIdentity(env);
       return reply(await (url.pathname.endsWith('/proof')?svc.prove(body):
