@@ -115,7 +115,8 @@ test('Work prepares a job with only screen references and never shares the scree
   const calls=[];
   const ctx={qs:key=>{assert.ok(Object.hasOwn(elements,key),'removed or unknown UI control '+key);return elements[key];},
     selectedWorkComputer:()=>({id:'lab-fixture'}),
-    workComputerLastView:{computer_id:'lab-fixture',command_id:'capture-id'},
+    workComputerLastView:{computer_id:'lab-fixture',command_id:'capture-id',expires_at:new Date(Date.now()+90000).toISOString()},
+    workComputerContextEpoch:0,workComputerContextCurrent:(epoch,id)=>epoch===0&&id==='lab-fixture',
     workComputerInterpretation:null,
     jfetch:async(url,options)=>{
       const body=JSON.parse(options.body);calls.push({url,body});
