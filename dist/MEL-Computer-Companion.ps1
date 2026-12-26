@@ -574,6 +574,72 @@ function Wait-ProposalWake([int]$DelayMs) {
   } while ($clock.ElapsedMilliseconds -lt $DelayMs -and -not $script:MelExitRequested)
 }
 
+function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
+  # Do not trust a caller-modified context or a system proxy to select the
+  # peer. This is the only supported worker address for the lab.
+  if (-not $script:CompanionContext.IsLaboratory -or
+      $script:CompanionContext.RequiredServer -cne 'http://127.0.0.1:17693' -or
+      $Server -cne 'http://127.0.0.1:17693' -or
+      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result)\z' -and
+       $Path -cnotmatch '\A/api/computer/v1/control-state\?command_id=[A-Za-z0-9._~-]{1,128}\z')) {
+    throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
+  }
+  $write = $Path -cin @('/api/computer/v1/heartbeat','/api/computer/v1/result')
+  if (($write -and ($Method -cne 'POST' -or $null -eq $Body)) -or
+      (-not $write -and ($Method -cne 'GET' -or $null -ne $Body))) {
+    throw "MAX3_LAB_WORKER_METHOD_INVALID"
+  }
+  if ($ComputerId -isnot [string] -or $ComputerId -cnotmatch '\Amax3-lab-[a-z0-9-]+\z' -or $ComputerId.Length -gt 80 -or
+      $Token -isnot [string] -or $Token -cnotmatch '\A[A-Za-z0-9_-]{43}\z') {
+    throw "MAX3_LAB_WORKER_IDENTITY_INVALID"
+  }
+}
+
+function Send-CompanionLabHttp([string]$Path, [string]$Method, $Body, [int]$TimeoutSec) {
+  Assert-CompanionLabRequest $Path $Method $Body
+  if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 20) { throw "MAX3_LAB_WORKER_TIMEOUT_INVALID" }
+  # HttpClientHandler exists on Windows PowerShell 5.1. Unlike the default
+  # Invoke-WebRequest path, explicitly disable all proxy, redirect, cookie
+  # and ambient Windows credential handling. Only the lab bearer is sent.
+  $handler = $null; $client = $null; $request = $null; $response = $null
+  try {
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.UseProxy = $false
+    $handler.Proxy = $null
+    $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
+    $handler.UseDefaultCredentials = $false
+    $handler.Credentials = $null
+    $handler.PreAuthenticate = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    $client.MaxResponseContentBufferSize = 2097152
+    $httpMethod = if ($Method -ceq 'POST') { [System.Net.Http.HttpMethod]::Post } else { [System.Net.Http.HttpMethod]::Get }
+    $request = [System.Net.Http.HttpRequestMessage]::new($httpMethod, [uri]('http://127.0.0.1:17693' + $Path))
+    $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$Token)
+    $request.Headers.Add('X-MEL-Computer-ID', [string]$ComputerId)
+    if ($null -ne $Body) {
+      $payload = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress))
+      $request.Content = [System.Net.Http.ByteArrayContent]::new($payload)
+      $request.Content.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
+      $request.Content.Headers.ContentType.CharSet = 'utf-8'
+    }
+    try {
+      $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+    } catch { throw "MAX3_LAB_WORKER_TRANSPORT_FAILED" }
+    if (-not $response.IsSuccessStatusCode) { throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID" }
+    $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if ([string]::IsNullOrWhiteSpace($content)) { return $null }
+    try { return ($content | ConvertFrom-Json -ErrorAction Stop) }
+    catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
+  } finally {
+    if ($null -ne $response) { $response.Dispose() }
+    if ($null -ne $request) { $request.Dispose() }
+    if ($null -ne $client) { $client.Dispose() }
+    elseif ($null -ne $handler) { $handler.Dispose() }
+  }
+}
+
 function Invoke-MelJson {
   param(
     [Parameter(Mandatory=$true)][string]$Path,
@@ -583,25 +649,8 @@ function Invoke-MelJson {
   )
   $uri = "$Server$Path"
   if ($script:CompanionContext.IsLaboratory) {
-    if ($Server -cne $script:CompanionContext.RequiredServer -or
-        ($Path -cnotmatch '^/api/computer/v1/(heartbeat|commands|result)$' -and
-         $Path -cnotmatch '^/api/computer/v1/control-state\?command_id=[A-Za-z0-9%._~-]+$')) {
-      throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
-    }
-    $options = @{
-      Uri = $uri; Method = $Method; Headers = (Headers); TimeoutSec = $TimeoutSec
-      MaximumRedirection = 0; UseBasicParsing = $true; ErrorAction = 'Stop'
-    }
-    if ($null -ne $Body) {
-      $options.ContentType = "application/json; charset=utf-8"
-      $options.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress))
-    }
-    $response = Invoke-WebRequest @options
-    if ([int]$response.StatusCode -lt 200 -or [int]$response.StatusCode -ge 300) {
-      throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID"
-    }
-    if ([string]::IsNullOrWhiteSpace($response.Content)) { return $null }
-    return ($response.Content | ConvertFrom-Json)
+    Assert-CompanionLabRequest $Path $Method $Body
+    return (Send-CompanionLabHttp $Path $Method $Body $TimeoutSec)
   }
   $h = Headers
   if ($null -eq $Body) {
