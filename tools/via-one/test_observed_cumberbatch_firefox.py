@@ -15,7 +15,7 @@ import threading
 import time
 
 SOURCES = {
-    "ac0f584a468e6085e971c2c2df15e2c8b96885cc536b66cdb76db5d22611b9eb",
+    "155a89bfb73bcfc1b107e83fcd07244a6b47924d4b9d7c414b590160cebd497e",
     "bb75733ebd013805540fcb34a4dd744ff3610903251513e72469a3f318538837",
     "60f5eab119135c3b55211b7af21bd6ae25eda92a0461090e554573520b33d0c3",
     "72556fd8b90b61150cd64f169b9f5ef969bd44e4f0e13c370b582705a0c22af1",
@@ -41,7 +41,24 @@ const br='<br class="ProseMirror-trailingBreak">';
 const box=document.querySelector('#fixture'),value='Continue sur le projet';
 function setup(markup){
  box.innerHTML='<form><div id="prompt-textarea" class="ProseMirror" contenteditable="true" role="textbox">'+markup+'</div></form>';
- return document.getElementById('prompt-textarea');
+ const c=document.getElementById('prompt-textarea');
+ // Build the real nested DOM programmatically: parsing it as HTML would
+ // auto-close the outer paragraph and misrepresent ProseMirror's decoration.
+ for(const marker of c.querySelectorAll('[data-test-real-marker]')){
+   const root=document.createElement('span');root.className='select-none ProseMirror-widget';
+   root.setAttribute('data-cumberbatch','');root.setAttribute('inert','');
+   root.setAttribute('aria-hidden','true');root.setAttribute('contenteditable','false');
+   root.style.pointerEvents='none';
+   const body=document.createElement('span');body.className='cumberbatch-content';
+   const p=document.createElement('p'),leaf=document.createElement('span');
+   leaf.textContent='Suggestion synthétique';p.append(leaf);body.append(p);root.append(body);
+   const variant=marker.getAttribute('data-test-real-marker');
+   if(variant==='link')leaf.append(document.createElement('a'));
+   if(variant==='id')leaf.setAttribute('data-id','draft');
+   if(variant==='unknown')body.className='unknown';
+   marker.replaceWith(root);
+ }
+ return c;
 }
 function positive(name,markup,hasGhost){
  const c=setup(markup),before=c.querySelector('.ProseMirror-widget')?.outerHTML;
@@ -70,6 +87,11 @@ try{
  negative('observed-with-pointer-events','<p>'+observed.replace('pointer-events:none','pointer-events:auto')+br+'</p>');
  negative('observed-with-real-draft','<p>Véritable brouillon'+observed+br+'</p>');
  negative('observed-with-interactive-child','<p>'+observed.replace('Suggestion observée','<button>Suggestion</button>')+br+'</p>');
+ positive('live-nested-structure','<p data-empty-paragraph="true" data-placeholder="grise"><span data-test-real-marker=""></span>'+br+'</p>',true);
+ negative('live-nested-with-user-draft','<p>Véritable brouillon<span data-test-real-marker=""></span>'+br+'</p>');
+ negative('live-nested-link','<p><span data-test-real-marker="link"></span>'+br+'</p>');
+ negative('live-nested-embedded-id','<p><span data-test-real-marker="id"></span>'+br+'</p>');
+ negative('live-nested-unknown-class','<p><span data-test-real-marker="unknown"></span>'+br+'</p>');
  negative('real-draft','<p>Texte utilisateur</p>');
  negative('ghost-and-real-draft','<p>Texte utilisateur'+ghost+br+'</p>');
  negative('unknown-suggestion','<p><span contenteditable="false">Suggestion non identifiée</span>'+br+'</p>');
@@ -86,7 +108,7 @@ fetch(ROUTE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON
 def run(source, firefox, output):
     raw=source.read_bytes()
     sha=hashlib.sha256(raw).hexdigest()
-    if sha != "ac0f584a468e6085e971c2c2df15e2c8b96885cc536b66cdb76db5d22611b9eb": raise ValueError("SOURCE_IDENTITY_MISMATCH")
+    if sha != "155a89bfb73bcfc1b107e83fcd07244a6b47924d4b9d7c414b590160cebd497e": raise ValueError("SOURCE_IDENTITY_MISMATCH")
     if not firefox.is_file() or output.exists() or output.is_symlink(): raise ValueError("INPUT_OR_OUTPUT_INVALID")
     output.mkdir()
     profile=output/"profile";profile.mkdir()
@@ -123,7 +145,7 @@ def run(source, firefox, output):
     proof={"source_sha256":sha,"browser":"Firefox isolated profile","live_chat":False,"extension_installed":False,"results":receipt}
     (output/"receipt.json").write_text(json.dumps(proof,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(proof))
-    if not received.is_set() or len(receipt)!=20 or not all(isinstance(v,dict) and v.get("pass") is True for v in receipt.values()):raise RuntimeError("INSERTION_TEST_FAILED")
+    if not received.is_set() or len(receipt)!=25 or not all(isinstance(v,dict) and v.get("pass") is True for v in receipt.values()):raise RuntimeError("INSERTION_TEST_FAILED")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
