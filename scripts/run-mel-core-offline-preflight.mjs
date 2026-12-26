@@ -14,6 +14,9 @@ const files = [
   'src/api/plain-text.js',
   'tests/mel-core-isolation-preflight.test.mjs',
   'tests/mel-core-offline-routing.test.mjs',
+  'src/capabilities/chatgpt-consultation.js',
+  'tests/chatgpt-consultation.test.mjs',
+  'tests/helpers/sqlite-d1.mjs',
 ];
 const deny = code => { throw Object.assign(new Error(code), { code }); };
 const base = { preview_authorized:false, physical_qualification:false, release_allowed:false };
@@ -42,7 +45,11 @@ function inside(parentNamespace) {
     if (!mountInfo.some(line=>{const fields=line.split(' ');return fields[4]==='/repo/'+file&&fields[5].split(',').includes('ro');}))
       deny('SOURCE_NOT_READ_ONLY');
   }
-  const tests=['/repo/tests/mel-core-isolation-preflight.test.mjs','/repo/tests/mel-core-offline-routing.test.mjs'];
+  const tests=[
+    '/repo/tests/mel-core-isolation-preflight.test.mjs',
+    '/repo/tests/mel-core-offline-routing.test.mjs',
+    '/repo/tests/chatgpt-consultation.test.mjs',
+  ];
   const r=spawnSync('/node',['--test','--test-reporter=tap',...tests],{
     cwd:'/repo',env:{HOME:'/tmp'},encoding:'utf8',timeout:15000,maxBuffer:256*1024,
   });
@@ -50,10 +57,14 @@ function inside(parentNamespace) {
   const passed=Number(r.stdout?.match(/^# pass (\d+)$/m)?.[1]);
   const failed=Number(r.stdout?.match(/^# fail (\d+)$/m)?.[1]);
   const skipped=Number(r.stdout?.match(/^# skipped (\d+)$/m)?.[1]);
-  if(r.error||r.status!==0||!Number.isSafeInteger(count)||count<1||passed!==count||failed!==0||skipped!==0)
+  const cancelled=Number(r.stdout?.match(/^# cancelled (\d+)$/m)?.[1]);
+  const todo=Number(r.stdout?.match(/^# todo (\d+)$/m)?.[1]);
+  if(r.error||r.status!==0||!Number.isSafeInteger(count)||count<20||passed!==count||failed!==0||skipped!==0||cancelled!==0||todo!==0)
     deny('OFFLINE_TESTS_NOT_COMPLETE');
   return offlineReport('OFFLINE_PREFLIGHT_PASSED',{
     tests:count,passed,network_interfaces:devices,ipv4_routes:routes.length,
+    suites:['isolation-preflight','offline-routing','chatgpt-consultation-sqlite'],
+    consultation_scope:'DISPOSABLE_IN_MEMORY_SQLITE_FIXTURES_ONLY',
     capabilities_dropped:true,source_read_only:true,ambient_env_cleared:true,
     files:files.map(path=>({path,sha256:createHash('sha256').update(readFileSync('/repo/'+path)).digest('hex')})),
   });
@@ -76,13 +87,24 @@ function launch(){
     if(realpathSync(source)!==source||!statSync(source).isFile())deny('SOURCE_FILE_INVALID');
     args.push('--ro-bind',source,'/repo/'+file);
   }
+  const fingerprintInputs=()=>files.map(path=>({path,sha256:createHash('sha256').update(readFileSync(join(root,path))).digest('hex')}));
+  const expectedFiles=fingerprintInputs();
   args.push('--clearenv','--setenv','HOME','/tmp','--chdir','/tmp',
     '/node','/repo/scripts/run-mel-core-offline-preflight.mjs','--inside',parentNamespace);
   const r=spawnSync('/usr/bin/unshare',args,{env:{},encoding:'utf8',timeout:25000,maxBuffer:256*1024});
   if(r.error||r.status!==0)deny('OFFLINE_SANDBOX_NOT_PROVEN');
   const proof=JSON.parse(r.stdout);
+  // Bind the receipt to the fixed inputs as observed independently by the parent.
+  // A positive child exit alone or a fabricated/partial report is insufficient.
+  if(JSON.stringify(fingerprintInputs())!==JSON.stringify(expectedFiles))deny('SOURCE_CHANGED_DURING_TESTS');
   if(proof.status!=='OFFLINE_PREFLIGHT_PASSED'||proof.preview_authorized!==false||
-      proof.physical_qualification!==false||proof.release_allowed!==false)deny('INVALID_OFFLINE_RECEIPT');
+      proof.physical_qualification!==false||proof.release_allowed!==false||
+      !Number.isSafeInteger(proof.tests)||proof.tests<20||proof.passed!==proof.tests||
+      JSON.stringify(proof.network_interfaces)!=='["lo"]'||proof.ipv4_routes!==0||
+      proof.capabilities_dropped!==true||proof.source_read_only!==true||proof.ambient_env_cleared!==true||
+      proof.consultation_scope!=='DISPOSABLE_IN_MEMORY_SQLITE_FIXTURES_ONLY'||
+      JSON.stringify(proof.suites)!==JSON.stringify(['isolation-preflight','offline-routing','chatgpt-consultation-sqlite'])||
+      JSON.stringify(proof.files)!==JSON.stringify(expectedFiles))deny('INVALID_OFFLINE_RECEIPT');
   return proof;
 }
 

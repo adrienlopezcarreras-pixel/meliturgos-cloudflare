@@ -50,15 +50,22 @@ pas un serveur ni une commande de démarrage. Sur Linux uniquement, elle exige
 vérifie un espace réseau noyau distinct, une interface loopback seule, aucune
 route IPv4 et aucune route IPv6 hors loopback, des capacités effectives nulles,
 un environnement expurgé et l'absence des répertoires hôte usuels. Seuls les
-sept fichiers explicitement listés sont montés en lecture seule, avec le
+dix fichiers explicitement listés sont montés en lecture seule, avec le
 binaire Node, les bibliothèques nécessaires et des pseudo-systèmes et un
 répertoire temporaire isolés. Le fichier versionné wrangler.jsonc est lu comme donnée et jamais chargé par
 Wrangler ; pas de montage du répertoire personnel, de données de production,
 de socket hôte ou de secrets ambiants. Le
 script ne permet pas de substituer une commande au lot de tests fixé.
 
-Les tests vérifient le refus de la preview actuelle et quelques contrats
-purs du routage conversationnel. Le reçu JSON contient les empreintes des
+Les tests vérifient le refus de la preview actuelle, les contrats
+purs du routage conversationnel et les douze tests du service de consultation
+ChatGPT sur SQLite en mémoire jetable : identité exacte, cloisonnement des
+conversations, expurgation, expiration, concurrence, archivage atomique,
+reprise après interruption et refus par défaut. Ils ne contactent ni ChatGPT
+ni les services de production. Le programme parent vérifie indépendamment
+les dix empreintes SHA-256, le résultat complet sans test ignoré ou annulé,
+les trois suites et les indicateurs négatifs de qualification avant
+d’accepter le reçu. Aucun DB persisté ou secret n’est monté. Le reçu JSON contient les empreintes des
 fichiers effectivement lus, le nombre de tests, le résultat de la vérification
 du cloisonnement et les trois autorisations explicitement fausses. La comparaison
 des empreintes à un SHA Git exact reste une opération extérieure. Une absence
