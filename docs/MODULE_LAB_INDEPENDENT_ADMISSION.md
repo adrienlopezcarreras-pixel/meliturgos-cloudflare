@@ -51,14 +51,61 @@ the 64-byte IEEE P1363 (r||s) signature, not ASN.1 DER. Maximum record size
 16 KiB; expiry must be in the future, issued_at no later than current time,
 and expiry minus issue time must be positive and at most 15 minutes.
 
+## Actual reviewed plan and one-use reservation
+
+The grant's test_plan_sha256 is now checked against **the actual bytes** of
+`module-lab/review-plan/v1/<test_plan_sha256>.json` in the same read-only
+store. It is not enough to sign an opaque digest. Format is compact UTF-8
+canonical JSON with keys in this order:
+
+```json
+{"schema":"mel.module-lab.reviewed-plan/v1","module_id":"example","source_sha":"<exact source SHA>","changes":[{"path":"src/modules/example.js","blob_sha":"<exact blob SHA>"}],"tests":[{"path":"tests/example.test.mjs","blob_sha":"<exact blob SHA>"}]}
+```
+
+All change and test entries must match the fresh selected-file inspection
+receipt; duplicate paths, uninspected/different blobs, extra fields, shell
+commands, noncanonical JSON, unknown source/module, missing/oversized plans
+and digest mismatch are rejected. Version 1 intentionally accepts only
+modifications of existing inspected module files and existing inspected
+test files (maximum eight entries together). Creating a new file requires
+an independently verified absence receipt and is not authorized by v1.
+No code is executed by verifying a plan.
+
+A separate **trusted-composition-only** function,
+`reserveModuleLabAdmission`, can reserve the grant exactly once. It is not
+a capability, API route, or automatic call from preflight. It requires:
+
+- an explicit `MODULE_LAB_ADMISSION_RESERVATION_ENABLED=true` setting and
+  separately provisioned `MODULE_LAB_ADMISSION_DB` D1 binding (no fallback
+  to production DB; a binding equal to DB is refused);
+- `scripts/sql/module-lab-admission-ledger.sql` applied **only** to this
+  isolated DB by the independent operator, not a production migration;
+- the server-pinned MEL_DEPLOYED_GIT_SHA, actual owner and fresh signed
+  grant/source/plan verification again, not a caller-provided receipt;
+- a fresh read of the production owner control, without migrations; pause,
+  STOP, repair, missing/unknown control or changes during verification are
+  refused;
+- an independently provisioned singleton ledger control row with matching
+  owner, source SHA, control version and SHA-256 of JSON.stringify of the
+  exact stored CAS identity array, with enabled=1, paused=0,
+  owner_stopped=0. Schema creates **no** enabled row.
+
+One INSERT ... SELECT checks the ledger control and grant expiry inside the
+same statement as the unique reservation. D1 uniqueness prevents concurrent
+or later replays. A lost acknowledgement is UNCONFIRMED_DO_NOT_RETRY and
+never authorizes retry or execution. No automatic migration, model call,
+candidate, code mutation, or release.
+
 ## Remaining release gates
 
-VERIFIED_AWAITING_ATOMIC_ADMISSION is informational only. The next steps
-must bind the **actual** reviewed plan bytes and permitted mutations to the
-grant, reserve its identity atomically with a durable one-use receipt (do not
-retry an ambiguous side effect), bind generation and candidate/release proof
-to exact source and artifact identities, and qualify independent key custody,
-revocation, STOP/pause, execution isolation, tests, security and activation.
-Do not connect verification alone to a mutating adapter or enable any runtime
-flag. Tests with locally generated disposable keys are not production
-qualification.
+VERIFIED_AWAITING_ATOMIC_ADMISSION and RESERVED_PENDING_EXECUTION_GATE
+are explicitly non-executable. The owner control and separate D1 ledger
+cannot commit atomically across the two database boundaries. A concurrent
+production STOP may race the reservation but cannot authorize a dispatch.
+Before any generation or external effect, a real trusted runtime must
+recheck exact control/STOP, reservation and execution permit, bind the
+actual generation output/candidate/release proof to the exact source and
+artifact identities, and qualify independent key custody/revocation,
+sandbox, tests and activation. No runtime flag or DB is configured in this
+change. Tests with locally generated disposable keys and SQLite are not
+production qualification.
