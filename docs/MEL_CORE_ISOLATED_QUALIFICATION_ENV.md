@@ -41,3 +41,34 @@ retourne toujours `NO_GO` et un code non nul, même si cette liste est vide :
 il ne vérifie ni les appels réseau effectifs, ni les données et identifiants
 locaux, ni Companion, ni les CI ou l'autorisation du propriétaire. Ne pas
 utiliser son résultat pour démarrer la preview ou qualifier l'environnement.
+
+## Préqualification hors ligne Linux (no-go preview conservé)
+
+`node scripts/run-mel-core-offline-preflight.mjs` est une commande de test,
+pas un serveur ni une commande de démarrage. Sur Linux uniquement, elle exige
+`unshare` et `bubblewrap` et n'a aucun mode dégradé. Le processus enfant
+vérifie un espace réseau noyau distinct, une interface loopback seule, aucune
+route IPv4 et aucune route IPv6 hors loopback, des capacités effectives nulles,
+un environnement expurgé et l'absence des répertoires hôte usuels. Seuls les
+sept fichiers explicitement listés sont montés en lecture seule, avec le
+binaire Node, les bibliothèques nécessaires et des pseudo-systèmes et un
+répertoire temporaire isolés. Le fichier versionné wrangler.jsonc est lu comme donnée et jamais chargé par
+Wrangler ; pas de montage du répertoire personnel, de données de production,
+de socket hôte ou de secrets ambiants. Le
+script ne permet pas de substituer une commande au lot de tests fixé.
+
+Les tests vérifient le refus de la preview actuelle et quelques contrats
+purs du routage conversationnel. Le reçu JSON contient les empreintes des
+fichiers effectivement lus, le nombre de tests, le résultat de la vérification
+du cloisonnement et les trois autorisations explicitement fausses. La comparaison
+des empreintes à un SHA Git exact reste une opération extérieure. Une absence
+de permissions noyau, un échec du bac à sable ou une preuve incomplète
+produit NO_GO sans repli. Aucun init de Worker, modèle, appel de production,
+authentification, DB, navigateur ou Companion n'est lancé.
+
+Un reçu OFFLINE_PREFLIGHT_PASSED prouve seulement ce précontrôle Linux,
+pas la sécurité d'une preview, ni le coût d'un modèle, ni une session Windows
+réelle. La qualification de l'environnement complet (Worker, D1 isolée,
+identifiants de test, réseau et Companion, MAX2/MAX3 désactivés) et les six
+scénarios physiques restent obligatoires. Ne pas utiliser la sandbox de test
+comme un second chemin de déploiement.
