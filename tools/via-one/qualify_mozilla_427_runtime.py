@@ -11,6 +11,21 @@ from stage_mozilla_firefox import MAX_XPI
 UNSIGNED="a39645866e0899a4c834aef5bc4f43585d8bdf86668990a01276bbd66ffcbbd8"
 ADDON_ID="via-one-test@local.example"
 def sha(b):return hashlib.sha256(b).hexdigest()
+def verified_candidate(path,digest):
+    if sha(read(path,MAX_XPI))!=digest:
+        raise RuntimeError("REVIEW_XPI_BYTES_MISMATCH")
+    return path
+
+def stage_exact_candidate(out,candidate,digest):
+    # Install only the exact bytes that passed payload comparison, not the
+    # mutable original download path. Exclusive creation forbids overwrite.
+    if sha(candidate)!=digest:
+        raise RuntimeError("REVIEW_XPI_BYTES_MISMATCH")
+    path=out/"mozilla-reviewed-4.2.7.xpi"
+    with path.open("xb") as f:
+        f.write(candidate)
+    return verified_candidate(path,digest)
+
 def no_native_registration():
     import winreg
     key=r"SOFTWARE\Mozilla\NativeMessagingHosts\org.via.one_missions"
@@ -43,7 +58,8 @@ def qualify(firefox,unsigned,returned,expected_sha,out):
     metadata=verify_payload(base,candidate,digest)
     verified_firefox(firefox)
     no_native_registration()
-    out.mkdir();profile=(out/"profile").resolve();profile.mkdir()
+    out.mkdir();review_xpi=stage_exact_candidate(out,candidate,digest)
+    profile=(out/"profile").resolve();profile.mkdir()
     mp=port();(profile/"user.js").write_text(f'user_pref("marionette.port", {mp});\n',encoding="utf-8")
     result={"version":"4.2.7","xpi_sha256":digest,"unsigned_sha256":UNSIGNED,"payload_matches":True,"signature_metadata":metadata,"firefox_authenticode_valid":True,"defender_active":True,"normal_profile_touched":False,"native_registry_present":False,"live_send":False,"normal_install_verified":False,"normal_restart_verified":False}
     proc=None;client=None
@@ -56,9 +72,9 @@ def qualify(firefox,unsigned,returned,expected_sha,out):
             try:
                 items=json.loads((profile/"extensions.json").read_text(encoding="utf-8"))["addons"]
                 matches=[x for x in items if x.get("id")==ADDON_ID]
-                if len(matches)==1 and matches[0].get("active"):
+                if len(matches)==1 and matches[0].get("active") is True:
                     m=matches[0];stored=profile/"extensions"/(ADDON_ID+".xpi")
-                    if m.get("version")=="4.2.7" and isinstance(m.get("signedState"),int) and m["signedState"]>=2 and stored.is_file() and sha(stored.read_bytes())==digest:
+                    if m.get("version")=="4.2.7" and type(m.get("signedState")) is int and m["signedState"]>=2 and stored.is_file() and not stored.is_symlink() and sha(read(stored,MAX_XPI))==digest:
                         return {"version":m["version"],"active":True,"signedState":m["signedState"],"sha256":digest}
             except (OSError,ValueError,KeyError):pass
             time.sleep(.25)
@@ -71,9 +87,12 @@ def qualify(firefox,unsigned,returned,expected_sha,out):
         if p.returncode!=0:raise RuntimeError("BROWSER_EXIT_NONZERO")
     try:
         proc=launch(1);client=Marionette(mp,proc)
-        result["install_response"]=client.call("Addon:Install",{"path":str(returned.resolve()),"temporary":False})
+        verified_candidate(review_xpi,digest)
+        no_native_registration()
+        result["install_response"]=client.call("Addon:Install",{"path":str(review_xpi.resolve()),"temporary":False})
+        verified_candidate(review_xpi,digest)
         stored=profile/"extensions"/(ADDON_ID+".xpi")
-        if not stored.is_file() or sha(stored.read_bytes())!=digest:
+        if not stored.is_file() or stored.is_symlink() or sha(read(stored,MAX_XPI))!=digest:
             raise RuntimeError("INSTALL_XPI_BYTES_MISMATCH")
         # Firefox persists extensions.json on a clean shutdown. Read that
         # authoritative index only after the first process has exited normally.
