@@ -249,7 +249,7 @@ function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long
 }
 
 function Invoke-Max3LabPairingJson([string]$Path, $Body) {
-  if ($Path -cnotin @('/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile')) {
+  if ($Path -cnotin @('/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile','/api/max3/lab/status')) {
     throw 'MAX3_LAB_PAIRING_ROUTE_REFUSED'
   }
   Add-Type -AssemblyName System.Net.Http
@@ -355,4 +355,83 @@ function Save-Max3LabEnrolledCredential([byte[]]$EnvelopeBytes, $Enrollment) {
 
 function Read-Max3LabEnrolledCredential($Enrollment) {
   return (Read-Max3LabEnrolledCredentialAtRoot ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) $Enrollment)
+}
+
+# Post-enrollment read-only status. No pairing secret needed. Only an exact
+# previously validated DPAPI envelope can derive the separate status key.
+# The token and key stay local; no caller-visible output contains either.
+function Get-Max3LabStatusHmac([byte[]]$Key,[string]$Transcript) {
+  $mac=New-Object Security.Cryptography.HMACSHA256
+  try {
+    $mac.Key=$Key
+    return ,($mac.ComputeHash([Text.Encoding]::UTF8.GetBytes($Transcript)))
+  } finally { $mac.Dispose() }
+}
+
+function Invoke-Max3LabHaltedStatusFromEnvelope([byte[]]$EnvelopeBytes,$Enrollment) {
+  $null=Test-Max3LabEnrolledCredential $EnvelopeBytes $Enrollment
+  $ticket=@{pairing_id=$Enrollment.pairing_id;device_id=$Enrollment.computer_id;source_sha=$Enrollment.source_sha
+    expires_at=$Enrollment.pairing_expires_at;nonce=$Enrollment.pairing_nonce}
+  $row=ConvertFrom-Json -InputObject ([Text.UTF8Encoding]::new($false,$true).GetString($EnvelopeBytes)) -ErrorAction Stop
+  $plain=$null; $statusKey=$null; $requestMac=$null; $expected=$null
+  $random=New-Object byte[] 32
+  $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+  try {
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect(
+      [Convert]::FromBase64String($row.token_protected),(Get-Max3LabEnrolledCredentialEntropy $ticket),
+      [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $prefix='["mel.max3.lab-halted-status/v1","http://127.0.0.1:17693","'+$ticket.pairing_id+'","'+
+      $ticket.device_id+'","'+$ticket.source_sha+'"'
+    $statusKey=Get-Max3LabStatusHmac $plain ($prefix+',"status-key"]')
+    $rng.GetBytes($random); $challenge=ConvertTo-Max3LabHex $random
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $stamp=$now.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $requestMac=Get-Max3LabStatusHmac $statusKey ($prefix+',"request","'+$challenge+'",'+$stamp+']')
+    $body=@{pairing_id=$ticket.pairing_id;device_id=$ticket.device_id;source_sha=$ticket.source_sha
+      challenge=$challenge;requested_at=$now;proof=(ConvertTo-Max3LabHex $requestMac)}
+    $response=Invoke-Max3LabPairingJson '/api/max3/lab/status' $body
+    $elapsed=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$now
+    if ($elapsed -lt 0 -or $elapsed -gt 30000 -or
+      $response.ok -isnot [bool] -or -not $response.ok -or
+      $response.schema -cne 'mel.max3.lab-halted-status/v1' -or
+      $response.pairing_id -cne $ticket.pairing_id -or $response.device_id -cne $ticket.device_id -or
+      $response.source_sha -cne $ticket.source_sha -or $response.challenge -cne $challenge -or
+      ($response.requested_at -isnot [int] -and $response.requested_at -isnot [long]) -or $response.requested_at -ne $now -or
+      $response.status -cne 'PAIRED_HALTED' -or $response.activation_allowed -isnot [bool] -or $response.activation_allowed -or
+      $response.proof -isnot [string] -or $response.proof -cnotmatch '\A[a-f0-9]{64}\z') {
+      throw 'MAX3_LAB_PAIRING_STATUS_PROOF_INVALID'
+    }
+    $expected=Get-Max3LabStatusHmac $statusKey ($prefix+',"response","'+$challenge+'",'+$stamp+',"PAIRED_HALTED",false]')
+    $diff=0
+    for ($i=0; $i -lt 32; $i++) {
+      $diff=$diff -bor ([int]$expected[$i] -bxor [Convert]::ToInt32($response.proof.Substring($i*2,2),16))
+    }
+    if ($diff -ne 0) { throw 'MAX3_LAB_PAIRING_STATUS_PROOF_INVALID' }
+    return [pscustomobject]@{ok=$true;schema='mel.max3.lab-halted-status/v1';computer_id=$ticket.device_id
+      source_sha=$ticket.source_sha;status='PAIRED_HALTED';activation_allowed=$false
+      worker_proof_verified=$true;independent_authority_verified=$false}
+  } finally {
+    if ($null -ne $plain) { [Array]::Clear($plain,0,$plain.Length) }
+    if ($null -ne $statusKey) { [Array]::Clear($statusKey,0,$statusKey.Length) }
+    if ($null -ne $requestMac) { [Array]::Clear($requestMac,0,$requestMac.Length) }
+    if ($null -ne $expected) { [Array]::Clear($expected,0,$expected.Length) }
+    [Array]::Clear($random,0,$random.Length)
+    $rng.Dispose()
+  }
+}
+
+function Get-Max3LabHaltedStatusAtRoot([string]$LocalAppData,$Enrollment) {
+  if ($Enrollment -isnot [System.Collections.IDictionary]) { throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_REQUIRED' }
+  Initialize-Max3LabCredentialStore
+  [byte[]]$bytes=[Mel.Max3.LabCredentialStore]::Read($LocalAppData,$Enrollment.lab_sid,$Enrollment.production_sid,
+    $Enrollment.envelope_sha256)
+  try {
+    $status=Invoke-Max3LabHaltedStatusFromEnvelope $bytes $Enrollment
+    $status | Add-Member -NotePropertyName storage_verified -NotePropertyValue $true
+    return $status
+  } finally { [Array]::Clear($bytes,0,$bytes.Length) }
+}
+
+function Get-Max3LabHaltedStatus($Enrollment) {
+  return (Get-Max3LabHaltedStatusAtRoot ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) $Enrollment)
 }

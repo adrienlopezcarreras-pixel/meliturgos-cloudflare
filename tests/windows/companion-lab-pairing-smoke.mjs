@@ -19,7 +19,7 @@ const env={LAB_DB:db,MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_L
   MAX3_LAB_PAIRING_DEVICE_ID:deviceId,MAX3_LAB_PAIRING_SOURCE_SHA:sourceSha,
   MAX3_LAB_PAIRING_EXPIRES_AT:String(expires),MAX3_LAB_PAIRING_SECRET:secret};
 const requests=[];
-let requestError;
+let requestError, firstStatus, firstChallenge;
 const server=createServer(async (req,res)=>{
   try {
     assert.equal(req.method,'POST');
@@ -35,9 +35,28 @@ const server=createServer(async (req,res)=>{
     const body=Buffer.concat(chunks).toString('utf8');
     assert.ok(!body.includes(secret));
     requests.push(req.url);
+    const isStatus=req.url==='/api/max3/lab/status';
+    const {MAX3_LAB_PAIRING_SECRET, ...withoutPairingSecret}=env;
     const response=await worker.fetch(new Request('http://127.0.0.1:17693'+req.url,{
       method:'POST',headers:{'content-type':req.headers['content-type']},body,
-    }),env);
+    }),isStatus?{...withoutPairingSecret,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'}:env);
+    if(isStatus) {
+      assert.equal(response.status,200);
+      const input=JSON.parse(body), result=await response.json();
+      const key=await db.prepare('SELECT credential FROM max3_lab_status_keys').first();
+      assert.ok(!body.includes(key.credential));
+      assert.ok(!JSON.stringify(result).includes(key.credential));
+      assert.equal(result.activation_allowed,false);
+      if(!firstStatus) {
+        firstStatus=result;firstChallenge=input.challenge;
+        res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result));
+      } else {
+        assert.notEqual(input.challenge,firstChallenge);
+        // Replay a previously valid response to a new challenge.
+        res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(firstStatus));
+      }
+      return;
+    }
     if(recovery && req.url.endsWith('/confirm')) {
       // The worker has committed; simulate loss of the success response.
       // No new confirmation must be sent by the client.
@@ -77,6 +96,7 @@ try {
   assert.match(result.stdout,/^MAX3_LAB_PAIRING_FIXTURE_OK\s*$/m);
   assert.match(result.stdout,/^MAX3_LAB_HISTORICAL_DPAPI_VALIDATION_OK\s*$/m);
   assert.match(result.stdout,/^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK\s*$/m);
+  assert.match(result.stdout,/^MAX3_LAB_STATUS_DPAPI_HTTP_OK\s*$/m);
   if(hosted&&!recovery){
     assert.match(result.stdout,/^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK\s*$/m);
     console.log('MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK');
@@ -84,7 +104,7 @@ try {
   const localHash=result.stdout.match(/^MAX3_LAB_PAIRING_TOKEN_HASH=([a-f0-9]{64})\s*$/m)?.[1];
   assert.ok(localHash,'DPAPI token hash missing');
   assert.deepEqual(requests,['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm',
-    ...(recovery?['/api/max3/lab/pairing/reconcile']:[])]);
+    ...(recovery?['/api/max3/lab/pairing/reconcile']:[]),'/api/max3/lab/status','/api/max3/lab/status']);
   const row=await db.prepare('SELECT * FROM computer_devices').first();
   assert.equal(row.id,deviceId);
   assert.equal(row.token_hash,localHash);
@@ -100,6 +120,7 @@ try {
   assert.equal(receipt.token_hash,localHash);
   assert.equal(receipt.source_sha,sourceSha);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').first()).n,1);
+  console.log('MAX3_LAB_STATUS_DPAPI_HTTP_OK');
   console.log(recovery?'MAX3_LAB_PAIRING_WINDOWS_RECONCILIATION_OK':'MAX3_LAB_PAIRING_WINDOWS_HTTP_DPAPI_OK');
 } finally {
   if(child && child.exitCode===null) child.kill();

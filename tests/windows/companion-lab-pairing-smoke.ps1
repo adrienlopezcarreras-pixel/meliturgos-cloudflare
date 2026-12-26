@@ -94,7 +94,7 @@ Write-Output 'MAX3_LAB_HISTORICAL_DPAPI_VALIDATION_OK'
 
 # Real NTFS/DPAPI persistence on an isolated disposable root. No writes to
 # the actual profile, no account provisioning and no physical startup.
-function Test-FixtureCredentialStore([byte[]]$Bytes, $Record) {
+function Test-FixtureCredentialStore([byte[]]$Bytes, $Record, [switch]$VerifyStatus) {
   $base=Join-Path ([IO.Path]::GetTempPath()) ('max3-credential-fixture-'+[Guid]::NewGuid().ToString('N'))
   $root=Join-Path $base 'MEL-Max3-Lab'
   $leaf=Join-Path $root 'lab-credential-v1.json'
@@ -139,6 +139,23 @@ function Test-FixtureCredentialStore([byte[]]$Bytes, $Record) {
     }
     $r=Read-Max3LabEnrolledCredentialAtRoot $base $Record
     if ($r.storage_verified -ne $true -or $r.token_sha256 -cne $Record.token_sha256) { throw 'MAX3_LAB_FIXTURE_REOPEN_FAILED' }
+    if ($VerifyStatus) {
+      $status=Get-Max3LabHaltedStatusAtRoot $base $Record
+      if ($status.ok -ne $true -or $status.status -cne 'PAIRED_HALTED' -or
+          $status.activation_allowed -ne $false -or $status.worker_proof_verified -ne $true -or
+          $status.independent_authority_verified -ne $false -or $status.storage_verified -ne $true -or
+          $status.PSObject.Properties.Name -contains 'token') { throw 'MAX3_LAB_FIXTURE_STATUS_INVALID' }
+      # The HTTP fixture returns the previous success receipt for the second
+      # fresh challenge. It must not be accepted as proof of this request.
+      $replayDenied=$false
+      try { $null=Get-Max3LabHaltedStatusAtRoot $base $Record }
+      catch {
+        if ($_.Exception.Message -cne 'MAX3_LAB_PAIRING_STATUS_PROOF_INVALID') { throw }
+        $replayDenied=$true
+      }
+      if (-not $replayDenied) { throw 'MAX3_LAB_FIXTURE_STATUS_REPLAY_ACCEPTED' }
+      Write-Output 'MAX3_LAB_STATUS_DPAPI_HTTP_OK'
+    }
     Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record }
     if ((Get-FixtureSha256 ([IO.File]::ReadAllBytes($leaf))) -cne $Record.envelope_sha256) { throw 'MAX3_LAB_FIXTURE_REPLACED' }
     $savedFileAcl=[IO.File]::GetAccessControl($leaf)
@@ -215,6 +232,7 @@ try {
     . (Join-Path $PSScriptRoot 'companion-lab-cross-account.ps1')
     Test-LabCrossAccountOnHostedRunner $bytes $record $ticket $envelope
   } else { Write-Output 'MAX3_LAB_CROSS_ACCOUNT_SKIPPED_NONHOSTED_OR_RECOVERY' }
+  Test-FixtureCredentialStore $bytes $record -VerifyStatus
   Write-Output ('MAX3_LAB_PAIRING_TOKEN_HASH='+$verified.token_sha256)
   Write-Output 'MAX3_LAB_PAIRING_FIXTURE_OK'
 } finally { [Array]::Clear($secret,0,$secret.Length) }

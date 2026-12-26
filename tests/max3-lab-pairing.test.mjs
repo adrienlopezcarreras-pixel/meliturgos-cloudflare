@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker,{acceptLabPairingProof,createLabPairingService,makeLabPairingReconciliation,verifyLabPairingReceipt} from '../src/max3/lab-pairing.js';
+import worker,{acceptLabPairingProof,createLabPairingService,makeLabPairingReconciliation,verifyLabPairingReceipt,makeLabHaltedStatusRequest,verifyLabHaltedStatus} from '../src/max3/lab-pairing.js';
 import {isReservedLabComputerId,LAB_DEVICE_ID} from '../src/max3/lab-device-identity.js';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 
@@ -275,4 +275,102 @@ test('read-only reconciliation refuses an otherwise valid receipt if the databas
   await db.prepare('UPDATE max3_lab_database_identity SET source_sha=?').bind('d'.repeat(40)).run();
   await assert.rejects(service.reconcile(request),{code:'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED'});
   assert.deepEqual(await db.prepare('SELECT * FROM computer_devices').first(),before);
+});
+
+test('post-enrollment status authenticates a fresh challenge without pairing secret or bearer on the wire',async t=>{
+  const {db,service,now}=await setup(t);
+  const {local,body}=await makeConfirmation(service,ticket,now);
+  await service.confirm(body);
+  const key=await db.prepare('SELECT credential FROM max3_lab_status_keys').first();
+  assert.match(key.credential,/^[a-f0-9]{64}$/);
+  assert.notEqual(key.credential,await sha(local.token));
+  const later=ticket.expires_at+10_000;
+  const reader=createLabPairingService({labDb:db,configured:config,databaseIdentity:labId,now:()=>later});
+  const request=await makeLabHaltedStatusRequest({token:local.token,ticket,challenge:'91'.repeat(32),now:later});
+  const before=await db.prepare('SELECT * FROM computer_devices').first();
+  const prepare=db.prepare.bind(db);
+  let reads=0;
+  db.prepare=sql=>{assert.match(sql,/^SELECT /);reads++;return prepare(sql);};
+  db.batch=()=>assert.fail('status must never dispatch or write');
+  const response=await reader.status(request);
+  assert.equal(await verifyLabHaltedStatus({token:local.token,request,response,now:later}),true);
+  assert.equal(response.activation_allowed,false);
+  assert.equal(reads,1);
+  for(const external of [request,response]) {
+    assert.ok(!JSON.stringify(external).includes(local.token));
+    assert.ok(!JSON.stringify(external).includes(key.credential));
+    assert.ok(!JSON.stringify(external).includes(secret));
+  }
+  for(const altered of [{...response,activation_allowed:true},{...response,proof:request.proof},
+    {...response,challenge:'92'.repeat(32)},{...response,source_sha:'44'.repeat(20)}]) {
+    await assert.rejects(verifyLabHaltedStatus({token:local.token,request,response:altered,now:later}));
+  }
+  await assert.rejects(verifyLabHaltedStatus({token:local.token,request,response,now:later+30_001}));
+  await assert.rejects(reader.status({...request,proof:response.proof}));
+  await assert.rejects(reader.status({...request,challenge:'92'.repeat(32)}));
+  await assert.rejects(reader.status({...request,requested_at:later-30_001}));
+  await assert.rejects(reader.status({...request,owner_authorized:true}));
+  const forged=await makeLabHaltedStatusRequest({token:'a'.repeat(43),ticket,challenge:'93'.repeat(32),now:later});
+  await assert.rejects(reader.status(forged));
+  assert.deepEqual(await prepare('SELECT * FROM computer_devices').first(),before);
+  db.prepare=prepare;
+  for(const change of [
+    "UPDATE computer_devices SET halted=0",
+    "UPDATE computer_devices SET last_seen_at=999",
+    "UPDATE computer_devices SET metadata='{}'",
+    "UPDATE computer_devices SET token_hash='changed'",
+    "UPDATE max3_lab_database_identity SET lab_id='changed'",
+    "DELETE FROM max3_lab_status_keys"
+  ]) {
+    await db.prepare(change).run();
+    await assert.rejects(reader.status(request),{code:'MAX3_LAB_PAIRING_STATUS_UNCONFIRMED'});
+    await db.prepare('UPDATE computer_devices SET halted=?,last_seen_at=?,metadata=?,token_hash=?')
+      .bind(before.halted,before.last_seen_at,before.metadata,before.token_hash).run();
+    await db.prepare('UPDATE max3_lab_database_identity SET lab_id=?').bind(labId).run();
+  }
+});
+
+test('status transport is independently enabled and cannot call pairing or production commands',async t=>{
+  const {db}=await setup(t,{identity:false});
+  const live={...config,expires_at:Date.now()+60_000};
+  await provisionFixtureIdentity(db,live.source_sha);
+  const env={LAB_DB:db,MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_ENABLED:'true',
+    MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
+    MAX3_LAB_PAIRING_SOURCE_SHA:live.source_sha,MAX3_LAB_PAIRING_EXPIRES_AT:String(live.expires_at),
+    MAX3_LAB_PAIRING_SECRET:secret};
+  const scope={...live,nonce:ticket.nonce};
+  const post=(route,body,env)=>worker.fetch(new Request('http://127.0.0.1:17693/api/'+route,
+    {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env);
+  const proof=await (await post('max3/lab/pairing/proof',scope,env)).json();
+  const local=await acceptLabPairingProof({secret,ticket:scope,proof:proof.proof});
+  assert.equal((await post('max3/lab/pairing/confirm',{...scope,confirmation:local.confirmation},env)).status,200);
+  const {MAX3_LAB_PAIRING_SECRET, ...rest}=env;
+  const statusEnv={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
+  const request=await makeLabHaltedStatusRequest({token:local.token,ticket:scope,challenge:'78'.repeat(32)});
+  assert.equal((await post('max3/lab/status',request,env)).status,503);
+  assert.equal((await post('max3/lab/status',request,{...statusEnv,DB:db})).status,503);
+  assert.equal((await post('max3/lab/pairing/proof',scope,statusEnv)).status,503);
+  assert.equal((await post('computer/v1/commands',request,statusEnv)).status,503);
+  for(const headers of [{authorization:'Bearer inert'},{cookie:'inert=1'}]) {
+    const rejected=await worker.fetch(new Request('http://127.0.0.1:17693/api/max3/lab/status',
+      {method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(request)}),statusEnv);
+    assert.equal(rejected.status,400);
+  }
+  const result=await post('max3/lab/status',request,statusEnv);
+  assert.equal(result.status,200);
+  assert.equal(await verifyLabHaltedStatus({token:local.token,request,response:await result.json()}),true);
+});
+
+test('failure to persist the distinct status credential rolls back the complete pairing transaction',async t=>{
+  const {db,service,now}=await setup(t);
+  const {body}=await makeConfirmation(service,ticket,now);
+  const originalBatch=db.batch;
+  db.batch=async statements=>{
+    await db.prepare(`CREATE TRIGGER reject_status_key BEFORE INSERT ON max3_lab_status_keys
+      BEGIN SELECT RAISE(ABORT,'status credential interrupted'); END`).run();
+    return originalBatch(statements);
+  };
+  await assert.rejects(service.confirm(body),/status credential interrupted/);
+  for(const table of ['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys'])
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n,0);
 });

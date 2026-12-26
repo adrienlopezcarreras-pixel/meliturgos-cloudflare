@@ -6,6 +6,8 @@ import { LAB_DEVICE_ID } from './lab-device-identity.js';
 
 const ORIGIN = 'http://127.0.0.1:17693';
 const SCHEMA = 'mel.max3.lab-pairing/v1';
+const STATUS_SCHEMA = 'mel.max3.lab-halted-status/v1';
+const STATUS_TTL = 30_000;
 const MAX_TTL = 600_000;
 const HEX_32 = /^[a-f0-9]{32}$/;
 const HEX_64 = /^[a-f0-9]{64}$/;
@@ -112,9 +114,58 @@ async function receipt(secret,t,challenge) {
     ...(recovered?{reconciliation_nonce:challenge}:{}),
     receipt_proof:hex(await sign(secret,t,recovered?'worker-reconciled-halted':'worker-confirmed-halted',challenge))};
 }
-async function tokenHash(secret,t) {
+async function hmacBytes(raw,transcript) {
+  const k=await crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC',k,enc.encode(JSON.stringify(transcript))));
+}
+function statusScope(t) {
+  return [STATUS_SCHEMA,ORIGIN,t.pairing_id,t.device_id,t.source_sha];
+}
+async function statusKey(token,t) {
+  if(typeof token!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw fail('MAX3_LAB_PAIRING_STATUS_CREDENTIAL_INVALID',403);
+  return hex(await hmacBytes(enc.encode(token),[...statusScope(t),'status-key']));
+}
+async function tokenCredentials(secret,t) {
   const token=base64url(await sign(secret,t,'device-token'));
-  return hex(await crypto.subtle.digest('SHA-256',enc.encode(token)));
+  return {hash:hex(await crypto.subtle.digest('SHA-256',enc.encode(token))), statusKey:await statusKey(token,t)};
+}
+function statusShape(t,now) {
+  if(!t || typeof t.pairing_id!=='string' || !HEX_32.test(t.pairing_id) ||
+      typeof t.device_id!=='string' || !LAB_DEVICE_ID.test(t.device_id) ||
+      typeof t.source_sha!=='string' || !SHA.test(t.source_sha) ||
+      typeof t.challenge!=='string' || !HEX_64.test(t.challenge) ||
+      !Number.isSafeInteger(t.requested_at) || !Number.isSafeInteger(now) ||
+      t.requested_at>now || now-t.requested_at>STATUS_TTL)
+    throw fail('MAX3_LAB_PAIRING_STATUS_SCOPE_OR_FRESHNESS_INVALID',403);
+}
+function statusTranscript(t,purpose) {
+  return [...statusScope(t),purpose,t.challenge,t.requested_at,
+    ...(purpose==='response'?['PAIRED_HALTED',false]:[])];
+}
+async function statusProof(keyHex,t,purpose) {
+  return hex(await hmacBytes(bytes(keyHex),statusTranscript(t,purpose)));
+}
+async function validStatusProof(keyHex,t,purpose,proof) {
+  return typeof proof==='string' && HEX_64.test(proof) &&
+    crypto.subtle.verify('HMAC',await key(keyHex),bytes(proof),enc.encode(JSON.stringify(statusTranscript(t,purpose))));
+}
+// Read-only post-enrollment transport. The derived status key is distinct
+// from the ordinary token hash; the raw bearer never crosses the wire.
+export async function makeLabHaltedStatusRequest({token,ticket,challenge,now=Date.now()}={}) {
+  const t={pairing_id:ticket?.pairing_id,device_id:ticket?.device_id,source_sha:ticket?.source_sha,
+    challenge,requested_at:now};
+  statusShape(t,now);
+  return {...t,proof:await statusProof(await statusKey(token,t),t,'request')};
+}
+export async function verifyLabHaltedStatus({token,request,response,now=Date.now()}={}) {
+  statusShape(request,now);
+  if(response?.ok!==true || response.schema!==STATUS_SCHEMA ||
+      ['pairing_id','device_id','source_sha','challenge','requested_at'].some(k=>response[k]!==request[k]) ||
+      response.status!=='PAIRED_HALTED' || response.activation_allowed!==false ||
+      !await validStatusProof(await statusKey(token,request),request,'response',response.proof))
+    throw fail('MAX3_LAB_PAIRING_STATUS_PROOF_INVALID',403);
+  return true;
 }
 
 async function prepareTables(db) {
@@ -127,6 +178,8 @@ async function prepareTables(db) {
     pairing_id TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, source_sha TEXT NOT NULL,
     nonce TEXT NOT NULL, token_hash TEXT NOT NULL, confirmed_at INTEGER NOT NULL,
     attempt_id TEXT NOT NULL UNIQUE)`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS max3_lab_status_keys(
+    pairing_id TEXT PRIMARY KEY, credential TEXT NOT NULL)`).run();
 }
 
 export function createLabPairingService({labDb,configured,secret,databaseIdentity,now=()=>Date.now()}={}) {
@@ -150,7 +203,8 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       const t=ticketFrom(body,configured,now(),['confirmation']);
       if(!await verify(secret,t,'device-confirmation',t.confirmation))
         throw fail('MAX3_LAB_PAIRING_CONFIRMATION_INVALID',403);
-      const hash=await tokenHash(secret,t);
+      const credentials=await tokenCredentials(secret,t);
+      const hash=credentials.hash;
       const attempt=crypto.randomUUID();
       await assertLabDatabaseIdentity(identityEnv);
       await prepareTables(labDb);
@@ -170,8 +224,11 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
           SELECT device_id,token_hash,'MAX3 Lab','windows','[]','[]',1,confirmed_at,0,?
           FROM max3_lab_pairing_receipts WHERE attempt_id=?`)
           .bind(haltedMetadata(t),attempt),
+        labDb.prepare(`INSERT INTO max3_lab_status_keys(pairing_id,credential)
+          SELECT pairing_id,? FROM max3_lab_pairing_receipts WHERE attempt_id=?`)
+          .bind(credentials.statusKey,attempt),
       ]);
-      if(results?.[0]?.meta?.changes!==1 || results?.[1]?.meta?.changes!==1) {
+      if(results?.[0]?.meta?.changes!==1 || results?.[1]?.meta?.changes!==1 || results?.[2]?.meta?.changes!==1) {
         await assertLabDatabaseIdentity(identityEnv);
         throw fail('MAX3_LAB_PAIRING_ALREADY_USED_OR_DEVICE_EXISTS',409);
       }
@@ -183,7 +240,8 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       validateChallenge(challenge);
       if(!await verify(secret,t,'device-reconcile',t.reconciliation,challenge))
         throw fail('MAX3_LAB_PAIRING_RECONCILIATION_INVALID',403);
-      const hash=await tokenHash(secret,t);
+      const credentials=await tokenCredentials(secret,t);
+      const hash=credentials.hash;
       const at=now();
       validate(t,at);
       // One consistent read, no table creation, INSERT, UPDATE, heartbeat or
@@ -191,16 +249,44 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       // previous failure. No implicit new confirmation is allowed.
       const current=await labDb.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
         JOIN computer_devices d ON d.id=r.device_id
+        JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id AND k.credential=?
         WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND r.nonce=?
           AND r.token_hash=? AND d.token_hash=r.token_hash
           AND r.confirmed_at>0 AND r.confirmed_at<=? AND r.confirmed_at<?
           AND d.created_at=r.confirmed_at AND d.halted=1 AND d.last_seen_at=0
           AND d.name='MAX3 Lab' AND d.platform='windows'
           AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=? AND ${identityFence}`)
-        .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
+        .bind(credentials.statusKey,t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
       validate(t,now());
       if(!current) throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
       return receipt(secret,t,challenge);
+    },
+    async status(body) {
+      const fields=['pairing_id','device_id','source_sha','challenge','requested_at','proof'];
+      if(!body || typeof body!=='object' || Array.isArray(body) ||
+          Object.keys(body).length!==fields.length || fields.some(k=>!Object.hasOwn(body,k)))
+        throw fail('MAX3_LAB_PAIRING_STATUS_REQUEST_INVALID');
+      statusShape(body,now());
+      if(['pairing_id','device_id','source_sha'].some(k=>body[k]!==configured[k]))
+        throw fail('MAX3_LAB_PAIRING_STATUS_SCOPE_OR_FRESHNESS_INVALID',403);
+      // The exact halted record and identity must be present in one SQL read.
+      // No table creation, heartbeat, activation, grant or dispatch is allowed.
+      const current=await labDb.prepare(`SELECT k.credential FROM max3_lab_pairing_receipts r
+        JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id
+        JOIN computer_devices d ON d.id=r.device_id
+        WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=?
+          AND d.token_hash=r.token_hash AND d.created_at=r.confirmed_at
+          AND r.confirmed_at>0 AND r.confirmed_at<=? AND d.halted=1 AND d.last_seen_at=0
+          AND d.name='MAX3 Lab' AND d.platform='windows' AND d.capabilities='[]' AND d.allowed_apps='[]'
+          AND d.metadata=? AND ${identityFence}`)
+        .bind(body.pairing_id,body.device_id,body.source_sha,now(),haltedMetadata(body),databaseIdentity,body.source_sha).first();
+      if(!current || typeof current.credential!=='string' || !HEX_64.test(current.credential) ||
+          !await validStatusProof(current.credential,body,'request',body.proof))
+        throw fail('MAX3_LAB_PAIRING_STATUS_UNCONFIRMED',403);
+      statusShape(body,now());
+      const {proof,...scope}=body;
+      return {ok:true,schema:STATUS_SCHEMA,...scope,status:'PAIRED_HALTED',activation_allowed:false,
+        proof:await statusProof(current.credential,body,'response')};
     },
   };
 }
@@ -229,7 +315,7 @@ async function readJson(request) {
 // worker never creates it. A binding name alone cannot identify a database.
 // Reject every undeclared binding/secret rather than copying production env.
 const PAIRING_ENV_KEYS = new Set(['LAB_DB','MAX3_LAB_DB_ID',
-  'MAX3_LAB_PAIRING_ENABLED','MAX3_LAB_PAIRING_ID','MAX3_LAB_PAIRING_DEVICE_ID',
+  'MAX3_LAB_PAIRING_ENABLED','MAX3_LAB_STATUS_ENABLED','MAX3_LAB_PAIRING_ID','MAX3_LAB_PAIRING_DEVICE_ID',
   'MAX3_LAB_PAIRING_SOURCE_SHA','MAX3_LAB_PAIRING_EXPIRES_AT','MAX3_LAB_PAIRING_SECRET']);
 async function assertLabDatabaseIdentity(env) {
   if(typeof env.MAX3_LAB_DB_ID!=='string' || !HEX_64.test(env.MAX3_LAB_DB_ID) ||
@@ -244,7 +330,7 @@ async function assertLabDatabaseIdentity(env) {
     throw fail('MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED',503);
 }
 
-// A dedicated pairing-only worker entrypoint, not imported by the main
+// A dedicated pairing and read-only halted-status worker entrypoint, not imported by the main
 // worker. Configure a separate local D1 binding LAB_DB on the isolated VM.
 // The peer is pinned to the exact loopback origin. Running this module with
 // a remote production binding is not qualified and must not be done.
@@ -252,20 +338,24 @@ export default {
   async fetch(request,env={}) {
     const reply=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
     try {
-      if(env.MAX3_LAB_PAIRING_ENABLED!=='true' ||
-          Reflect.ownKeys(env).some(k=>!PAIRING_ENV_KEYS.has(k)) ||
+      if(Reflect.ownKeys(env).some(k=>!PAIRING_ENV_KEYS.has(k)) ||
           'DB' in env || 'MELITURGOS_USER' in env || 'MELITURGOS_PASSWORD' in env)
         throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       const url=new URL(request.url);
+      const statusRoute=url.pathname==='/api/max3/lab/status';
+      if(statusRoute && (request.headers.has('authorization') || request.headers.has('cookie')))
+        throw fail('MAX3_LAB_PAIRING_STATUS_REQUEST_INVALID',400);
+      if((statusRoute?env.MAX3_LAB_STATUS_ENABLED:env.MAX3_LAB_PAIRING_ENABLED)!=='true')
+        throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       if(url.origin!==ORIGIN || url.search || request.method!=='POST' ||
-          !['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile'].includes(url.pathname))
+          (!statusRoute && !['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile'].includes(url.pathname)))
         throw fail('MAX3_LAB_PAIRING_ROUTE_REFUSED',404);
       const configured={pairing_id:env.MAX3_LAB_PAIRING_ID,device_id:env.MAX3_LAB_PAIRING_DEVICE_ID,
         source_sha:env.MAX3_LAB_PAIRING_SOURCE_SHA,expires_at:Number(env.MAX3_LAB_PAIRING_EXPIRES_AT)};
       const svc=createLabPairingService({labDb:env.LAB_DB,configured,secret:env.MAX3_LAB_PAIRING_SECRET,databaseIdentity:env.MAX3_LAB_DB_ID});
       const body=await readJson(request);
       await assertLabDatabaseIdentity(env);
-      return reply(await (url.pathname.endsWith('/proof')?svc.prove(body):
+      return reply(await (statusRoute?svc.status(body):url.pathname.endsWith('/proof')?svc.prove(body):
         url.pathname.endsWith('/confirm')?svc.confirm(body):svc.reconcile(body)));
     } catch (error) {
       return reply({ok:false,code:error?.code&&/^MAX3_LAB_PAIRING_[A-Z_]+$/.test(error.code)?error.code:'MAX3_LAB_PAIRING_FAILED'},

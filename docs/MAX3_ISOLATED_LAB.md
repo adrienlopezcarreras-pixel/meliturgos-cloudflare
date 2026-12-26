@@ -140,8 +140,9 @@ JS vérifie la preuve du worker avant d'établir la confirmation, et le reçu
 authentifié après enregistrement. Les deux écritures D1 (reçu unique et
 device) appartiennent à un même batch, avec refus des tickets rejoués ou
 identifiants déjà présents : aucune réassociation, aucun unhalt, aucune
-commande, aucun grant implicite. Seul le hash SHA-256 du token est conservé
-dans la base, et le device est enregistré en STOP, sans capacités, chemins,
+commande, aucun grant implicite. Le hash SHA-256 du token et une clé HMAC dérivée réservée à la lecture
+d'état sont conservés dans la base dédiée ; le token brut ne l'est pas.
+Le device est enregistré en STOP, sans capacités, chemins,
 applications, heartbeat ou permission locale.
 
 Les tests SQLite couvrent les scopes erronés, la preuve falsifiée, la
@@ -634,3 +635,44 @@ elle contrôle aussi le refus d’un reçu lorsque le marqueur a changé. Un
 contrôle préliminaire reste nécessaire avant la préparation des tables.
 Cela ne qualifie pas la base physique, un acteur capable de forger le
 marqueur ou le transport de commandes, ni l’installation du laboratoire.
+
+### Lecture d'état post-appairage authentifiée (sans activation)
+
+Le point d'entrée isolé expose désormais uniquement, en plus de l'appairage,
+`POST /api/max3/lab/status`, activable séparément avec
+`MAX3_LAB_STATUS_ENABLED=true`. La composition de qualification peut désactiver
+l'appairage (`MAX3_LAB_PAIRING_ENABLED=false`) et retirer son secret avant
+d'interroger cet état. Cette route n'est **pas** un heartbeat, un transport de
+missions ou une autorisation d'exécuter : elle n'atteste qu'un instantané
+`PAIRED_HALTED` avec `activation_allowed=false`, sans modifier la base.
+Le worker principal et la production restent exclus.
+
+La clé HMAC-SHA-256 dédiée est dérivée du token local encodé en UTF-8 et du
+transcript JSON compact
+`["mel.max3.lab-halted-status/v1","http://127.0.0.1:17693",pairing_id,device_id,source_sha,"status-key"]`.
+Elle est inscrite dans `max3_lab_status_keys` dans le même batch que le
+reçu et le device. Elle constitue un **secret** de lecture d'état, distinct du
+hash du token, à protéger dans la base isolée (et ses sauvegardes) ; une
+compromission de cette clé permet de falsifier une preuve d'état, mais pas de
+reconstituer le token ni de lever STOP. Les anciennes associations dépourvues
+de cette clé ne sont pas migrées ou réappairées automatiquement.
+
+Le client PowerShell relit le fichier via la primitive NTFS protégée et
+revérifie les identités, le hash de l'enveloppe et le DPAPI CurrentUser à
+partir du record d'enrôlement fourni indépendamment. Il génère un challenge
+aléatoire de 32 octets et une date UTC en millisecondes. Le transcript reprend
+les cinq premiers champs du transcript ci-dessus, puis `"request"`, le
+challenge et la date ; pour la réponse le domaine devient `"response"` et
+les champs `"PAIRED_HALTED",false` sont ajoutés. Le client refuse un résultat
+hors fenêtre de 30 secondes, un challenge différent ou une preuve modifiée.
+Le token et la clé dérivée ne sont jamais envoyés ni retournés ; la route
+refuse les en-têtes Authorization et Cookie. Un relais peut transmettre une
+demande de lecture valide, mais ne peut pas fabriquer une nouvelle preuve
+sans la clé. Cette lecture n'offre aucune garantie que l'état persiste
+après l'instantané, ni aucune autorisation de commande.
+
+Les fixtures SQLite qualifient cette lecture, les refus et le rollback
+transactionnel ; la fixture Windows HTTP vérifie la lecture depuis un
+fichier DPAPI et le refus d'une ancienne réponse à un nouveau challenge.
+L'exécution de la fixture Windows pour le nouveau SHA reste à vérifier.
+Aucune activation, installation physique ou autorisation de mission.
