@@ -172,6 +172,8 @@ test('reserved coder receipt resumes while source is unavailable, observes only 
   };
   const first = await driveMax3Mission(env, job, task, options);
   assert.equal(first.waiting_on, 'MAX3_CODER_QUEUED');
+  const originalProof=(await state(db)).max3_checkpoint.attempts[0].context;
+  assert.match(originalProof.prompt_sha256,/^[a-f0-9]{64}$/);
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
   assert.equal((await driveMax3Mission(env, job, task, options)).status, 'MAX3_STOPPED');
   assert.equal(polls, 0);
@@ -182,9 +184,38 @@ test('reserved coder receipt resumes while source is unavailable, observes only 
   assert.deepEqual(await state(db).then(s=>s.max3_coder), receipt);
   assert.deepEqual({ dispatches, polls, reads, git }, {dispatches:1,polls:1,reads:1,git:1});
   assert.equal((await state(db)).max3_checkpoint.attempts.length, 1);
+  assert.deepEqual((await state(db)).max3_checkpoint.attempts[0].context,originalProof);
   assert.equal((await driveMax3Mission(env, job, task, options)).status, 'MAX3_GIT_COMMITTED');
   assert.deepEqual({ dispatches, polls, reads, git }, {dispatches:1,polls:2,reads:1,git:2});
   assert.equal((await state(db)).max3_checkpoint.attempts.length, 1);
+  assert.deepEqual((await state(db)).max3_checkpoint.attempts[0].context,originalProof);
+}));
+
+test('unreserved restart persists the new context proof before dispatch without duplicating attempts',()=>fixture(async({db,env,job})=>{
+  const {createHash}=await import('node:crypto');
+  const digest=value=>createHash('sha256').update(value).digest('hex');
+  let reads=0;const observed=[];
+  const options={workerSha:'a'.repeat(40),
+    readFile:async()=>[{path:'src/a.js',content:'const a = '+(++reads)+';'}],
+    runCoder:async(_env,current,_task,{promptOverride,observeOnly})=>{
+      assert.notEqual(observeOnly,true);
+      const persisted=(await state(db)).max3_checkpoint.attempts;
+      assert.equal(persisted.length,1);
+      const proof=persisted[0].context;
+      assert.equal(proof.prompt_sha256,digest(promptOverride));
+      assert.equal(proof.bytes,Buffer.byteLength(promptOverride));
+      assert.equal(proof.manifest[0].sha256,digest('const a = '+reads+';'));
+      assert.deepEqual(current.result_json.max3_checkpoint.attempts,persisted);
+      observed.push(proof);
+      return {status:'MAX3_CODER_NOT_SUBMITTED'};
+    },
+    runGit:async()=>assert.fail('no Git before command reservation')};
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_WAITING');
+  assert.equal((await state(db)).max3_coder,undefined);
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_WAITING');
+  assert.equal(observed.length,2);
+  assert.notEqual(observed[0].prompt_sha256,observed[1].prompt_sha256);
+  assert.deepEqual((await state(db)).max3_checkpoint.attempts[0].context,observed[1]);
 }));
 
 test('source outage before command reservation leaves a retryable checkpoint and no dispatch', () => fixture(async ({ db, env, job }) => {

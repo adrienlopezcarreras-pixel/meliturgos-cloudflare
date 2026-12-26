@@ -67,5 +67,5 @@ export function admitContext({ instruction, files, errors = '', budgetBytes = MA
   const content = [instruction.trim(), ...sections].join('\n\n');
   const total = bytes(content);
   if (total > budgetBytes) throw Object.assign(new Error('MAX3_CONTEXT_TOO_LARGE'), { code: 'MAX3_CONTEXT_TOO_LARGE' });
-  return { model: MAX3_MODEL, content, total_bytes: total, budget_bytes: budgetBytes, manifest, complete: manifest.every(row => row.mode !== 'omitted') };
+  return { model: MAX3_MODEL, content, total_bytes: total, budget_bytes: budgetBytes, manifest, complete: manifest.every(row => row.kind === 'file' ? row.mode === 'full' : row.truncated === false) };
 }

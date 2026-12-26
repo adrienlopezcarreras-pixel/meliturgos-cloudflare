@@ -37,6 +37,18 @@ test('context admission counts real bytes, keeps a focused excerpt and never sil
   assert.throws(() => admitContext({ instruction: 'x'.repeat(5000), files: [], budgetBytes: 3000 }), { code: 'MAX3_CONTEXT_TOO_LARGE' });
 });
 
+test('a focused excerpt or truncated diagnostic never claims a complete context', () => {
+  const big=Array.from({length:400},(_,i)=>'const line'+i+' = '+i+';').join('\n');
+  const onlyExcerpt=admitContext({instruction:'Corrige',files:[{path:'a.js',content:big,focusLine:200}],budgetBytes:3000});
+  assert.equal(onlyExcerpt.manifest[0].mode,'excerpt');
+  assert.equal(onlyExcerpt.complete,false);
+  const clipped=admitContext({instruction:'Corrige',files:[{path:'a.js',content:'const a=1;'}],errors:'x'.repeat(5000),budgetBytes:3000});
+  assert.equal(clipped.manifest[0].truncated,true);
+  assert.equal(clipped.complete,false);
+  const full=admitContext({instruction:'Corrige',files:[{path:'a.js',content:'const a=1;'}],errors:'Error'});
+  assert.equal(full.complete,true);
+});
+
 test('failures are classified and a strategy is never repeated against the same failure', () => {
   assert.equal(analyzeFailure('SyntaxError: Unexpected token }').kind, 'SYNTAX');
   assert.equal(analyzeFailure('Error [ERR_MODULE_NOT_FOUND]').kind, 'MISSING_MODULE');

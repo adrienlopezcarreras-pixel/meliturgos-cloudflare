@@ -1,6 +1,7 @@
 import { admitContext, MAX3_MODEL } from './context-budget.js';
 import { analyzeFailure, decideNextStep } from './repair-loop.js';
 import { buildMissionReport } from './mission-report.js';
+import { sha256Hex } from './sha256.js';
 
 // MEL CORE decides; MAX3 orchestrates through injected, authority-checked
 // executors (Companion for files/tests/git, the one local coder, ChatGPT).
@@ -124,9 +125,19 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         else cp.attempts.push(rejected);
         return finish('ESCALATED');
       }
-      if (resuming()) attempt = cp.attempts.at(-1);
-      else {
-        attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
+      // Only the unreserved path can admit a new prompt. Persist the exact
+      // admission manifest and hash (not raw source) before dispatch, including
+      // after a restart where the source changed before any command reservation.
+      const context = { bytes: admission.total_bytes, complete: admission.complete,
+        prompt_sha256: sha256Hex(admission.content), manifest: admission.manifest };
+      if (resuming()) {
+        attempt = cp.attempts.at(-1);
+        if (JSON.stringify(attempt.context) !== JSON.stringify(context)) {
+          attempt.context = context;
+          await save();
+        }
+      } else {
+        attempt = { strategy, result: 'PENDING', context };
         cp.attempts.push(attempt);
         await save(); // an interruption after this point resumes this very attempt
       }
