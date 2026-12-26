@@ -201,3 +201,22 @@ export function classifyNavigationRequest(method, path, body) {
   }
   return 'COMMAND_OR_UNKNOWN';
 }
+
+// A visible panel is not proof that a particular inventory control was used.
+// Bind only a unique direct navigation control actually clicked, and only
+// to the local UI transition observed inside the read-only traffic window.
+export function directNavigationReceipt({ controls, view, directClicked, active, traffic } = {}) {
+  const matches = Array.isArray(controls)
+    ? controls.filter(c => c?.directNav === true && c.tag === 'BUTTON' && c.view === view)
+    : [];
+  const observed = Array.isArray(traffic);
+  const commandRisk = observed
+    ? traffic.filter(r => !['HTTP_READ', 'SKILL_LIST_READ'].includes(r?.operation_class)).length
+    : null;
+  const registryReads = observed ? traffic.filter(r => r?.operation_class === 'SKILL_LIST_READ').length : null;
+  const control = matches.length === 1 ? matches[0] : null;
+  return { control, commandRisk, registryReads, passed: Boolean(
+    control && typeof view === 'string' && view && directClicked === true &&
+    active === view && observed && commandRisk === 0
+  ) };
+}
