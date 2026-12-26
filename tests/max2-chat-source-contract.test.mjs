@@ -27,7 +27,7 @@ test('MAX2 can inspect every source of an actual CHAT_FAILED repair as a whole f
 
 test('MAX2 can read the roadmap targets, Teacher incident test and extracted chat modules in full',async t=>{
   const targets=Object.values(ROADMAP_CODE_CONTRACTS).flatMap(c=>[...c.code_paths,...c.test_paths]);
-  const paths=new Set([...targets,'tests/gen2/max2-local-teacher-review.test.mjs', 'tests/helpers/max2-teacher-reservation-tests.mjs',
+  const paths=new Set([...targets,'tests/gen2/max2-local-teacher-review.test.mjs',
     'src/api/native-chat-evidence.js','src/api/native-chat-connectors.js','src/api/native-chat-intents.js']);
   assert.ok(paths.size>0);
   t.diagnostic('Distinct files checked through the pinned reader: '+paths.size);
@@ -58,3 +58,7 @@ async function inspectSources(paths){
     assert.ok(Buffer.from(read.content).equals(file),path);
   }
 }
+
+test('pinned code reader preserves the Teacher reservation regression helper',async()=>{
+  await inspectSources(['tests/helpers/max2-teacher-reservation-tests.mjs']);
+});

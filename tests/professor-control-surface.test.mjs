@@ -208,8 +208,9 @@ test('MEL Work is wired to the authorized Windows Companion view-only channel', 
   assert.ok(page.includes("'/api/work/screen-interpretation'"), 'Work uses the server-verified vision route');
   assert.ok(page.includes("qs('#workComputerInterpretConsent')?.checked===true"), 'Work-job screen interpretation requires opt-in');
   assert.ok(!page.includes('id=\\"workComputerInterpretConsent\\" type=\\"checkbox\\" checked'), 'screen interpretation consent must default off');
-  assert.ok(!sourceHasHtmlId(page,'workComputerShareText'), 'retired Council consent must not appear');
-  assert.ok(!page.includes('share_screen_interpretation_with_council'), 'no Council sharing flag may leave the UI');
+  assert.ok(!sourceHasHtmlId(page,'workComputerShareText'), 'retired Council consent must not be offered');
+  assert.ok(!page.includes('share_screen_interpretation_with_council'), 'Work never sends Council sharing permission');
+  assert.ok(!page.includes('<h2>Cycle d’évolution</h2>'), 'static progress labels must not masquerade as real state');
   assert.ok(page.includes('await loadWorkComputer()'), 'refreshing the Work view must load Companion state');
 });
 
