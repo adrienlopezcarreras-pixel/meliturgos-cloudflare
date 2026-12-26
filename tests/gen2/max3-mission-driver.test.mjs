@@ -37,7 +37,7 @@ function executors(script) {
       return step;
     }
     await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?`)
-      .bind(JSON.stringify({ command_id: `c${calls.coder}` }), JSON.stringify({ proposal: { path: 'src/a.js' } }), job.id).run();
+      .bind(JSON.stringify({ command_id: `c${calls.coder}` }), JSON.stringify({ command_id: `c${calls.coder}`, proposal: { path: 'src/a.js' } }), job.id).run();
     return step;
   };
   const runGit = async (env, job) => {
@@ -152,7 +152,7 @@ test('reserved coder receipt resumes while source is unavailable, observes only 
         assert.deepEqual(current.result_json.max3_coder, receipt);
         assert.equal(opts.promptOverride, undefined);
         await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder_result',json(?)) WHERE id=?")
-          .bind(JSON.stringify({ proposal: { path: 'src/a.js' } }), current.id).run();
+          .bind(JSON.stringify({ command_id: receipt.command_id, proposal: { path: 'src/a.js' } }), current.id).run();
         return { status: 'MAX3_CODER_ANSWERED', response: 'const a = 2;' };
       }
       dispatches++;
@@ -197,4 +197,28 @@ test('source outage before command reservation leaves a retryable checkpoint and
   assert.equal(second.status, first.status);
   assert.equal(second.waiting_on, first.waiting_on);
   assert.deepEqual(await state(db), saved);
+}));
+
+for (const variant of ['missing','other-command']) test('a coder answer without an exact persisted proposal receipt blocks Git: '+variant, () => fixture(async ({db,env,job})=>{
+  let coder=0;
+  const options={workerSha:'a'.repeat(40),readFile:async()=>FILE,
+    runCoder:async()=>{
+      coder++;
+      const receipt={command_id:'reserved-coder'};
+      const result=variant==='missing'?{command_id:receipt.command_id,text:'advice only'}:
+        {command_id:'other',proposal:{path:'src/a.js'}};
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?")
+        .bind(JSON.stringify(receipt),JSON.stringify(result),job.id).run();
+      return {status:'MAX3_CODER_ANSWERED',response:'const a = 2;'};
+    },
+    runGit:async()=>assert.fail('never dispatch Git without the exact coder proposal receipt')};
+  const first=await driveMax3Mission(env,job,task,options);
+  assert.equal(first.status,'MAX3_BLOCKED');
+  assert.equal(first.waiting_on,'MAX3_CODER_PROPOSAL_RECEIPT_REQUIRED');
+  const persisted=await state(db);
+  assert.equal(persisted.max3_checkpoint.terminal.outcome,'BLOCKED');
+  assert.equal(persisted.max3_git,undefined);
+  assert.equal(persisted.max3_mission_report,undefined);
+  assert.deepEqual(await driveMax3Mission(env,job,task,options),first);
+  assert.equal(coder,1);
 }));

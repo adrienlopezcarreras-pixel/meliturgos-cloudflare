@@ -148,3 +148,16 @@ l'empreinte du signataire, le mode de fichier, le poste, l'exécution MiMo
 ni la qualification physique ; elle ne termine pas la mission et ne lève
 aucun STOP. Les tests de transport GitHub utilisent des réponses HTTP de
 fixture, pas le lancement d'une CI de mission réelle.
+
+### Admission du reçu de proposition avant Git
+
+L'étape de préparation de l'édition ne doit jamais utiliser les chemins
+demandés par la mission comme preuve d'une proposition réellement produite.
+Le driver exige le reçu de commande codeur et un résultat de codeur portant
+le même identifiant et un chemin de proposition explicite ; l'absence ou
+la discordance fige le checkpoint en `MAX3_CODER_PROPOSAL_RECEIPT_REQUIRED`,
+avant toute commande Git, sans réessai ni rapport de commit. L'orchestrateur
+refuse également un résultat d'application absent ou sans chemin. La
+validation AST, le périmètre, le reçu réel Git et les contrôles STOP restent
+obligatoires. Ces contrôles ne qualifient pas de nouveaux contrats ou la
+mission physique.

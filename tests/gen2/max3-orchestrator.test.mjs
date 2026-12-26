@@ -232,3 +232,15 @@ test('expired ChatGPT consultation becomes a stable terminal block, not an endle
   assert.equal(log.prompts.length, 0);
   assert.equal(log.commits, 0);
 });
+
+test('empty or missing apply evidence cannot start testing or publish a commit',async()=>{
+  for(const applied of [null,{}, {changedPaths:[]}]) {
+    const {deps,log}=fakes([{proposal:'x',ok:true}],{
+      apply:async()=>applied,runTests:async()=>assert.fail('no tests without a target receipt')});
+    const result=await runMax3Mission({mission,deps});
+    assert.equal(result.outcome,'BLOCKED');
+    assert.equal(result.waitingOn,'MAX3_APPLY_RECEIPT_INVALID');
+    assert.equal(log.commits,0);
+    assert.equal(log.reverts,0);
+  }
+});

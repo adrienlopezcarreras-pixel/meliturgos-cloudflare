@@ -7,11 +7,11 @@ import { buildMissionReport } from './mission-report.js';
 // Git, files, tests and proofs stay deterministic: the model only proposes text.
 
 const clean = value => String(value ?? '').replace(/^```[a-z]*\n?|\n?```$/gi, '').trim();
-const inScope = (paths, allowed) => paths.every(path => allowed.includes(path));
+const inScope = (paths, allowed) => Array.isArray(paths) && paths.length > 0 && paths.every(path => typeof path === 'string' && allowed.includes(path));
 
 /**
  * deps: readFiles(paths) -> [{path,content,focusLine?}]; generate({model,content}) -> text;
- * apply(proposal) -> {changedPaths}; revert(); runTests() -> {ok,output}; commit() -> {sha,paths};
+ * apply(proposal) -> {changedPaths} or {blocked:true,status}; revert(); runTests() -> {ok,output}; commit() -> {sha,paths};
  * consult({question,context,key}) -> {id,status,answer?}; saveCheckpoint(cp); ownerStopped() -> bool;
  * journal(state, detail) records REPAIRING / CONSULTING_GPT / etc.
  * checkpoint: { attempts:[{strategy,fingerprint,result,...}], consultation:{id,key}|null, lastFailure }.
@@ -132,6 +132,16 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     else {
       if (await deps.ownerStopped()) return finish('STOPPED');
       const applied = await deps.apply(proposal);
+      if (applied?.blocked) {
+        attempt.result = 'BLOCKED';
+        attempt.failure_kind = applied.status || 'MAX3_APPLY_RECEIPT_INVALID';
+        return finish('BLOCKED', null, attempt.failure_kind);
+      }
+      if (!Array.isArray(applied?.changedPaths) || !applied.changedPaths.length) {
+        attempt.result = 'BLOCKED';
+        attempt.failure_kind = 'MAX3_APPLY_RECEIPT_INVALID';
+        return finish('BLOCKED', null, attempt.failure_kind);
+      }
       if (!inScope(applied.changedPaths, mission.files)) { failureOutput = 'scope violation: path outside the allowed set'; }
       else {
         if (await deps.ownerStopped()) return finish('STOPPED');

@@ -115,8 +115,15 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     },
     // The scoped edit, its tests and the commit are one authority-fenced Companion command.
     apply: async () => {
-      const proposal = job.result_json.max3_coder_result?.proposal;
-      return { changedPaths: proposal ? [proposal.path] : task.files };
+      // The runner applies/tests/commits as one fenced command. At this
+      // stage only the persisted coder proposal can identify its target;
+      // the task's requested files are not evidence of an actual edit.
+      const coder = job.result_json.max3_coder;
+      const result = job.result_json.max3_coder_result;
+      if (typeof coder?.command_id !== 'string' || !coder.command_id || result?.command_id !== coder.command_id ||
+          !result.proposal || typeof result.proposal.path !== 'string' || !result.proposal.path.trim())
+        return { blocked: true, status: 'MAX3_CODER_PROPOSAL_RECEIPT_REQUIRED' };
+      return { changedPaths: [result.proposal.path] };
     },
     runTests: async () => {
       const result = await executeGit(env, job, { workerSha, fetchImpl });
