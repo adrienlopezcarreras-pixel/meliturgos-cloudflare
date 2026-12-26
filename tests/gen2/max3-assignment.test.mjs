@@ -1065,12 +1065,29 @@ test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt 
   assert.equal(recovered.status,'MAX3_CI_OBSERVED');
   assert.equal(recovered.ci_observation.verified,true);
   assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_last_verified,recovered.ci_observation);
+  const originalPolicy=env.MAX3_CI_REQUIRED_POLICY_JSON;
+  // Expanding the policy makes the previous green insufficient, even though
+  // the same two old workflows are still green for this exact receipt.
+  env.MAX3_CI_REQUIRED_POLICY_JSON=JSON.stringify([...JSON.parse(originalPolicy),
+    {workflow_id:13,job:'package',step:'Package validation'}]);
+  const expanded=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
+  assert.equal(expanded.status,'MAX3_CI_RUN_MISSING');
+  const expandedPersisted=(await repository.get(jobId)).result_json;
+  assert.equal(expandedPersisted.max3_ci_observation.verified,false);
+  assert.equal(expandedPersisted.max3_ci_last_verified,null);
+  assert.deepEqual(expandedPersisted.max3_report,originalReport);
+  assert.equal((await repository.get(jobId)).status,'MAX3_ASSIGNED');
+  env.MAX3_CI_REQUIRED_POLICY_JSON=originalPolicy;
+  const requalified=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
+  assert.equal(requalified.status,'MAX3_CI_OBSERVED');
+  assert.equal(requalified.ci_observation.verified,true);
+  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_last_verified,requalified.ci_observation);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
   const before=calls;
   await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
   assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'PAUSED');
   assert.equal(calls,before);
-  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_observation,recovered.ci_observation);
+  assert.deepEqual((await repository.get(jobId)).result_json.max3_ci_observation,requalified.ci_observation);
 },{roadmapId:'MEL-AUDIT-03'}));
 
 test('MAX3 correction loop receives a live authority check and cannot advance after owner revocation',()=>fixture(async({db,env,repository,job,authorize})=>{

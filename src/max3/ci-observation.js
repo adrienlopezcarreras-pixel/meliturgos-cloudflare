@@ -22,24 +22,44 @@ export function parseMax3CiPolicy(raw) {
 // A green attempt is historical evidence, not the current state forever.
 // Persist a failed or unavailable re-observation only under live authority,
 // and retain the last successful observation separately without promoting it.
-export function reconcileMax3CiObservation({observed,proof,repository,previous,lastVerified,at=Date.now()}) {
+export function reconcileMax3CiObservation({observed,proof,repository,policy,previous,lastVerified,at=Date.now()}) {
   if(observed?.status==='MAX3_CI_AUTHORITY_REQUIRED')return null;
-  const current=observed?.verified===true?observed:{
-    status:observed.status,verified:false,repository,commit_sha:proof.commit_sha,
+  const required=parseMax3CiPolicy(JSON.stringify(policy));
+  // Historical greens are meaningful only for the current qualification contract.
+  const matchesPolicy=workflows=>required!==null&&workflows.length===required.length&&
+    required.every(rule=>workflows.some(w=>w.workflow_id===rule.workflow_id&&
+      w.job===rule.job&&w.step===rule.step));
+  // Both incoming successful observations and persisted historical greens
+  // must be complete, receipt-bound evidence. A bare verified boolean is
+  // neither a workflow attestation nor permission to complete a mission.
+  const sameReceipt=value=>value?.verified===true&&value.status==='MAX3_CI_OBSERVED'&&
+    value.repository===repository&&value.commit_sha===proof.commit_sha&&value.base_sha===proof.base_sha&&
+    value.roadmap_id===proof.roadmap_id&&value.command_id===proof.command_id&&
+    positiveId(value.observed_at)&&value.github_signature_verified===true&&
+    value.signer_fingerprint_independently_verified===false&&
+    value.physical_qualification_verified===false&&value.mission_completed===false&&
+    Array.isArray(value.workflows)&&value.workflows.length>=2&&value.workflows.length<=10&&
+    value.workflows.every(w=>w&&positiveId(w.workflow_id)&&positiveId(w.run_id)&&
+      positiveId(w.run_attempt)&&positiveId(w.job_id)&&typeof w.job==='string'&&
+      w.job.trim().length>0&&w.job.length<=150&&typeof w.step==='string'&&
+      w.step.trim().length>0&&w.step.length<=150)&&
+    ['workflow_id','run_id','job_id'].every(key=>new Set(value.workflows.map(w=>w[key])).size===value.workflows.length)&&
+    matchesPolicy(value.workflows);
+  const current=sameReceipt(observed)?observed:{
+    status:observed?.verified===false&&/^MAX3_CI_[A-Z_]+$/.test(observed.status||'')&&
+      observed.status!=='MAX3_CI_OBSERVED'?observed.status:'MAX3_CI_OBSERVATION_INVALID',
+    verified:false,repository,commit_sha:proof.commit_sha,
     base_sha:proof.base_sha,roadmap_id:proof.roadmap_id,command_id:proof.command_id,
     observed_at:at,physical_qualification_verified:false,mission_completed:false,
   };
   const equivalent=(a,b)=>a&&b&&JSON.stringify({...a,observed_at:undefined})===JSON.stringify({...b,observed_at:undefined});
-  const latest=equivalent(previous,current)?previous:current;
-  const sameReceipt=value=>value?.verified===true&&value.repository===repository&&
-    value.commit_sha===proof.commit_sha&&value.base_sha===proof.base_sha&&
-    value.roadmap_id===proof.roadmap_id&&value.command_id===proof.command_id;
+  const latest=equivalent(previous,current)&&positiveId(previous.observed_at)?previous:current;
   // Migrate old records with only max3_ci_observation, but never borrow
   // a green observation from another command/commit.
   const historical=latest.verified===true?latest:
     sameReceipt(previous)?previous:sameReceipt(lastVerified)?lastVerified:null;
   return {current:latest,lastVerified:historical,
-    changed:!equivalent(previous,latest)||JSON.stringify(lastVerified??null)!==JSON.stringify(historical)};
+    changed:latest!==previous||JSON.stringify(lastVerified??null)!==JSON.stringify(historical)};
 }
 
 export async function inspectMax3GitHubCI({repository,task,proposal,proof,policy,token,fetchImpl=fetch,

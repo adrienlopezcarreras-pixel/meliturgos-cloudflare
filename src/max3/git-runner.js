@@ -182,7 +182,7 @@ export async function observeMax3Ci(env,job,{fetchImpl=fetch}={}) {
   const observed=await inspectMax3GitHubCI({repository:initial.assignment.repository,task:initial.task,
     proposal:stored.max3_coder_result.proposal,proof,policy,token:env.MEL_GITHUB_TOKEN,
     fetchImpl,checkAuthority:async()=>!!await readFence()});
-  const update=reconcileMax3CiObservation({observed,proof,repository:initial.assignment.repository,
+  const update=reconcileMax3CiObservation({observed,proof,policy,repository:initial.assignment.repository,
     previous:stored.max3_ci_observation,lastVerified:stored.max3_ci_last_verified});
   if(!update)return wait('MAX3_CI_AUTHORITY_REQUIRED');
   const fence=await readFence();
