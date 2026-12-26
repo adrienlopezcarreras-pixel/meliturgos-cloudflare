@@ -177,3 +177,27 @@ persisté indépendamment reste disponible pour la réconciliation. Ces
 vérifications ne sont pas une transaction atomique commune à tous les writes
 D1 ; les barrières atomiques des commandes physiques restent nécessaires.
 Ce contrôle ne qualifie ni l'installation ni une mission physique.
+
+### Quatrième contrat MEL-AUDIT-04 — deux suites obligatoires
+
+Le registre admet désormais l'édition déterministe de la déclaration qui
+lit l'identité de la dernière mesure d'architecture. Une erreur de lecture
+doit refuser la nouvelle écriture, plutôt que d'être assimilée à une
+absence d'identité. Le test de régression injecte une erreur uniquement
+sur cette lecture, sur une vraie base SQLite : le source initial échoue,
+le candidat doit rejeter l'écriture et conserver le rapport antérieur.
+Ce test ne qualifie pas l'arbitrage des rejeux concurrents ou historiques
+du rapport, ni l'identité GitHub OIDC en production.
+
+Le contrat épingle les deux fichiers de tests roadmap, architecture et
+UI, et les exige tous les deux dans l'affectation. Le runner vérifie
+l'autorité avant chacune des deux suites, aussi lors d'une réconciliation.
+Le reçu ne contient les trois noms de tests qu'après réussite complète.
+Le test avec un dépôt Git jetable, les sources et suites existantes exactes,
+et un signataire de fixture démontre l'édition, le commit signé, la
+réconciliation du même ref et le refus lorsque seule la deuxième suite
+échoue. Le test d'intégration D1/Companion utilise une réponse MiMo
+de fixture et reste distinct de l'exécution physique. La modification
+du source métier est effectuée uniquement dans les dépôts de test ;
+elle n'est pas livrée par cette PR. Quatre contrats d'édition sont admis,
+pas quatre missions physiques qualifiées.

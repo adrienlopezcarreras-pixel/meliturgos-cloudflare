@@ -38,17 +38,32 @@ assert.deepEqual(findingsForRepair(null),[]);`,
     regressionName:'max3-audit-outcome-regression',
     commitTitle:'fix(audit): exclude malformed repair findings',
   },
+  {
+    roadmapId:'MEL-AUDIT-04',
+    path:'src/diagnostics/architecture-audit-store.js',
+    testPath:'tests/architecture-audit.test.mjs',
+    testPaths:['tests/architecture-audit.test.mjs','tests/ui-production-audit.test.mjs'],
+    testNames:['architecture-audit','ui-production-audit'],
+    contextSymbol:'KEY',
+    before:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first().catch(() => null);",
+    expected:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first();",
+    instruction:'Corrige uniquement cette déclaration de storeArchitectureReport : une lecture échouée de l’identité existante doit bloquer l’écriture, pas être assimilée à une absence de rapport. Conserve la vérification du SHA et la logique de rejeu.',
+    regression:"await assert.rejects(storeArchitectureReport(dbWithFailedIdentityRead, changedReport, {sha, now}), /fixture identity read failed/); assert.deepEqual(await readArchitectureReport(db), original);",
+    regressionName:'max3-audit-architecture-regression',
+    commitTitle:'fix(audit): refuse unverified architecture report identity',
+  },
 ];
 const contracts=new Map(definitions.map(row=>[row.roadmapId,Object.freeze({
   path:target,testPath,contextSymbol:'time',...row,
-  tests:Object.freeze([row.regressionName,row.testName||'domain-audit']),
+  testPaths:Object.freeze(row.testPaths||[row.testPath||testPath]),
+  tests:Object.freeze([row.regressionName,...(row.testNames||[row.testName||'domain-audit'])]),
 })]));
 
 export function auditEditContract(id) { return contracts.get(id) || null; }
 export function auditContractForTask(task) {
   const c=auditEditContract(task?.roadmapId);
   return c && Array.isArray(task.files) && task.files.includes(c.path) &&
-    task.files.includes(c.testPath) && Array.isArray(task.tests) && task.tests.includes(c.testPath) ? c : null;
+    Array.isArray(task.tests) && c.testPaths.every(file=>task.files.includes(file) && task.tests.includes(file)) ? c : null;
 }
 export async function validAuditReplacement(contract,after) {
   if(!contract || typeof after!=='string' || after.length>500) return false;

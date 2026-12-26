@@ -7,7 +7,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import { auditEditContract } from '../../src/max3/audit-edit-contracts.js';
+import {copyArchitectureMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import { auditEditContract, auditContractForTask } from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
 const originalLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
@@ -17,7 +18,7 @@ const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt)
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -52,6 +53,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
     for(const file of ['src/diagnostics/outcome-loop.js','src/diagnostics/self-audit-supervisor.js','tests/outcome-loop.test.mjs'])
       await cp(new URL('../../'+file,import.meta.url),path.join(repo,file));
   }
+  if(architectureSource) await copyArchitectureMissionSources(repo);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -493,4 +495,38 @@ test('MAX3 applies the third contract to the real outcome-loop source, runs its 
   assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
   assert.deepEqual(await executeMax3AuditEdit(input),result);
   await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_RECORDED_COMMIT_INVALID'});
+});
+
+test('fourth MAX3 contract requires both roadmap suites and runs them on the actual architecture source',async t=>{
+  const f=await fixture(t,{architectureSource:true});
+  const contract=auditEditContract('MEL-AUDIT-04');
+  const task={roadmapId:contract.roadmapId,files:[contract.path,...contract.testPaths],tests:contract.testPaths};
+  assert.equal(auditContractForTask(task),contract);
+  assert.equal(auditContractForTask({...task,tests:task.tests.slice(0,1)}),null);
+  assert.equal(auditContractForTask({...task,files:task.files.slice(0,2)}),null);
+  const input={...options(f),roadmapId:contract.roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),contract.roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes('identity read failure must not overwrite'));
+  const result=await executeMax3AuditEdit(input);
+  assert.deepEqual(result.tests,['max3-audit-architecture-regression','architecture-audit','ui-production-audit']);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
+});
+
+test('fourth contract refuses a failure in its second required suite and publishes no result ref',async t=>{
+  const f=await fixture(t,{architectureSource:true});
+  const contract=auditEditContract('MEL-AUDIT-04');
+  const testFile=path.join(f.repo,contract.testPaths[1]);
+  await writeFile(testFile,(await readFile(testFile,'utf8'))+"\ntest('fixture second suite fails',()=>assert.fail('second suite failed'));\n");
+  run(f.repo,'add',contract.testPaths[1]);run(f.repo,'commit','-m','fixture failing second suite');
+  f.baseSha=run(f.repo,'rev-parse','HEAD');run(f.repo,'push','fixture','candidate/test');
+  const input={...options(f),roadmapId:contract.roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  await assert.rejects(executeMax3AuditEdit(input),{code:'MAX3_LOCAL_COMMAND_FAILED'});
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)','refs/max3/'+commandId),'');
 });

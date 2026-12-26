@@ -52,4 +52,26 @@ if(roadmapId==='MEL-AUDIT-03') {
     assert.match(actual[0].detail,/toujours présent après 1/);
     assert.equal(actual[1].reopened,undefined);
   });
+} else if(roadmapId==='MEL-AUDIT-04') {
+  const {storeArchitectureReport,readArchitectureReport}=await import(pathToFileURL(resolve(process.cwd(),'src/diagnostics/architecture-audit-store.js')).href);
+  const {sqliteD1}=await import(pathToFileURL(resolve(process.cwd(),'tests/helpers/sqlite-d1.mjs')).href);
+  test('identity read failure must not overwrite an exact-SHA report',async t=>{
+    const db=sqliteD1();t.after(()=>db.close());
+    const sha='a'.repeat(40);
+    const report={schema:'mel.architecture-audit/v1',oversized:[{path:'src/a.js',lines:2000}]};
+    await storeArchitectureReport(db,report,{sha,now});
+    const original=await readArchitectureReport(db);
+    const changedReport={...report,oversized:[{path:'src/b.js',lines:3000}]};
+    // Inject only a failed identity read. The underlying database is real
+    // SQLite and still accepts writes, so swallowing this failure is unsafe.
+    const fault={prepare(sql){
+      if(sql.startsWith('SELECT source_sha FROM mel_architecture_audit'))
+        return {bind(){return {first:async()=>{throw Error('fixture identity read failed');}};}};
+      return db.prepare(sql);
+    }};
+    await assert.rejects(storeArchitectureReport(fault,changedReport,{sha,now:now+1}),/fixture identity read failed/);
+    assert.deepEqual(await readArchitectureReport(db),original);
+    assert.equal((await storeArchitectureReport(db,changedReport,{sha,now:now+1})).status,'ARCHITECTURE_REPORT_ALREADY_STORED');
+    assert.deepEqual(await readArchitectureReport(db),original);
+  });
 } else throw new Error('MAX3_AUDIT_REGRESSION_CONTRACT_UNKNOWN');

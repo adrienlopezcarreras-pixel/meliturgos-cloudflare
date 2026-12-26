@@ -41,7 +41,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   if (typeof assertAuthority !== 'function') fail('MAX3_AUTHORITY_CALLBACK_REQUIRED');
   const contract=auditEditContract(roadmapId);
   if (!contract) fail('MAX3_GIT_INPUT_INVALID');
-  const {path:target,before,commitTitle,tests,testPath}=contract;
+  const {path:target,before,commitTitle,tests,testPaths}=contract;
   if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot) ||
       !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository || '') ||
       !/^candidate\/[A-Za-z0-9._/-]+$/.test(branch || '') ||
@@ -160,8 +160,10 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
         fail('MAX3_GIT_PATH_INVALID');
       await authorize();
       await command(process.execPath, [referenceTest,contract.roadmapId], verification);
-      await authorize();
-      await command(process.execPath, ['--test', testPath], verification);
+      for(const testPath of testPaths){
+        await authorize();
+        await command(process.execPath, ['--test', testPath], verification);
+      }
       if (!checkoutMatches(await readFile(verifiedFile, 'utf8')) ||
           await git(['status', '--porcelain=v1', '--untracked-files=all'], verification) ||
           await git(['rev-parse', 'HEAD'], verification) !== commitSha)
@@ -210,8 +212,10 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await writeFile(file, changed, 'utf8');
   await authorize();
   await command(process.execPath, [referenceTest,contract.roadmapId], worktree);
-  await authorize();
-  await command(process.execPath, ['--test', testPath], worktree);
+  for(const testPath of testPaths){
+    await authorize();
+    await command(process.execPath, ['--test', testPath], worktree);
+  }
   if (await readFile(file, 'utf8') !== changed) fail('MAX3_GIT_TEST_MODIFIED_SOURCE');
   const status = await git(['status', '--porcelain=v1', '--untracked-files=all'], worktree);
   if (status !== ` M ${target}`) fail('MAX3_GIT_SCOPE_CHANGED');
