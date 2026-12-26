@@ -83,3 +83,15 @@ test('MAX3 runtime state stays generic, a blocked engine cannot be started, and 
     {qs,document:{querySelector:()=>null}});
   assert.equal(qs('#melFullMax').disabled,true,'a partial new observation must not inherit launch authority');
 });
+
+test('the full-mode historical Council label is not an active consultation', async () => {
+  const response = await enhanceFullModeControls(new Response(
+    '<!doctype html><html><body><header class="top"></header><section data-panel="chat"><div id="chatlog"></div><div class="composer"><input id="chatInput"><button id="chatSend">Envoyer</button></div></section></body></html>',
+    { headers: { 'content-type': 'text/html' } },
+  ));
+  const html = await response.text();
+  const source = html.match(/function explainStatus\(status\)\{[^\n]+/)[0];
+  const { runInNewContext } = await import('node:vm');
+  assert.match(runInNewContext(source + '\nexplainStatus("COUNCIL_COMPLETE")'), /historique/);
+  assert.doesNotMatch(runInNewContext(source + '\nexplainStatus("COUNCIL_COMPLETE")'), /Consultation multi-IA terminée/);
+});

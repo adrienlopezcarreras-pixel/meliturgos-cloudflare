@@ -11,6 +11,6 @@ test('the watch page approves every proposed option in one click', () => {
 
 test('the LoRA page opens with a plain-language summary', () => {
   const page = readFileSync('src/pages/full-interface-v2.js', 'utf8');
-  assert.match(page, /id="freeLoraPlain"/);
-  assert.match(page, /Rien à faire de votre côté : tout est gratuit et automatique\./);
+  assert.match(page, /id="freeLoraPlain"[^>]*role="status"[^>]*>En clair : lecture de l’état…<\/div>/);
+  assert.doesNotMatch(page, /Rien à faire de votre côté : tout est gratuit et automatique\./);
 });
