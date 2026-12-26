@@ -71,7 +71,9 @@ STOP propriétaire (`MAX3_OWNER_STOPPED`) ; chemin hors périmètre (`MAX3_CODER
 
 ## Risques
 
-Modification de code local (limitée à un worktree isolé et à un fichier) ; consommation GPU/RAM locale ; commit local non publié (aucun push automatique). La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`) et n'est pas branchée en production : le préalable est optionnel pour MEL-AUDIT-03.
+Modification de code local (limitée à un worktree isolé et à un fichier) ; consommation GPU/RAM locale ; commit local non publié (aucun push automatique). La consultation ChatGPT dépend de #4402 (`chatgpt.consult.*`). L'adaptateur runtime est raccordé au bus canonique, derrière `MAX3_CHATGPT_CONSULT_ENABLED=true` (absent/false par défaut). Ne l'activer qu'après l'intégration de #4402 et qualification spécifique; aucun second modèle, transport de secours ou autorisation implicite. La requête et la lecture utilisent le même identifiant de tentative et un espace de conversation distinct du chat propriétaire; le runtime revérifie STOP, version de contrôle, grant, device, révision et assignment avant l'opération. Une réponse expirée bloque définitivement la mission; une réponse valide reste un avis, borné à 1 500 caractères et soumis à tous les contrôles du codeur et Git. Un reçu incertain n'est jamais resoumis aveuglément.
+
+Validation de raccordement hors production : 30 tests ciblés locaux (adaptateur, orchestrateur, driver et runtime); essai de compatibilité inter-PR sur SQLite en mémoire avec le service exact de #4402 (`ee1297840302d01e956ef9c5a1bea6c2daeb50d4`) et le CapabilityBus de #4401 : requête réelle SQL, réutilisation idempotente, redaction, isolation propriétaire et conversation, réponse, reprise, refus du changement de tentative. Cet essai ne qualifie ni le Worker assemblé ni le trajet ChatGPT/Companion physique.
 
 ## Preuves à conserver
 

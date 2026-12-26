@@ -81,3 +81,26 @@ test('orchestrated runtime records only the verified coder receipt, not a queued
   await tick(async () => wait);
   assert.deepEqual(await journal.get(job.id), verified);
 }));
+
+test('runtime supplies canonical consultation only under its flag and refuses a revoked assignment before dispatch', () => fixture(async ({ db, env, repository, job, authorize }) => {
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runMax3RuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  const active = { ...env, MAX3_CODER_ENABLED: 'true', MAX3_ORCHESTRATOR_ENABLED: 'true' };
+  const wait = { status: 'MAX3_WAITING', advanced: false };
+  let driverCalls = 0;
+  await runMax3RuntimeTick(active, { repository, driver: async (_env, _job, _task, options) => {
+    driverCalls++;
+    assert.equal(options.consult, null);
+    return wait;
+  } });
+  await runMax3RuntimeTick({ ...active, MAX3_CHATGPT_CONSULT_ENABLED: 'true' }, { repository,
+    driver: async (_env, _job, _task, options) => {
+      driverCalls++;
+      assert.equal(typeof options.consult, 'function');
+      await db.prepare("UPDATE max3_authorizations SET status='REVOKED' WHERE owner_id=?").bind('owner').run();
+      await assert.rejects(options.consult({ key: job.id + ':2', question: 'Diagnostic' }),
+        { code: 'MAX3_CHATGPT_AUTHORITY_REVOKED' });
+      return wait;
+    } });
+  assert.equal(driverCalls, 2);
+}));

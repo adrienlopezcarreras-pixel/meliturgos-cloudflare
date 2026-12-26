@@ -214,3 +214,21 @@ test('invalid commit evidence is not reported as COMMITTED and must not trigger 
   assert.deepEqual(resumed, result);
   assert.equal(log.prompts.length, 1);
 });
+
+test('expired ChatGPT consultation becomes a stable terminal block, not an endless poll or retry', async () => {
+  const checkpoint = { attempts: [], consultation: { id: 'c1', key: 'job-1:1' }, lastFailure: null };
+  let calls = 0;
+  const { deps, log } = fakes([{ proposal: 'never', ok: true }], {
+    consult: async () => { calls++; return { id: 'c1', status: 'EXPIRED' }; },
+  });
+  const result = await runMax3Mission({ mission, deps, checkpoint });
+  assert.equal(result.outcome, 'BLOCKED');
+  assert.equal(result.waitingOn, 'MAX3_CHATGPT_CONSULTATION_EXPIRED');
+  assert.equal(result.checkpoint.consultation, null);
+  assert.deepEqual(result.report.consultations, [{ id: 'c1', status: 'EXPIRED', advisory: true }]);
+  const resumed = await runMax3Mission({ mission, deps, checkpoint: result.checkpoint });
+  assert.equal(resumed.waitingOn, result.waitingOn);
+  assert.equal(calls, 1);
+  assert.equal(log.prompts.length, 0);
+  assert.equal(log.commits, 0);
+});

@@ -22,7 +22,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   const consultations = Array.isArray(cp.consultations) ? cp.consultations : [];
   let advice = typeof cp.advice === 'string' ? cp.advice.slice(0, 1500) : '';
   const remember = (row, key) => {
-    if (!row || typeof row.id !== 'string' || !row.id || typeof row.status !== 'string' || !row.status) return false;
+    if (!row || typeof row.id !== 'string' || !row.id || !['PENDING', 'ANSWERED', 'EXPIRED'].includes(row.status)) return false;
     if (row.status === 'ANSWERED' && (typeof row.answer !== 'string' || !row.answer.trim())) return false;
     const item = { id: row.id, key, status: row.status };
     const known = consultations.findIndex(entry => entry.id === row.id);
@@ -59,8 +59,17 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     if (typeof deps.consult !== 'function') return finish('BLOCKED', null, 'MAX3_CHATGPT_TRANSPORT_UNAVAILABLE');
     let answer;
     try { answer = await deps.consult({ id: cp.consultation.id, key: cp.consultation.key, poll: true }); }
-    catch { return finish('WAITING_CHATGPT', null, 'MAX3_CHATGPT_POLL_UNAVAILABLE'); }
+    catch (error) {
+      if (['MAX3_CHATGPT_RECEIPT_MISMATCH', 'MAX3_CHATGPT_AUTHORITY_REVOKED',
+        'MAX3_CHATGPT_KEY_INVALID', 'MAX3_CHATGPT_REQUEST_INVALID'].includes(error?.code))
+        return finish('BLOCKED', null, error.code);
+      return finish('WAITING_CHATGPT', null, 'MAX3_CHATGPT_POLL_UNAVAILABLE');
+    }
     if (answer?.id !== cp.consultation.id || !remember(answer, cp.consultation.key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECEIPT_MISMATCH');
+    if (answer.status === 'EXPIRED') {
+      cp.consultation = null;
+      return finish('BLOCKED', null, 'MAX3_CHATGPT_CONSULTATION_EXPIRED');
+    }
     if (answer.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
     acceptAdvice(answer);
     await deps.saveCheckpoint(cp);
@@ -153,6 +162,10 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       if (!remember(consult, key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
       cp.consultation.id = consult.id;
       await note('CONSULTING_GPT', { id: consult.id });
+      if (consult.status === 'EXPIRED') {
+        cp.consultation = null;
+        return finish('BLOCKED', null, 'MAX3_CHATGPT_CONSULTATION_EXPIRED');
+      }
       if (consult.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
       acceptAdvice(consult);
       await deps.saveCheckpoint(cp);

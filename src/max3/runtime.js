@@ -342,8 +342,32 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
       const codingEvidence = (await new Max3MissionJournal(env.DB).get(job.id))?.history?.find(event => event.to === 'CODING')?.evidence || null;
       const { driveMax3Mission } = await import('./mission-driver.js');
+      let missionConsult = consult;
+      if (typeof missionConsult !== 'function' && env.MAX3_CHATGPT_CONSULT_ENABLED === 'true') {
+        const { createMax3ChatGPTConsult } = await import('./chatgpt-consult.js');
+        missionConsult = createMax3ChatGPTConsult({
+          missionId: job.id, owner: authorization.owner_id,
+          loadBus: async () => {
+            const { createDefaultCapabilityBus } = await import('../capabilities/default-bus.js');
+            return createDefaultCapabilityBus({ env, fetchImpl });
+          },
+          checkAuthority: async () => {
+            const latest = await getAutonomyControl(env.DB);
+            if (!activeControl(latest) || latest.owner_control_version !== assignment.owner_control_version ||
+                latest.launch_approved_sha !== control.launch_approved_sha || (await readMaintenanceFence(env.DB)).paused)
+              return false;
+            const grant = await readAuthorization(env);
+            const current = await repository.get(job.id);
+            return grant?.authorization_id === assignment.authorization_id &&
+              grant.owner_id === assignment.owner && grant.owner_id === String(env.MELITURGOS_USER || '') &&
+              grant.device_id === assignment.device_id && grant.scope[task.roadmapId] === task.contractRevision &&
+              current?.status === 'MAX3_ASSIGNED' && current.created_at === job.created_at &&
+              JSON.stringify(current.result_json?.max3_assignment) === JSON.stringify(assignment);
+          },
+        });
+      }
       const driven = await (driver || driveMax3Mission)(env, job, task,
-        { workerSha: control.launch_approved_sha, fetchImpl, consult });
+        { workerSha: control.launch_approved_sha, fetchImpl, consult: missionConsult });
       const fresh = await repository.get(job.id);
       // A reserved or queued command is not a verified coder result. Recording
       // it as CODING would pin the journal to an attempt that can still fail.
