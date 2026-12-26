@@ -213,6 +213,7 @@ public static class CompanionExecutionContextSmoke
                         client.WriteByte(6);
                     }
                     System.Threading.Thread.Sleep(100); // allow the first fixture client to disconnect
+                    Check(!listener.DiagnosticStopped,"native pipe stopped after local probe: "+listener.DiagnosticFailure);
                     // Public-only test record in the shared fixture directory.
                     // The worker has read access but not write access here.
                     var pub=signer.ExportParameters(false);
@@ -228,8 +229,11 @@ public static class CompanionExecutionContextSmoke
                     // need tens of seconds before Node even starts. The actual
                     // per-challenge production deadlines are unchanged.
                     Console.WriteLine("MAX3_NATIVE_ADMISSION_FIXTURE_READY");
-                    while(!File.Exists(Path.Combine(parent,"native-admission-worker-done.txt"))&&waitClock.ElapsedMilliseconds<90000)
+                    while(!File.Exists(Path.Combine(parent,"native-admission-worker-done.txt"))&&waitClock.ElapsedMilliseconds<90000){
+                        Check(!listener.DiagnosticStopped,"native pipe stopped before worker receipt: "+listener.DiagnosticFailure);
+                        Check(job.IsExactEngineAdmissionLive(),"engine stopped before worker receipt");
                         System.Threading.Thread.Sleep(50);
+                    }
                     Check(File.Exists(Path.Combine(parent,"native-admission-worker-done.txt")),"cross-account worker probe timeout");
                     Check(job.IsExactEngineAdmissionLive(),"engine stopped during cross-account probe");
                 }

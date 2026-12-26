@@ -899,6 +899,9 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
     System.IO.Pipes.NamedPipeServerStream pipe;
     Thread thread;
     volatile bool stopped;
+    volatile string lastFailure = "NONE";
+    internal string DiagnosticFailure { get { return lastFailure; } }
+    internal bool DiagnosticStopped { get { return stopped; } }
     bool started, disposed;
     static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
 
@@ -1008,7 +1011,7 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
                 pipe.EndWaitForConnection(ar);
                 try{Serve();}finally{if(pipe.IsConnected)pipe.Disconnect();}
             }
-        }catch{}finally{stopped=true;try{pipe.Dispose();}catch{}}
+        }catch(Exception error){lastFailure=error.GetType().Name;}finally{stopped=true;try{pipe.Dispose();}catch{}}
     }
     public void Dispose()
     {
