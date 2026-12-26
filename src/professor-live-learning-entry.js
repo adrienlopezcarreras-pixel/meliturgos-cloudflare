@@ -1,7 +1,7 @@
 import { acquireD1WorkRunLease, releaseD1WorkRunLease } from './work/d1-work-run-lease.js';
 import { maybeHandleArchitectureAuditInternal } from './diagnostics/architecture-audit-store.js';
 import app from './ui-entry.js';
-import { selectLatestCheckpointRelease, runLoraTrainingHeartbeat } from './learning/lora-training-heartbeat.js';
+import { selectLatestCheckpointRelease, runLoraTrainingHeartbeat, legacyLoraTrainingProfileRefusal } from './learning/lora-training-heartbeat.js';
 import { requireAuth } from './core/security.js';
 import { authorizeDevBridge, isOidcBridgeCall } from './core/dev-bridge-auth.js';
 import { createLearningEngine } from './learning/learning-engine.js';
@@ -130,6 +130,9 @@ async function experimentalTrainingResponse(request,env){
   const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
   const body=await safeJsonBody(request),track=experimentalTrack(body.track);
   if(!track||!['preflight','gpu'].includes(body.mode))return json({ok:false,error:'UNSUPPORTED_EXPERIMENTAL_TRACK_OR_MODE'},400);
+  // These tracks use legacy checkpoints and must not escape the selected MiMo profile.
+  const profileRefusal=legacyLoraTrainingProfileRefusal(env);
+  if(profileRefusal)return json({ok:false,...profileRefusal,code:profileRefusal.status},409);
   // Configuration refusals do not need a database or any external request.
   if(body.mode==='gpu'&&(track!=='qwen3'||!String(env?.MEL_QWEN_KAGGLE_DATASET_SLUG||'').trim().match(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/)))
     return dispatchExperimentalTraining(request,env,body,track,()=>{});
