@@ -4748,6 +4748,13 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         keep_alive=$idleRetention
         options=@{ temperature=$temperature; num_predict=$maxTokens; num_thread=$threads; num_ctx=$contextTokens; num_gpu=$gpuLayers }
       }
+      # MAX3 admits one bounded code replacement, not a reasoning transcript.
+      # MiMo's default reasoning can exhaust num_predict before message.content.
+      if ($strictLocal -and $pinnedDigest -and $pinnedModel -ceq 'mimo-v2.6:9b-q4_K_M' -and
+          $null -ne $payload.PSObject.Properties['max3_job_id'] -and
+          -not [string]::IsNullOrWhiteSpace([string]$payload.max3_job_id)) {
+        $body.think = $false
+      }
       if ($max2Format.Count -gt 0) { $body.format=$max2Format }
       $body=$body | ConvertTo-Json -Depth 10 -Compress
       # The owner may have revoked consent while we prepared the request.
