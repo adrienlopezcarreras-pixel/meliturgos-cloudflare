@@ -737,3 +737,4 @@ public static class CompanionExecutionContextSmoke
         } finally { Environment.SetEnvironmentVariable("MEL_LAB_MODE", previousLabMode); }
     }
 }
+

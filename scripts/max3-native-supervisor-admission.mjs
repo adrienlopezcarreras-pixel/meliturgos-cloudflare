@@ -6,6 +6,7 @@ import {createConnection} from 'node:net';
 import {LAB_DEVICE_ID} from '../src/max3/lab-device-identity.js';
 
 const DOMAIN=Buffer.from('MEL-MAX3-NATIVE-ADMISSION-V1\0','ascii');
+const CONFIRM_DOMAIN=Buffer.from('MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0','ascii');
 const fields=['lab_id','pairing_id','device_id','source_sha','key_id'];
 const exactHex=(value,n)=>typeof value==='string'&&value.length===n&&!/[^a-f0-9]/.test(value)&&!/^[0]+$/.test(value);
 export function nativeAdmissionScope(binding){
@@ -19,6 +20,10 @@ export function nativeAdmissionScope(binding){
 export function nativeAdmissionTranscript(scope,nonce){
   if(!Buffer.isBuffer(scope)||scope.length!==32||!Buffer.isBuffer(nonce)||nonce.length!==32)throw new Error('MAX3_NATIVE_CHALLENGE_INVALID');
   return Buffer.concat([DOMAIN,scope,nonce]);
+}
+export function nativeAdmissionConfirmation(scope,nonce){
+  if(!Buffer.isBuffer(scope)||scope.length!==32||!Buffer.isBuffer(nonce)||nonce.length!==32)throw new Error('MAX3_NATIVE_CHALLENGE_INVALID');
+  return Buffer.concat([CONFIRM_DOMAIN,scope,nonce]);
 }
 function pinnedKey(publicKeyPem,pin){
   if(typeof publicKeyPem!=='string'||publicKeyPem.length>4096||!exactHex(pin,64)||
@@ -50,40 +55,62 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
     if(stopped||performance.now()>=deadline){stopped=true;return false;}
     const nonce=randomBytes(32);
     return new Promise(resolve=>{
-      let socket,settled=false,received=Buffer.alloc(0),verified=false,receiptWritten=false;
+      let socket,retry,settled=false,received=Buffer.alloc(0),confirmation=Buffer.alloc(0),verified=false,ackSent=false;
       const done=ok=>{
         if(settled)return;
-        settled=true;clearTimeout(timer);socket?.destroy();
+        settled=true;clearTimeout(timer);clearTimeout(retry);socket?.destroy();
         // The timer callback can be delayed by a busy event loop. Never
         // accept a proof after the absolute monotonic deadline.
         if(!ok||performance.now()>=deadline)stopped=true;
         resolve(ok&&!stopped);
       };
       const timer=setTimeout(()=>done(false),Math.max(1,deadline-performance.now()));
-      try{
-        socket=createConnection(pipe);
-        socket.once('connect',()=>socket.write(Buffer.concat([scope,nonce])));
-        socket.on('data',chunk=>{
-          if(received.length+chunk.length>384){done(false);return;}
-          received=Buffer.concat([received,chunk]);
-          if(received.length===384){
-            try{verified=verify('sha256',nativeAdmissionTranscript(scope,nonce),
-              {key,padding:constants.RSA_PKCS1_PADDING},received);}catch{done(false);return;}
-            if(!verified||performance.now()>=deadline){done(false);return;}
-            socket.write(Buffer.from([0x06]),error=>{
-              if(error){done(false);return;}
-              receiptWritten=true;
-            });
-          }
-        });
-        // DisconnectNamedPipe on the native server can surface as EPIPE
-        // rather than EOF in libuv after the receipt. Neither event is a
-        // proof: only a complete pinned fresh signature and a successful
-        // receipt write can admit. All other errors remain fatal.
-        socket.once('error',error=>done(error.code==='EPIPE'&&verified&&receiptWritten));
-        socket.once('end',()=>done(verified&&receiptWritten));
-        socket.once('close',()=>done(false));
-      }catch{done(false);}
+      function connect(){
+        if(settled||performance.now()>=deadline){done(false);return;}
+        let connected=false,retiring=false;
+        try{
+          const peer=createConnection(pipe);socket=peer;
+          peer.once('connect',()=>{
+            connected=true;peer.write(Buffer.concat([scope,nonce]),error=>{if(error)done(false);});
+          });
+          peer.on('data',chunk=>{
+            if(settled)return;
+            // Phase 1: the exact RSA proof. Phase 2: a second, domain-separated
+            // RSA signature, issued after receipt and fresh engine liveness.
+            if(verified){
+              if(!ackSent||confirmation.length+chunk.length>384){done(false);return;}
+              confirmation=Buffer.concat([confirmation,chunk]);
+              if(confirmation.length===384){
+                try{done(verify('sha256',nativeAdmissionConfirmation(scope,nonce),
+                  {key,padding:constants.RSA_PKCS1_PADDING},confirmation));}catch{done(false);}
+              }
+              return;
+            }
+            if(received.length+chunk.length>384){done(false);return;}
+            received=Buffer.concat([received,chunk]);
+            if(received.length===384){
+              try{verified=verify('sha256',nativeAdmissionTranscript(scope,nonce),
+                {key,padding:constants.RSA_PKCS1_PADDING},received);}catch{done(false);return;}
+              if(!verified||performance.now()>=deadline){done(false);return;}
+              ackSent=true;
+              peer.write(Buffer.from([0x06]),error=>{if(error)done(false);});
+            }
+          });
+          peer.once('error',error=>{
+            // A prior successful peer can still be releasing its single
+            // native instance. Retry only before connecting/sending anything,
+            // within the original deadline. Access denied and all established
+            // connection errors are final failures.
+            if(!connected&&['EBUSY','ENOENT'].includes(error.code)&&performance.now()+20<deadline){
+              retiring=true;peer.destroy();retry=setTimeout(connect,20);return;
+            }
+            done(false);
+          });
+          peer.once('end',()=>done(false));
+          peer.once('close',()=>{if(!retiring)done(false);});
+        }catch{done(false);}
+      }
+      connect();
     });
   }
   return function supervisorAdmitted(){
@@ -96,3 +123,4 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
     return execution.finally(()=>{pending--;});
   };
 }
+
