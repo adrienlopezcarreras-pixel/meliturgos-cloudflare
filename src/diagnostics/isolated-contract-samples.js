@@ -2,8 +2,7 @@
 // live provider or device. Never infer eligibility from a ".verify" suffix.
 // Success covers the named contract only, not the underlying live service.
 export const ISOLATED_CONTRACT_SAMPLES = Object.freeze({
-  'models.council-contract.verify': Object.freeze({}),
-  'council.teacher-escalation.verify': Object.freeze({}),
+  'teacher.escalation.verify': Object.freeze({}),
   'connectors.sdk-catalog.verify': Object.freeze({}),
   'models.task-learning.verify': Object.freeze({}),
   'memory.exchange-sync.verify': Object.freeze({}),

@@ -98,7 +98,7 @@ test('acquired experiences are deduplicated, proof-gated, validated, and reread 
   assert.equal(third.tags.includes('unvalidated'), false);
 });
 
-test('mentor rereads observations as non-facts and stores Council proposals as unvalidated experience', async () => {
+test('mentor rereads observations as non-facts and stores new single-coder proposals as unvalidated experience', async () => {
   const memory = new MentorMemoryRepository(null);
   const marker = unique('mentor-reread');
   const goal = `Implémenter ${marker} avec séparation stricte observation / vérité.`;
@@ -161,8 +161,8 @@ test('mentor rereads observations as non-facts and stores Council proposals as u
 
   const experiences = await memory.experienceContext(goal, { limit: 20 });
   const councilProposal = experiences.observations.find(row =>
-    row.source_type === 'MENTOR_COUNCIL_CODE_PROPOSAL' && row.lesson.includes(marker));
-  assert.ok(councilProposal, 'Council proposal must be stored as an acquired observation');
+    row.source_type === 'MENTOR_CODE_PROPOSAL' && row.lesson.includes(marker));
+  assert.ok(councilProposal, 'Mentor proposal must be stored as an acquired observation');
   assert.equal(councilProposal.validated, false);
 
   const trusted = await memory.context(goal, { limit: 20 });

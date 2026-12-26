@@ -21,11 +21,15 @@ test('rejected Mentor rounds accumulate across ticks and clear once a package is
   assert.equal((await repository.get(job.id)).result_json.mentor_attempt_history, undefined);
 });
 
-test('the bridge preparer hands that history to the Mentor so the third failure escalates', async () => {
+test('the bridge preparer retains rejected attempts without escalating to Council', async () => {
   const source = await readFile(new URL('../src/evolution/autonomy-bridge-preparer.js', import.meta.url), 'utf8');
   assert.match(source, /: current\?\.result_json\?\.mentor_attempt_history \|\| \[\]/);
   const mentor = await readFile(new URL('../src/learning/mentor-engine.js', import.meta.url), 'utf8');
-  assert.match(mentor, /escalate: previousAttempts\.length >= 3/);
+  assert.match(mentor, /const cloudRepairOnly = mode === 'repair' \|\| previousAttempts\.length >= 2/);
+  assert.match(mentor, /localAtSelection && cloudRepairOnly \? \[\] : await this\._providers/);
+  assert.match(mentor, /providerWaves\.push\(\[provider\]\)/);
+  assert.match(mentor, /if \(proposals\.length\) break/);
+  assert.doesNotMatch(mentor, /escalate: previousAttempts\.length/);
 });
 
 test('one structural Mentor rejection parks the mission for the next one', async () => {

@@ -11,7 +11,6 @@ import { createHttpChatAdapter, createGeminiChatAdapter } from '../src/augmentio
 import { withNeuronBudget, readNeuronBudget } from '../src/augmentio/neuron-budget.js';
 import { withRuntimeNeuronMeter } from '../src/augmentio/neuron-meter-entry.js';
 import { requestZeroCostProofRefresh, withStoredZeroCostProofs } from '../src/augmentio/zero-cost-proof-store.js';
-import { runAugmentioStateOfPlay } from '../src/teachers/augmentio-council.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
 const modelId = '@cf/zai-org/glm-4.7-flash';
@@ -57,13 +56,6 @@ test('direct cloud adapters recheck the policy at invocation and cannot leak a p
     assert.equal(await adapter.health(), 'UNAVAILABLE');
     await assert.rejects(adapter.invoke({ input }), denied);
   }
-  assert.deepEqual(calls, []);
-});
-
-test('a strict execution cannot accidentally use an injected cloud Council pool', async () => {
-  const { env, calls } = fixture();
-  const pool = { refreshHealth:async () => calls.push('health'), list:() => [] };
-  await assert.rejects(runAugmentioStateOfPlay({ env, pool, goal:'Review' }), denied);
   assert.deepEqual(calls, []);
 });
 

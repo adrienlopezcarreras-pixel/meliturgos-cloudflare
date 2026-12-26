@@ -352,3 +352,44 @@ test('MAX2 reviewed software diagnostic: '+scenario.name,async t=>{
   assert.ok(r.progress.events.includes('ROADMAP_RUNTIME_RECERTIFIED'));
 });
 }
+
+test('retired local review receipt is recognized without granting development or release', async () => {
+  const {prepareLocalDevelopmentRequest, authorizeDevelopmentPlan}=await import('../../src/evolution/development-preflight.js');
+  const {createTeacherReviewRequest}=await import('../../src/teachers/teacher-request.js');
+  const {isMax2LocalTeacherRequest,isMax2LocalTeacherApproval,pendingOwnerPreflight}=await import('../../src/evolution/max2-preteacher-admission.js');
+  const preflight=prepareLocalDevelopmentRequest({goal:'inspect exact candidate'});
+  const request=createTeacherReviewRequest({
+    goal:preflight.goal, council:preflight.council,
+    inspection:{status:'COMPLETE',evidence:[{kind:'CODE_READ',path:'src/example.js'}]},
+    candidate:{sha}, provenance:{job_id:'job-1'},
+    spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false}
+  });
+  const job={id:'job-1',plan_json:{max2_execution_policy:'LOCAL_ONLY',preflight},
+    result_json:{teacher_bridge:{status:'WAITING_TEACHER',request,
+      evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:sha}}}};
+  assert.equal(isMax2LocalTeacherRequest(job),true);
+  assert.equal(isMax2LocalTeacherApproval(job),false);
+  assert.throws(()=>authorizeDevelopmentPlan(preflight,request.inspection),{code:'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'});
+  for(const mutate of [
+    x=>x.plan_json.preflight.code_generation_allowed=true,
+    x=>x.plan_json.preflight.provider_invocation_attempted=true,
+    x=>x.plan_json.preflight.cloud_fallback_allowed=true,
+    x=>x.plan_json.preflight.council.ok=true,
+    x=>x.plan_json.preflight.council.approved=true,
+    x=>x.result_json.teacher_bridge.request.council.development_allowed=true,
+    x=>x.result_json.teacher_bridge.request.spec.code_generation_allowed=true,
+    x=>x.result_json.teacher_bridge.request.candidate.sha='b'.repeat(40),
+    x=>x.result_json.teacher_bridge.request.provenance.job_id='other'
+  ]) {
+    const invalid=structuredClone(job);mutate(invalid);
+    assert.equal(isMax2LocalTeacherRequest(invalid),false);
+    assert.equal(isMax2LocalTeacherApproval(invalid),false);
+  }
+  const owner={...job,id:'owner-chat-'+'a'.repeat(32),requested_by:'owner-chat',status:'QUEUED',
+    approval_status:'PENDING',goal:preflight.goal,optional_context:{source:'owner-chat',
+      candidate_branch_only:true,zero_added_cost:true,rule:'AI_COUNCIL_BEFORE_CODE'},
+    files_json:[],tests_json:[],patch_json:null,result_json:{}};
+  assert.equal(pendingOwnerPreflight(owner),true);
+  owner.plan_json.preflight.code_generation_allowed=true;
+  assert.equal(pendingOwnerPreflight(owner),false);
+});

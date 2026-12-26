@@ -67,7 +67,7 @@ test('every allowlisted recipe is a registered no-argument core diagnostic with 
       assert.ok(source.capabilities?.length||source.computerActions?.length||source.requiredCapabilities?.length,id);
     }else assert.deepEqual(source.capabilities,[capability],id);
     assert.deepEqual(truth.items[id].proofs.map(p=>p.id),[...(extra?[extra]:[]),
-      ...(source.capabilities||[]),...(source.requiredCapabilities||[]),...(source.computerActions||[])],id);
+      ...(source.capabilities||[]),...(source.requiredCapabilities||[]),...(source.computerActions||[]),...(source.external_receipt_required?[source.external_receipt_required]:[])],id);
     assert.equal(truth.items[id].truth,'UNPROVEN',id);
     const record=bus.describe(capability);
     assert.equal(record.provider,'core',capability);assert.equal(record.category,'diagnostic',capability);

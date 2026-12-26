@@ -641,26 +641,38 @@ test('focused runtime returns progress after Teacher preparation without a missi
 });
 
 
-test('insufficient Council responses defer the same mission without consuming runtime failure retries', async () => {
+test('retired Council is not invoked and missing runtime continuity proof waits without consuming failure retries', async () => {
   const fixture = runtimeFixture();
-  fixture.env.AI.run = async () => { throw new Error('provider offline fixture'); };
+  const providerCalls=[];
+  fixture.env.AI.run = async (_model,input) => { providerCalls.push(JSON.stringify(input)); throw new Error('provider offline fixture'); };
   const { runAutonomyRuntimeTick: runCore } = await import('../src/evolution/autonomy-runtime-core.js');
-  const tick = await runCore(fixture.env, { fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: TEST_ROADMAP });
-  assert.equal(tick.progress.block_reason, 'COUNCIL_INSUFFICIENT_RESPONSES');
-  assert.equal(tick.progress.waiting_external, true, 'do not hot-chain or count an explicit provider wait as stalled work');
-  const jobs = await fixture.repository.list();
-  assert.equal(jobs.length, 1);
-  const pending = jobs[0];
-  assert.equal(pending.status, 'PLANNING', 'a bounded Council deferral retains the claimed lane');
-  assert.equal(pending.result_json.runtime_retry, undefined);
-  assert.equal(pending.result_json.autonomy_deferral.code, 'COUNCIL_INSUFFICIENT_RESPONSES');
-  assert.ok(pending.result_json.autonomy_deferral.retry_after > Date.now());
-  assert.equal(tick.progress.job_id, pending.id);
-  assert.equal(tick.progress.provider_wait_reason, 'COUNCIL_INSUFFICIENT_RESPONSES');
-  assert.equal(tick.progress.provider_wait_phase, 'council');
-  assert.equal(tick.progress.provider_retry_after, pending.result_json.autonomy_deferral.retry_after);
-  assert.equal(tick.progress.provider_wait_attempts, 1);
-  assert.equal(tick.progress.provider_wait_max_attempts, 3);
+  const options={ fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: TEST_ROADMAP };
+  const tick = await runCore(fixture.env, options);
+  assert.equal(tick.progress.block_reason,'RUNTIME_WORK_DAG_PROOF_NOT_COMPLETED');
+  assert.equal(tick.progress.waiting_external,true);
+  assert.equal(tick.progress.completed_roadmap_items,0);
+  assert.ok(providerCalls.length>0,'the retained continuity proof is attempted');
+  assert.ok(providerCalls.every(call=>call.includes('Runtime continuity proof')&&!/council/i.test(call)),'only the retained proof, never Council, invokes a provider');
+  const jobs=await fixture.repository.list();
+  assert.equal(jobs.length,1);
+  const pending=jobs[0];
+  assert.equal(pending.status,'WAITING_TEACHER');
+  assert.equal(pending.result_json.runtime_retry,undefined);
+  assert.equal(pending.result_json.autonomy_deferral,undefined);
+  const teacher=pending.result_json.teacher_bridge;
+  assert.equal(teacher.status,'WAITING_TEACHER');
+  assert.equal(teacher.request.target_sha,CANDIDATE_HEAD_SHA);
+  assert.equal(teacher.request.council.development_allowed,false);
+  assert.equal(teacher.request.council.code,'COUNCIL_REMOVED');
+  assert.equal(teacher.review,null);
+  assert.equal(pending.result_json.implementation_proposal,undefined);
+  assert.equal(pending.result_json.autonomy_completion,undefined);
+  const resumed=await runCore(fixture.env,options);
+  assert.equal(resumed.job.id,pending.id);
+  const after=await fixture.repository.get(pending.id);
+  assert.equal(after.result_json.teacher_bridge.request.request_id,teacher.request.request_id);
+  assert.equal(after.result_json.runtime_retry,undefined);
+  assert.ok(providerCalls.every(call=>call.includes('Runtime continuity proof')&&!/council/i.test(call)));
 });
 
 
@@ -678,73 +690,61 @@ test('a stalled GitHub inspection is aborted and cannot enqueue a late Teacher r
 });
 
 
-test('real Workers AI model identifiers survive persistent Council quarantine validation',async()=>{
+test('real Workers AI model identifiers survive independent runtime continuity proof without new Council history',async()=>{
   const fixture=runtimeFixture();
-  fixture.env.AI.run=async()=>{throw Object.assign(new Error('fixture unavailable'),{code:'COUNCIL_PROVIDER_TIMEOUT'});};
   const {runAutonomyRuntimeTick:runCore}=await import('../src/evolution/autonomy-runtime-core.js');
-  await runCore(fixture.env,{fetchImpl:fixture.fetchImpl,repository:fixture.repository,roadmap:TEST_ROADMAP});
+  const tick=await runCore(fixture.env,{fetchImpl:fixture.fetchImpl,repository:fixture.repository,roadmap:TEST_ROADMAP});
   const [job]=await fixture.repository.list();
-  assert.ok(job.result_json.council_model_attempts.length>0);
-  assert.ok(job.result_json.council_model_exclusions.some(row=>row.id==='workers-ai:@cf/openai/gpt-oss-120b'));
-  assert.ok(job.result_json.council_model_exclusions.every(row=>row.until>Date.now()));
+  assert.equal(tick.runtime_proof.status,'VERIFIED');
+  const proof=job.result_json.autonomy_proofs.work_dag_resume;
+  assert.equal(proof.target_job_id,job.id);
+  assert.ok(proof.provider_model_identities.length>=2);
+  assert.ok(proof.provider_model_identities.some(row=>row.model==='@cf/openai/gpt-oss-120b'));
+  assert.ok(proof.provider_model_identities.every(row=>fixture.aiCalls.includes(row.model)));
+  assert.equal(job.result_json.council_model_attempts,undefined);
+  assert.equal(job.result_json.council_model_exclusions,undefined);
+  assert.equal(job.result_json.autonomy_completion,undefined);
 });
 
-
-test('first QUEUED mission retains real Council failure evidence during provider cooldown, then resumes on expiry', async () => {
-  const fixture = runtimeFixture();
-  let providerCalls = 0;
-  fixture.env.AI.run = async () => {
-    providerCalls += 1;
-    throw Object.assign(new Error('fixture outage'), { code: 'COUNCIL_PROVIDER_TIMEOUT' });
-  };
-  const { runAutonomyRuntimeTick: runCore } = await import('../src/evolution/autonomy-runtime-core.js');
-  const first = await runCore(fixture.env, { fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: TEST_ROADMAP });
-  assert.equal(first.progress.block_reason, 'COUNCIL_INSUFFICIENT_RESPONSES');
-  const [persisted] = await fixture.repository.list();
-  assert.ok(persisted?.id, 'a failed Council must retain the first job in D1');
-  const failures = persisted.result_json.council_model_attempts;
-  const exclusions = persisted.result_json.council_model_exclusions;
-  assert.ok(failures.length >= 2, 'a first real attempt must retain its model failures');
-  assert.ok(exclusions.length >= 2);
-  await fixture.repository.update(persisted.id, {
-    result_json: {
-      ...persisted.result_json,
-      autonomy_deferral: { ...persisted.result_json.autonomy_deferral, retry_after: Date.now() - 1 },
-    },
-  }, { expected: persisted });
-  const cooldown = await runCore(fixture.env, { fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: TEST_ROADMAP });
-  assert.equal(cooldown.progress.block_reason, 'COUNCIL_PROVIDER_COOLDOWN_PENDING');
-  // The tick can call AI independently for its Work-DAG evidence probe.
-  // The Council-specific no-invocation contract is tested at its adapter
-  // boundary; the persisted Council trace must stay unchanged below.
-  const waiting = await fixture.repository.get(persisted.id);
-  assert.equal(waiting.status, 'PLANNING', 'Council cooldown retains its in-flight mission without a second claim');
-  assert.deepEqual(waiting.result_json.council_model_attempts, failures);
-  assert.equal(waiting.result_json.council_provider_cooldown.status, 'WAITING_FOR_AUTHORIZED_PROVIDERS');
-  const validExpirations = [...exclusions].map(row => row.until).sort((a,b) => a-b);
-  assert.ok(validExpirations.includes(waiting.result_json.autonomy_deferral.retry_after),
-    'retry must align with the expiry of a real quarantined provider');
-  assert.ok(waiting.result_json.autonomy_deferral.retry_after >= validExpirations[0]);
-
-  // Recovery on this exact mission, not admission of a second queued job.
-  fixture.env.AI.run = async model => ({
-    response: 'EXISTANT: code present; MANQUES: integration; OPTIONS: minimal diff; RISQUES: limited; RECOMMANDATION: inspect; TESTS: CI'
-      + String(model),
-  });
-  const realNow = Date.now;
-  try {
-    Date.now = () => Math.max(...exclusions.map(row => row.until)) + 1;
-    const recovered = await runCore(fixture.env, {
-      fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: TEST_ROADMAP,
-    });
-    assert.equal(recovered.job?.id, persisted.id, 'resume the original objective');
-    assert.equal(recovered.job?.status, 'WAITING_TEACHER');
-    assert.equal((await fixture.repository.list()).length, 1);
-  } finally { Date.now = realNow; }
+test('first mission keeps the independent proof reservation during provider cooldown, then resumes on expiry', async () => {
+  const fixture=runtimeFixture();
+  let providerCalls=0;
+  fixture.env.AI.run=async()=>{providerCalls++;throw new Error('fixture outage')};
+  const {runAutonomyRuntimeTick:runCore}=await import('../src/evolution/autonomy-runtime-core.js');
+  const options={fetchImpl:fixture.fetchImpl,repository:fixture.repository,roadmap:TEST_ROADMAP};
+  const first=await runCore(fixture.env,options);
+  assert.equal(first.progress.block_reason,'RUNTIME_WORK_DAG_PROOF_NOT_COMPLETED');
+  const [persisted]=await fixture.repository.list();
+  const reservation=persisted.result_json.runtime_work_proof_attempt;
+  const calls=providerCalls;
+  assert.ok(calls>0);
+  assert.ok(reservation.retry_after>Date.now());
+  assert.equal(persisted.result_json.autonomy_proofs,undefined);
+  const cooldown=await runCore(fixture.env,options);
+  assert.equal(cooldown.runtime_proof.code,'RUNTIME_WORK_DAG_PROOF_COOLDOWN');
+  assert.equal(cooldown.runtime_proof.retry_after,reservation.retry_after);
+  assert.equal(providerCalls,calls,'do not invoke any proof provider again during cooldown');
+  const waiting=await fixture.repository.get(persisted.id);
+  assert.deepEqual(waiting.result_json.runtime_work_proof_attempt,reservation);
+  assert.equal(waiting.status,'WAITING_TEACHER');
+  assert.equal(waiting.result_json.council_model_attempts,undefined);
+  fixture.env.AI.run=async()=>({response:'Runtime recovery fixture verified'});
+  const realNow=Date.now;
+  try{
+    Date.now=()=>reservation.retry_after+1;
+    const recovered=await runCore(fixture.env,options);
+    assert.equal(recovered.job.id,persisted.id);
+    assert.equal(recovered.job.status,'WAITING_TEACHER');
+    assert.equal(recovered.runtime_proof.status,'VERIFIED');
+    const final=await fixture.repository.get(persisted.id);
+    assert.equal(final.result_json.autonomy_proofs.work_dag_resume.target_job_id,persisted.id);
+    assert.equal(final.result_json.autonomy_completion,undefined);
+    assert.equal(final.result_json.teacher_bridge.request.request_id,waiting.result_json.teacher_bridge.request.request_id);
+    assert.equal((await fixture.repository.list()).length,1);
+  }finally{Date.now=realNow;}
 });
 
-
-test('MEL-MANIFEST-01 can enter the real Council/Teacher pipeline without a second job or false completion', async () => {
+test('MEL-MANIFEST-01 enters independent Teacher review without a second job or false completion', async () => {
   const fixture = runtimeFixture();
   const manifesto = [{
     id: 'MEL-MANIFEST-01',
@@ -761,12 +761,13 @@ test('MEL-MANIFEST-01 can enter the real Council/Teacher pipeline without a seco
   assert.equal(first.job?.roadmap_id, 'MEL-MANIFEST-01');
   assert.equal(first.job?.status, 'WAITING_TEACHER');
   const original = await fixture.repository.get(first.job.id);
-  assert.equal(original.plan_json.preflight.council.status, 'COMPLETE');
-  assert.ok(original.plan_json.preflight.council.responding_model_count >= 2);
-  assert.equal(original.plan_json.preflight.council.all_required_roles_satisfied, true);
+  assert.equal(original.plan_json.preflight.stage,'INDEPENDENT_AUTHORIZATION_REQUIRED');
+  assert.equal(original.plan_json.preflight.development_allowed,false);
+  assert.equal(original.plan_json.preflight.provider_invocation_attempted,false);
+  assert.equal(original.result_json.teacher_bridge.request.council.code,'COUNCIL_REMOVED');
   assert.equal(original.result_json.teacher_bridge.status, 'WAITING_TEACHER');
   assert.equal(original.result_json.autonomy_completion, undefined,
-    'Council+Teacher request never claims actual manifesto acceptance');
+    'independent review request never claims actual manifesto acceptance');
   const second = await runAutonomyRuntimeTickRaw(fixture.env, {
     fetchImpl: fixture.fetchImpl, repository: fixture.repository, roadmap: manifesto,
   });
@@ -869,7 +870,8 @@ test('local Teacher preparation never uses legacy Council and retains prior clou
   assert.equal(fixture.aiCalls.length,0);
   const stored = await fixture.repository.get(job.id);
   assert.equal(stored.plan_json.max2_execution_policy,'LOCAL_ONLY');
-  assert.equal(stored.plan_json.preflight.degraded,true);
+  const {isRetiredLocalReviewPreflight}=await import('../src/evolution/development-preflight.js');
+  assert.equal(isRetiredLocalReviewPreflight(stored.plan_json.preflight),true);
   assert.deepEqual(stored.plan_json.preflight_local_transition_history,[historical]);
   assert.equal(isMax2LocalMission({},stored),true);
   assert.equal(isMax2LocalMission({},{...stored,plan_json:{...stored.plan_json,preflight:null}}),true);

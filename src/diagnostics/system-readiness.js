@@ -102,7 +102,6 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
     code_reader_registered: ids.has('code.read') && ids.has('code.search'),
     code_integrity_registered: ids.has('code.integrity'),
     multi_ai_registered: ids.has('augmentio.fanout'),
-    council_registered: ids.has('council.state-of-play') && ids.has('evolution.preflight'),
     module_proposal_registered: ids.has('evolution.gap.detect') && ids.has('evolution.module.propose'),
     persistent_work_registered: ids.has('work.create') && ids.has('work.run') && ids.has('work.open'),
     multi_ai_zero_cost_catalog_candidates: zeroCostModels.length >= 2,
@@ -173,7 +172,6 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
     invariants: {
       unknown_cost_is_not_free: true,
       catalog_zero_cost_is_not_runtime_authorization: true,
-      ai_council_before_development: true,
       code_inspection_before_generation: true,
       owner_shutdown_wins: true,
       no_automatic_d1_rollback: true,

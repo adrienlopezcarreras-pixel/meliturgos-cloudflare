@@ -38,7 +38,8 @@ test('deep truth audit proves bounded zero-cost local capabilities without touch
     assert.equal(row.truth_status, 'EXISTANT_ET_TESTE', `${id} was not promoted by real execution proof`);
   }
 
-  for (const id of ['augmentio.fanout', 'council.state-of-play', 'evolution.preflight', 'web.research']) {
+  assert.equal(byId.has('council.state-of-play'), false, 'retired Council must not be registered');
+  for (const id of ['augmentio.fanout', 'evolution.preflight', 'web.research']) {
     const row = byId.get(id);
     assert.ok(row, `missing provider-sensitive capability ${id}`);
     assert.equal(row.tested_now, false, `${id} must not execute in the zero-provider smoke proof`);

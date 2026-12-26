@@ -30,7 +30,8 @@ test('roadmap status comes from real production executions, not from the declare
   assert.equal(truth.items['GEN2-33'].truth, 'PARTIAL_LIVE', 'Gmail works, calendar fails, tasks/drive never ran');
   assert.equal(truth.items['MEL-AUG-01'].truth, 'BROKEN');
   assert.equal(truth.items['MEL-AUG-01'].proofs[0].error, 'NO_ZERO_COST_PROVIDER_AVAILABLE');
-  assert.equal(truth.items['GEN2-05'].truth, 'UNPROVEN', 'a 10-day-old success is not current proof');
+  assert.equal(truth.items['GEN2-05'].truth, 'UNPROVEN', 'retired Council cannot be current proof');
+  assert.equal(truth.items['GEN2-05'].reason,'COUNCIL_RETIRED');
   assert.equal(truth.items['GEN2-02'].truth, 'UNPROVEN', 'registered verifier without production run is not certification');
   assert.equal(truth.items['GEN2-30'].proofs.find(p => p.id === 'pointer.click').ok, 1, 'second step of a multi-step PC command counts');
   assert.ok(truth.verified_live_percent < 100, 'the real percentage is no longer 100 %');
@@ -49,6 +50,17 @@ test('without a database the roadmap says so instead of inventing a status', asy
   assert.equal(empty.truth, 'UNPROVEN');
 });
 
+test('Teacher diagnostic and historical Council receipts cannot certify a real external round-trip', () => {
+  const success = { ok: 1, ko: 0, last_ok: now, last_ko: null, error: null };
+  const evidence = { capabilities: new Map([['council.teacher-escalation.verify', success]]), computer: new Map() };
+  assert.equal(classifyRoadmapItem('MEL-COUNCIL-03', evidence).truth, 'UNPROVEN');
+  evidence.capabilities.set('teacher.escalation.verify', success);
+  const result = classifyRoadmapItem('MEL-COUNCIL-03', evidence);
+  assert.equal(result.truth, 'PARTIAL_LIVE');
+  assert.deepEqual(result.proofs.map(proof => proof.id), ['teacher.escalation.verify', 'teacher.external-roundtrip']);
+  assert.equal(result.proofs[1].ok, 0);
+});
+
 test('roadmap.read returns the real truth next to the declared roadmap', async () => {
   const { createDefaultCapabilityBus } = await import('../src/capabilities/default-bus.js');
   const d = await db();
@@ -60,7 +72,8 @@ test('roadmap.read returns the real truth next to the declared roadmap', async (
   assert.ok(payload.summary.percent_complete < 100, 'founder, manifesto, weekly audits and chat acceptance goals remain open');
   const founder = payload.phases.find(phase => phase.id === 'P16');
   const manifesto = payload.phases.find(phase => phase.id === 'P17');
-  assert.equal(founder.items.length, 8);
+  assert.equal(founder.items.length, 7);
+  assert.equal(founder.items.some(item => item.id === 'MEL-FOUNDER-04'), false, 'retired Council objective is not an active founder goal');
   assert.equal(founder.items.some(item => item.status === 'DONE_VERIFIED'), false);
   assert.equal(manifesto.items.length, 6);
   assert.equal(manifesto.items.some(item => item.status === 'DONE_VERIFIED'), false);
@@ -149,11 +162,11 @@ test('every proof source names a real roadmap item and real registered capabilit
   }
 });
 
-test('every historical DONE_VERIFIED item now has a runtime proof source', async () => {
+test('unmapped historical DONE_VERIFIED items are exactly the explicitly retired Council objectives', async () => {
   const { ROADMAP_PROOF_SOURCES } = await import('../src/roadmap/roadmap-truth.js');
   const { flattenRoadmap } = await import('../src/roadmap/master-roadmap.js');
   const unproven = flattenRoadmap().filter(item => !ROADMAP_PROOF_SOURCES[item.id] && item.status === 'DONE_VERIFIED');
-  assert.deepEqual(unproven.map(item => item.id), []);
+  assert.deepEqual(unproven.map(item => item.id).sort(), ['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02']);
 });
 
 test('a newer execution failure revokes an older VERIFIED_LIVE proof',async()=>{
@@ -193,4 +206,15 @@ test('a failed multi-step computer command does not falsely mark later planned s
   assert.equal(pointer?.ko ?? 0,0,'unreached second step must not be treated as a failure');
   assert.equal(firstAction.ko,1);
   d.close();
+});
+
+
+test('even recent Council successes or accepted legacy code receipts cannot recertify retired objectives',()=>{
+  const success={ok:1,ko:0,last_ok:now,last_ko:null};
+  const ids=['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02'];
+  const evidence={capabilities:new Map([['model.council',success],['council.state-of-play',success]]),computer:new Map(),delivered:new Map(ids.map(id=>[id,success]))};
+  for(const id of ids){
+    assert.equal(ROADMAP_PROOF_SOURCES[id],undefined);
+    assert.deepEqual(classifyRoadmapItem(id,evidence),{truth:'UNPROVEN',reason:'COUNCIL_RETIRED',last_proof_at:null,proofs:[]});
+  }
 });

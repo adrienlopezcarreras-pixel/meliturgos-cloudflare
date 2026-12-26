@@ -7,7 +7,6 @@ import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { createSystemBackupService } from '../backup/system-backup-runtime.js';
 import { inspectBackupReadiness } from '../maintenance/global-reset.js';
 import { inspectMaintenanceStorage, inspectWorkDagsForReset, assertNoActiveWorkLeases, globalCleanupReadiness } from '../maintenance/global-reset.js';
-import { approveCouncilReviewByOwner, pendingOwnerCouncilApprovals, readCouncilStatus } from './council-review.js';
 import { requireAuth } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
@@ -126,8 +125,7 @@ function readRuntimeConfiguration(env, control) {
 export async function getAutonomyState(env, { repository = null, autonomyControlState = null, roadmap = null } = {}) {
   const repo = repository || new D1DevJobRepository(env.DB);
   const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
-  const [council, supervision, state, readiness, control, progressWatchdog] = await Promise.all([
-    readCouncilStatus(env),
+  const [supervision, state, readiness, control, progressWatchdog] = await Promise.all([
     readCoreSupervision(env.DB,Date.now(),env.MEL_DEPLOYED_GIT_SHA),
     supervisor.state(),
     getAutonomyReadiness({ repository: repo }),
@@ -164,7 +162,7 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
     supervision,
     max2_access:access,
     core_observed_at:Date.now(),
-    core_messages: coreMessages({access,council:council?.[0],control,watchdog:progressWatchdog,active:slot,jobs:autonomyJobs,supervision}),
+    core_messages: coreMessages({access,control,watchdog:progressWatchdog,active:slot,jobs:autonomyJobs,supervision}),
     counts: {
       total_autonomy_jobs: autonomyJobs.length,
       owner_requested: autonomyJobs.filter(job => job?.requested_by === 'owner-chat').length,
@@ -520,19 +518,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     }, { headers: { 'cache-control': 'no-store' } });
   }
 
-  // A PC-only Council approval waits for the owner (owner rule 21/10/2026).
   if (isCouncilOwner) {
-    if (request.method === 'GET') return Response.json({ ok: true, pending: await pendingOwnerCouncilApprovals(env), reviews:await readCouncilStatus(env,{owner:true}) }, { headers: { 'cache-control': 'no-store' } });
-    if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET, POST' } });
-    const body = await request.json().catch(() => ({}));
-    if ((request.headers.get('origin') && request.headers.get('origin')!==url.origin) ||
-        !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||'') ||
-        !['CONFIRM_PC','OWNER_EXCEPTION'].includes(body?.action) ||
-        !/^[a-f0-9]{40}$/.test(body?.expected_sha) || !/^[a-f0-9]{64}$/.test(body?.expected_digest))
-      return Response.json({ok:false,code:'COUNCIL_SNAPSHOT_REQUIRED'},{status:400});
-    const result = await approveCouncilReviewByOwner(env, body.key,{action:body.action,expectedHead:body.expected_sha,expectedDigest:body.expected_digest});
-    if(result.ok) return Response.json({ok:true,head:result.record.head,source:result.record.approval_source},{headers:{'cache-control':'no-store'}});
-    return Response.json(result, { status: result.ok ? 200 : 409, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ ok: false, code: 'COUNCIL_REMOVED' }, { status: 410, headers: { 'cache-control': 'no-store' } });
   }
 
   if (isSovereignty) {

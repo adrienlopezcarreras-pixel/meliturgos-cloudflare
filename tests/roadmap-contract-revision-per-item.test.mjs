@@ -6,7 +6,7 @@ import { roadmapCodeMissionContext } from '../src/evolution/roadmap-code-mission
 
 test('a reworded contract gets its own revision; the others keep the global one', () => {
   assert.notEqual(roadmapContractRevision('MEL-MANIFEST-08'), ROADMAP_CODE_CONTRACT_REVISION);
-  assert.equal(roadmapContractRevision('MEL-FOUNDER-04'), ROADMAP_CODE_CONTRACT_REVISION);
+  assert.equal(roadmapContractRevision('MEL-FOUNDER-05'), ROADMAP_CODE_CONTRACT_REVISION);
   assert.equal(ROADMAP_TECHNICAL_WORK['MEL-MANIFEST-08'].contract_revision, roadmapContractRevision('MEL-MANIFEST-08'));
   const context = roadmapCodeMissionContext({ id: 'MEL-MANIFEST-08', ...ROADMAP_TECHNICAL_WORK['MEL-MANIFEST-08'] });
   assert.equal(context.roadmap_contract_revision, roadmapContractRevision('MEL-MANIFEST-08'));

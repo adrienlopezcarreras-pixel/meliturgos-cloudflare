@@ -1,4 +1,3 @@
-import { COUNCIL_INFERENCE_POLICY, staleCouncilDeferral } from '../teachers/council-inference-policy.js';
 // An exhausted provider attempt is a preserved, non-runnable mission, not a
 // successful implementation or permission to make a fourth identical call.
 // Only a matching approved context and a completed, unclaimed preparation phase
@@ -12,11 +11,15 @@ export function providerRetryContext(job) {
     result.implementation_proposal?.teacher_request_id || null]);
 }
 
+export function boundedCouncilDeferral({ deferred = {}, retryAt = 0 } = {}) {
+  return { ...deferred, phase: 'removed', code: 'COUNCIL_REMOVED', exhausted: true, retry_after: retryAt };
+}
+
 export function isRotatableProviderExhaustion(job) {
-  if (job?.requested_by !== 'mel-autonomy' || staleCouncilDeferral(job)) return false;
+  if (job?.requested_by !== 'mel-autonomy') return false;
   if (!['QUEUED', 'TEACHER_APPROVED'].includes(String(job?.status || '').toUpperCase())) return false;
   const delay = job?.result_json?.autonomy_deferral;
-  if (!['implementation', 'bridge', 'council'].includes(delay?.phase)) return false;
+  if (!['implementation', 'bridge'].includes(delay?.phase)) return false;
   // One recorded provider failure yields the slot. The old three-attempt
   // budget kept the same mission in front of every other one.
   if (!Number.isFinite(Number(delay.attempts)) || Number(delay.attempts) < 1
@@ -38,9 +41,7 @@ export function isRotatableProviderExhaustion(job) {
 // changed SHA/request cannot bypass the single-flight fence.
 export const ROTATABLE_PROVIDER_EXHAUSTION_SQL = `(
   status IN ('QUEUED','TEACHER_APPROVED')
-  AND (json_extract(result_json,'$.autonomy_deferral.phase') != 'council'
-    OR json_extract(result_json,'$.autonomy_deferral.inference_policy') = '${COUNCIL_INFERENCE_POLICY}')
-  AND json_extract(result_json,'$.autonomy_deferral.phase') IN ('implementation','bridge','council')
+  AND json_extract(result_json,'$.autonomy_deferral.phase') IN ('implementation','bridge')
   AND json_extract(result_json,'$.autonomy_deferral.attempts') >= 1
   AND json_extract(result_json,'$.autonomy_deferral.max_attempts') >= 1
   AND (
@@ -61,34 +62,6 @@ export const ROTATABLE_PROVIDER_EXHAUSTION_SQL = `(
   AND UPPER(COALESCE(json_extract(result_json,'$.teacher_bridge.status'),'')) NOT IN
     ('WAITING_TEACHER','PENDING','REQUESTED')
 )`;
-
-/**
- * A Council review that cannot reach an authorized provider is still a failed
- * scheduling attempt. Count one *eligible* review window, not heartbeat polls
- * or the number of model calls. This prevents zero-provider outages from
- * retaining a permanent D1 single-flight lock.
- */
-export function boundedCouncilDeferral({ job, deferred, retryAt, freshAttempts = [], now = Date.now() } = {}) {
-  const context = providerRetryContext(job);
-  const previous = job?.result_json?.autonomy_deferral;
-  const sameContext = previous?.phase === 'council' && previous?.context === context && !staleCouncilDeferral(job);
-  const previousRounds = sameContext
-    ? Math.max(0, Math.min(3, Number(previous.attempts) || 0)) : 0;
-  const previousRetryAt = Number(previous?.retry_after);
-  const stillInWindow = sameContext && Number.isFinite(previousRetryAt)
-    && previousRetryAt > now;
-  const attempts = Math.min(3, previousRounds + (stillInWindow ? 0 : 1));
-  const invokedAndFailed = Array.isArray(freshAttempts)
-    && freshAttempts.some(row => ['FAILED', 'TIMEOUT'].includes(String(row?.status || '').toUpperCase()));
-  // Existing proofs and model failure traces stay with the original job;
-  // this marker explains whether a counted round actually invoked a model.
-  return { ...deferred, phase: 'council', context, inference_policy: COUNCIL_INFERENCE_POLICY,
-    attempts, max_attempts: 3, exhausted: attempts >= 3,
-    priority_penalty: Math.max(0, Number(previous?.priority_penalty) || 0) + (attempts >= 3 && previous?.exhausted !== true ? 1 : 0),
-    last_round: stillInWindow ? previous?.last_round || 'WINDOW_PENDING'
-      : (invokedAndFailed ? 'PROVIDER_FAILURE' : 'NO_ELIGIBLE_PROVIDER_WINDOW'),
-    retry_after: stillInWindow ? previousRetryAt : retryAt };
-}
 
 // Re-queued revisions remain durable in D1, but do not own an execution slot.
 // Initial QUEUED admissions lack this marker and still get their first pass.

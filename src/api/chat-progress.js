@@ -25,7 +25,6 @@ const LABELS = Object.freeze({
   'computer.status': 'État de ton PC (Companion)',
   'computer.quick': 'Action rapide sur ton PC',
   'computer.agent': 'Action sur ton PC',
-  'model.council': 'Consultation de plusieurs modèles',
   'work.run': 'Travail de fond',
   'work.plan.list': 'Lecture de mes travaux',
   'work.plan.save': 'Enregistrement d’un plan',

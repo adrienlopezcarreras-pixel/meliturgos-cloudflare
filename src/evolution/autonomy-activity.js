@@ -1,3 +1,4 @@
+import { isRemovedCouncilRoadmapId } from '../roadmap/removed-council.js';
 import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
@@ -384,7 +385,7 @@ export function scheduledCycles(now = Date.now()) {
 // Read-only roadmap catalog. A declared objective is NOT a D1 job and never
 // reserves MAX's single-flight slot or triggers a model call.
 export function buildPassiveRoadmapCatalog(roadmap = flattenRoadmap(), jobs = [], { acceptanceJobs = [], truth = null } = {}) {
-  const rows = Array.isArray(roadmap) ? roadmap : [];
+  const rows = Array.isArray(roadmap) ? roadmap.filter(row => !isRemovedCouncilRoadmapId(row.id)) : [];
   const acceptedCodeIds = [...jobs, ...acceptanceJobs].filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
   const executionRows = truth?.available === true ? withRuntimeRecertification(rows, truth, {acceptedCodeIds}) : rows;
   const visibleRows = executionRows.filter(row => row.proof_recipe_only !== true);

@@ -5,7 +5,6 @@ import { inferChatMediaCapability } from '../api/chat-media-intent.js';
 import { collectChatMedia } from '../api/chat-media.js';
 import { buildResponseQualityInstruction, extractSubRequests } from '../api/response-quality.js';
 import { verifyIsolatedRestore } from '../backup/restore-service.js';
-import { councilOperationalCatalog, councilRecommendationRequest } from '../council/operational-catalog.js';
 import { actionsRelayDecision, applyLifeCountermeasure, respondToLifeEvent } from '../continuity/life-contingency.js';
 import { architectureFindings, storeArchitectureReport } from '../diagnostics/architecture-audit-store.js';
 import { auditDevelopment } from '../diagnostics/development-audit.js';
@@ -229,21 +228,6 @@ function proveVisionScope() {
   const full = imageAnalysisCoverage({ input_kind: 'bytes', bytes_read: true });
   if (thumbnail.complete !== false || thumbnail.error !== 'IMAGE_THUMBNAIL_ONLY' || full.complete !== true || full.scope !== 'FULL') {
     fail('VISION_SCOPE_PROOF_FAILED');
-  }
-  return { ok: true };
-}
-
-function proveCouncilCatalog() {
-  const catalog = councilOperationalCatalog({ list: () => [
-    { id: 'work.create', description: 'ouvrir un travail', enabled: true, permissions: ['work.write'], health: 'HEALTHY', risk: 'LOW' },
-    { id: 'gmail.messages.search', description: 'absent du catalogue opérationnel', enabled: true },
-  ] }, {});
-  const work = councilRecommendationRequest({ kind: 'WORK', target: 'audit hebdomadaire', summary: 'proposer' }, { parentId: 'parent-1' });
-  const again = councilRecommendationRequest({ kind: 'WORK', target: 'audit hebdomadaire' }, { parentId: 'parent-1' });
-  if (!catalog.operations.some(row => row.id === 'work.create' && row.permissions.includes('work.write'))) fail('COUNCIL_CATALOG_PRESENT_PROOF_FAILED');
-  if (catalog.operations.some(row => row.id === 'gmail.messages.search')) fail('COUNCIL_CATALOG_ABSENT_PROOF_FAILED');
-  if (work.execute !== false || work.activate !== false || work.authorized !== false || work.status !== 'PROPOSED' || work.idempotency_key !== again.idempotency_key) {
-    fail('COUNCIL_RECOMMENDATION_PROOF_FAILED');
   }
   return { ok: true };
 }

@@ -4,7 +4,6 @@ import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
 import { getAutonomyControl, setAutonomyControl, isOwnerAutonomyStop } from '../evolution/autonomy-control.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
-import {readCouncilStatus} from '../evolution/council-review.js';
 import {max2Access} from '../evolution/max2-coordination.js';
 import {max2OnlyRuntime} from '../evolution/max2-runtime-handoff.js';
 import { buildExecutionActivity } from '../evolution/max2-activity.js';
@@ -47,7 +46,7 @@ export function registerAutonomyCapabilities(bus, env = {}) {
         /^(?:ROADMAP-PROOF-)?(?:GEN2|MEL)-[A-Z0-9-]{1,44}$/.test(job.roadmap_id||'')).slice(0,3)
         .map(job=>({roadmap_id:job.roadmap_id,reviewed:job.status==='TEACHER_APPROVED'})),
       coordination:activity.coordination || null,
-      ...(activity.max2 ? { access:max2Access(env,control),council:await readCouncilStatus(env),max2: activity.max2, execution_policy: activity.execution_policy } : {}),
+      ...(activity.max2 ? { access:max2Access(env,control),council:{ removed: true, code: 'COUNCIL_REMOVED' },max2: activity.max2, execution_policy: activity.execution_policy } : {}),
       watchdog: activity.watchdog ? {
         status: activity.watchdog.status || null,
         tripped: activity.watchdog.tripped === true,

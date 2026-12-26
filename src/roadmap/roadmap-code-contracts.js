@@ -1,4 +1,6 @@
 import { proofRecipeContract } from './proof-recipe-contracts.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
+export { REMOVED_COUNCIL_ROADMAP_IDS, isRemovedCouncilRoadmapId } from './removed-council.js';
 // Every scheduled roadmap objective is a bounded software deliverable, never a declaration.
 export const ROADMAP_CODE_CONTRACT_REVISION = '2026-10-29-code-v1';
 // Historical IDs remain traceable, but never schedule or certify their replacement.
@@ -26,6 +28,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-AUDIT-02": {
+    "revision": "2026-12-26-council-retired-v1",
     "title": "Automatiser le rapport hebdomadaire du développement MAX",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
@@ -87,6 +90,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-AUDIT-06": {
+    "revision": "2026-12-26-council-retired-v1",
     "title": "Coder la comparaison du catalogue de modèles et la proposition de mesure",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
@@ -176,22 +180,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     ],
     "focus_symbols": ["ensureNextJob", "selectNextAutonomyItem", "AutonomySupervisor"],
     "max_attempts": 3,
-    "revision": "2026-11-06-consolidated-v1"
-  },
-  "MEL-FOUNDER-04": {
-    "title": "Rendre le Council indépendant, borné et lié au SHA",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/teachers/augmentio-council.js"
-    ],
-    "test_paths": [
-      "tests/augmentio-council.test.mjs"
-    ],
-    "acceptance": [
-      "Deux modèles distincts et tous les rôles requis fournissent des avis persistés; timeout, quota ou modèle unique ne produisent jamais un quorum inventé."
-    ],
-    "max_attempts": 3
+    "revision": "2026-12-26-council-retired-v1"
   },
   "MEL-FOUNDER-05": {
     "title": "Raccorder une demande WORK gratuite à un livrable consultable",
@@ -341,8 +330,8 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-UI-AUDIT-06": {
-    "revision": "2026-11-08-ui-action-receipts-v2",
-    "title": "Automatiser la recette des contrôles WORK, mémoire, Council, LoRA et connexions",
+    "revision": "2026-12-26-council-retired-v1",
+    "title": "Automatiser la recette des contrôles WORK, mémoire, LoRA et connexions",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
@@ -387,11 +376,11 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
       "tests/autonomy-readiness.test.mjs"
     ],
     "acceptance": [
-      "Les cinq indices métier restent des données du rapport, jamais des priorités P4; les statuts sont calculés depuis les preuves et le matériel absent reste en attente externe.",
+      "Les cinq indices métier restent des données du rapport, jamais des priorités ; la priorité Council retirée ne bloque plus et ne reçoit aucune preuve ; les statuts sont calculés depuis les preuves et le matériel absent reste en attente externe.",
       "Les lignes calculées distinguent code livré, preuves d’usage et acceptation externe; une dépendance absente ou un appareil non testé interdit 100 pour cent."
     ],
     "max_attempts": 3,
-    "revision": "2026-11-06-consolidated-v1"
+    "revision": "2026-12-26-council-retired-v1"
   },
   "MEL-MANIFEST-04": {
     "title": "Raccorder la sauvegarde vérifiée au garde de changement risqué",
@@ -606,37 +595,6 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "focus_symbols": ["requestJson", "registerGoogleWorkspaceCapabilities"],
     "max_attempts": 3
   },
-  "MEL-COUNCIL-OPS-01": {
-    "title": "Raccorder le catalogue opérationnel au contexte des avis Council",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/council/operational-catalog.js"
-    ],
-    "test_paths": [
-      "tests/council-operational-catalog.test.mjs"
-    ],
-    "acceptance": [
-      "Les avis reçoivent les descripteurs réellement enregistrés avec permissions et disponibilité; un outil absent reste absent de la recommandation exécutable."
-    ],
-    "max_attempts": 3
-  },
-  "MEL-COUNCIL-OPS-02": {
-    "title": "Implémenter les demandes Council typées vers les files canoniques",
-    "mode": "IMPLEMENT",
-    "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
-    "code_paths": [
-      "src/council/operational-catalog.js",
-      "src/council/model-task-learning.js"
-    ],
-    "test_paths": [
-      "tests/council-operational-catalog.test.mjs"
-    ],
-    "acceptance": [
-      "Une recommandation LoRA, veille ou WORK devient une demande liée au parent avec clé idempotente; aucune activation ou exécution non autorisée n’est implicite."
-    ],
-    "max_attempts": 3
-  },
   "MEL-LORA-CHAT-01": {
     "title": "Raccorder les défauts comportementaux au corpus LoRA et à sa recette",
     "mode": "IMPLEMENT",
@@ -679,6 +637,7 @@ export function roadmapContractRevision(roadmapId) {
 }
 
 export function roadmapCodeContract(id) {
+  if (isRemovedCouncilRoadmapId(id)) return null;
   const parentId = String(id || '').slice('ROADMAP-PROOF-'.length);
   return ROADMAP_CODE_CONTRACTS[id] || proofRecipeContract(id, ROADMAP_CODE_CONTRACTS[parentId]);
 }
@@ -691,7 +650,7 @@ export function codeContractForRoadmapJob(job) {
 // A manifest/accounting objective must not edit its own declaration to pass.
 // The approved code and regression files define the deliverable, not a status.
 export function assertRoadmapCodeChanges(job, changes = []) {
-  if (job?.requested_by === 'mel-autonomy' && ROADMAP_RETIRED_IDS[job?.optional_context?.roadmap_id])
+  if (job?.requested_by === 'mel-autonomy' && (ROADMAP_RETIRED_IDS[job?.optional_context?.roadmap_id] || isRemovedCouncilRoadmapId(job?.optional_context?.roadmap_id)))
     throw Object.assign(new Error('ROADMAP_ITEM_RETIRED'), { code: 'ROADMAP_ITEM_RETIRED' });
   const contract = codeContractForRoadmapJob(job);
   if (!contract) return;

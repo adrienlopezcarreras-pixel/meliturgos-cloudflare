@@ -4,7 +4,6 @@ import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {createCoreObserver,readCoreSupervision} from '../src/diagnostics/core-supervision.js';
 import {readMax2OneClickPolicy,makeMax2OneClickIntent} from '../src/evolution/max2-one-click-policy.js';
 import {maybeHandleAutonomyApi} from '../src/evolution/autonomy-api.js';
-import {readCouncilStatus} from '../src/evolution/council-review.js';
 import {inferAutonomyControlIntent} from '../src/evolution/chat-intent.js';
 import {coreMessages,max2Access,activeLesson,expertQuestion,max2Decision} from '../src/evolution/max2-coordination.js';
 import worker from '../src/index.js';
@@ -83,7 +82,7 @@ test('authenticated chat reads CORE with no inference, no new job and no synthet
   const r=await worker.fetch(post(text),env);
   const d=await r.json();
   assert.equal(r.status,200,JSON.stringify(d).slice(0,300));assert.match(d.text,/MAX2 est en pause/);
-  assert.match(d.text,/Arrêt propriétaire/);assert.match(d.text,/Aucune revue du Council/);
+  assert.match(d.text,/Arrêt propriétaire/);assert.doesNotMatch(d.text,/revue du Council/);
   assert.match(d.text,/Dernier cycle observé/);assert.equal(d.tool_results[0].capability,'autonomy.status');
  }
  const promises=[];
@@ -115,7 +114,7 @@ test('CORE anticipates local expiry and refuses to infer a mandate from runtime 
   assert.equal(inferAutonomyControlIntent(question).id,'autonomy.status');
 });
 
-test('owner decisions require fresh review, exact input, authenticated explicit confirmation and one winning update',async t=>{
+test('retired Council approval route remains authenticated and cannot alter historical records',async t=>{
  const DB=await setup(t);
  const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'test-only'};
  const path='https://mel.example/api/gen2/autonomy/council-owner-approval';
@@ -125,45 +124,15 @@ test('owner decisions require fresh review, exact input, authenticated explicit 
  const head='f'.repeat(40),key='council-review:'+head;
  const record={head,base:'b'.repeat(40),diff_sha256:'c'.repeat(64),jobs:['j'],non_sensitive_promotion:true,
   attempts:10,decision:'COUNCIL_UNAVAILABLE',reviews:[{model:'m',verdict:null,error:'NO_REPLY',summary:'private test'}]};
- const write=patch=>{
-  const r={...record,...patch};
-  return DB.prepare('INSERT OR REPLACE INTO dev_bridge_state VALUES(?,?,?,?)').bind(key,now,r.decision,JSON.stringify(r)).run();
- };
- await write({});
- const [summary]=await readCouncilStatus(env);
- assert.equal(summary.action,'OWNER_EXCEPTION');
- assert.doesNotMatch(JSON.stringify(summary),/private test|digest|key|diff_sha/);
- assert.match(coreMessages({council:summary,now})[0].title,/Council/);
- const proposal=async()=>{
-  const d=await (await call()).json(),r=d.reviews[0];
-  return {key:r.key,action:r.action,expected_sha:r.head,expected_digest:r.digest};
- };
- const accepted=await proposal();
- assert.equal((await call(accepted,false)).status,401);
- assert.equal((await call(accepted,true,'https://invalid.example')).status,400);
- assert.equal((await call({key})).status,400);
- assert.equal((await call({...accepted,action:'CONFIRM_PC'})).status,409);
- assert.equal((await call({...accepted,expected_sha:'d'.repeat(40)})).status,409);
- await write({base:'a'.repeat(40)});
- assert.equal((await call(accepted)).status,409);
- for(const patch of [{decision:'REJECTED'},{decision:'INSUFFICIENT_REVIEWERS'},{mode:'VERIFY_EXISTING'},
-   {non_sensitive_promotion:false},{attempts:9},{reviews:[{verdict:'REJECT'}]},
-   {reviews:[{verdict:null,error:'COUNCIL_COMPANION_INPUT_TOO_LARGE'}]}]){
-  await write(patch);
-  assert.equal((await readCouncilStatus(env))[0].action,null);
-  assert.equal((await call(accepted)).status,409);
+ await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind(key,now,record.decision,JSON.stringify(record)).run();
+ const body={key,action:'OWNER_EXCEPTION',expected_sha:head,expected_digest:record.diff_sha256};
+ assert.equal((await call(body,false)).status,401);
+ for(const response of [await call(),await call(body),await call(body,true,'https://invalid.example')]){
+  assert.equal(response.status,410);
+  assert.deepEqual(await response.json(),{ok:false,code:'COUNCIL_REMOVED'});
  }
- await write({});
- const attempts=await Promise.all(Array.from({length:12},()=>call(accepted)));
- assert.equal(attempts.filter(r=>r.ok).length,1);
  const result=JSON.parse((await DB.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(key).first()).metadata_json);
- assert.equal(result.approval_source,'OWNER_EXCEPTION');
- assert.equal(result.council_decision,'COUNCIL_UNAVAILABLE');assert.deepEqual(result.reviews,record.reviews);
- await write({decision:'OWNER_APPROVAL_REQUIRED'});
- const pc=await proposal();
- assert.equal(pc.action,'CONFIRM_PC');
- assert.equal((await call(pc)).status,200);
- assert.equal((await call(pc)).status,409);
+ assert.deepEqual(result,record);
 });
 
 test('manual owner launch requires a signed exact release, respects STOP and cannot be replayed',async t=>{
@@ -725,7 +694,7 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  }
  const report=await ask('fais moi un étatde lieux de max pour gpt qui te corrige');
  assert.match(report,/MEL-SOV-02/);
- assert.match(report,/Council/);
+ assert.doesNotMatch(report,/Council/);
  assert.match(report,/Couverture des tests/);
  assert.match(report,/MAX2_LOCAL_PLAN_COMMAND_UNRESOLVED/);
  assert.match(report,/UTC/);
@@ -733,7 +702,7 @@ test('MAX2 report and French clarifications are read-only and use the latest mat
  await observe('MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED');
  for(const question of ['tu commences à comprendre commenttu fonctionnes alors ?', 'le fonctionnement de ton max je veux dire']){
   const answer=await ask(question);
-  assert.match(answer,/CORE/);assert.match(answer,/Teacher/);assert.match(answer,/tests/);assert.match(answer,/Council/);
+  assert.match(answer,/CORE/);assert.match(answer,/Teacher/);assert.match(answer,/tests/);assert.doesNotMatch(answer,/Council/);
   assert.match(answer,/MAX2_LOCAL_TEACHER_REINSPECTION_REQUIRED/);
   assert.doesNotMatch(answer,/PLAN_COMMAND_UNRESOLVED/);
  }

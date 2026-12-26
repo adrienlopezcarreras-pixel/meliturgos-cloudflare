@@ -36,7 +36,7 @@ function fixture() {
   return { repository, env, aiCalls, fetchCalls, fetchImpl };
 }
 
-test('owner development request persists, runs Council first, inspects candidate code and waits for Teacher', async () => {
+test('owner development request persists, inspects exact candidate and waits for Teacher without Council', async () => {
   const f = fixture();
   const result = await enqueueOwnerDevelopmentRequest({
     env: f.env,
@@ -54,7 +54,7 @@ test('owner development request persists, runs Council first, inspects candidate
   assert.ok(result.teacher.request_id);
   assert.equal(result.candidate_only, true);
   assert.equal(result.zero_added_cost, true);
-  assert.ok(f.aiCalls.length >= 2, 'Council-first must call at least two explicitly zero-cost configured models');
+  assert.deepEqual(f.aiCalls, [], 'removed Council must never invoke models');
   assert.ok(f.fetchCalls.some((url) => url.includes('raw.githubusercontent.com')), 'candidate code must be inspected before Teacher review');
 
   const stored = await f.repository.get(result.job_id);
@@ -87,6 +87,9 @@ test('live capability inventory turns a real owner gap into a persisted Module L
   assert.equal(stored.plan_json.module_lab.stage, 'need');
   assert.equal(stored.plan_json.module_lab.status, 'NEED_READY');
   assert.equal(stored.plan_json.module_lab.code_generation_allowed, false);
+  assert.equal(stored.plan_json.module_lab.development_authorized,false);
+  assert.equal(stored.plan_json.module_lab.authorization_status,'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED');
+  assert.deepEqual(f.aiCalls,[]);
   assert.equal(stored.plan_json.module_lab.activation_allowed, false);
   assert.equal(stored.plan_json.module_lab.teacher_required, true);
   assert.ok(stored.plan_json.module_lab.manifest_id.startsWith('mel-'));

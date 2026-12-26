@@ -261,7 +261,6 @@ export const families = [
       "release-tools/predeploy-backup-refresh/worker.js",
       "scripts/companion-historical-fence-release-policy.mjs",
       "tests/companion-historical-fence-release-policy.test.mjs",
-      "scripts/check-release-council-proof.mjs",
       "scripts/check-release-proof-shell.mjs",
       "scripts/check-syntax.mjs",
       "scripts/ci/mel-runtime-plan.mjs",
@@ -325,7 +324,6 @@ export const families = [
       "tests/phase5-web-research.test.mjs",
       "tests/predeploy-backup-refresh-multipart.test.mjs",
       "tests/predeploy-d1-backup-large-table.test.mjs",
-      "tests/release-council-proof.test.mjs",
       "tests/release-candidate-test-reuse.test.mjs",
       "tests/release-weekly-heavy-proofs.test.mjs",
       "tests/verified-release-owner-start.test.mjs",
@@ -615,7 +613,6 @@ export const families = [
     "scripts/rebase-prepared-packages.mjs",
     "tests/rebase-prepared-packages.test.mjs",
     "src/evolution/**",
-    "tests/council-batch-review.test.mjs",
     "src/maintenance/**",
     "release-tools/predeploy-backup-refresh/system-restore-proof.mjs",
     "release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs",
@@ -1197,19 +1194,6 @@ export const families = [
   ],
   "install": true,
   "check": true
-},
-{
-  "name": "mel-council-03-teacher-handoff-ci",
-  "paths": [
-    "src/teachers/**",
-    "tests/gen2/runtime-teacher-handoff.test.mjs",
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    ".github/workflows/mel-council-03-teacher-handoff-ci.yml"
-  ],
-  "tests": [
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    "tests/gen2/runtime-teacher-handoff.test.mjs"
-  ]
 },
 {
   "name": "gen2-36-platform-connectors-ci",

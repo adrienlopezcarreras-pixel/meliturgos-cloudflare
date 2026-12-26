@@ -58,3 +58,7 @@ async function inspectSources(paths){
     assert.ok(Buffer.from(read.content).equals(file),path);
   }
 }
+
+test('pinned code reader preserves the Teacher reservation regression helper',async()=>{
+  await inspectSources(['tests/helpers/max2-teacher-reservation-tests.mjs']);
+});

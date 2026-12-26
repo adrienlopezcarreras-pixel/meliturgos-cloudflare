@@ -1,3 +1,4 @@
+import { assertModuleLabInspection } from './module-lab-artifacts.js';
 import { isMax2LocalOnly } from '../evolution/max2-local-only-policy.js';
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest, authorizeDevelopmentPlan } from '../evolution/development-preflight.js';
 
@@ -12,22 +13,10 @@ function requireAdapter(name, value) {
   return value;
 }
 
-function requireStageEvidence(stage, value, predicate, code) {
-  if (!predicate(value)) {
-    throw Object.assign(new Error(code), { code, stage, status: 409 });
-  }
-  return value;
-}
-
-function stageInput(accepted, context) {
-  // Each adapter owns its copy. Live context may include non-cloneable handles.
-  return { ...structuredClone(accepted), context };
-}
-
 function sanitizedArtifact(value) {
   if (value == null) return null;
   const raw = JSON.stringify(value);
-  if (/(?:password|api[_ -]?key|authorization|bearer\s|\btoken\b|\botp\b|secret\s*[=:])/i.test(raw)) {
+  if (typeof raw !== 'string' || /(?:password|api[_ -]?key|authorization|bearer\s|\btoken\b|\botp\b|secret\s*[=:])/i.test(raw)) {
     throw Object.assign(new Error('MODULE_LAB_SECRET_LIKE_ARTIFACT'), {
       code: 'MODULE_LAB_SECRET_LIKE_ARTIFACT',
       status: 400,
@@ -43,158 +32,72 @@ function sanitizedArtifact(value) {
 }
 
 /**
- * Canonical GEN2-16 development path.
- *
- * Invariants:
- * - Council preflight is always first.
- * - Code inspection must complete before a spec can be authorized.
- * - Generation cannot happen before the plan gate.
- * - Validation, tests, sandbox and security review all fail closed.
- * - This function stops at CANDIDATE. Activation remains a separate release gate.
+ * Read-only evidence collection. The inspection adapter is supplied by the
+ * trusted runtime, not by an HTTP request. Preflight authorizes no model,
+ * spec, generation, test execution, sandbox execution or activation here.
  */
-export async function runModuleLabPipeline({
-  env,
-  goal,
-  context = {},
-  pool,
-  minResponses = 2,
-  inspect,
-  spec,
-  generate,
-  validate,
-  test,
-  sandbox,
-  securityReview,
-} = {}) {
-  const stages = [];
-
+export async function inspectModuleLabRequest({ env, goal, context = {}, signal, inspect } = {}) {
   const local = isMax2LocalOnly(env, context?.work_dag)
     || context?.execution_policy === 'LOCAL_ONLY' || context?.executionPolicy === 'LOCAL_ONLY'
     || context?.local_only === true;
-  // The local preflight allows inspection only. The original Council result
-  // must still reach authorizeDevelopmentPlan, even if an adapter edits its copy.
-  const preflight = local ? prepareLocalDevelopmentRequest({ goal, context })
-    : await prepareDevelopmentRequest({
-      env, goal, context, pool, minResponses,
+  const preflight = local
+    ? prepareLocalDevelopmentRequest({ goal, signal })
+    : await prepareDevelopmentRequest({ goal, signal });
+  if (preflight?.code_inspection_allowed !== true || preflight?.code_generation_allowed !== false) {
+    throw Object.assign(new Error('MODULE_LAB_INSPECTION_NOT_AUTHORIZED'), {
+      code: 'MODULE_LAB_INSPECTION_NOT_AUTHORIZED', stage: 'INSPECTION', status: 409,
     });
-  stages.push({ stage: 'AI_STATE_OF_PLAY', status: 'PASS' });
-
-  const inspection = sanitizedArtifact(await requireAdapter('inspect', inspect)(stageInput({
+  }
+  signal?.throwIfAborted();
+  const inspection = sanitizedArtifact(await requireAdapter('inspect', inspect)({
     goal: preflight.goal,
-    council: preflight.council,
-  }, context)));
-  requireStageEvidence(
-    'inspect',
-    inspection,
-    value => value?.status === 'COMPLETE' && Array.isArray(value?.evidence) && value.evidence.length > 0,
-    'MODULE_LAB_INSPECTION_INCOMPLETE',
-  );
-  stages.push({ stage: 'INSPECTION', status: 'PASS' });
-
-  const authorization = authorizeDevelopmentPlan(preflight, inspection);
-  stages.push({ stage: 'PLAN_GATE', status: 'PASS' });
-
-  const specification = sanitizedArtifact(await requireAdapter('spec', spec)(stageInput({
-    goal: preflight.goal,
-    council: preflight.council,
-    inspection,
-    authorization,
-  }, context)));
-  requireStageEvidence(
-    'spec',
-    specification,
-    value => value?.status === 'COMPLETE' && typeof value?.module_id === 'string' && value.module_id.trim().length > 0
-      && Array.isArray(value?.acceptance_criteria) && value.acceptance_criteria.length > 0,
-    'MODULE_LAB_SPEC_INCOMPLETE',
-  );
-  stages.push({ stage: 'SPEC', status: 'PASS' });
-
-  const generated = sanitizedArtifact(await requireAdapter('generate', generate)(stageInput({
-    goal: preflight.goal,
-    specification,
-    inspection,
-    council: preflight.council,
-  }, context)));
-  requireStageEvidence(
-    'generate',
-    generated,
-    value => value?.status === 'GENERATED' && typeof value?.candidate_ref === 'string' && value.candidate_ref.trim().length > 0,
-    'MODULE_LAB_GENERATION_INCOMPLETE',
-  );
-  stages.push({ stage: 'GENERATE', status: 'PASS' });
-
-  const validation = sanitizedArtifact(await requireAdapter('validate', validate)(stageInput({
-    specification,
-    generated,
-  }, context)));
-  requireStageEvidence(
-    'validate',
-    validation,
-    value => value?.status === 'PASS',
-    'MODULE_LAB_VALIDATION_FAILED',
-  );
-  stages.push({ stage: 'VALIDATE', status: 'PASS' });
-
-  const testResult = sanitizedArtifact(await requireAdapter('test', test)(stageInput({
-    specification,
-    generated,
-    validation,
-  }, context)));
-  requireStageEvidence(
-    'test',
-    testResult,
-    value => value?.status === 'PASS' && Number.isSafeInteger(value.tests_run)
-      && value.tests_run > 0 && value.tests_failed === 0,
-    'MODULE_LAB_TESTS_FAILED',
-  );
-  stages.push({ stage: 'TEST', status: 'PASS' });
-
-  const sandboxResult = sanitizedArtifact(await requireAdapter('sandbox', sandbox)(stageInput({
-    specification,
-    generated,
-    test: testResult,
-  }, context)));
-  requireStageEvidence(
-    'sandbox',
-    sandboxResult,
-    value => value?.status === 'PASS',
-    'MODULE_LAB_SANDBOX_FAILED',
-  );
-  stages.push({ stage: 'SANDBOX', status: 'PASS' });
-
-  const security = sanitizedArtifact(await requireAdapter('securityReview', securityReview)(stageInput({
-    specification,
-    generated,
-    validation,
-    test: testResult,
-    sandbox: sandboxResult,
-  }, context)));
-  requireStageEvidence(
-    'securityReview',
-    security,
-    value => value?.status === 'PASS' && value.blocking_findings === false,
-    'MODULE_LAB_SECURITY_REVIEW_FAILED',
-  );
-  stages.push({ stage: 'SECURITY_REVIEW', status: 'PASS' });
-
+    preflight: structuredClone(preflight),
+    context,
+    signal,
+  }));
+  signal?.throwIfAborted();
+  assertModuleLabInspection(inspection);
+  if (['authorized','development_allowed','code_generation_allowed','activation_allowed']
+      .some(key => Object.hasOwn(inspection,key) && inspection[key] !== false)) {
+    throw Object.assign(new Error('MODULE_LAB_INSPECTION_AUTHORITY_INVALID'), {
+      code: 'MODULE_LAB_INSPECTION_AUTHORITY_INVALID', stage: 'INSPECTION', status: 409,
+    });
+  }
   return {
     ok: true,
-    status: 'CANDIDATE',
+    status: 'INSPECTED_AWAITING_AUTHORIZATION',
     goal: preflight.goal,
-    module_id: specification.module_id,
-    candidate_ref: generated.candidate_ref,
+    preflight,
+    inspection,
+    development_allowed: false,
+    code_generation_allowed: false,
     activation_allowed: false,
     release_gate_required: true,
-    stages,
-    evidence: {
-      council: preflight.council,
-      inspection,
-      specification,
-      generated,
-      validation,
-      test: testResult,
-      sandbox: sandboxResult,
-      security,
-    },
+    stages: [
+      { stage: 'INSPECTION', status: 'PASS' },
+      { stage: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION', status: 'BLOCKED' },
+    ],
   };
+}
+
+/**
+ * Existing development entrypoint remains fail-closed. It may now collect
+ * code-inspection evidence, but no independently qualified grant is wired
+ * into this pipeline yet. Do not treat inspection or a historical Council
+ * report as permission to call downstream mutating adapters.
+ */
+export async function runModuleLabPipeline(options = {}) {
+  const report = await inspectModuleLabRequest(options);
+  try {
+    authorizeDevelopmentPlan(report.preflight, report.inspection);
+  } catch (error) {
+    if (error?.code !== 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED') throw error;
+  }
+  // Even if the general preflight later gains a new mode, this pipeline
+  // needs its own trusted runtime wiring before it may execute generation.
+  throw Object.assign(new Error('INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'), {
+    code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
+    stage: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION',
+    status: 409,
+  });
 }

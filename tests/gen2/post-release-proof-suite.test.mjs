@@ -9,7 +9,6 @@ const workflows = [
   'activate-platform-capabilities.yml',
   'live-connections-production-proof.yml',
   'mel-sov-01-live-proof.yml',
-  'council-rich-ui-production-proof.yml',
 ];
 const disabledProof = 'persistent-capability-stress-live-proof.yml';
 
@@ -47,16 +46,15 @@ test('post-release proofs use the same immutable release SHA; shared-lease proof
   // Proofs sharing the production lease group are chained (GitHub cancels
   // all but one pending run of a concurrency group), each still runs always().
   assert.match(section('persistent-stress'), /needs: \[resolve, platform\]/);
-  assert.match(section('council-rich-ui'), /needs: \[resolve, persistent-stress\]/);
-  assert.match(section('sovereignty'), /needs: \[resolve, council-rich-ui\]/);
-  for (const name of ['persistent-stress', 'council-rich-ui', 'sovereignty']) {
+  assert.match(section('sovereignty'), /needs: \[resolve, persistent-stress\]/);
+  for (const name of ['persistent-stress', 'sovereignty']) {
     assert.match(section(name), /if: always\(\) && needs\.resolve\.result == 'success'/, name);
     assert.match(section(name), /expected_sha: \$\{\{ needs\.resolve\.outputs\.expected_sha \}\}/, name);
   }
-  assert.match(source, /summary:\n\s+needs: \[resolve, platform, persistent-stress, workers-ai-proof-refresh, council-rich-ui, connections, sovereignty\]/);
+  assert.match(source, /summary:\n\s+needs: \[resolve, platform, persistent-stress, workers-ai-proof-refresh, connections, sovereignty\]/);
   assert.match(source, /if\(values\.some\(value=>value!=='success'\)\) process\.exit\(1\)/);
   // Releases run the light gates; the AI-heavy proofs run weekly on the deployed SHA.
-  for (const name of ['persistent-stress', 'council-rich-ui', 'sovereignty']) {
+  for (const name of ['persistent-stress', 'sovereignty']) {
     assert.match(section(name), /needs\.resolve\.outputs\.full == 'true'/, name);
   }
   assert.match(source, /cron: '41 4 \* \* 1'/);
@@ -92,7 +90,7 @@ test('canonical deployment cannot be green before the post-release health suite 
 });
 
 
-test('Council proof refresh is short-lived, fail-closed and not silently cancelled', async () => {
+test('Workers AI proof refresh is short-lived, fail-closed and not silently cancelled', async () => {
   const [refresh, suite] = await Promise.all([
     readFile(new URL('../../.github/workflows/workers-ai-zero-cost-proof-refresh.yml', import.meta.url), 'utf8'),
     readFile(new URL('../../.github/workflows/post-release-proof-suite.yml', import.meta.url), 'utf8'),
@@ -118,7 +116,6 @@ test('all production mutation workflows retain one shared FIFO queue instead of 
     'mel-sov-01-live-proof.yml',
     'persistent-capability-stress-live-proof.yml',
     'activate-platform-capabilities.yml',
-    'council-rich-ui-production-proof.yml',
   ];
   for (const name of protectedWorkflows) {
     const source = await readFile(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');

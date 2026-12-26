@@ -42,11 +42,12 @@ test('MAX candidate promotion authorizes only a fresh explicit unpaused owner MA
 
 test('both main promotion paths and both release dispatches recheck owner control', () => {
   const guardedPushes = workflow.match(/if ! owner_max_still_authorizes_promotion; then exit 0; fi\n\s+git -c http\.https:\/\/github\.com\/\.extraheader= push/g) || [];
-  assert.equal(guardedPushes.length, 2, 'empty diff and Council-approved diff each revalidate STOP');
+  assert.equal(guardedPushes.length, 2, 'empty and non-empty diffs each revalidate STOP');
   const guardedDispatches = workflow.match(/if owner_max_still_authorizes_promotion; then\n\s+dispatch_release/g) || [];
   assert.equal(guardedDispatches.length, 2, 'release launch also requires a fresh owner authorization');
-  assert.ok(workflow.includes('COUNCIL_REVIEW $CAND -> $DECISION'));
-  assert.ok(workflow.includes('if [ "$DECISION" != "APPROVED" ]'));
+  assert.match(workflow, /\.head_sha==\$head and \.head_branch=="candidate\/mel-clean-autonomy"/);
+  assert.match(workflow, /\.status=="completed" and \.conclusion=="success"/);
+  assert.match(workflow, /if ! owner_max_still_authorizes_promotion; then\s+echo "::notice title=MEL release::OWNER_STOP_BEFORE_RECOVERY/);
   assert.ok(workflow.includes('if [ "$MAX" != "true" ]'));
   assert.ok(workflow.includes('OWNER_STOP_BEFORE_PROMOTION'));
 });

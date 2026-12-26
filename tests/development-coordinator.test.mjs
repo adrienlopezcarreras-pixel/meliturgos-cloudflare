@@ -9,10 +9,11 @@ const councilResponses = [
   { provider: 'mock-zero-b', model: 'b1', zero_added_cost: true, summary: 'Require code inspection and complete validation evidence.' },
 ];
 
-test('teacher review request requires council and complete code inspection', () => {
-  assert.throws(() => createTeacherReviewRequest({ goal: 'x' }), /TEACHER_COUNCIL_REQUIRED/);
-  assert.throws(() => createTeacherReviewRequest({ goal: 'x', council: {}, inspection: { status: 'PARTIAL', evidence: [] } }), /TEACHER_COUNCIL_INCOMPLETE/);
-  assert.throws(() => createTeacherReviewRequest({ goal: 'x', council: completeTeacherCouncil(), inspection: { status: 'PARTIAL', evidence: [] } }), /TEACHER_INSPECTION_INCOMPLETE/);
+test('teacher review request requires complete inspection and an exact candidate SHA', () => {
+  assert.throws(() => createTeacherReviewRequest({ goal: 'x' }), /TEACHER_INSPECTION_REQUIRED/);
+  assert.throws(() => createTeacherReviewRequest({ goal: 'x', inspection: { status: 'PARTIAL', evidence: [] } }), /TEACHER_INSPECTION_INCOMPLETE/);
+  assert.throws(() => createTeacherReviewRequest({ goal: 'x', inspection: { status: 'COMPLETE', evidence: [{}] } }), /TEACHER_TARGET_SHA_REQUIRED/);
+  assert.throws(() => createTeacherReviewRequest({ goal: 'x', inspection: { status: 'COMPLETE', evidence: [{}] }, candidate: { sha: 'abc' } }), /TEACHER_TARGET_SHA_REQUIRED/);
 });
 
 test('teacher review contract redacts secret-like keys and requires matching request id and exact SHA', () => {
@@ -20,6 +21,7 @@ test('teacher review contract redacts secret-like keys and requires matching req
     goal: 'Ajouter une compétence de test',
     council: completeTeacherCouncil(),
     inspection: { status: 'COMPLETE', evidence: [{ path: 'src/router.js' }] },
+    candidate: { sha: TEST_CANDIDATE_SHA },
     spec: { purpose: 'test' },
     security: { token: 'should-not-leak', note: 'safe' },
   });

@@ -8,22 +8,17 @@ import { D1DevJobRepository, isDedicatedMelWorkJob } from './d1-dev-job-reposito
 import { D1BridgeRepository } from './d1-bridge-repository.js';
 import { AutonomySupervisor } from '../evolution/autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
-import { getAutonomyControl, setAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
+import { getAutonomyControl, readAutonomyControl, setAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
 import { beginAutomaticRepair, repairLane } from '../evolution/autonomy-repair.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
 import { jobActivityTimestamp } from '../evolution/autonomy-job-epoch.js';
-import { prepareDevelopmentRequest } from '../evolution/development-preflight.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
+import { inspectIndependentTeacherCandidate } from '../teachers/independent-review-inspection.js';
 import { queueRuntimeTeacherRequest, applyRuntimeTeacherReply } from '../teachers/runtime-teacher-bridge.js';
 import { mirrorRuntimeTeacherRequestToGitHub } from '../teachers/github-request-mirror.js';
 import { mirrorOwnerChatTeacherRequestToGitHub } from '../teachers/owner-chat-teacher-mirror.js';
 import { reconcileRuntimeCompletions } from '../teachers/github-completion-reconciler.js';
 import { localBridgeFallbackAllowed, maybeDispatchCloudBridge } from '../evolution/cloud-bridge-dispatch.js';
-
-function boundedInspection(value) {
-  requireValue(value && value.status === 'COMPLETE' && Array.isArray(value.evidence) && value.evidence.length > 0, 'CODE_INSPECTION_REQUIRED', 422);
-  return value;
-}
 
 function objectOrEmpty(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -129,7 +124,7 @@ async function mirrorTeacherImmediately({ env, repo, job, state, fetchImpl = fet
   return { status: 'SKIPPED_UNSUPERVISED_REQUESTER', requested_by: job.requested_by || null };
 }
 
-export function devRuntime(request, env, { repository = null, bridgeRepository = null, roadmap = null, runAutonomyTick = runAutonomyRuntimeTick, dispatchCloudBridge = maybeDispatchCloudBridge } = {}) {
+export function devRuntime(request, env, { repository = null, bridgeRepository = null, roadmap = null, runAutonomyTick = runAutonomyRuntimeTick, dispatchCloudBridge = maybeDispatchCloudBridge, teacherFetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (!path.startsWith('/api/professor/dev') && !path.startsWith('/api/dev-bridge')) return null;
@@ -168,7 +163,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
           'code.status', 'code.tree', 'code.search', 'code.read', 'code.diff',
           'dev.plan', 'dev.create_candidate', 'dev.apply_change', 'dev.test',
           'dev.report', 'dev.rollback', 'dev.commit', 'dev.autonomy.next', 'dev.autonomy.tick',
-          'dev.council.preflight', 'dev.teacher.request', 'dev.teacher.reply',
+          'dev.teacher.request', 'dev.teacher.reply',
         ],
       });
     }
@@ -254,20 +249,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
         'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
-      const preflight = await prepareDevelopmentRequest({
-        env,
-        goal: job.goal,
-        context: {
-          ...(job.optional_context && typeof job.optional_context === 'object' ? job.optional_context : {}),
-          job_id: job.id,
-          origin: 'dev-bridge-runtime',
-        },
-        minResponses: Math.max(2, Math.min(12, Number(body.minResponses) || 2)),
-      });
-      const plan = job.plan_json && typeof job.plan_json === 'object' ? { ...job.plan_json } : {};
-      plan.preflight = preflight;
-      const updated = await repo.update(job.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' });
-      return Response.json({ ok: true, job_id: job.id, status: updated.status, preflight });
+      return Response.json({ ok: false, code: 'COUNCIL_REMOVED', job_id: job.id }, { status: 410 });
     }
 
     if (path === '/api/dev-bridge/teacher/request' && request.method === 'POST') {
@@ -277,36 +259,52 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
         'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
-      const preflight = job.plan_json?.preflight;
-      requireValue(preflight?.stage === 'AI_STATE_OF_PLAY_COMPLETE' && preflight?.council, 'AI_PREFLIGHT_REQUIRED', 409);
-      const inspection = boundedInspection(body.inspection);
+      // Automatic and owner-chat requests keep their canonical scheduler
+      // fences. The manual Professor route is a review-only entry point.
+      requireValue(!oidcBridge && job.requested_by === 'professor',
+        'TEACHER_MANUAL_REVIEW_REQUIRED', 409);
+      requireValue(!isMax2ReceiptMission(job) &&
+        ['QUEUED', 'PLANNING', 'COUNCIL_COMPLETE'].includes(job.status) &&
+        job.approval_status === 'PENDING' && !job.result_json?.teacher_bridge,
+        'TEACHER_MANUAL_JOB_INELIGIBLE', 409);
+      const checkOwnerControl = async () => {
+        if (!env?.DB) return; // the explicitly injected memory repository is for tests
+        const control = await readAutonomyControl(env.DB);
+        requireValue(control.paused !== true && control.owner_stopped !== true &&
+          !isLegacyOwnerMaxStop(control) && !control.repair && !control.repair_invalid,
+          'TEACHER_OWNER_STOP_OR_PAUSE', 409);
+      };
+      await checkOwnerControl();
+      const { candidate, inspection } = await inspectIndependentTeacherCandidate({
+        env, job, requested: body.inspection, candidate: body.candidate, fetchImpl: teacherFetchImpl,
+      });
       const requestPackage = createTeacherReviewRequest({
         goal: job.goal,
-        council: preflight.council,
         inspection,
-        spec: body.spec || {},
-        candidate: body.candidate || null,
-        patchSummary: body.patch_summary || null,
-        tests: body.tests || [],
-        security: body.security || null,
-        unknowns: body.unknowns || [],
-        rollback: body.rollback || null,
+        spec: {
+          candidate_only: true, code_generation_allowed: false,
+          objective: job.goal, requested_spec: objectOrEmpty(body.spec),
+        },
+        candidate,
+        patchSummary: 'Manual review of exact repository evidence; no code was generated.',
+        tests: [],
+        security: { candidate_only: true, production_deploy_allowed: false },
+        unknowns: ['Caller-submitted findings and test results are not verified; independent review and candidate tests are still required.'],
         provenance: {
-          ...(body.provenance && typeof body.provenance === 'object' ? body.provenance : {}),
-          job_id: job.id,
-          producer: 'MEL_RUNTIME',
-          branch: job.candidate_branch || body.candidate?.branch || null,
+          source: 'MEL_RUNTIME_MANUAL_REVIEW', job_id: job.id,
+          repository: candidate.repository, branch: candidate.branch, target_sha: candidate.sha,
         },
       });
       const state = await queueRuntimeTeacherRequest(repo, job.id, requestPackage, {
         inspection_status: inspection.status,
         runtime_generated: true,
-        preflight_stage: preflight.stage,
-      });
+        preflight_stage: 'INDEPENDENT_REVIEW_ONLY',
+        candidate_sha: candidate.sha,
+      }, { expected: job, beforeWrite: checkOwnerControl });
       const persistedJob = await repo.get(job.id);
       let teacherTransport;
       try {
-        teacherTransport = await mirrorTeacherImmediately({ env, repo, job: persistedJob, state, fetchImpl: fetch });
+        teacherTransport = await mirrorTeacherImmediately({ env, repo, job: persistedJob, state, fetchImpl: teacherFetchImpl });
       } catch (error) {
         teacherTransport = {
           status: 'FAILED',
@@ -488,10 +486,10 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         error: body.error ? String(body.error).slice(0, 500) : null,
       };
       const updated = await repo.update(job.id, patch,validated?{expected:job}:undefined);
-      if(validated?.decision==='ASK_LOCAL_COUNCIL'){
+      if(validated?.decision==='REPAIR_REAUTHORIZATION_REQUIRED'){
         // REPAIR_REQUIRED retains the single mission slot. Its failed package
-        // is not claimable. Keep the approved local reviewers available.
-        return Response.json({...updated,validation:'ASK_LOCAL_COUNCIL'});
+        // is not claimable. A new independent review and owner grant are required.
+        return Response.json({...updated,validation:validated.decision});
       }
       // The owner wants ONE roadmap mission at a time. A failed autonomous
       // Bridge must pause the runtime before any further mission is admitted.

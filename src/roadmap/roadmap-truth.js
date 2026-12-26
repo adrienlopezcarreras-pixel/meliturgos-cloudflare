@@ -9,6 +9,7 @@ import {key as readerKey} from '../diagnostics/core-reader-sample.js';
 // (actions réellement exécutées sur le PC), sur une fenêtre de 7 jours.
 
 import { isAcceptedRoadmapCodeJob } from './roadmap-code-acceptance.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
 
 // Only registered code parents with no prior runtime source belong here.
 // Each additive V7 registration also requires a deployment-bound receipt.
@@ -22,6 +23,9 @@ export const ROADMAP_TRUTH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Élément de roadmap → preuves runtime. Un élément sans entrée ici n'a pas de
 // preuve automatique : il est affiché « DÉCLARÉ » et ne compte pas comme vérifié.
+// Council was retired by the owner. Its historical declarations are kept,
+// but neither old capabilities nor accepted code receipts are current proof.
+export const COUNCIL_RETIRED_PROOF_IDS = Object.freeze(['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02']);
 export const ROADMAP_PROOF_SOURCES = Object.freeze({
   ...CODE_RECERTIFICATION_SOURCES,
   'GEN2-02': { capabilities: ['identity.portability.verify'] },
@@ -41,7 +45,7 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-MEM-02': { capabilities: ['memory.exchange-sync.verify'] },
   'MEL-COUNCIL-04': { capabilities: ['models.task-learning.verify'] },
   'GEN2-32': { capabilities: ['connectors.sdk-catalog.verify'] },
-  'MEL-COUNCIL-03': { capabilities: ['council.teacher-escalation.verify'] },
+  'MEL-COUNCIL-03': { capabilities: ['teacher.escalation.verify'], external_receipt_required: 'teacher.external-roundtrip' },
   'GEN2-06': { capabilities: ['conversation.list', 'conversation.get'] },
   'GEN2-08': { capabilities: ['conversation.messages.list'] },
   'MEL-CONTEXT-03': { capabilities: ['openloop.resume', 'openloop.due'] },
@@ -57,8 +61,6 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-CODE-02': { capabilities: ['code.search'] },
   'MEL-CODE-03': { capabilities: ['code.integrity'] },
   'MEL-AUG-01': { capabilities: ['augmentio.fanout'] },
-  'GEN2-05': { capabilities: ['model.council'] },
-  'MEL-COUNCIL-02': { capabilities: ['model.council'] },
   'MEL-EVOL-01': { capabilities: ['evolution.gap.detect'] },
   'MEL-EVOL-02': { capabilities: ['evolution.module.propose'] },
   'MEL-EVOL-04': { capabilities: ['evolution.ledger.verify'] },
@@ -92,7 +94,6 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'GEN2-15': { capabilities: ['evolution.plugin.propose'] },
   'GEN2-16': { capabilities: ['skill.module.candidate.register'] },
   'MEL-AUG-02': { capabilities: ['policy.zero-euro-governor.verify'] },
-  'MEL-COUNCIL-01': { capabilities: ['council.state-of-play'] },
   'MEL-COUNCIL-05': { capabilities: ['conversation.quality.recent'] },
   'GEN2-17': { capabilities: ['autonomy.status', 'autonomy.activity'] },
   'MEL-EVOL-03': { capabilities: ['evolution.proof-loop.verify'] },
@@ -258,6 +259,12 @@ async function deliveredRoadmapEvidence(db, since) {
 }
 
 export function classifyRoadmapItem(itemId, evidence) {
+  if (isRemovedCouncilRoadmapId(itemId)) return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'COUNCIL_RETIRED', last_proof_at: null, proofs: [] };
+  // Module Lab's live write/release capabilities currently refuse all
+  // caller-supplied proofs. An old successful audit or delivery cannot
+  // certify the replacement authorization pipeline. Keep stored history
+  // intact; reopen this gate only alongside a qualified server proof loader.
+  if (itemId === 'GEN2-16') return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED', last_proof_at: null, proofs: [] };
   const source = ROADMAP_PROOF_SOURCES[itemId];
   const delivery = evidence.delivered?.get(itemId);
   // A merged code receipt proves an objective only when nothing else can.
@@ -271,6 +278,7 @@ export function classifyRoadmapItem(itemId, evidence) {
     ...(evidence.supplementary?.has(itemId) ? [evidence.supplementary.get(itemId)] : []),
     ...[...(source.capabilities || []), ...(source.requiredCapabilities || [])].map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
     ...(source.computerActions || []).map(id => ({ kind: 'computer', id, ...(evidence.computer.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
+    ...(source.external_receipt_required ? [{ kind: 'external', id: source.external_receipt_required, ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }] : []),
   ];
   // A more recent failed execution overrides an older success; historic success
   // alone cannot certify the capability as currently operational.

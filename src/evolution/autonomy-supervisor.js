@@ -1,8 +1,7 @@
 import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob } from '../roadmap/runtime-recertification.js';
-import { ROADMAP_RETIRED_IDS } from '../roadmap/roadmap-code-contracts.js';
+import { ROADMAP_RETIRED_IDS, isRemovedCouncilRoadmapId } from '../roadmap/roadmap-code-contracts.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { roadmapCodeMissionContext, roadmapCodeMissionGoal, refreshRoadmapCodeMissions } from './roadmap-code-missions.js';
-import { staleCouncilDeferral } from '../teachers/council-inference-policy.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { approvedEvolutionRoadmap } from '../roadmap/evolution-autonomy-queue.js';
 import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
@@ -34,7 +33,6 @@ const AUTONOMY_ORDER = [
   'MEL-FOUNDER-01',
   'MEL-FOUNDER-02',
   'MEL-FOUNDER-03',
-  'MEL-FOUNDER-04',
   'MEL-FOUNDER-05',
   'MEL-FOUNDER-06',
   'MEL-FOUNDER-07',
@@ -119,7 +117,6 @@ export function currentRoadmap() {
 
 // CODEX: a durable, bounded provider delay is passive, not a global MAX lock.
 function providerDeferred(job) {
-  if (staleCouncilDeferral(job)) return false;
   const delay = job?.result_json?.autonomy_deferral;
   if (delay?.context && delay.context !== providerRetryContext(job)) return false;
   // One recorded failure is enough. The slot goes to the next mission.
@@ -281,7 +278,7 @@ export function selectActionableAutonomyJobs(jobs = [], { epochMs = 0, roadmap =
   const excluded = new Set(excludeIds);
   return (Array.isArray(jobs) ? jobs : [])
     .filter(isSupervisedAutonomyJob)
-    .filter(job => !ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)])
+    .filter(job => !ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)] && !isRemovedCouncilRoadmapId(roadmapIdFromJob(job)))
     .filter(job => !closedIds.has(roadmapIdFromJob(job)))
     .filter(job => {
       const item = byId.get(roadmapIdFromJob(job));
@@ -597,7 +594,7 @@ export class AutonomySupervisor {
       }
     }
     const current = await this.state();
-    const retiringExecution = current.active.find(job => ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)]);
+    const retiringExecution = current.active.find(job => ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)] || isRemovedCouncilRoadmapId(roadmapIdFromJob(job)));
     if (retiringExecution) return { created: false, job: null, next: current.next, complete: false,
       external_progress: { job_id: retiringExecution.id, status: 'ROADMAP_RETIRED_EXECUTION_PENDING' } };
 

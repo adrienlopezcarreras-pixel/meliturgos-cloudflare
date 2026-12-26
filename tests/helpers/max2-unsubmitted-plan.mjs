@@ -37,7 +37,11 @@ export function registerUnsubmittedPlanTests({fixture,proofSetup,rotatedApproval
   const {proofRecipeRoadmapItem}=await import('../../src/roadmap/proof-recipe-contracts.js');
   const {readFileSync}=await import('node:fs');
   const preflight=prepareLocalDevelopmentRequest({goal:f.job.goal,context:{job_id:f.job.id}});
-  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
+  // A newly retired preflight must carry its matching negative review receipt.
+  const bridge=f.job.result_json.teacher_bridge;
+  const retiredRequest={...bridge.request,council:{status:'REMOVED',removed:true,code:'COUNCIL_REMOVED',development_allowed:false}};
+  await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight},
+   result_json:{...f.job.result_json,teacher_bridge:{...bridge,request:retiredRequest}}},{expected:f.job});
   const {job,old,next,results}=await rotatedApproval(f,{observers:16,mutate:(f,j)=>checkpointBeforeDispatch(f,j,'prepared')});
   assert.equal(results.filter(r=>r?.advanced===true).length,1);
   assert.equal(job.status,'QUEUED');

@@ -8,6 +8,9 @@ import {ModelRouter} from '../../src/models/ModelRouter.js';
 import {ModelRegistry} from '../../src/models/ModelRegistry.js';
 import {ChangePlan,ChangeSet,TestResult,ReleaseCandidate} from '../../src/dev/dev-agent.js';
 const catalog=JSON.parse(await readFile(new URL('../../src/core/port-catalog.json',import.meta.url)));
+test('the executable port catalog excludes the retired Council port',()=>{
+ assert.equal(catalog.some(entry=>entry.file==='src/models/model-council.js'||entry.factory==='createModelCouncil'),false);
+});
 for(const entry of catalog) test(entry.file+' exports executable fail-closed port',async()=>{
  const exports=await import(new URL('../../'+entry.file,import.meta.url));const service=exports[entry.factory]();
  for(const method of entry.methods) await assert.rejects(()=>service[method](),{code:`NOT_IMPLEMENTED:${entry.file.slice(4,-3)}.${method}`});

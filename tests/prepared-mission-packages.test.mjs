@@ -8,6 +8,44 @@ import { roadmapCodeContract } from '../src/roadmap/roadmap-code-contracts.js';
 const sha = text => createHash('sha256').update(text).digest('hex');
 const packages = fs.existsSync('prepared') ? fs.readdirSync('prepared').filter(f => f.endsWith('.json')) : [];
 
+test('retired Council cannot be replayed by the delivered MEL-CHAT-08 package', async () => {
+  const pkg = JSON.parse(fs.readFileSync('prepared/MEL-CHAT-08.json', 'utf8'));
+  const byPath = new Map(pkg.changes.map(change => [change.path, change]));
+  const agent = byPath.get('src/api/agent-tools.js');
+  const regression = byPath.get('tests/expanded-capability-bus.test.mjs');
+  assert.ok(agent && regression);
+  assert.doesNotMatch(agent.content, /['"]model\.council['"]/);
+  assert.match(regression.content, /assert\.equal\(ids\.has\('council\.state-of-play'\),false\)/);
+  assert.doesNotMatch(regression.content, /bus\.execute\('council\.state-of-play'/);
+  const { preparedMissionPackage } = await import('../src/evolution/autonomy-bridge-preparer.js');
+  const code = { repository:'o/r', branch:'candidate/x', candidate_sha:'c'.repeat(40) };
+  const fetchImpl = async () => {
+    const body = JSON.stringify(pkg);
+    return Response.json({type:'file',sha:'a'.repeat(40),size:Buffer.byteLength(body),content:Buffer.from(body).toString('base64')});
+  };
+  const files = pkg.changes.map(change => ({path:change.path,content:fs.readFileSync(change.path,'utf8')}));
+  const loaded = await preparedMissionPackage({}, code, {optional_context:{roadmap_id:pkg.roadmap_id}}, files, fetchImpl);
+  assert.ok(loaded);
+  assert.equal(loaded.all_already_applied,true, 'delivered snapshots must not schedule a rollback');
+});
+
+test('delivered founder package cannot restore the retired Council allowlist',async()=>{
+  const pkg=JSON.parse(fs.readFileSync('prepared/MEL-FOUNDER-01.json','utf8'));
+  const agent=pkg.changes.find(change=>change.path==='src/api/agent-tools.js');
+  assert.ok(agent);
+  assert.doesNotMatch(agent.content,/['"]model\.council['"]/);
+  const {preparedMissionPackage}=await import('../src/evolution/autonomy-bridge-preparer.js');
+  const code={repository:'o/r',branch:'candidate/x',candidate_sha:'c'.repeat(40)};
+  const fetchImpl=async()=>{
+    const body=JSON.stringify(pkg);
+    return Response.json({type:'file',sha:'a'.repeat(40),size:Buffer.byteLength(body),content:Buffer.from(body).toString('base64')});
+  };
+  const files=pkg.changes.map(change=>({path:change.path,content:fs.readFileSync(change.path,'utf8')}));
+  const loaded=await preparedMissionPackage({},code,{optional_context:{roadmap_id:pkg.roadmap_id}},files,fetchImpl);
+  assert.ok(loaded);
+  assert.equal(loaded.all_already_applied,true);
+});
+
 test('pending prepared packages never replace a shared file with conflicting snapshots', () => {
   const targets = new Map();
   for (const file of packages) {

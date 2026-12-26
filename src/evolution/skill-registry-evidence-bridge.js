@@ -1,3 +1,5 @@
+import { assertModuleLabArtifacts } from '../modules/module-lab-artifacts.js';
+
 function required(value, code) {
   const normalized = String(value ?? '').trim();
   if (!normalized) throw new Error(code);
@@ -9,15 +11,6 @@ function capabilities(values) {
   const normalized = [...new Set(values.map(value => required(value, 'SKILL_BRIDGE_CAPABILITY_INVALID')))];
   normalized.sort();
   return normalized;
-}
-
-function stageEvidence(pipeline) {
-  const stages = Array.isArray(pipeline?.stages) ? pipeline.stages : [];
-  return stages.map((row, index) => ({
-    id: `module-lab:${String(row?.stage || index).toLowerCase()}`,
-    status: String(row?.status || '').toLowerCase() === 'pass' ? 'pass' : 'failed',
-    stage: String(row?.stage || ''),
-  }));
 }
 
 // Historical candidates contain an ordered stage summary. When a full
@@ -36,13 +29,12 @@ function consistentModuleEvidence(pipeline) {
     .filter(id => typeof id === 'string' && id.trim()));
   if (providers.size < 2 || providers.size !== council.providers_succeeded.length ||
       ![...providers].every(id => council.providers_succeeded.includes(id))) return false;
-  return e.inspection?.status === 'COMPLETE' && Array.isArray(e.inspection.evidence) && e.inspection.evidence.length > 0 &&
-    e.specification?.status === 'COMPLETE' && e.specification.module_id === pipeline.module_id &&
-    Array.isArray(e.specification.acceptance_criteria) && e.specification.acceptance_criteria.length > 0 &&
-    e.generated?.status === 'GENERATED' && e.generated.candidate_ref === pipeline.candidate_ref &&
-    e.validation?.status === 'PASS' && e.test?.status === 'PASS' &&
-    Number.isSafeInteger(e.test.tests_run) && e.test.tests_run > 0 && e.test.tests_failed === 0 &&
-    e.sandbox?.status === 'PASS' && e.security?.status === 'PASS' && e.security.blocking_findings === false;
+  try {
+    assertModuleLabArtifacts(e, { moduleId: pipeline.module_id, candidateRef: pipeline.candidate_ref });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function assertModuleCandidatePipeline(pipeline) {
@@ -81,18 +73,22 @@ function assertModuleCandidatePipeline(pipeline) {
   return pipeline;
 }
 
-function assertReleaseEvidence(evidence) {
-  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
-    throw new Error('SKILL_BRIDGE_RELEASE_EVIDENCE_REQUIRED');
-  }
-  if (evidence.approved !== true) throw new Error('SKILL_BRIDGE_RELEASE_APPROVAL_REQUIRED');
-  if (evidence.tests_passed !== true) throw new Error('SKILL_BRIDGE_RELEASE_TESTS_REQUIRED');
-  if (evidence.sandbox_passed !== true) throw new Error('SKILL_BRIDGE_RELEASE_SANDBOX_REQUIRED');
-  if (evidence.security_passed !== true) throw new Error('SKILL_BRIDGE_RELEASE_SECURITY_REQUIRED');
-  required(evidence.artifact_digest, 'SKILL_BRIDGE_ARTIFACT_DIGEST_REQUIRED');
-  const sourceSha = required(evidence.source_sha, 'SKILL_BRIDGE_SOURCE_SHA_REQUIRED');
-  if (!/^[0-9a-f]{40}$/i.test(sourceSha)) throw new Error('SKILL_BRIDGE_SOURCE_SHA_INVALID');
-  return evidence;
+// Historical shape checks remain useful for diagnosis, never for admission.
+export function inspectHistoricalModuleCandidate(pipeline) {
+  const checked = assertModuleCandidatePipeline(pipeline);
+  return Object.freeze({
+    status: 'HISTORICAL_REPORT_SHAPE_ONLY',
+    module_id: checked.module_id,
+    candidate_ref: checked.candidate_ref,
+    pipeline_evidence: Object.hasOwn(checked, 'evidence') ? 'checked' : 'summary',
+    registry_write_allowed: false,
+    activation_allowed: false,
+  });
+}
+
+function refuseModuleLab() {
+  const code = 'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED';
+  throw Object.assign(new Error(code), { code, status: 409 });
 }
 
 function assertActiveLearningAdapter(active) {
@@ -117,9 +113,8 @@ async function maybePersist(registry, persist) {
 /**
  * Evidence-only bridge into the immutable SkillRegistry.
  *
- * Candidate module versions and verified release versions are intentionally
- * distinct records. A candidate can never be activated merely because its
- * Module Lab tests passed; activation requires a separate release proof.
+ * LearningEngine integration remains independent. Module Lab entrypoints
+ * are closed until separately qualified admission is integrated.
  */
 export class SkillRegistryEvidenceBridge {
   constructor(registry) {
@@ -129,104 +124,14 @@ export class SkillRegistryEvidenceBridge {
     this.registry = registry;
   }
 
-  async registerModuleCandidate({
-    skillId,
-    name,
-    version,
-    capabilities: skillCapabilities,
-    pipeline,
-    metadata = {},
-    persist = false,
-  } = {}) {
-    const checked = assertModuleCandidatePipeline(pipeline);
-    const record = this.registry.register({
-      skillId: required(skillId, 'SKILL_BRIDGE_SKILL_ID_REQUIRED'),
-      name: required(name, 'SKILL_BRIDGE_SKILL_NAME_REQUIRED'),
-      version: required(version, 'SKILL_BRIDGE_VERSION_REQUIRED'),
-      capabilities: capabilities(skillCapabilities),
-      state: 'candidate',
-      evidence: [
-        ...stageEvidence(checked),
-        {
-          id: 'module-lab:candidate',
-          status: 'pass',
-          module_id: checked.module_id,
-          candidate_ref: checked.candidate_ref,
-          release_gate_required: true,
-        },
-      ],
-      metadata: {
-        ...metadata,
-        source: 'module-lab',
-        pipeline_evidence: Object.hasOwn(checked, 'evidence') ? 'checked' : 'summary',
-        module_id: checked.module_id,
-        candidate_ref: checked.candidate_ref,
-        release_gate_required: true,
-      },
-    });
-    await maybePersist(this.registry, persist);
-    return record;
+  // Legacy direct callers cannot bypass the independent proof gate through
+  // this in-process bridge. Historic snapshots are still readable unchanged.
+  async registerModuleCandidate() {
+    refuseModuleLab();
   }
 
-  async verifyModuleRelease({
-    skillId,
-    name,
-    candidateVersion,
-    verifiedVersion,
-    capabilities: skillCapabilities,
-    releaseEvidence,
-    metadata = {},
-    activate = true,
-    persist = false,
-  } = {}) {
-    const normalizedSkillId = required(skillId, 'SKILL_BRIDGE_SKILL_ID_REQUIRED');
-    const candidate = this.registry.resolve(
-      normalizedSkillId,
-      required(candidateVersion, 'SKILL_BRIDGE_CANDIDATE_VERSION_REQUIRED'),
-    );
-    if (candidate.state !== 'candidate') throw new Error('SKILL_BRIDGE_CANDIDATE_STATE_REQUIRED');
-
-    const verified = assertReleaseEvidence(releaseEvidence);
-    const version = required(verifiedVersion, 'SKILL_BRIDGE_VERIFIED_VERSION_REQUIRED');
-    if (version === candidate.version) throw new Error('SKILL_BRIDGE_VERIFIED_VERSION_MUST_DIFFER');
-
-    const record = this.registry.register({
-      skillId: normalizedSkillId,
-      name: required(name || candidate.name, 'SKILL_BRIDGE_SKILL_NAME_REQUIRED'),
-      version,
-      capabilities: capabilities(skillCapabilities || candidate.capabilities),
-      state: 'verified',
-      evidence: [
-        {
-          id: 'module-lab:candidate-lineage',
-          status: 'pass',
-          candidate_version: candidate.version,
-          candidate_ref: candidate.metadata?.candidate_ref || null,
-        },
-        {
-          id: 'release-gate:approval',
-          status: 'verified',
-          approval_id: String(verified.approval_id || ''),
-          source_sha: String(verified.source_sha),
-          artifact_digest: String(verified.artifact_digest),
-          tests_passed: true,
-          sandbox_passed: true,
-          security_passed: true,
-        },
-      ],
-      metadata: {
-        ...candidate.metadata,
-        ...metadata,
-        source: 'module-release',
-        candidate_version: candidate.version,
-        source_sha: String(verified.source_sha),
-        artifact_digest: String(verified.artifact_digest),
-      },
-    });
-
-    const activation = activate ? this.registry.activate(normalizedSkillId, version) : null;
-    await maybePersist(this.registry, persist);
-    return { record, activation };
+  async verifyModuleRelease() {
+    refuseModuleLab();
   }
 
   async registerLearningAdapter({

@@ -13,7 +13,7 @@ export function classifyDeliveryTests(bridge,base){
     !Array.isArray(bridge.tests)||!bridge.tests.length)return null;
  if(bridge.status==='REPAIR_REQUIRED'&&bridge.needs_repair===true&&bridge.candidate_sha===base&&
     bridge.applied_files.length===0&&bridge.tests.some(t=>ran(t)&&t.passed===false&&t.exit_code>0&&
-     ['check','test','smoke'].includes(t.command)))return 'ASK_LOCAL_COUNCIL';
+     ['check','test','smoke'].includes(t.command)))return 'REPAIR_REAUTHORIZATION_REQUIRED';
  if(bridge.status==='READY_FOR_REVIEW'&&bridge.needs_repair===false&&bridge.candidate_sha!==base&&
     bridge.applied_files.length>0&&bridge.tests.every(t=>ran(t)&&t.passed===true&&t.exit_code===0)&&
     ['check','test'].every(cmd=>bridge.tests.some(t=>t.command===cmd)))return 'AWAIT_EXACT_CI';
@@ -43,8 +43,13 @@ export async function deliveryProjection(env,control){
   const row=await env.DB.prepare('SELECT status,result_json FROM dev_jobs WHERE id=?').bind(grant.jobId).first();
   const j=JSON.parse(row.result_json),receipt=j.max2_delivery_result,b=j.dev_bridge;
   if(!receipt||!equal(receipt.scope,scope)||receipt.request!==grant.teacherRequestId||receipt.run!==b?.github_run_id||
-     receipt.head!==b.candidate_sha||classifyDeliveryTests(b,scope.workerSha)!==receipt.decision)return waiting;
-  if(receipt.decision==='ASK_LOCAL_COUNCIL')return {max2_delivery:'ASK_LOCAL_COUNCIL'};
+     receipt.head!==b.candidate_sha)return waiting;
+  // Preserve old receipts without presenting their retired decision as a
+  // current instruction. Only a genuinely failed test maps to repair.
+  const decision=classifyDeliveryTests(b,scope.workerSha);
+  const recorded=receipt.decision==='ASK_LOCAL_COUNCIL'?'REPAIR_REAUTHORIZATION_REQUIRED':receipt.decision;
+  if(!decision||recorded!==decision)return waiting;
+  if(decision==='REPAIR_REAUTHORIZATION_REQUIRED')return {max2_delivery:decision};
   if(!['READY_FOR_REVIEW','COMMITTED','COMPLETED','DONE_VERIFIED'].includes(row.status))return waiting;
   return {max2_delivery:'AWAIT_EXACT_CI',max2_validated_candidate:receipt.head,max2_bridge_run:receipt.run};
  }catch{return waiting;}

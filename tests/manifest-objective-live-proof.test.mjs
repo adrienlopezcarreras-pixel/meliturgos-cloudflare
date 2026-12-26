@@ -7,7 +7,7 @@ function readiness() {
   return { schema: 'mel.autonomy-readiness', version: 3,
     manifest_01: manifest01FoundationPrerequisites() };
 }
-const goal = '[MEL-MANIFEST-01] Tenir le compte des cinq priorités';
+const goal = '[MEL-MANIFEST-01] Tenir le compte des priorités actives';
 
 test('manifest verification proves an honest pending report without certifying its priorities', async () => {
   const value = readiness();
@@ -15,6 +15,8 @@ test('manifest verification proves an honest pending report without certifying i
   value.manifest_01.business_indicators = [{ id: 'PRIVATE_INDICATOR', value: 'PRIVATE_VALUE', kind: 'REPORT_DATA' }];
   assert.equal(value.manifest_01.all_verified, false);
   assert.equal(validManifestReport(value), true);
+  assert.equal(validManifestReport({ ...value, version: 4 }), true);
+  assert.equal(validManifestReport({ ...value, version: 5 }), false);
   const calls = [];
   const results = await runLiveChecks({ MEL_DEPLOYED_GIT_SHA: 'a'.repeat(40) }, requiredLiveChecks(goal, ''), {
     createRuntime: async () => ({ bus: { execute: async (id, input) => {
@@ -24,7 +26,7 @@ test('manifest verification proves an honest pending report without certifying i
   });
   assert.deepEqual(calls, [{ id: 'autonomy.status', input: {} }]);
   assert.equal(liveProofGate(['autonomy.status'], results, { goal }).ok, true);
-  assert.equal(results[0].functional_evidence.priorities.length, 5);
+  assert.equal(results[0].functional_evidence.priorities.length, 4);
   assert.equal(JSON.stringify(results).includes('PRIVATE_'), false);
   assert.equal(JSON.stringify(results).includes('control'), false);
 });
@@ -41,8 +43,9 @@ test('manifest rejects absent, inconsistent and falsely verified physical report
   assert.equal(validManifestReport({}), false);
   for (const mutate of [
     r => { r.verified_count = 5; },
+    r => { r.priorities.splice(3,0,{priority:3,roadmap_id:'MEL-FOUNDER-04',verified:true,blocking:true}); },
     r => { r.pending = []; },
-    r => { r.priorities[4].verified = true; },
+    r => { r.priorities.find(row => row.priority === 4).verified = true; },
     r => { r.priorities[1].roadmap_id = 'MEL-FOUNDER-01'; },
     r => { r.ready = !r.ready; },
     r => { r.business_indicators = [{ kind: 'PRIORITY' }]; },
@@ -77,7 +80,7 @@ test('real readiness report consumes accepted software receipts rather than stal
   await repository.update(job.id, { status: 'COMPLETED', result_json: { autonomy_completion: completion, roadmap_code_acceptance: acceptance } });
   let report = (await getAutonomyReadiness({ repository })).manifest_01;
   assert.equal(report.priorities.find(row => row.roadmap_id === id).verified, true);
-  assert.equal(report.priorities[4].verified, false, 'software delivery never certifies physical acceptance');
+  assert.equal(report.priorities.find(row => row.priority === 4).verified, false, 'software delivery never certifies physical acceptance');
   assert.equal(validManifestReport({ schema: 'mel.autonomy-readiness', version: 3, manifest_01: report }), true);
   await repository.update(job.id, { result_json: { autonomy_completion: { ...completion, ci: { ...ci, verified: false } }, roadmap_code_acceptance: acceptance } });
   report = (await getAutonomyReadiness({ repository })).manifest_01;
