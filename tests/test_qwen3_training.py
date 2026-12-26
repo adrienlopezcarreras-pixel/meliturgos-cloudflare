@@ -145,6 +145,75 @@ class TestQwen3Training(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "QWEN_DATA_TOO_SMALL"):
             MOD.run(self.args())
 
+    def mimo_args(self):
+        self.eval = self.root / "eval.jsonl"
+        self.eval.write_text("\n".join(json.dumps({"messages":[
+            {"role":"user","content":f"Question indépendante {i}"},
+            {"role":"assistant","content":f"Réponse indépendante {i}"}]})
+            for i in range(6)) + "\n", encoding="utf-8")
+        manifest = json.loads(self.manifest.read_text())
+        manifest.update(eval_dataset_sha256=MOD.sha256(self.eval), eval_license_review_passed=True,
+                        eval_sources=[{"id":"held-out-fixture","revision":"exact-fixture","license":"test-fixture"}])
+        self.manifest.write_text(json.dumps(manifest),encoding="utf-8")
+        return self.args() + ["--model-profile", "mimo", "--eval-dataset", str(self.eval)]
+
+    def test_mimo_dry_run_pins_real_model_and_independent_evaluation(self):
+        result = MOD.run(self.mimo_args())
+        self.assertEqual(result["status"], "TRAINING_PLAN_VALIDATED_UNTRAINED")
+        self.assertEqual(result["base_model"], "XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B")
+        self.assertEqual(result["base_revision"], "1f09ddcc1a0ea45751ae0dfe2af20d533168c46f")
+        self.assertEqual(result["runtime_model"], "mimo-v2.6:9b-q4_K_M")
+        self.assertEqual(result["runtime_model_digest"], MOD.MIMO_RUNTIME_DIGEST)
+        self.assertEqual(result["train_examples"], 60)
+        self.assertEqual(result["validation_examples"], 6)
+        self.assertFalse(result["activated"])
+        self.assertFalse(result["gpu_qualified"])
+        self.assertFalse(self.output.exists())
+
+    def test_mimo_requires_independent_reviewed_evaluation(self):
+        with self.assertRaisesRegex(ValueError, "MIMO_SEPARATE_EVALUATION_REQUIRED"):
+            MOD.run(self.args() + ["--model-profile", "mimo"])
+        args = self.mimo_args()
+        self.eval.write_text(self.eval.read_text() + "\n",encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "MIMO_EVALUATION_DIGEST_MISMATCH"):
+            MOD.run(args)
+
+    def test_mimo_rejects_repeated_prompt_even_with_different_answer(self):
+        args = self.mimo_args()
+        row = json.loads(self.data.read_text().splitlines()[0])
+        row["messages"][-1]["content"] = "Réponse différente"
+        self.eval.write_text(self.eval.read_text() + json.dumps(row) + "\n",encoding="utf-8")
+        m = json.loads(self.manifest.read_text())
+        m["eval_dataset_sha256"] = MOD.sha256(self.eval)
+        self.manifest.write_text(json.dumps(m))
+        with self.assertRaisesRegex(ValueError, "MIMO_TRAIN_EVAL_PROMPT_OVERLAP"):
+            MOD.run(args)
+
+    def test_mimo_target_modules_exclude_vision_or_linear_attention(self):
+        q = "model.language_model.layers.3.self_attn.q_proj"
+        v = "model.language_model.layers.3.self_attn.v_proj"
+        names = [q, v, "model.visual.layers.3.self_attn.q_proj",
+                 "model.language_model.layers.2.linear_attn.q_proj"]
+        self.assertEqual(MOD.mimo_target_modules(names), [q, v])
+        with self.assertRaisesRegex(ValueError, "MIMO_LANGUAGE_ATTENTION_TARGETS_UNVERIFIED"):
+            MOD.mimo_target_modules([q])
+
+    def test_mimo_final_assistant_mask_and_no_truncation(self):
+        class Tokenizer:
+            def apply_chat_template(self, messages, **kwargs):
+                return [1,2,3] if kwargs["add_generation_prompt"] else [1,2,3,4,5]
+        row = {"messages": [{"role":"user","content":"Question"},
+                            {"role":"assistant","content":"Réponse"}]}
+        result = MOD.encode_mimo_example(Tokenizer(), row, 5)
+        self.assertEqual(result["labels"], [-100,-100,-100,4,5])
+        with self.assertRaisesRegex(ValueError, "MIMO_SEQUENCE_TOO_LONG_NO_TRUNCATION"):
+            MOD.encode_mimo_example(Tokenizer(), row, 4)
+        class BadTokenizer(Tokenizer):
+            def apply_chat_template(self, messages, **kwargs):
+                return [1,2,7] if kwargs["add_generation_prompt"] else [1,2,3,4,5]
+        with self.assertRaisesRegex(ValueError, "MIMO_CHAT_TEMPLATE_PREFIX_MISMATCH"):
+            MOD.encode_mimo_example(BadTokenizer(), row, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MEL Qwen3-14B QLoRA trainer: separate, evidence-first, never promotes a model.
+"""MEL QLoRA trainer: pinned Qwen3 or MiMo profile, evidence-first, never promotes a model.
 
 GPU dependencies are lazy-imported, so --dry-run validates the dataset on CPU.
 This entrypoint never loads or modifies Mistral checkpoints. It requires a
@@ -10,7 +10,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import random
+import re
+import unicodedata
 from pathlib import Path
 
 # Owner decision 31/10: free Kaggle GPUs cannot abliterate a 14B model (needs
@@ -21,6 +24,47 @@ BASE_REVISION = "9d8db58cddb750e732cd2179fa504e8830b733ce"
 ORIGIN_MODEL = "Qwen/Qwen3-14B"
 ROLES = {"system", "user", "assistant"}
 MIN_ROWS = 50
+MIMO_MODEL = "XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B"
+# Ollama's license blob identifies this exact upstream snapshot.
+MIMO_REVISION = "1f09ddcc1a0ea45751ae0dfe2af20d533168c46f"
+MIMO_RUNTIME = "mimo-v2.6:9b-q4_K_M"
+MIMO_RUNTIME_DIGEST = "sha256:cc58eacf0e3e4a96556657fe6f29c80ca38401bf242eec83f4eee074dd02bc86"
+MIMO_TARGET_RE = re.compile(r"(?:^|\.)language_model\.layers\.\d+\.self_attn\.(q_proj|v_proj)$")
+
+
+def mimo_target_modules(names):
+    targets = sorted({name for name in names if MIMO_TARGET_RE.search(name)})
+    if not targets or {name.rsplit(".", 1)[-1] for name in targets} != {"q_proj", "v_proj"}:
+        raise ValueError("MIMO_LANGUAGE_ATTENTION_TARGETS_UNVERIFIED")
+    return targets
+
+
+def prompt_fingerprint(row):
+    # Detect repeated user requests even if the answer/system prompt differs.
+    normalized = [unicodedata.normalize("NFKC", m["content"]).casefold().split()
+                  for m in row["messages"] if m["role"] == "user"]
+    return json.dumps(normalized, ensure_ascii=False)
+
+
+def encode_mimo_example(tokenizer, item, max_length):
+    # Train only the final assistant completion, never owner/system instructions.
+    messages = item["messages"]
+    if messages[-1]["role"] != "assistant" or messages[-2]["role"] != "user":
+        raise ValueError("MIMO_FINAL_USER_ASSISTANT_PAIR_REQUIRED")
+    def tokens(part, generate):
+        ids = tokenizer.apply_chat_template(part, tokenize=True,
+            add_generation_prompt=generate, enable_thinking=False, return_dict=False)
+        if not isinstance(ids, list) or not ids or any(type(x) is not int for x in ids):
+            raise ValueError("MIMO_CHAT_TEMPLATE_TOKEN_IDS_REQUIRED")
+        return ids
+    prefix = tokens(messages[:-1], True)
+    full = tokens(messages, False)
+    if full[:len(prefix)] != prefix or len(full) <= len(prefix):
+        raise ValueError("MIMO_CHAT_TEMPLATE_PREFIX_MISMATCH")
+    if len(full) > max_length:
+        raise ValueError("MIMO_SEQUENCE_TOO_LONG_NO_TRUNCATION")
+    return {"input_ids": full, "attention_mask": [1] * len(full),
+            "labels": [-100] * len(prefix) + full[len(prefix):]}
 
 
 def sha256(path: Path) -> str:
@@ -31,7 +75,7 @@ def sha256(path: Path) -> str:
     return "sha256:" + hasher.hexdigest()
 
 
-def read_corpus(path: Path):
+def read_corpus(path: Path, minimum=MIN_ROWS):
     rows = []
     seen = set()
     with path.open("r", encoding="utf-8") as handle:
@@ -61,8 +105,8 @@ def read_corpus(path: Path):
                 continue
             seen.add(fingerprint)
             rows.append({"messages": canonical})
-    if len(rows) < MIN_ROWS:
-        raise ValueError(f"QWEN_DATA_TOO_SMALL:{len(rows)}:{MIN_ROWS}")
+    if len(rows) < minimum:
+        raise ValueError(f"QWEN_DATA_TOO_SMALL:{len(rows)}:{minimum}")
     return rows
 
 
@@ -85,6 +129,8 @@ def validate_manifest(path: Path, dataset_digest: str):
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--model-profile", choices=("qwen3", "mimo"), default="qwen3")
+    ap.add_argument("--eval-dataset", help="Separate reviewed MiMo holdout JSONL (never trained on)")
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--manifest", required=True, help="Reviewed source manifest with dataset_sha256")
     ap.add_argument("--output", required=True)
@@ -115,13 +161,43 @@ def run(argv=None):
     digest = sha256(dataset)
     manifest = validate_manifest(source_manifest, digest)
     rows = read_corpus(dataset)
-    random.Random(args.seed).shuffle(rows)
-    validation_count = max(5, len(rows) // 10)
-    train_rows = rows[validation_count:]
-    eval_rows = rows[:validation_count]
+    mimo = args.model_profile == "mimo"
+    if mimo:
+        if not args.eval_dataset:
+            raise ValueError("MIMO_SEPARATE_EVALUATION_REQUIRED")
+        eval_path = Path(args.eval_dataset).resolve()
+        if not eval_path.is_file() or eval_path == dataset:
+            raise ValueError("MIMO_SEPARATE_EVALUATION_REQUIRED")
+        eval_digest = sha256(eval_path)
+        if manifest.get("eval_dataset_sha256") != eval_digest:
+            raise ValueError("MIMO_EVALUATION_DIGEST_MISMATCH")
+        if manifest.get("eval_license_review_passed") is not True:
+            raise ValueError("MIMO_EVALUATION_LICENSE_REVIEW_REQUIRED")
+        eval_sources = manifest.get("eval_sources")
+        if not isinstance(eval_sources, list) or not eval_sources or any(
+                not isinstance(src, dict) or any(not isinstance(src.get(key), str) or not src[key].strip()
+                for key in ("id", "revision", "license")) for src in eval_sources):
+            raise ValueError("MIMO_EVALUATION_SOURCE_PROVENANCE_REQUIRED")
+        eval_rows = read_corpus(eval_path, minimum=5)
+        train_rows = rows
+        if {prompt_fingerprint(r) for r in train_rows} & {prompt_fingerprint(r) for r in eval_rows}:
+            raise ValueError("MIMO_TRAIN_EVAL_PROMPT_OVERLAP")
+        for r in train_rows + eval_rows:
+            if r["messages"][-1]["role"] != "assistant" or r["messages"][-2]["role"] != "user":
+                raise ValueError("MIMO_FINAL_USER_ASSISTANT_PAIR_REQUIRED")
+        random.Random(args.seed).shuffle(train_rows)
+    else:
+        if args.eval_dataset:
+            raise ValueError("QWEN_UNEXPECTED_EVALUATION_DATASET")
+        random.Random(args.seed).shuffle(rows)
+        validation_count = max(5, len(rows) // 10)
+        train_rows = rows[validation_count:]
+        eval_rows = rows[:validation_count]
     plan = {
         "status": "TRAINING_PLAN_VALIDATED_UNTRAINED",
-        "base_model": BASE_MODEL, "base_revision": BASE_REVISION, "origin_model": ORIGIN_MODEL,
+        "base_model": MIMO_MODEL if mimo else BASE_MODEL,
+        "base_revision": MIMO_REVISION if mimo else BASE_REVISION,
+        "origin_model": "Qwen/Qwen3.5-9B" if mimo else ORIGIN_MODEL,
         "training_mode": "qlora-4bit-nf4",
         "dataset_sha256": digest,
         "source_manifest_sha256": sha256(source_manifest),
@@ -136,6 +212,15 @@ def run(argv=None):
         "learning_rate": args.learning_rate,
         "seed": args.seed,
     }
+    if mimo:
+        plan.update({"model_profile": "mimo", "runtime_model": MIMO_RUNTIME,
+            "runtime_model_digest": MIMO_RUNTIME_DIGEST,
+            "eval_dataset_sha256": eval_digest, "evaluation_examples": len(eval_rows),
+            "eval_source_count": len(eval_sources),
+            "target_modules_policy": "language_model_self_attention_q_v_only",
+            "local_files_only": True, "activation_qualified": False,
+            "labels_policy": "final_assistant_only", "resumes_other_adapter": False,
+            "gpu_qualified": False, "promoted": False, "activated": False})
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
         return plan
@@ -150,25 +235,69 @@ def run(argv=None):
 
     if not torch.cuda.is_available():
         raise RuntimeError("QWEN_CUDA_REQUIRED")
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION, trust_remote_code=False)
+    if mimo:
+        try:
+            from transformers import Qwen3_5ForConditionalGeneration
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:
+            raise RuntimeError("MIMO_QWEN35_DEPENDENCIES_REQUIRED") from exc
+        if not torch.cuda.is_bf16_supported():
+            raise RuntimeError("MIMO_BFLOAT16_GPU_REQUIRED")
+        # No download, cloud dispatch, CPU offload or implicit model substitution.
+        # This conservative memory floor is a precheck, not proof of feasibility.
+        free, _total = torch.cuda.mem_get_info(0)
+        if free < 10 * 1024**3:
+            raise RuntimeError("MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
+        try:
+            snapshot = Path(snapshot_download(repo_id=MIMO_MODEL, revision=MIMO_REVISION,
+                                              local_files_only=True))
+        except Exception as exc:
+            raise RuntimeError("MIMO_PINNED_LOCAL_SNAPSHOT_REQUIRED") from exc
+        if snapshot.name != MIMO_REVISION:
+            raise RuntimeError("MIMO_PINNED_LOCAL_SNAPSHOT_REQUIRED")
+        config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
+        if config.get("model_type") != "qwen3_5" or "Qwen3_5ForConditionalGeneration" not in config.get("architectures", []):
+            raise RuntimeError("MIMO_CHECKPOINT_ARCHITECTURE_MISMATCH")
+        tokenizer = AutoTokenizer.from_pretrained(str(snapshot), local_files_only=True, trust_remote_code=False)
+        model_class = Qwen3_5ForConditionalGeneration
+        model_source = str(snapshot)
+        model_kwargs = {"local_files_only": True}
+        dtype = torch.bfloat16
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION, trust_remote_code=False)
+        model_class = AutoModelForCausalLM
+        model_source = BASE_MODEL
+        model_kwargs = {"revision": BASE_REVISION}
+        dtype = torch.float16
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForCausalLM.from_pretrained(
-        BASE_MODEL, revision=BASE_REVISION,
+    model = model_class.from_pretrained(
+        model_source, **model_kwargs,
         quantization_config=BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                                 bnb_4bit_use_double_quant=True,
-                                                bnb_4bit_compute_dtype=torch.float16),
-        device_map="auto", torch_dtype=torch.float16, trust_remote_code=False,
+                                                bnb_4bit_compute_dtype=dtype),
+        device_map={"": 0} if mimo else "auto", torch_dtype=dtype, trust_remote_code=False,
     )
+    if mimo and not getattr(model, "is_loaded_in_4bit", False):
+        raise RuntimeError("MIMO_4BIT_LOAD_UNVERIFIED")
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    targets = (mimo_target_modules(name for name, _ in model.named_modules()) if mimo
+               else ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"])
     model = get_peft_model(model, LoraConfig(
         r=args.rank, lora_alpha=args.alpha, lora_dropout=0.05, bias="none",
-        task_type="CAUSAL_LM", target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                                               "gate_proj", "up_proj", "down_proj"]
+        task_type="CAUSAL_LM", target_modules=targets
     ))
+    if mimo:
+        trainable = [name for name, p in model.named_parameters() if p.requires_grad]
+        if not trainable or any(".lora_" not in name or not any(
+                f"{target}.lora_" in name for target in targets) for name in trainable):
+            raise RuntimeError("MIMO_TRAINABLE_PARAMETER_SCOPE_MISMATCH")
+        plan["target_modules"] = targets
 
     def encode(item):
+        if mimo:
+            return encode_mimo_example(tokenizer, item, args.max_length)
         text = tokenizer.apply_chat_template(item["messages"], tokenize=False,
                                              add_generation_prompt=False)
         encoded = tokenizer(text, truncation=True, max_length=args.max_length)
@@ -198,7 +327,7 @@ def run(argv=None):
     kwargs = dict(
         output_dir=str(output), max_steps=args.max_steps, per_device_train_batch_size=1,
         per_device_eval_batch_size=1, gradient_accumulation_steps=8, learning_rate=args.learning_rate,
-        logging_steps=5, save_strategy="no", fp16=True, gradient_checkpointing=True,
+        logging_steps=5, save_strategy="no", fp16=not mimo, bf16=mimo, gradient_checkpointing=True,
         seed=args.seed, report_to="none", remove_unused_columns=False,
     )
     trainer = Trainer(model=model, args=TrainingArguments(**kwargs),
@@ -207,6 +336,9 @@ def run(argv=None):
     baseline = trainer.evaluate()
     trained = trainer.train()
     after = trainer.evaluate()
+    if mimo and not all(math.isfinite(float(value)) for value in (
+            trained.training_loss, baseline.get("eval_loss", float("nan")), after.get("eval_loss", float("nan")))):
+        raise RuntimeError("MIMO_TRAINING_LOSS_NOT_FINITE")
     model.save_pretrained(str(output), safe_serialization=True)
     tokenizer.save_pretrained(str(output))
     weights = output / "adapter_model.safetensors"
@@ -214,6 +346,9 @@ def run(argv=None):
     if not weights.is_file() or not config.is_file() or int(trainer.state.global_step) < 1:
         raise RuntimeError("QWEN_TRAINED_ARTIFACTS_NOT_PROVED")
     proof = dict(plan)
+    if mimo:
+        proof.update({"gpu_qualified": False, "backend": "rocm" if torch.version.hip else "cuda",
+                      "training_step_observed": True, "ollama_adapter_compatibility": "UNVERIFIED"})
     proof.update({
         "status": "TRAINED_UNBENCHMARKED",
         "cuda_available": True,
