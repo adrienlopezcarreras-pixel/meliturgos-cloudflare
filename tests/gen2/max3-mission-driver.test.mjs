@@ -321,3 +321,72 @@ for (const stage of ['archive','report']) test('revocation racing '+stage+' pres
   assert.equal(ex.calls.git,stage==='archive'?0:1);
   assert.equal(snapshot.max3_mission_report,undefined);
 }));
+
+// Runtime integration: no replacement driver, coder or Git runner. Only the
+// remote read response is a fixture; actual assignment, authorization, journal,
+// driver and SQLite checkpoint use the production implementations.
+test('owner revocation at the exact checkpoint UPDATE stops the real runtime before dispatch', async () => {
+  const {runMax3RuntimeTick,setMax3Authorization,revokeMax3Authorization}=await import('../../src/max3/runtime.js');
+  const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
+  const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
+  const {Max3MissionJournal}=await import('../../src/max3/mission-journal.js');
+  const db=sqliteD1();
+  try{
+    const repository=new D1DevJobRepository(db); await repository.init();
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
+      .bind(JSON.stringify({max_autonomy:true,paused:false,owner_control_version:1,launch_approved_sha:'a'.repeat(40)})).run();
+    await db.prepare('CREATE TABLE permission_device_bindings(owner_id TEXT,device_id TEXT,token_hash TEXT,revoked_at INTEGER)').run();
+    await db.prepare('CREATE TABLE permission_audit(event_id TEXT PRIMARY KEY,owner_id TEXT,actor_id TEXT,grant_id TEXT,action TEXT,event_at INTEGER,details_json TEXT)').run();
+    await db.prepare("INSERT INTO permission_device_bindings VALUES('owner','pc-1','hash',NULL)").run();
+    await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at) VALUES('pc-1','hash','PC','windows','[]','[]',0,1,1)").run();
+    const env={DB:db,MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'test-only',
+      MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',
+      MEL_GITHUB_REPOSITORY:'owner/repo',MEL_GITHUB_BRANCH:'main'};
+    const item=flattenRoadmap().find(row=>row.id==='MEL-AUDIT-03');
+    const job=await repository.create({id:'runtime-revoke-race',requested_by:'mel-autonomy',
+      goal:roadmapCodeMissionGoal(item),optional_context:{roadmap_id:item.id,
+        ...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof,source:'autonomy-supervisor'}});
+    await setMax3Authorization({env,owner:'owner',actor:'owner',deviceId:'pc-1',repository:'owner/repo',baseRef:'main',roadmapIds:[item.id]});
+    const assigned=await runMax3RuntimeTick(env,{repository});
+    assert.equal(assigned.status,'MAX3_ASSIGNED');
+    const before=(await repository.get(job.id)).result_json;
+    env.MAX3_CODER_ENABLED='true';env.MAX3_ORCHESTRATOR_ENABLED='true';
+    const originalPrepare=db.prepare.bind(db);
+    let revoked=false,reads=0;
+    db.prepare=sql=>{
+      const statement=originalPrepare(sql);
+      if(sql.includes("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint'")){
+        const run=statement.run.bind(statement);
+        statement.run=async()=>{
+          if(!revoked){
+            const result=await revokeMax3Authorization({env,owner:'owner',actor:'owner'});
+            assert.equal(result.changed,true);revoked=true;
+          }
+          return run();
+        };
+      }
+      return statement;
+    };
+    const fetchImpl=async url=>{
+      reads++;
+      const parsed=new URL(url);
+      assert.equal(parsed.hostname,'api.github.com');
+      if(parsed.pathname.endsWith('/git/ref/heads/main'))return Response.json({object:{sha:'b'.repeat(40)}});
+      assert.ok(parsed.pathname.startsWith('/repos/owner/repo/contents/'),url);
+      assert.equal(parsed.searchParams.get('ref'),'b'.repeat(40));
+      const body='const fixture = true;\n';
+      return Response.json({type:'file',content:btoa(body),encoding:'base64',size:body.length});
+    };
+    const result=await runMax3RuntimeTick(env,{repository,fetchImpl});
+    assert.equal(revoked,true); assert.ok(reads>1);
+    assert.equal(result.status,'MAX3_STOPPED'); assert.equal(result.advanced,false);
+    assert.deepEqual((await repository.get(job.id)).result_json,before);
+    assert.equal((await new Max3MissionJournal(db).get(job.id)).state,'READING_CONTEXT');
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_AUTHORIZATION_REVOKED'").first()).n,1);
+    const previousReads=reads;
+    assert.equal((await runMax3RuntimeTick(env,{repository,fetchImpl})).status,'MAX3_AUTHORIZATION_REQUIRED');
+    assert.equal(reads,previousReads);
+  }finally{db.close();}
+});

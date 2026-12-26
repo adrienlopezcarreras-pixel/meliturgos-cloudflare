@@ -388,3 +388,19 @@ Ils vérifient également la préservation des reçus lors d'une révocation
 au moment de l'archivage ou du rapport. Les réponses Companion restent
 des fixtures : ce contrôle ne constitue ni une mission MiMo réelle,
 ni une qualification physique, ni une activation.
+
+### Intégration de la révocation concurrente dans le runtime
+
+La régression additionnelle traverse le véritable runMax3RuntimeTick,
+l'autorisation et sa révocation par les fonctions de service, la création
+de l'assignation, le journal et le conducteur MAX3 dans SQLite jetable.
+Seule la lecture distante de contexte emploie une réponse de fixture ;
+aucun conducteur, codeur ou runner Git de remplacement n'est injecté.
+La révocation intervient précisément avant l'UPDATE du premier checkpoint.
+Sur le parent dd749823, le test constate qu'un checkpoint PENDING est écrit
+malgré le statut STOPPED. Avec la clôture atomique, le résultat de la
+mission reste identique à l'assignation initiale, aucun checkpoint et
+aucune commande ne sont créés, le journal reste READING_CONTEXT, et
+le tick suivant refuse l'autorisation sans nouvelle lecture. Une seule
+trace de révocation est enregistrée. Ce scénario valide cette frontière
+d'intégration locale, et non une mission MiMo ou un poste physique.
