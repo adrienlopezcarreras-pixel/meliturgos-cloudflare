@@ -160,6 +160,58 @@ public static class CompanionExecutionContextSmoke
         }
     }
 
+    // Inert hosted fixture: separate admission key, no release certificate,
+    // no worker HTTP listener and no mission. The client here is the
+    // supervisor account; the real peer SID access needs a separate fixture.
+    static void CheckNativeAdmissionPipe(CompanionLabChildJob job, System.Security.Principal.SecurityIdentifier current)
+    {
+        var scope=new byte[32];var nonce=new byte[32];
+        using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create()){rng.GetBytes(scope);rng.GetBytes(nonce);}
+        string hex=BitConverter.ToString(scope).Replace("-","").ToLowerInvariant();
+        string keyName="MEL-MAX3-LAB-ADMISSION-"+hex;
+        var parameters=new System.Security.Cryptography.CngKeyCreationParameters{
+            Provider=System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=System.Security.Cryptography.CngExportPolicies.None,
+            KeyUsage=System.Security.Cryptography.CngKeyUsages.Signing};
+        parameters.Parameters.Add(new System.Security.Cryptography.CngProperty("Length",BitConverter.GetBytes(3072),
+            System.Security.Cryptography.CngPropertyOptions.None));
+        // Fixture has two actual identities; use an unused account SID for
+        // the additional ACL entry rather than relaxing production separation.
+        string worker=current.AccountDomainSid.Value+"-2147483500";
+        using(var key=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,keyName,parameters)){
+            try{
+                using(var signer=new System.Security.Cryptography.RSACng(key))
+                using(var listener=new CompanionLabNativeAdmissionPipe(job,hex,worker)){
+                    listener.Start();
+                    using(var client=new System.IO.Pipes.NamedPipeClientStream(".","MEL-Max3-Admission-v1-"+hex,
+                        System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.Asynchronous)){
+                        client.Connect(2500);
+                        byte[] challenge=new byte[64];Buffer.BlockCopy(scope,0,challenge,0,32);Buffer.BlockCopy(nonce,0,challenge,32,32);
+                        client.Write(challenge,0,challenge.Length);
+                        byte[] signature=new byte[384];int offset=0;
+                        var clock=System.Diagnostics.Stopwatch.StartNew();
+                        while(offset<signature.Length){
+                            var ar=client.BeginRead(signature,offset,signature.Length-offset,null,null);
+                            int left=2500-(int)Math.Min(2500,clock.ElapsedMilliseconds);
+                            using(var wait=ar.AsyncWaitHandle)Check(left>0&&wait.WaitOne(left),"native pipe response deadline");
+                            int count=client.EndRead(ar);Check(count>0,"native pipe incomplete response");offset+=count;
+                        }
+                        byte[] domain=System.Text.Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
+                        byte[] transcript=new byte[domain.Length+64];Buffer.BlockCopy(domain,0,transcript,0,domain.Length);
+                        Buffer.BlockCopy(challenge,0,transcript,domain.Length,64);
+                        Check(signer.VerifyData(transcript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe signature matches exact scope/nonce");
+                        transcript[transcript.Length-1]^=1;
+                        Check(!signer.VerifyData(transcript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe proof refuses altered nonce");
+                        client.WriteByte(6);
+                    }
+                }
+            }finally{key.Delete();}
+        }
+        Console.WriteLine("MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK");
+    }
+
     static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other)
     {
         var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
@@ -318,6 +370,7 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
                     Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
+                    CheckNativeAdmissionPipe(job,current);
                     File.WriteAllText(Path.Combine(temp,"ps51.release"), "release");
                     Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
                     uint exitCode = shell.ExitCode();

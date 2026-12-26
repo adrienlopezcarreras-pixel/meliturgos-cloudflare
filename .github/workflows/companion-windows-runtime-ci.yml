@@ -44,6 +44,8 @@ on:
       - 'src/max3/lab-command-dispatch.js'
       - 'scripts/max3-lab-command-server.mjs'
       - 'tests/max3-lab-command-dispatch.test.mjs'
+      - 'scripts/max3-native-supervisor-admission.mjs'
+      - 'tests/max3-native-supervisor-admission.test.mjs'
       - 'src/max3/lab-device-identity.js'
       - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
@@ -119,6 +121,9 @@ jobs:
         env:
           MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'
         run: node --test tests/max3-lab-command-dispatch.test.mjs
+      - name: Qualify fresh native admission challenge on Windows named pipe
+        shell: powershell
+        run: node --test tests/max3-native-supervisor-admission.test.mjs
       - name: Test persistent isolated pairing listener and restart on Windows
         shell: powershell
         run: node --test tests/max3-lab-local-runtime.test.mjs
