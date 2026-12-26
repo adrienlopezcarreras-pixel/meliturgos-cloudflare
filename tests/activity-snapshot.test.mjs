@@ -39,3 +39,19 @@ test('activity snapshot exposes recorded evidence and no invented percentage', (
   assert.match(waiting.explanation, /poursuivre|avancer/);
   assert.doesNotMatch(JSON.stringify(snapshot), /progress_percent|fake_percentage|%/i);
 });
+
+test('retired Council activity is historical even when an old retry was recorded', () => {
+  const retry = { last_error: 'historical error', attempts: 2 };
+  const snapshot = buildActivitySnapshot({ jobs: [
+    { id: 'legacy-council', status: 'COUNCIL_COMPLETE', result_json: {} },
+    { id: 'legacy-retry', status: 'COUNCIL_COMPLETE', result_json: { runtime_retry: retry } },
+  ] });
+  for (const id of ['legacy-council','legacy-retry']) {
+    const event = snapshot.events.find(row => row.id === 'job:' + id);
+    assert.equal(event.status, 'COUNCIL_COMPLETE');
+    assert.match(event.explanation, /historique/);
+    assert.match(event.explanation, /aucune reprise automatique/);
+    assert.doesNotMatch(event.explanation, /préparation du contrôle Teacher|Nouvelle tentative automatique/);
+  }
+  assert.deepEqual(snapshot.events.find(row => row.id === 'job:legacy-retry').evidence.runtime_retry, retry);
+});

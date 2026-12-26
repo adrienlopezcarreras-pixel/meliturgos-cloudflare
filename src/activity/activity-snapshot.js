@@ -15,13 +15,16 @@ function explainJob(job) {
   if (status === 'CANCELLED' && result?.queue_retirement?.explanation) {
     return String(result.queue_retirement.explanation);
   }
-  if (result?.runtime_retry?.last_error && ['QUEUED', 'CLAIMED', 'COUNCIL_COMPLETE'].includes(status)) {
+  // Retain the persisted legacy status and receipts, not an active retry instruction.
+  if (status === 'COUNCIL_COMPLETE') {
+    return 'Ancien état de revue historique ; aucune reprise automatique ni autorisation actuelle déduite.';
+  }
+  if (result?.runtime_retry?.last_error && ['QUEUED', 'CLAIMED'].includes(status)) {
     return `MEL a rencontré un blocage transitoire (${String(result.runtime_retry.last_error).slice(0, 180)}). Nouvelle tentative automatique ${Number(result.runtime_retry.attempts || 0)} ; le travail sera isolé s’il bloque plusieurs cycles.`;
   }
   const map = {
     QUEUED: 'Travail enregistré et en attente d’un cycle exécutable.',
     CLAIMED: 'Travail pris en charge par le runtime MEL.',
-    COUNCIL_COMPLETE: 'Consultation multi-IA terminée ; préparation du contrôle Teacher.',
     WAITING_TEACHER: 'Demande transmise au Teacher ; MEL peut poursuivre d’autres travaux compatibles.',
     TEACHER_APPROVED: 'Plan validé par le Teacher ; implémentation candidate autorisée.',
     READY_FOR_REVIEW: 'Implémentation candidate produite ; preuves de tests/CI en cours de réconciliation.',
