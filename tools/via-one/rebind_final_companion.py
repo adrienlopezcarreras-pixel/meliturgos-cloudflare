@@ -159,12 +159,11 @@ def prepare(target, release, root, output, mozilla_xpi):
     import integrate_via_firefox as firefox
     cs, resources = firefox.integrate(cs, resources)
     import stage_mozilla_firefox as mozilla
-    mozilla_sha = "775d09d1adca3e96a1a138555df06990035a63f6ec0ff4ef5b87ce1962805bfe"
+    import stage_classic_firefox_424 as classic
     moz_raw = gate.read_plain(mozilla_xpi, mozilla.MAX_XPI)
-    unsigned = resources[firefox.XPI]
-    require(digest(unsigned) == mozilla.UNSIGNED_SHA, "VIA_REBIND_UNSIGNED_XPI_MISMATCH")
-    metadata = mozilla.verify_payload(unsigned, moz_raw, mozilla_sha)
-    cs = firefox.swap(cs, mozilla.UNSIGNED_SHA.encode(), mozilla_sha.encode())
+    old_unsigned = resources[firefox.XPI]
+    unsigned, metadata = classic.approved_payload(old_unsigned, moz_raw)
+    cs = classic.bind_host(cs, old_unsigned, moz_raw, classic.APPROVED_XPI_SHA)
     resources[firefox.XPI] = moz_raw
     cs = persistent_firefox_install_help(cs)
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
@@ -173,9 +172,9 @@ def prepare(target, release, root, output, mozilla_xpi):
     manifest = dict(manifest, source_sha256=digest(changed), engine_sha256=digest(signed),
                     component_id=component, resources={k:digest(v) for k,v in resources.items()},
                     prior_review_run=REVIEW_RUN, companion_release=proof,
-                    firefox_release={"version": firefox.NEW_VERSION,
+                    firefox_release={"version": classic.VERSION,
                                      "xpi_sha256": digest(resources[firefox.XPI]),
-                                     "unsigned_xpi_sha256": mozilla.UNSIGNED_SHA,
+                                     "unsigned_xpi_sha256": digest(unsigned),
                                      "payload_matches_qualified": True, "signature_metadata": metadata,
                                      "mozilla_signature_verified": False,
                                      "signed": False, "live_via_qualified": False})
