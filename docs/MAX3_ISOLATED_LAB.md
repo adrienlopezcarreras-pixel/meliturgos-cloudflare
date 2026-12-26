@@ -676,3 +676,21 @@ transactionnel ; la fixture Windows HTTP vérifie la lecture depuis un
 fichier DPAPI et le refus d'une ancienne réponse à un nouveau challenge.
 L'exécution de la fixture Windows pour le nouveau SHA reste à vérifier.
 Aucune activation, installation physique ou autorisation de mission.
+
+### Frontière des routes ordinaires côté propriétaire
+
+En plus de l'appairage et de l'authentification appareil, les routes ordinaires
+qui ciblent explicitement un appareil refusent l'espace réservé
+`max3-lab-` sans distinction de casse (commandes, arrêt/reprise, archivage,
+révocation, contrôle PC, propositions signées, inventaire et réconciliation).
+Le statut propriétaire ordinaire n'expose ni ne sélectionne une identité
+laboratoire, même si une inscription erronée se trouve dans son registre.
+Les adaptateurs MCP PowerShell et la dérivation de clé des propositions
+ordinaires refusent également cet espace. Le laboratoire reste exclusivement
+arrêté dans le worker distinct ; aucun de ces refus ne dispense de raccorder
+son propre STOP avant toute activation. Les routes ordinaires des appareils
+de production conservent leurs contrôles existants. La fixture exécute les
+fonctions réelles du routeur avec une frontière d'authentification de test,
+un stockage interdit pour les cibles laboratoire et une SQLite jetable
+contaminée volontairement pour la liste d'appareils. Aucun accès au poste
+physique ni à sa base de production.

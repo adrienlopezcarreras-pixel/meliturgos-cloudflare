@@ -374,3 +374,72 @@ test('failure to persist the distinct status credential rolls back the complete 
   for(const table of ['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys'])
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n,0);
 });
+
+test('ordinary owner routes and MCP adapters reject lab targets even with owner authorization',async t=>{
+  const {readFile}=await import('node:fs/promises');
+  const {runInNewContext}=await import('node:vm');
+  const {parse}=await import('acorn');
+  const source=await readFile(new URL('../src/devices/computer-companion-api.js',import.meta.url),'utf8');
+  const ast=parse(source,{ecmaVersion:'latest',sourceType:'module'});
+  const names=['maybeHandleComputerApi','ownerCommand','ownerDesktopViewRequest','ownerArchiveDevice','ownerHalt',
+    'ownerRevoke','ownerPower','ownerSovereigntyCommand','ownerPcControl','ownerSubmitProposal','submitSignedProposalBody',
+    'ownerStatus','ownerMissionInventory','historicalPlanReview','historicalReplayFence','ownerPowerShellRequestStatus',
+    'submitPowerShellForMcp','lookupPowerShellForMcp','validMcpPowerShellSubmit','validMcpPowerShellLookup','proposalDeviceKey'];
+  const declarations=ast.body.map(node=>node.type==='ExportNamedDeclaration'?node.declaration:node).filter(Boolean);
+  const functions=names.map(name=>{
+    const f=declarations.find(n=>n.type==='FunctionDeclaration'&&n.id.name===name);
+    assert.ok(f,name);
+    return source.slice(f.start,f.end);
+  });
+  const constants=['COMPUTER_API_BASE','COMPUTER_ROUTES','mcpPowerShellId','mcpPowerShellKey'].map(name=>{
+    const n=declarations.find(n=>n.type==='VariableDeclaration'&&n.declarations.some(d=>d.id.name===name));
+    assert.ok(n,name);return source.slice(n.start,n.end);
+  });
+  const poison=()=>assert.fail('ordinary storage or secret path reached by a laboratory identity');
+  const scope={URL,isReservedLabComputerId,safe:v=>typeof v==='string'?v.trim().slice(0,200):'',
+    json:(v,status)=>Response.json(v,{status}),requireAuth:()=>({ok:true}),
+    authorizeOwnerOrPcProof:async()=>({ok:true,kind:'owner'}),authenticatedPrimaryPowerShellOwner:()=> 'owner',
+    permissionBrokerPrincipal:()=>({owner:'owner'}),authenticatedMcpPowerShellPrincipal:poison,
+    tables:poison,proposalTables:poison,proposalHmacMasterBytes:poison};
+  const funcs=runInNewContext([...constants,...functions,';({COMPUTER_ROUTES,'+names.join(',')+'})'].join('\n'),scope);
+  const env={COMPANION_SIGNED_PROPOSALS_ENABLED:'true',COMPANION_MISSION_INVENTORY_ENABLED:'true',
+    DB:{prepare:poison,batch:poison}};
+  const base='https://production.example/api/computer/v1';
+  const check=async r=>{assert.equal(r.status,403);assert.equal((await r.json()).code,'MAX3_LAB_DEVICE_ROUTE_REQUIRED');};
+  for(const id of ['max3-lab-fixture','MAX3-LAB-FIXTURE']){
+    const routes=funcs.COMPUTER_ROUTES;
+    for(const key of ['commands','desktopViewRequest','archiveDevice','halt','resume','revoke','power','sovereigntyCommand','pcControl','proposalSubmit']){
+      await check(await funcs.maybeHandleComputerApi(new Request('https://production.example'+routes[key],{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:id,archived:true})}),env));
+    }
+    const query='?computer_id='+encodeURIComponent(id);
+    for(const route of [routes.status,routes.status+'?historical_plan_review=1',routes.pcControl+'/idempotent',
+      '/api/computer/v1/mission-inventory','/api/computer/v1/historical-replay-fence']){
+      const url='https://production.example'+route+(route.includes('?')?'&'+query.slice(1):query)+'&command_id=12345678-1234-1234-1234-123456789abc';
+      await check(await funcs.maybeHandleComputerApi(new Request(url,{headers:{'idempotency-key':'fixture-key'}}),env));
+    }
+    await check(await funcs.submitSignedProposalBody(env,{computer_id:id}));
+    assert.equal((await funcs.submitPowerShellForMcp(new Request(base),env,{computer_id:id,idempotency_key:'fixture-key',command:'inert'})).code,'MAX3_LAB_DEVICE_ROUTE_REQUIRED');
+    assert.equal((await funcs.lookupPowerShellForMcp(new Request(base),env,{computer_id:id,request_key:'fixture-key'})).code,'MAX3_LAB_DEVICE_ROUTE_REQUIRED');
+    assert.equal(await funcs.proposalDeviceKey(env,id),null);
+  }
+  // Existing non-lab requests still enter their ordinary path (the deliberately
+  // poisoned storage adapter makes any actual mutation impossible in this test).
+  await assert.rejects(funcs.ownerHalt(new Request(base,{method:'POST',body:JSON.stringify({computer_id:'production-pc'})}),env,false),/ordinary storage/);
+  // A deliberately contaminated SQLite registry cannot advertise/select the
+  // laboratory identity through the ordinary status endpoint either.
+  const db=sqliteD1();t.after(()=>db.close());
+  await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,last_seen_at INTEGER,halted INTEGER)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,created_at INTEGER)').run();
+  await db.prepare('INSERT INTO computer_devices VALUES(?,?,?),(?,?,?)').bind('MAX3-LAB-FIXTURE',100,1,'production-pc',10,0).run();
+  scope.tables=async()=>{};
+  scope.normalizeDevice=row=>row;
+  scope.getOwnerCompanionComputeReadiness=()=>({});
+  scope.normalizeCommand=row=>row;
+  const status=await funcs.maybeHandleComputerApi(new Request(base+'/status'),{DB:db});
+  assert.equal(status.status,200);
+  const body=await status.json();
+  assert.deepEqual(body.devices.map(row=>row.id),['production-pc']);
+  assert.equal(body.selected_id,'production-pc');
+  assert.equal((await db.prepare("SELECT halted FROM computer_devices WHERE id='MAX3-LAB-FIXTURE'").first()).halted,1);
+});
