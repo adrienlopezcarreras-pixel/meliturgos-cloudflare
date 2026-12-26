@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { summarizeUiAudit } from '../scripts/ui-production-audit.mjs';
+import { directNavigationReceipt } from '../scripts/ui-browser-checks.mjs';
 import { architectureFindings, readArchitectureReport, storeArchitectureReport } from '../src/diagnostics/architecture-audit-store.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 
@@ -33,4 +34,23 @@ test('the production UI audit is read-only and never blocks the weekly report', 
   assert.match(workflow, /Audit the production interface \(read-only\)/);
   assert.match(workflow, /add-mask::\$MEL_PARALLEL_PROOF/);
   assert.match(workflow, /UI audit failed to run; report sent without ui/);
+});
+
+test('local direct navigation proves only the unique clicked inventory control with read-only observed traffic', () => {
+  const direct = { index: 1, tag: 'BUTTON', view: 'overview', directNav: true };
+  const secondary = { index: 2, tag: 'BUTTON', view: 'overview', directNav: false };
+  const base = { controls: [direct, secondary], view: 'overview', directClicked: true, active: 'overview',
+    traffic: [{ operation_class: 'HTTP_READ' }, { operation_class: 'SKILL_LIST_READ' }] };
+  const receipt = directNavigationReceipt(base);
+  assert.equal(receipt.control, direct);
+  assert.equal(receipt.passed, true);
+  assert.equal(receipt.commandRisk, 0);
+  assert.equal(receipt.registryReads, 1);
+  for (const change of [
+    { directClicked: false }, { active: 'chat' }, { controls: [secondary] },
+    { controls: [direct, { ...direct, index: 3 }] }, { traffic: undefined },
+    { traffic: [{ operation_class: 'COMMAND_OR_UNKNOWN' }] }, { traffic: [{}] },
+    { traffic: [{ operation_class: 'FUTURE_UNKNOWN_CLASS' }] }, { directClicked: 'yes' },
+  ]) assert.equal(directNavigationReceipt({ ...base, ...change }).passed, false, JSON.stringify(change));
+  assert.equal(directNavigationReceipt({ ...base, traffic: [] }).passed, true);
 });
