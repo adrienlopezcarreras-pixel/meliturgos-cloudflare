@@ -1,0 +1,127 @@
+# Hosted-runner test only. Never invoke on the owner's physical PC or a
+# self-hosted runner. Creates a disposable non-admin local account to prove a
+# different real SID cannot read/write the laboratory file or decrypt DPAPI.
+function Test-LabCrossAccountOnHostedRunner([byte[]]$EnvelopeBytes, $Enrollment, $Ticket, $Envelope) {
+  if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+    throw 'MAX3_LAB_CROSS_ACCOUNT_HOSTED_RUNNER_REQUIRED'
+  }
+  $name='m3fx'+[Guid]::NewGuid().ToString('N').Substring(0,12)
+  $password=ConvertTo-SecureString ('Fx9!'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+  $created=$null;$process=$null
+  $base=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ('max3-cross-fixture-'+[Guid]::NewGuid().ToString('N'))
+  $root=Join-Path $base 'MEL-Max3-Lab';$leaf=Join-Path $root 'lab-credential-v1.json'
+  $control=Join-Path $base 'readable-fixture.txt'
+  try {
+    $created=New-LocalUser -Name $name -Password $password -Description 'Disposable MAX3 hosted CI fixture' -ErrorAction Stop
+    $lab=[Security.Principal.SecurityIdentifier]::new($Enrollment.lab_sid)
+    $other=$created.SID
+    if ($lab.Equals($other) -or -not $other.IsAccountSid()) { throw 'MAX3_LAB_CROSS_ACCOUNT_SID_INVALID' }
+    $sys=[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::LocalSystemSid,$null)
+    $baseAcl=[Security.AccessControl.DirectorySecurity]::new()
+    $baseAcl.SetOwner($lab);$baseAcl.SetAccessRuleProtection($true,$false)
+    $inherit=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    foreach($sid in @($lab,$sys)) {
+      $baseAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,
+        $inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))
+    }
+    # The other account can traverse/read the control file but the protected
+    # lab directory below has no ACE for that account.
+    $baseAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($other,[Security.AccessControl.FileSystemRights]::ReadAndExecute,
+      $inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))
+    $null=[IO.Directory]::CreateDirectory($base,$baseAcl)
+    [IO.File]::WriteAllText($control,'cross-account-positive-control')
+    $labAcl=[Security.AccessControl.DirectorySecurity]::new()
+    $labAcl.SetOwner($lab);$labAcl.SetAccessRuleProtection($true,$false)
+    foreach($sid in @($lab,$sys)) {
+      $labAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,
+        $inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))
+    }
+    $null=[IO.Directory]::CreateDirectory($root,$labAcl)
+    $record=$Enrollment.Clone();$record.production_sid=$other.Value
+    $stored=Save-Max3LabEnrolledCredentialAtRoot $base $EnvelopeBytes $record
+    if ($stored.storage_verified -ne $true -or $stored.activation_allowed -ne $false) { throw 'MAX3_LAB_CROSS_ACCOUNT_LAB_CONTROL_FAILED' }
+
+    # The fixed fixture ciphertext and exact entropy are public/synthetic
+    # test inputs. Neither the plaintext token nor password enters arguments.
+    $cipher=$Envelope.token_protected
+    $entropy=[Convert]::ToBase64String((Get-Max3LabEnrolledCredentialEntropy $Ticket))
+    $leaf64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($leaf))
+    $control64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($control))
+    $child=@'
+$ErrorActionPreference='Stop'
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+  if ($identity.User.Value -cne '__SID__') { throw 'CROSS_ACCOUNT_WRONG_EFFECTIVE_SID' }
+  $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+  if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'CROSS_ACCOUNT_ADMIN_REFUSED' }
+} finally { $identity.Dispose() }
+$path=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__LEAF__'))
+$control=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CONTROL__'))
+if ([IO.File]::ReadAllText($control) -cne 'cross-account-positive-control') { throw 'CROSS_ACCOUNT_CONTROL_FILE_UNREADABLE' }
+$readDenied=$false
+try { $null=[IO.File]::ReadAllBytes($path) } catch {
+  if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $readDenied=$true } else { throw }
+}
+if (-not $readDenied) { throw 'CROSS_ACCOUNT_READ_ACCEPTED' }
+$writeDenied=$false
+try {
+  $handle=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  $handle.Dispose()
+} catch {
+  if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $writeDenied=$true } else { throw }
+}
+if (-not $writeDenied) { throw 'CROSS_ACCOUNT_WRITE_ACCEPTED' }
+Add-Type -AssemblyName System.Security
+$scope=[Security.Cryptography.DataProtectionScope]::CurrentUser
+$probe=[byte[]]@(4,2,1)
+$protected=[Security.Cryptography.ProtectedData]::Protect($probe,$null,$scope)
+$roundtrip=[Security.Cryptography.ProtectedData]::Unprotect($protected,$null,$scope)
+if (($roundtrip -join ',') -cne '4,2,1') { throw 'CROSS_ACCOUNT_DPAPI_CONTROL_FAILED' }
+$plain=$null;$denied=$false
+try {
+  $plain=[Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('__CIPHER__'),
+    [Convert]::FromBase64String('__ENTROPY__'),$scope)
+} catch {
+  if ($_.Exception.GetBaseException() -is [Security.Cryptography.CryptographicException]) { $denied=$true } else { throw }
+} finally {
+  if ($null -ne $plain) { [Array]::Clear($plain,0,$plain.Length) }
+}
+if (-not $denied) { throw 'CROSS_ACCOUNT_DPAPI_ACCEPTED' }
+Write-Output 'MAX3_LAB_CROSS_ACCOUNT_CHILD_OK'
+'@
+    $child=$child.Replace('__SID__',$other.Value).Replace('__LEAF__',$leaf64).Replace('__CONTROL__',$control64)
+    $child=$child.Replace('__CIPHER__',$cipher).Replace('__ENTROPY__',$entropy)
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    $psi=[Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName=Join-Path $PSHOME 'powershell.exe'
+    $psi.Arguments='-NoProfile -NonInteractive -EncodedCommand '+$encoded
+    $psi.UserName=$name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
+    $psi.WorkingDirectory=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+    $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+    $process=[Diagnostics.Process]::Start($psi)
+    $outTask=$process.StandardOutput.ReadToEndAsync();$errTask=$process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(30000)) { $process.Kill();$process.WaitForExit();throw 'MAX3_LAB_CROSS_ACCOUNT_CHILD_TIMEOUT' }
+    $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
+    if ($process.ExitCode -ne 0 -or $stdout -notmatch '(?m)^MAX3_LAB_CROSS_ACCOUNT_CHILD_OK\s*$') {
+      throw ('MAX3_LAB_CROSS_ACCOUNT_CHILD_FAILED '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
+    }
+    $reopened=Read-Max3LabEnrolledCredentialAtRoot $base $record
+    if ($reopened.storage_verified -ne $true -or $reopened.token_sha256 -cne $record.token_sha256) {
+      throw 'MAX3_LAB_CROSS_ACCOUNT_LAB_REOPEN_FAILED'
+    }
+    Write-Output 'MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK'
+  } finally {
+    if ($null -ne $process) {
+      if (-not $process.HasExited) { $process.Kill();$process.WaitForExit() }
+      $process.Dispose()
+    }
+    # Never select an existing account by name. Clean this exact newly
+    # created fixture SID only; its profile lives on the disposable VM.
+    try {
+      if ($null -ne $created) { Remove-LocalUser -SID $created.SID -ErrorAction Stop }
+    } finally {
+      if ([IO.Directory]::Exists($base)) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Stop }
+      $password.Dispose()
+    }
+  }
+}

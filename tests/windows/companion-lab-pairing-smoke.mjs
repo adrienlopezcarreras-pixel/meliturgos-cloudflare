@@ -8,8 +8,10 @@ import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 
 const db=sqliteD1();
 const recovery=process.argv[3]==='recover';
+const hosted=process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted'&&process.env.RUNNER_OS==='Windows';
+if(process.env.MAX3_LAB_REQUIRE_CROSS_ACCOUNT==='1') assert.ok(hosted&&!recovery,'required disposable Windows account fixture unavailable');
 const sourceSha='22'.repeat(20), pairingId='11'.repeat(16), deviceId='max3-lab-fixture';
-const expires=Date.now()+120_000, secret='ab'.repeat(32);
+const expires=Date.now()+240_000, secret='ab'.repeat(32);
 const env={LAB_DB:db,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_LAB_PAIRING_ID:pairingId,
   MAX3_LAB_PAIRING_DEVICE_ID:deviceId,MAX3_LAB_PAIRING_SOURCE_SHA:sourceSha,
   MAX3_LAB_PAIRING_EXPIRES_AT:String(expires),MAX3_LAB_PAIRING_SECRET:secret};
@@ -61,7 +63,7 @@ try {
       fileURLToPath(new URL('./companion-lab-pairing-smoke.ps1',import.meta.url))],
       {env:{...process.env,MAX3_LAB_FIXTURE_EXPIRES_AT:String(expires),MAX3_LAB_FIXTURE_RECOVER:recovery?'1':'0'},windowsHide:true});
     let stdout='',stderr='';
-    const timer=setTimeout(()=>{child.kill();reject(new Error('MAX3_LAB_WINDOWS_FIXTURE_TIMEOUT'));},45_000);
+    const timer=setTimeout(()=>{child.kill();reject(new Error('MAX3_LAB_WINDOWS_FIXTURE_TIMEOUT'));},120_000);
     child.once('error',error=>{clearTimeout(timer);reject(error);});
     child.stdout.on('data',data=>{stdout+=data.toString();if(stdout.length>16384)child.kill();});
     child.stderr.on('data',data=>{stderr+=data.toString();if(stderr.length>16384)child.kill();});
@@ -72,6 +74,10 @@ try {
   assert.match(result.stdout,/^MAX3_LAB_PAIRING_FIXTURE_OK\s*$/m);
   assert.match(result.stdout,/^MAX3_LAB_HISTORICAL_DPAPI_VALIDATION_OK\s*$/m);
   assert.match(result.stdout,/^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK\s*$/m);
+  if(hosted&&!recovery){
+    assert.match(result.stdout,/^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK\s*$/m);
+    console.log('MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK');
+  }else assert.match(result.stdout,/^MAX3_LAB_CROSS_ACCOUNT_SKIPPED_NONHOSTED_OR_RECOVERY\s*$/m);
   const localHash=result.stdout.match(/^MAX3_LAB_PAIRING_TOKEN_HASH=([a-f0-9]{64})\s*$/m)?.[1];
   assert.ok(localHash,'DPAPI token hash missing');
   assert.deepEqual(requests,['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm',

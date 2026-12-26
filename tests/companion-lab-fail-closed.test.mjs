@@ -174,3 +174,19 @@ test('credential storage is create-once, handle-checked, ACL-bound, profile-scop
   const harness=await readFile(new URL('./windows/companion-lab-pairing-smoke.mjs',import.meta.url),'utf8');
   assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK/);
 });
+
+test('actual second-account fixture is confined to disposable hosted Windows CI, checks identity, ACL and DPAPI',async()=>{
+  const script=await readFile(new URL('./windows/companion-lab-cross-account.ps1',import.meta.url),'utf8');
+  const ps=await readFile(new URL('./windows/companion-lab-pairing-smoke.ps1',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-lab-pairing-smoke.mjs',import.meta.url),'utf8');
+  assert.ok(script.indexOf("RUNNER_ENVIRONMENT -cne 'github-hosted'")<script.indexOf('New-LocalUser'));
+  for(const marker of ['Remove-LocalUser -SID $created.SID','CROSS_ACCOUNT_WRONG_EFFECTIVE_SID','CROSS_ACCOUNT_ADMIN_REFUSED',
+    'CROSS_ACCOUNT_CONTROL_FILE_UNREADABLE','CROSS_ACCOUNT_READ_ACCEPTED','CROSS_ACCOUNT_WRITE_ACCEPTED',
+    'CROSS_ACCOUNT_DPAPI_CONTROL_FAILED','CROSS_ACCOUNT_DPAPI_ACCEPTED','$psi.Password=$password',
+    '$psi.LoadUserProfile=$true','MAX3_LAB_CROSS_ACCOUNT_LAB_REOPEN_FAILED'])
+    assert.ok(script.includes(marker),marker);
+  assert.match(ps,/RUNNER_ENVIRONMENT -ceq 'github-hosted'/);
+  assert.match(harness,/if\(hosted&&!recovery\)/);
+  assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK/);
+  assert.doesNotMatch(script,/Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
+});

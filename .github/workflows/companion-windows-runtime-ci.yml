@@ -24,6 +24,8 @@ on:
       - 'tests/windows/companion-lab-transport-smoke.ps1'
       - 'tests/windows/companion-lab-transport-redirect.mjs'
       - 'scripts/max3-lab-pairing-client.ps1'
+      - 'scripts/max3-lab-credential-store.cs'
+      - 'tests/windows/companion-lab-cross-account.ps1'
       - 'tests/windows/companion-lab-pairing-smoke.ps1'
       - 'tests/windows/companion-lab-pairing-smoke.mjs'
       - 'src/max3/lab-pairing.js'
@@ -87,6 +89,8 @@ jobs:
         run: node .\tests\windows\companion-lab-transport-redirect.mjs powershell.exe
       - name: Test isolated pairing protocol and Windows DPAPI envelope
         shell: powershell
+        env:
+          MAX3_LAB_REQUIRE_CROSS_ACCOUNT: '1'
         run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe
       - name: Test lost pairing receipt recovery without resubmitting confirmation
         shell: powershell

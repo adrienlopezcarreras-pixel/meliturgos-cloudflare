@@ -565,3 +565,28 @@ fixtures ; aucun chemin ou record fourni par un client HTTP ne constitue une
 autorité. Les leases ne protègent pas d'un compte privilégié ou déjà
 compromis, ni toutes les mutations NTFS possibles par ce compte. Le verrou
 de démarrage reste actif.
+
+### Qualification avec deux identités Windows distinctes (CI hébergée)
+
+La CI Windows hébergée exige une nouvelle fixture au scénario d'appairage
+normal. Elle crée un compte local temporaire non administrateur à mot de
+passe aléatoire, exclusivement sur le runner GitHub jetable (triple garde
+GITHUB_ACTIONS / RUNNER_ENVIRONMENT / RUNNER_OS), et retire exactement ce
+SID en fin de test. Aucune activation ou modification de compte sur une
+machine propriétaire ou auto-hébergée. La fixture est explicitement ignorée
+hors runner hébergé ; un job qui exige cette preuve échoue si le runner
+adéquat n'est pas disponible.
+
+Dans une racine d'essai sous CommonApplicationData, le second SID peut lire
+un fichier témoin hors du dossier laboratoire. Le processus enfant vérifie son
+SID effectif et l'absence de rôle administrateur, puis doit échouer à ouvrir
+le credential laboratoire en lecture et en écriture. Un contrôle DPAPI
+positif pour ce second utilisateur précède l'épreuve de déchiffrement
+CurrentUser avec **le vrai ciphertext synthétique et l'entropie exacte** de
+l'autre compte ; celle-ci doit être refusée. Le compte laboratoire vérifie
+ensuite à nouveau son credential. Aucun token n'est affiché.
+
+Le marqueur `MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK` est exigé par le
+harnais Node et remonté au journal de CI. Il ne prouve pas l'absence d'accès
+administrateur, les droits du compte physique, la garde du signataire, le
+confinement de tout le runtime ou l'installation de MAX3.

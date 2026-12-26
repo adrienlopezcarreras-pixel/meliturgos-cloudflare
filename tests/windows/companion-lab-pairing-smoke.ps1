@@ -210,6 +210,11 @@ try {
   $record=New-FixtureEnrollment $envelope $bytes $hash
   $verified=Test-Max3LabEnrolledCredential $bytes $record
   if ($verified.ok -ne $true -or $verified.activation_allowed -ne $false -or $verified.token_sha256 -cne $hash) { throw 'MAX3_LAB_FIXTURE_CREDENTIAL_CHECK_FAILED' }
+  if ($env:MAX3_LAB_FIXTURE_RECOVER -cne '1' -and $env:GITHUB_ACTIONS -ceq 'true' -and
+      $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows') {
+    . (Join-Path $PSScriptRoot 'companion-lab-cross-account.ps1')
+    Test-LabCrossAccountOnHostedRunner $bytes $record $ticket $envelope
+  } else { Write-Output 'MAX3_LAB_CROSS_ACCOUNT_SKIPPED_NONHOSTED_OR_RECOVERY' }
   Write-Output ('MAX3_LAB_PAIRING_TOKEN_HASH='+$verified.token_sha256)
   Write-Output 'MAX3_LAB_PAIRING_FIXTURE_OK'
 } finally { [Array]::Clear($secret,0,$secret.Length) }
