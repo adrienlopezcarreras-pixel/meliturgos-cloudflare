@@ -37,7 +37,7 @@ test('the official removal inventory is excluded from all selectable catalogs, e
 
 test('Professor Code stays local while the independent CODE registry retains the current tariff', () => {
   const code = resolveProfessorChatInferenceRoute({ surface:'mel-full', requested_mode:'code', role:'developer' });
-  assert.equal(code.model, 'qwen2.5-coder:7b');
+  assert.equal(code.model, 'mimo-v2.6:9b-q4_K_M');
   assert.ok(standardRegistry.get(active).capabilities.includes('CODE'));
   const usage = { prompt_tokens:1000, completion_tokens:1000 };
   assert.equal(measureTextNeurons(active, usage), 36.364);
