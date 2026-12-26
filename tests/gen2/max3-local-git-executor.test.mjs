@@ -11,6 +11,8 @@ import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
 const originalLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
 const correctedLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
+const backupBefore='const backup = time(lastBackupAt);';
+const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;';
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -34,6 +36,14 @@ export function auditChat(events, { now }) {
   return week.length ? [{ code: 'CHAT_RAW_TOOL_CALL_SHOWN',
     evidence_refs: week.map(row => ({ id: row.id })) }] : [];
 }
+const DAY_MS=24*60*60*1000;
+export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
+  const findings=[];
+  ${backupBefore}
+  if(lastBackupAt===undefined)return findings;
+  if(!backup || now-backup>3*DAY_MS) findings.push({code:'BACKUP_STALE',detail:backup?'ancienne sauvegarde':'aucune sauvegarde enregistrée'});
+  return findings;
+}
 `);
   await writeFile(path.join(repo, 'tests/domain-audit.test.mjs'),
     `import test from 'node:test'; import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; test('existing', () => { ${mutateTest ? "writeFileSync('src/diagnostics/domain-audit.js', 'tampered');" : ''} assert.equal(${failTest ? 'false' : 'true'}, true); });\n`);
@@ -49,7 +59,7 @@ export function auditChat(events, { now }) {
 
 function options(f, assertAuthority = async () => true) {
   return { repoRoot: f.repo, repository: 'test/repo', branch: 'candidate/test', baseSha: f.baseSha,
-    workerSha: 'a'.repeat(40), commandId, assertAuthority, expectedSignerFingerprint:f.signer.fingerprint,
+    workerSha: 'a'.repeat(40), commandId, roadmapId:'MEL-AUDIT-03', assertAuthority, expectedSignerFingerprint:f.signer.fingerprint,
     proposal: { base_sha: f.baseSha, worker_sha: 'a'.repeat(40),
       path: 'src/diagnostics/domain-audit.js', before: originalLine, after: correctedLine } };
 }
@@ -280,7 +290,7 @@ test('Companion child executes through the stdin authority protocol', async t =>
   await mkdir(path.join(f.repo, 'scripts'));
   await mkdir(path.join(f.repo, 'src/max3'));
   for (const file of ['scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs',
-    'src/max3/local-git-executor.mjs']) {
+    'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js']) {
     await writeFile(path.join(f.repo, file), await readFile(new URL(`../../${file}`, import.meta.url)));
   }
   run(f.repo, 'add', 'scripts', 'src/max3');
@@ -292,7 +302,7 @@ test('Companion child executes through the stdin authority protocol', async t =>
   input.workerSha = workerSha;
   input.proposal.worker_sha = workerSha;
   const payload = { repository: input.repository, branch: input.branch, max3_base_sha: input.baseSha,
-    max3_worker_sha: workerSha, proposal: input.proposal, max3_signer_fingerprint:f.signer.fingerprint };
+    max3_worker_sha: workerSha, proposal: input.proposal, max3_signer_fingerprint:f.signer.fingerprint, max3_roadmap_id:'MEL-AUDIT-03' };
   const child = spawn(process.execPath, [path.join(f.repo, 'scripts/max3-git-companion.mjs')],
     { cwd: f.repo, stdio: ['pipe', 'pipe', 'pipe'] });
   const closed = new Promise(resolve => child.once('close', resolve));
@@ -420,4 +430,31 @@ test('MAX3 rejects an exact signed edit by a different but locally trusted key',
   run(f.repo,'update-ref',`refs/max3/${commandId}`,sha);
   await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
   assert.equal(run(f.repo,'rev-parse',`refs/max3/${commandId}`),sha);
+});
+
+test('MAX3 executes and reconciles the distinct MEL-AUDIT-05 backup contract in a signed Git worktree',async t=>{
+  const f=await fixture(t);
+  const input={...options(f),roadmapId:'MEL-AUDIT-05'};
+  input.proposal={...input.proposal,before:backupBefore,after:backupAfter};
+  const result=await executeMax3AuditEdit(input);
+  assert.equal(result.roadmap_id,'MEL-AUDIT-05');
+  assert.deepEqual(result.tests,['max3-audit-backup-regression','domain-audit']);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  const source=run(f.repo,'show',result.commit_sha+':src/diagnostics/domain-audit.js');
+  assert.ok(source.includes(backupAfter));
+  assert.ok(source.includes(originalLine),'the other contract was untouched');
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
+  // A result ref for a different roadmap contract cannot be reconciled.
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_RECORDED_COMMIT_INVALID'});
+});
+
+test('MAX3 cannot use a valid edit from another roadmap contract or an arbitrary patch',async t=>{
+  const f=await fixture(t);
+  const other={...options(f),roadmapId:'MEL-AUDIT-05'};
+  await assert.rejects(executeMax3AuditEdit(other),{code:'MAX3_GIT_INPUT_INVALID'});
+  other.proposal={...other.proposal,before:backupBefore,after:'const backup = now;'};
+  await assert.rejects(executeMax3AuditEdit(other),{code:'MAX3_GIT_EDIT_INVALID'});
+  await assert.rejects(executeMax3AuditEdit({...options(f),roadmapId:'MEL-LIFE-01'}),{code:'MAX3_GIT_INPUT_INVALID'});
+  assert.equal(run(f.repo,'worktree','list','--porcelain').match(/^worktree /gm).length,1);
 });

@@ -374,6 +374,7 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   const plan = JSON.parse(command.plan_json);
   const payload = plan.steps[0].payload;
   assert.equal(payload.max3_base_sha, 'c'.repeat(40));
+  assert.equal(payload.max3_roadmap_id, 'MEL-AUDIT-03');
   assert.equal(payload.max3_worker_sha, sha);
   assert.match(payload.messages[0].content, /const week = events\.filter/);
   assert.match(payload.messages[0].content, /const time = value =>/);
@@ -416,7 +417,9 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
     outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
-      model_digest: 'a'.repeat(64), text: 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
+      model_digest: 'a'.repeat(64), text: context.item.id === 'MEL-AUDIT-05'
+        ? 'const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;'
+        : 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
       network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
   assert.equal(response.status, 200);
@@ -445,11 +448,12 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   const plan = JSON.parse(gitCommand.plan_json);
   assert.equal(plan.steps[0].action, 'sovereignty.source_control.max3_audit');
   assert.equal(plan.steps[0].payload.max3_base_sha, 'c'.repeat(40));
+  assert.equal(plan.steps[0].payload.max3_roadmap_id, 'MEL-AUDIT-03');
   assert.equal(plan.steps[0].payload.max3_worker_sha, 'a'.repeat(40));
   assert.equal(plan.steps[0].payload.max3_signer_fingerprint, env.MAX3_GIT_SIGNER_FINGERPRINT);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, gitCommand.id);
   const result = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true, result: {
-    outputs: [{ action: 'sovereignty.source_control.max3_audit', commit_sha: 'd'.repeat(40),
+    outputs: [{ action: 'sovereignty.source_control.max3_audit', roadmap_id:'MEL-AUDIT-03', commit_sha: 'd'.repeat(40),
       base_sha: 'c'.repeat(40), worker_sha: 'a'.repeat(40), path: 'src/diagnostics/domain-audit.js',
       tests: ['max3-audit-regression', 'domain-audit'], result_ref: `refs/max3/${gitCommand.id}`,
       signature_verified:true, signer_fingerprint:env.MAX3_GIT_SIGNER_FINGERPRINT }],
@@ -520,7 +524,7 @@ test('MAX3 refuses a reported Git success without the pinned signature evidence'
   const {gitTick,gitCommand,deviceRequest}=await prepareAuditGit(context);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'),env)).json()).command.id,gitCommand.id);
   const response=await maybeHandleComputerApi(deviceRequest('result',{command_id:gitCommand.id,ok:true,result:{
-    outputs:[{action:'sovereignty.source_control.max3_audit',commit_sha:'d'.repeat(40),base_sha:'c'.repeat(40),
+    outputs:[{action:'sovereignty.source_control.max3_audit',roadmap_id:'MEL-AUDIT-03',commit_sha:'d'.repeat(40),base_sha:'c'.repeat(40),
       worker_sha:'a'.repeat(40),path:'src/diagnostics/domain-audit.js',tests:['max3-audit-regression','domain-audit'],
       result_ref:`refs/max3/${gitCommand.id}`,signature_verified:true,signer_fingerprint:'SHA256:'+'y'.repeat(43)}]
   }}),env);
@@ -545,7 +549,7 @@ test('MAX3 git admission and running authority do not depend on inference readin
   assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-test('a simulated Qwen response drives the real Git adapter and the result is recorded for MEL', t => fixture(async context => {
+for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
   const dir = await mkdtemp(path.join(tmpdir(), 'max3-full-git-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
@@ -563,6 +567,14 @@ export function auditChat(events, { now }) {
   const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
   return week.length ? [{ code: 'CHAT_RAW_TOOL_CALL_SHOWN',
     evidence_refs: week.map(row => ({ id: row.id })) }] : [];
+}
+const DAY_MS=24*60*60*1000;
+export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
+  const findings=[];
+  const backup = time(lastBackupAt);
+  if(lastBackupAt===undefined)return findings;
+  if(!backup || now-backup>3*DAY_MS) findings.push({code:'BACKUP_STALE',detail:backup?'ancienne sauvegarde':'aucune sauvegarde enregistrée'});
+  return findings;
 }
 `;
   await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
@@ -586,20 +598,25 @@ export function auditChat(events, { now }) {
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), context.env)).json()).command.id, gitCommand.id);
   const p = JSON.parse(gitCommand.plan_json).steps[0].payload;
   const proof = await executeMax3AuditEdit({ repoRoot: repo, repository: p.repository, branch: p.branch,
-    baseSha: p.max3_base_sha, workerSha: p.max3_worker_sha, commandId: gitCommand.id, proposal: p.proposal,
+    baseSha: p.max3_base_sha, workerSha: p.max3_worker_sha, commandId: gitCommand.id, roadmapId:p.max3_roadmap_id, proposal: p.proposal,
     expectedSignerFingerprint:p.max3_signer_fingerprint,
     assertAuthority: async () => {
       const state = await maybeHandleComputerApi(deviceRequest(`control-state?command_id=${gitCommand.id}`), context.env);
       return state.ok && (await state.json()).permitted === true;
     } });
+  assert.equal(p.max3_roadmap_id,roadmapId);
+  assert.equal(proof.roadmap_id,roadmapId);
+  assert.deepEqual(proof.tests,[roadmapId==='MEL-AUDIT-05'?'max3-audit-backup-regression':'max3-audit-regression','domain-audit']);
   assert.equal(git(repo, 'rev-parse', `${proof.result_ref}^`), sha);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true,
     result: { outputs: [{ action: 'sovereignty.source_control.max3_audit', ...proof }] } }), context.env);
   assert.equal(response.status, 200);
-  assert.equal((await gitTick).commit_sha, proof.commit_sha);
+  const outcome=await gitTick;
+  assert.equal(outcome.commit_sha, proof.commit_sha);
+  assert.equal(outcome.report.roadmap_id,roadmapId);
   assert.equal((await context.repository.get('max3-assignment-test')).result_json.max3_git_result.commit_sha, proof.commit_sha);
   assert.equal((await runAutonomyRuntimeTick(context.env, { repository: context.repository })).commit_sha, proof.commit_sha);
-}, { roadmapId: 'MEL-AUDIT-03' }));
+}, { roadmapId }));
 
 test('MAX3 git claim rejects a revoked owner authorization', () => fixture(async context => {
   const { db, env } = context;

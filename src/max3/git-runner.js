@@ -3,6 +3,7 @@ import { createGitHubCodeReader } from '../capabilities/github-code-capabilities
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { assertWritableRef } from './isolation.js';
 import { readMax3CommandFence } from './command-authority.js';
+import { auditEditContract, auditContractForTask, auditProposalMatches } from './audit-edit-contracts.js';
 
 const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
 const wait = status => ({ status, advanced: false });
@@ -24,20 +25,21 @@ async function observe(env, receipt) {
     output = result.outputs[0];
   } catch { return wait('MAX3_GIT_RESULT_INVALID'); }
   const payload = plan?.steps?.[0]?.payload;
-  if (output?.action !== 'sovereignty.source_control.max3_audit' ||
+  const contract=auditEditContract(payload?.max3_roadmap_id);
+  if (!auditProposalMatches(contract,payload?.proposal) || output?.action !== 'sovereignty.source_control.max3_audit' ||
       !/^[a-f0-9]{40}$/.test(output.commit_sha || '') ||
       output.base_sha !== payload?.max3_base_sha || output.worker_sha !== payload?.max3_worker_sha ||
-      output.path !== 'src/diagnostics/domain-audit.js' ||
+      output.roadmap_id !== contract.roadmapId || output.path !== contract.path ||
       output.signature_verified !== true || !signerPattern.test(output.signer_fingerprint || '') ||
       output.signer_fingerprint !== payload?.max3_signer_fingerprint ||
       !refAllowed(output.result_ref, row.id) ||
-      JSON.stringify(output.tests) !== JSON.stringify(['max3-audit-regression', 'domain-audit']))
+      JSON.stringify(output.tests) !== JSON.stringify(contract.tests))
     return wait('MAX3_GIT_RESULT_INVALID');
   const fence = await readMax3CommandFence({ env, row, plan, mode: 'result' });
   if (!fence.ok) return { ...wait('MAX3_GIT_RESULT_AUTHORITY_REQUIRED'), code: fence.code };
   const proof = { command_id: row.id, commit_sha: output.commit_sha, base_sha: output.base_sha,
     worker_sha: output.worker_sha, path: output.path, tests: output.tests, result_ref: output.result_ref,
-    signature_verified: true, signer_fingerprint: output.signer_fingerprint };
+    signature_verified: true, signer_fingerprint: output.signer_fingerprint, roadmap_id:contract.roadmapId };
   const persisted = JSON.parse(fence.raw.result_json);
   const report = {
     schema: 'mel.max3.mission-report/v1', mission_id: fence.raw.id,
@@ -85,6 +87,8 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   const assignment = job.result_json?.max3_assignment;
   if (!proposal || !assignment || !/^[a-f0-9]{40}$/.test(workerSha || ''))
     return wait('MAX3_GIT_INPUT_REQUIRED');
+  const contract=auditContractForTask(assignment.task);
+  if (!auditProposalMatches(contract,proposal)) return wait('MAX3_GIT_PROPOSAL_INVALID');
   if (proposal.worker_sha !== workerSha) return wait('MAX3_GIT_LAUNCH_CHANGED');
   const reader = createGitHubCodeReader({ repository: assignment.repository, branch: assignment.base_ref,
     token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl });
@@ -133,7 +137,7 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   const result = await execute({ capability: 'sovereignty.source_control', action: 'max3_audit', payload: {
     max3_job_id: job.id, max3_base_sha: proposal.base_sha, max3_worker_sha: workerSha,
     repository: assignment.repository, branch: assignment.base_ref,
-    max3_signer_fingerprint: signer, proposal,
+    max3_signer_fingerprint: signer, max3_roadmap_id:contract.roadmapId, proposal,
   } });
   const current = await env.DB.prepare('SELECT result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
   const receipt = current && JSON.parse(current.result_json)?.max3_git;

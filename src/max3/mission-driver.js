@@ -2,6 +2,7 @@ import { createGitHubCodeReader } from '../capabilities/github-code-capabilities
 import { getAutonomyControl } from '../evolution/autonomy-control.js';
 import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { runMax3Mission } from './orchestrator.js';
+import { auditEditContract } from './audit-edit-contracts.js';
 
 // Connects the MAX3 correction loop to the fenced runtime. The Companion round
 // trips are asynchronous and polled: a pending step stops this call with
@@ -16,7 +17,6 @@ const PENDING = new Set(['MAX3_CODER_QUEUED', 'MAX3_CODER_RUNNING', 'MAX3_CODER_
 // A Git command can fail after writing its result ref. Without independent
 // reconciliation its outcome is uncertain; never archive it and dispatch again.
 const RETRYABLE = new Set(['MAX3_CODER_EDIT_INVALID', 'MAX3_CODER_FAILED']);
-const FOCUS = /const week = events\.filter/;
 
 async function loadJob(db, id) {
   const row = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
@@ -28,7 +28,7 @@ async function loadJob(db, id) {
 export function missionFromTask(task, jobId) {
   return { id: jobId, goal: task.goal, files: task.files, contextPaths: task.files,
     successCriteria: task.acceptance,
-    outputInstruction: task.roadmapId === 'MEL-AUDIT-03' ? 'Retourne uniquement la ligne corrigée.' : undefined };
+    outputInstruction: auditEditContract(task.roadmapId) ? `${auditEditContract(task.roadmapId).instruction} Retourne uniquement la ligne corrigée.` : undefined };
 }
 
 async function ownerStopped(db) {
@@ -58,7 +58,8 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     const reader = createGitHubCodeReader({ ...options, pinnedSha: contextBaseSha });
     return Promise.all(paths.map(async path => {
       const content = (await reader.read(path)).content;
-      const focus = content.split('\n').findIndex(line => FOCUS.test(line));
+      const contract=auditEditContract(task.roadmapId);
+      const focus = path===contract?.path ? content.split('\n').findIndex(line => line.includes(contract.before)) : -1;
       return { path, content, ...(focus >= 0 ? { focusLine: focus + 1 } : {}) };
     }));
   });

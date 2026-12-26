@@ -5,19 +5,12 @@ import { readMax3CommandFence } from './command-authority.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
 import { MAX3_CONTEXT_BYTES } from './context-budget.js';
+import { auditEditContract, auditContractForTask, validAuditReplacement } from './audit-edit-contracts.js';
 
 const model = 'mimo-v2.6:9b-q4_K_M';
 const wait = status => ({ status, advanced: false });
-const auditPath = 'src/diagnostics/domain-audit.js';
-const auditLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
-const correctedAuditLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
-const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }),
-  (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : value);
-const correctedAuditAst = ast(correctedAuditLine);
-
-async function prepareAuditPrompt(env, task, workerSha, fetchImpl) {
+async function prepareAuditPrompt(env, contract, workerSha, fetchImpl) {
   if (!/^[a-f0-9]{40}$/.test(String(workerSha || ''))) return wait('MAX3_CODER_LAUNCH_SHA_REQUIRED');
-  if (!task.files.includes(auditPath)) return wait('MAX3_CODER_SCOPE_INVALID');
   const options = { repository: env.MEL_GITHUB_REPOSITORY,
     branch: env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy',
     token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl };
@@ -26,11 +19,11 @@ async function prepareAuditPrompt(env, task, workerSha, fetchImpl) {
   try {
     head = await branchReader.head();
     if (!head.remote_verified) return wait('MAX3_CODER_CANDIDATE_UNVERIFIED');
-    source = await createGitHubCodeReader({ ...options, pinnedSha: head.sha }).read(auditPath);
+    source = await createGitHubCodeReader({ ...options, pinnedSha: head.sha }).read(contract.path);
     if ((await branchReader.head()).sha !== head.sha) return wait('MAX3_CODER_CANDIDATE_CHANGED');
   }
   catch (error) { return { ...wait('MAX3_CODER_SOURCE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
-  if (source.content.split(auditLine).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
+  if (source.content.split(contract.before).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
   let timeDefinition;
   try {
     const declarations = parse(source.content, { ecmaVersion: 'latest', sourceType: 'module' }).body
@@ -39,7 +32,7 @@ async function prepareAuditPrompt(env, task, workerSha, fetchImpl) {
     if (declarations.length !== 1) return wait('MAX3_CODER_SOURCE_CHANGED');
     timeDefinition = source.content.slice(declarations[0].start, declarations[0].end);
   } catch { return wait('MAX3_CODER_SOURCE_CHANGED'); }
-  return { content: `Corrige uniquement cette ligne de auditChat pour exclure les événements futurs. Retourne uniquement la ligne corrigée.\n${timeDefinition}\n${auditLine}\nTest de régression (assert.deepEqual) :\nconst now=Date.parse('2026-10-24T10:00:00Z');\nassert.deepEqual(auditChat([{id:'future',created_at:now+1,response_excerpt:'{"name":"d1.query","arguments":{}}'}],{now}),[]);`,
+  return { content: `${contract.instruction} Retourne uniquement la ligne corrigée.\n${timeDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}`,
     baseSha: head.sha, workerSha };
 }
 
@@ -62,17 +55,15 @@ async function observe(env, receipt) {
     const output = { command_id: row.id, text: result.outputs[0].text, context_admission_verified: false };
     const baseSha = plan.steps[0].payload.max3_base_sha;
     if (baseSha !== undefined) {
-      if (fence.task.roadmapId !== 'MEL-AUDIT-03' || !fence.task.files.includes(auditPath))
+      const contract=auditContractForTask(fence.task);
+      if (!contract || plan.steps[0].payload.max3_roadmap_id!==contract.roadmapId)
         return wait('MAX3_CODER_EDIT_SCOPE_INVALID');
       const text = output.text.trim();
       const match = /^```(?:javascript|js)?\s*\n([\s\S]*?)\n```$/i.exec(text);
       const line = match ? match[1].trim() : text;
-      let proposalAst;
-      try { proposalAst = ast(line); } catch { return wait('MAX3_CODER_EDIT_INVALID'); }
-      if (proposalAst !== correctedAuditAst)
-        return wait('MAX3_CODER_EDIT_INVALID');
+      if (!validAuditReplacement(contract,line)) return wait('MAX3_CODER_EDIT_INVALID');
       output.proposal = { base_sha: baseSha, worker_sha: plan.steps[0].payload.max3_worker_sha,
-        path: auditPath, before: auditLine, after: line };
+        path: contract.path, before: contract.before, after: line };
     }
     if (JSON.stringify(JSON.parse(fence.raw.result_json).max3_coder_result) !== JSON.stringify(output)) {
       const saved = await db.prepare(`UPDATE dev_jobs
@@ -106,8 +97,10 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   if (!['light', 'balanced', 'performance'].includes(profile)) return wait('MAX3_CODER_PROFILE_REQUIRED');
   let content = `Propose une petite tâche de développement pour cette mission, sans générer de code :\n${task.goal}`;
   let editBaseSha, editWorkerSha;
-  if (task.roadmapId === 'MEL-AUDIT-03') {
-    const prepared = await prepareAuditPrompt(env, task, workerSha, fetchImpl);
+  const contract=auditContractForTask(task);
+  if (auditEditContract(task.roadmapId) && !contract) return wait('MAX3_CODER_SCOPE_INVALID');
+  if (contract) {
+    const prepared = await prepareAuditPrompt(env, contract, workerSha, fetchImpl);
     if (!prepared.content) return prepared;
     // The correction-loop prompt must describe the very same remote revision
     // as the edit plan. A branch can advance between the driver's read and
@@ -148,7 +141,7 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
     },
   });
   const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload: {
-    max3_job_id: job.id, ...(editBaseSha ? { max3_base_sha: editBaseSha, max3_worker_sha: editWorkerSha } : {}),
+    max3_job_id: job.id, ...(editBaseSha ? { max3_base_sha: editBaseSha, max3_worker_sha: editWorkerSha, max3_roadmap_id:contract.roadmapId } : {}),
     model, model_digest: digest, local_only: true,
     required_compute_profile: profile, messages: [{ role: 'user', content }],
     temperature: 0, max_tokens: 256,

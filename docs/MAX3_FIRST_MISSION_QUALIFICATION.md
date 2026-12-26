@@ -81,7 +81,7 @@ Commandes et sorties ci-dessus, SHA `S`, digest MiMo, reçus Companion (coder et
 
 ## Limites connues
 
-Le runner Git/Companion et la validation du coder ne gèrent que MEL-AUDIT-03 ; les missions génériques exigent de nouvelles capacités Companion. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (le journal est linéaire).
+Le runner Git/Companion et la validation du coder prennent en charge deux contrats explicites : MEL-AUDIT-03 (exclure les événements futurs de l’audit chat) et MEL-AUDIT-05 (une date de sauvegarde future ne constitue pas une preuve saine). Le second contrat ne couvre que cette correction ciblée, pas la qualification intégrale de la mission. Le contrôle AST, la portée, le test de régression et le titre du commit signé sont liés à l’identifiant roadmap de la commande et du reçu. Les huit autres missions et les missions génériques ne sont pas exécutables par cet adaptateur. Les essais Git sur dépôts et clés jetables avec réponse MiMo simulée ne qualifient ni les réponses du modèle physique ni le parcours réel des dix missions. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (le journal est linéaire).
 
 ### Signature Git de la mission (distincte d'Authenticode)
 

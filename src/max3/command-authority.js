@@ -4,6 +4,7 @@ import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-
 import { MAINTENANCE_FENCE_ID, readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { prepareRoadmapTask } from './roadmap-task.js';
+import { auditEditContract, auditContractForTask, auditProposalMatches } from './audit-edit-contracts.js';
 
 const nowSql = "(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const denied = code => ({ ok: false, code, sql: '', bindings: [] });
@@ -55,7 +56,12 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
         !/^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/.test(env.MAX3_GIT_SIGNER_FINGERPRINT) ||
         p.max3_signer_fingerprint !== env.MAX3_GIT_SIGNER_FINGERPRINT))
       return denied('MAX3_GIT_SIGNER_REQUIRED');
-    if (isGit && (task.roadmapId !== 'MEL-AUDIT-03' ||
+    const audit=auditContractForTask(task);
+    if (!isGit && ((auditEditContract(task.roadmapId) && !audit) ||
+        (audit ? (p.max3_roadmap_id!==audit.roadmapId || p.max3_base_sha===undefined) :
+          (p.max3_roadmap_id!==undefined || p.max3_base_sha!==undefined))))
+      return denied('MAX3_CODER_EDIT_SCOPE_INVALID');
+    if (isGit && (!audit || p.max3_roadmap_id!==audit.roadmapId || !auditProposalMatches(audit,p.proposal) ||
         p.repository !== assignment.repository || p.branch !== assignment.base_ref ||
         !result?.max3_coder_result?.proposal ||
         JSON.stringify(p.proposal) !== JSON.stringify(result.max3_coder_result.proposal) ||

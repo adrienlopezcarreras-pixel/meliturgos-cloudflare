@@ -4,20 +4,13 @@ import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'acorn';
+import { auditEditContract, validAuditReplacement } from './audit-edit-contracts.js';
 
 const execFileAsync = promisify(execFile);
-const target = 'src/diagnostics/domain-audit.js';
-const before = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
-const expected = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
-const commitTitle = 'fix(audit): exclude future chat events';
 const commitTrailer = 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>';
 const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
 const referenceTest = fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs', import.meta.url));
 const fail = code => { throw Object.assign(new Error(code), { code }); };
-const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }),
-  (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : value);
-const expectedAst = ast(expected);
 
 async function command(program, args, cwd, { trim = true } = {}) {
   try {
@@ -44,8 +37,11 @@ async function command(program, args, cwd, { trim = true } = {}) {
 
 // Only the Companion command handler may supply the authority callback.
 export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseSha, workerSha,
-  commandId, proposal, expectedSignerFingerprint, assertAuthority } = {}) {
+  commandId, proposal, roadmapId, expectedSignerFingerprint, assertAuthority } = {}) {
   if (typeof assertAuthority !== 'function') fail('MAX3_AUTHORITY_CALLBACK_REQUIRED');
+  const contract=auditEditContract(roadmapId);
+  if (!contract) fail('MAX3_GIT_INPUT_INVALID');
+  const {path:target,before,commitTitle,tests,testPath}=contract;
   if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot) ||
       !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository || '') ||
       !/^candidate\/[A-Za-z0-9._/-]+$/.test(branch || '') ||
@@ -56,8 +52,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       proposal?.path !== target || proposal?.before !== before ||
       typeof proposal?.after !== 'string' || proposal.after.length > 500)
     fail('MAX3_GIT_INPUT_INVALID');
-  try { if (ast(proposal.after) !== expectedAst) fail('MAX3_GIT_EDIT_INVALID'); }
-  catch { fail('MAX3_GIT_EDIT_INVALID'); }
+  if (!validAuditReplacement(contract,proposal.after)) fail('MAX3_GIT_EDIT_INVALID');
 
   const git = (args, cwd = repoRoot, options) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd, options);
   const authorize = async () => {
@@ -164,9 +159,9 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
           !checkoutMatches(await readFile(verifiedFile, 'utf8')))
         fail('MAX3_GIT_PATH_INVALID');
       await authorize();
-      await command(process.execPath, [referenceTest], verification);
+      await command(process.execPath, [referenceTest,contract.roadmapId], verification);
       await authorize();
-      await command(process.execPath, ['--test', 'tests/domain-audit.test.mjs'], verification);
+      await command(process.execPath, ['--test', testPath], verification);
       if (!checkoutMatches(await readFile(verifiedFile, 'utf8')) ||
           await git(['status', '--porcelain=v1', '--untracked-files=all'], verification) ||
           await git(['rev-parse', 'HEAD'], verification) !== commitSha)
@@ -177,7 +172,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
         fail('MAX3_GIT_RECORDED_COMMIT_CHANGED');
       await verifySignature(commitSha,configuredSigner);
       return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
-        path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef,
+        path: target, tests, result_ref: resultRef, roadmap_id:contract.roadmapId,
         signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
     } catch (error) {
       verificationError = error;
@@ -214,9 +209,9 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await checkHead();
   await writeFile(file, changed, 'utf8');
   await authorize();
-  await command(process.execPath, [referenceTest], worktree);
+  await command(process.execPath, [referenceTest,contract.roadmapId], worktree);
   await authorize();
-  await command(process.execPath, ['--test', 'tests/domain-audit.test.mjs'], worktree);
+  await command(process.execPath, ['--test', testPath], worktree);
   if (await readFile(file, 'utf8') !== changed) fail('MAX3_GIT_TEST_MODIFIED_SOURCE');
   const status = await git(['status', '--porcelain=v1', '--untracked-files=all'], worktree);
   if (status !== ` M ${target}`) fail('MAX3_GIT_SCOPE_CHANGED');
@@ -245,6 +240,6 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await git(['update-ref', '--create-reflog', resultRef, commitSha, '0'.repeat(40)]);
   await git(['worktree', 'remove', '--', worktree]);
   return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
-    path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef,
+    path: target, tests, result_ref: resultRef, roadmap_id:contract.roadmapId,
     signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
 }
