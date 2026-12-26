@@ -22,7 +22,7 @@ test('conversation reaches PowerShell only as base64; command stays under the en
   assert.match(command, /http:\/\/127\.0\.0\.1:11434\/api\/chat/);
   const b64 = command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
   const body = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
-  assert.equal(body.model, 'qwen3:8b');
+  assert.equal(body.model, 'mimo-v2.6:9b-q4_K_M');
   assert.equal(body.stream, false);
   assert.equal(body.messages.at(-1).role, 'user');
   assert.throws(() => localPcCommand({ model: "x';calc", messages: [] }), /LOCAL_MODEL_INVALID/);
@@ -288,14 +288,19 @@ test('a local coding task too large to send intact is not admitted from its tail
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
 });
 
-test('the local coding adapter rejects a partial result and reports the observed model on success',async t=>{
+test('the local coding adapter rejects partial or substituted results and attests the exact observed model',async t=>{
   const {createLocalPcCoderProvider,bindLocalPcWorkersAi}=await import('../src/models/local-pc-model.js');
   const {db,env}=await timeoutFixture(t);
   const now=Date.now();
   await db.prepare('UPDATE computer_devices SET metadata=?,last_seen_at=?')
     .bind(JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,engine_heartbeat_at:now}),now).run();
   let truncated=true;
-  const invoke=async()=>({ok:true,truncated,text:'code',model:'pc:local/team-coder:v2'});
+  let observed='pc:local/team-coder:v2';
+  const calls=[];
+  const invoke=async (request)=>{
+    calls.push(request);
+    return {ok:true,truncated,text:'code',model:observed};
+  };
   const provider=await createLocalPcCoderProvider(env,invoke);
   assert.ok(provider);
   await assert.rejects(provider.invoke({input:'programme'}),{code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
@@ -305,9 +310,18 @@ test('the local coding adapter rejects a partial result and reports the observed
   assert.equal(reply.finish_reason,'length');
   assert.equal(reply.truncated,true);
   truncated=false;
+  for (const invalid of ['pc:local/team-coder:v2', 'pc:qwen2.5-coder:7b', undefined]) {
+    observed=invalid;
+    await assert.rejects(provider.invoke({input:'programme'}),{code:'LOCAL_CODE_MODEL_MISMATCH'});
+    assert.equal(provider.stats.successes,0);
+  }
+  observed='pc:mimo-v2.6:9b-q4_K_M';
   const result=await provider.invoke({input:'programme'});
-  assert.equal(result.provenance.model,'local/team-coder:v2');
+  assert.equal(result.provenance.model,'mimo-v2.6:9b-q4_K_M');
   assert.equal(provider.stats.successes,1);
+  const last=calls.at(-1);
+  assert.equal(last.model,'mimo-v2.6:9b-q4_K_M');
+  assert.equal(last.pinCoder,true);
 });
 
 async function localMentorFixture(t) {

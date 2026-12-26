@@ -17,9 +17,11 @@ import { ProviderAdapter } from '../augmentio/provider-adapter.js';
 import { ZERO_EURO_POLICY, ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
 
+// Compatibility identity for pre-retirement MAX2 two-manifest evidence ONLY.
+// Do not use this value as a chat default. #4406 removes the legacy runtime.
 export const LOCAL_PC_MODEL = 'qwen3:8b';
-// Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
 export const LOCAL_PC_CODER_MODEL = 'mimo-v2.6:9b-q4_K_M';
+export const LOCAL_PC_CHAT_MODEL = LOCAL_PC_CODER_MODEL;
 export const ONLINE_CODER_MODEL = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const POLL_MS = 700;
 // Bound PC inference below MAX's 240s tick, leaving time for an online fallback.
@@ -129,14 +131,16 @@ export function compactMessages(messages, budget = 16_000) {
   return out;
 }
 
-export function chooseLocalModel(messages, requested = '') {
+function isCodingRequest(messages, requested = '') {
   const blob = [requested, ...(Array.isArray(messages) ? messages : []).map(message => message?.content || '')].join('\n');
   return /\b(coder|patch|diff|function |import |export |class |```|fichier\s+src\/)/i.test(blob)
-    ? LOCAL_PC_CODER_MODEL
-    : LOCAL_PC_MODEL;
+    ;
 }
 
-export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
+// Both local conversational modes use the installed MiMo, not the legacy MAX2 general identity.
+export function chooseLocalModel() { return LOCAL_PC_CHAT_MODEL; }
+
+export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interactive = false, localOnly = false, pinCoder = false, preserveTask = interactive }) {
   if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
   const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
@@ -153,7 +157,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
       "$body=[Convert]::FromBase64String('" + payload + "')",
       // Code requests are pinned. A machine preference may not substitute a different model.
       ...(pinCoder?[]:[
-      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + (model === LOCAL_PC_CODER_MODEL ? 'local-coder.txt' : 'local-model.txt') + "'",
+      "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + ('local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       ]),
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
@@ -199,7 +203,7 @@ export function localPcCommand({ model = LOCAL_PC_MODEL, messages, interactive =
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_CHAT_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -320,7 +324,7 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
       if (typeof cloud?.run !== 'function' || cloud.__melLocalPc) {
         throw Object.assign(new Error(local?.code || 'LOCAL_MODEL_FAILED'), { code: local?.code || 'LOCAL_MODEL_FAILED' });
       }
-      const online = wanted === LOCAL_PC_CODER_MODEL ? ONLINE_CODER_MODEL : model;
+      const online = isCodingRequest(messages, model) ? ONLINE_CODER_MODEL : model;
       const answer = await cloud.run(online, inputs, options);
       return { ...(answer && typeof answer === 'object' ? answer : { response: String(answer || '') }), local: false, local_fallback: local?.code || 'LOCAL_MODEL_FAILED' };
     },
@@ -357,7 +361,7 @@ export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
     invoke: async ({ input }) => {
       governor.assertAllowed(adapter);
       const text = typeof input === 'string' ? input : String(input?.input || input?.prompt || '');
-      const local = await run({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL });
+      const local = await run({ env, messages: [{ role: 'user', content: text }], model: LOCAL_PC_CODER_MODEL, pinCoder: true });
       if (local?.truncated === true) {
         throw Object.assign(new Error('LOCAL_MODEL_OUTPUT_TRUNCATED'), {code:'LOCAL_MODEL_OUTPUT_TRUNCATED'});
       }
@@ -365,8 +369,10 @@ export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
         throw Object.assign(new Error(local?.code || 'LOCAL_CODER_FAILED'), { code: local?.code || 'LOCAL_CODER_FAILED' });
       }
       const observed = typeof local.model === 'string' ? local.model.replace(/^pc:/, '') : '';
-      return { text: local.text, provenance: { provider: 'local-pc-coder',
-        model: MODEL_NAME.test(observed) ? observed : LOCAL_PC_CODER_MODEL } };
+      if (observed !== LOCAL_PC_CODER_MODEL) {
+        throw Object.assign(new Error('LOCAL_CODE_MODEL_MISMATCH'), { code: 'LOCAL_CODE_MODEL_MISMATCH' });
+      }
+      return { text: local.text, provenance: { provider: 'local-pc-coder', model: observed } };
     },
   });
   adapter.maxInputChars = 7000;
