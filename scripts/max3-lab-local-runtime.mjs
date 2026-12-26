@@ -126,7 +126,14 @@ export function provisionLabDatabase({databasePath,labId,sourceSha}={}){
       refuse('MAX3_LAB_LOCAL_PROVISION_PATH_INVALID');
     return [info.dev,info.ino];
   }
-  const directories=[root,parent].map(dir=>({dir,identity:directoryIdentity(dir)}));
+  // Pin the full ancestor chain just as the listener does. Moving the same
+  // lab root/file into a replaced ancestor can change its access boundary
+  // without changing either of the two innermost directory identities.
+  const directories=[];
+  for(let dir=parent;;dir=dirname(dir)){
+    directories.push({dir,identity:directoryIdentity(dir)});
+    if(dirname(dir)===dir)break;
+  }
   function guardDirectory(){
     for(const {dir,identity} of directories){
       if(directoryIdentity(dir).some((value,index)=>value!==identity[index]))
