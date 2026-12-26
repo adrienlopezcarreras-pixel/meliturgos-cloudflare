@@ -20,6 +20,19 @@ Les propositions signées, le pipe d'observation, l'actualisation automatique
 et le moteur d'image sont également désactivés dans ce contexte.
 La transmission de ce contexte aux enfants n'est pas encore implémentée.
 
+Le transport HTTP laboratoire n'utilise plus le proxy système ni les
+redirections, cookies ou identifiants Windows ambiants. L'adresse est
+strictement `http://127.0.0.1:17693` même si le contexte est modifié ;
+les seules opérations sont heartbeat/résultat en POST, commandes et
+contrôle d'autorité en GET, sans corps pour GET. Le préfixe du device
+et le format du Bearer issu de l'appairage sont vérifiés avant tout
+envoi. Le corps de réponse est borné à 2 Mio avec timeout de 1 à 20 s.
+Le test Windows contactera un serveur HTTP factice sur le port exact,
+tentera une redirection et imposera un proxy factice, vérifiera l'absence
+de transfert vers ce dernier, les données UTF-8 et le refus d'une
+réponse surdimensionnée. Cette protection ne qualifie pas l'origine du
+Bearer ni l'appairage séparé ; aucune instance laboratoire ne démarre.
+
 Le contexte natif rejette maintenant, en lecture seule, une racine laboratoire
 non canonique/non locale, un point de réanalyse dans ses ancêtres ou dans
 les chemins de configuration/moteur, et les mauvais types de fichiers.

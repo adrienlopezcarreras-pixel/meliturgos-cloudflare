@@ -73,3 +73,20 @@ test('the native storage check is read-only and exits before production setup', 
     assert.ok(storage.includes(marker),marker);
   assert.doesNotMatch(storage,/Directory\.CreateDirectory|File\.Write|SetAccessControl|Process\.Start/);
 });
+
+test('laboratory transport pins the peer, methods, identity and disables ambient HTTP authority', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets,dist);
+  const transport=assets.slice(assets.indexOf('function Assert-CompanionLabRequest'),assets.indexOf('# Signed proposals:'));
+  for(const marker of ["$Server -cne 'http://127.0.0.1:17693'",'MAX3_LAB_WORKER_METHOD_INVALID',
+    'MAX3_LAB_WORKER_IDENTITY_INVALID','$handler.UseProxy = $false','$handler.AllowAutoRedirect = $false',
+    '$handler.UseCookies = $false','$handler.UseDefaultCredentials = $false','$handler.Credentials = $null',
+    '$client.MaxResponseContentBufferSize = 2097152','[TimeSpan]::FromSeconds($TimeoutSec)',
+    '[System.Net.Http.HttpCompletionOption]::ResponseContentRead','MAX3_LAB_WORKER_TRANSPORT_FAILED'])
+    assert.ok(transport.includes(marker),marker);
+  const lab=transport.slice(0,transport.indexOf('function Invoke-MelJson'));
+  assert.doesNotMatch(lab,/Invoke-RestMethod|Invoke-WebRequest @/);
+  const production=transport.slice(transport.indexOf('  $h = Headers'));
+  assert.match(production,/Invoke-RestMethod -Uri \$uri -Method \$Method -Headers \$h/);
+});
