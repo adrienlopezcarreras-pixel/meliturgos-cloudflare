@@ -524,7 +524,19 @@ for (const kind of ['coder','git']) for (const denial of [
   }finally{db.close();}
 });
 
-for (const stage of ['assignment','resume']) test('atomic '+stage+' refuses mixed-case maintenance pause', async () => {
+for (const stage of ['assignment','resume']) for(const [label,mutation] of [
+  ['mixed-case maintenance pause',"INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'pAuSeD','{}')"],
+  ['changed repository',"UPDATE max3_authorizations SET repository='owner/other'"],
+  ['changed base ref',"UPDATE max3_authorizations SET base_ref='other'"],
+  ['changed scope snapshot',"UPDATE max3_authorizations SET scope_json=json_set(scope_json,'$.other','rev')"],
+  ...(stage==='resume'?[
+    ['removed task scope',"UPDATE max3_authorizations SET scope_json='{}'"],
+    ['changed requester',"UPDATE dev_jobs SET requested_by='owner-chat'"],
+    ['changed mission goal',"UPDATE dev_jobs SET goal='different'"],
+    ['changed mission context',"UPDATE dev_jobs SET optional_context='{}'"],
+    ['unchanged authorized snapshot',null]
+  ]:[])
+]) test('atomic '+stage+(mutation?' refuses ':' accepts ')+label, async () => {
   const {runMax3RuntimeTick,setMax3Authorization}=await import('../../src/max3/runtime.js');
   const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
   const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
@@ -557,7 +569,7 @@ for (const stage of ['assignment','resume']) test('atomic '+stage+' refuses mixe
       assert.equal((await runMax3RuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
       await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_control_version',3) WHERE bridge_id='mel-autonomy-control'").run();
     }
-    const before=await repository.get(job.id);
+    let before=await repository.get(job.id);
     const journal=new Max3MissionJournal(db);
     await journal.initialize();
     const priorJournal=await journal.get(job.id);
@@ -573,16 +585,20 @@ for (const stage of ['assignment','resume']) test('atomic '+stage+' refuses mixe
     db.batch=async statements=>{
       if(statements.some(s=>s.target)){
         injected=true;
-        await prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'pAuSeD','{}')").run();
+        if(mutation)await prepare(mutation).run();
+        // Preserve the deliberately mutated source row; a denied assignment
+        // must not add its own result, version, or audit record.
+        before=await repository.get(job.id);
       }
       return batch(statements);
     };
     const result=await runMax3RuntimeTick(env,{repository});
     assert.equal(injected,true);
-    assert.equal(result.advanced,false);
-    assert.deepEqual(await repository.get(job.id),before);
+    assert.equal(result.advanced,!mutation);
+    if(mutation)assert.deepEqual(await repository.get(job.id),before);
+    else assert.equal((await repository.get(job.id)).result_json.max3_assignment.owner_control_version,3);
     assert.deepEqual(await journal.get(job.id),priorJournal);
-    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action=?").bind(stage==='assignment'?'MAX3_JOB_ASSIGNED':'MAX3_ASSIGNMENT_RESUMED').first()).n,0);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action=?").bind(stage==='assignment'?'MAX3_JOB_ASSIGNED':'MAX3_ASSIGNMENT_RESUMED').first()).n,mutation?0:1);
   } finally {db.close();}
 });
 

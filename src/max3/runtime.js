@@ -214,6 +214,7 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
         JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
         JOIN json_each(a.scope_json) s
         WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+          AND a.repository=? AND a.base_ref=? AND a.scope_json=?
           AND s.key=? AND s.value=? AND b.revoked_at IS NULL AND d.halted=0)
       AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
         AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
@@ -232,6 +233,7 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
     .bind(assignmentJson, updatedAt,
       job.id, job.created_at, job.updated_at, job.goal, raw.optional_context,
       authorization.owner_id, authorization.authorization_id, authorization.device_id,
+      authorization.repository, authorization.base_ref, authorization.scope_json,
       task.roadmapId, task.contractRevision, control.owner_control_version, MAINTENANCE_FENCE_ID,
       `LEASED:${lease.owner}`, now, job.id);
   const audit = env.DB.prepare(`INSERT INTO permission_audit
@@ -264,18 +266,22 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
   const lease = await tryAcquireAutonomyRuntimeLease({ db: env.DB });
   if (!lease.acquired) return false;
   try {
-    const raw = await env.DB.prepare('SELECT result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
-    if (!raw || JSON.stringify(JSON.parse(raw.result_json)) !== JSON.stringify(job.result_json)) return false;
+    const raw = await env.DB.prepare('SELECT result_json,requested_by,goal,optional_context FROM dev_jobs WHERE id=?').bind(job.id).first();
+    if (!raw || raw.requested_by !== 'mel-autonomy' || raw.goal !== job.goal ||
+        JSON.stringify(JSON.parse(raw.optional_context)) !== JSON.stringify(job.optional_context) ||
+        JSON.stringify(JSON.parse(raw.result_json)) !== JSON.stringify(job.result_json)) return false;
     const now = Date.now();
     const update = env.DB.prepare(`UPDATE dev_jobs
       SET result_json=json_set(result_json,'$.max3_assignment.owner_control_version',?),updated_at=?
       WHERE id=? AND created_at=? AND updated_at=? AND status='MAX3_ASSIGNED' AND result_json=?
+        AND requested_by='mel-autonomy' AND goal=? AND optional_context=?
         AND plan_json IS NULL AND patch_json IS NULL AND candidate_branch IS NULL
         AND COALESCE(files_json,'[]')='[]' AND COALESCE(tests_json,'[]')='[]'
         AND EXISTS (SELECT 1 FROM max3_authorizations a
           JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
           JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
           WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+            AND a.repository=? AND a.base_ref=? AND a.scope_json=?
             AND b.revoked_at IS NULL AND d.halted=0)
         AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
           AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
@@ -288,8 +294,9 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
         AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'
           AND status=? AND last_seen>?)`)
       .bind(control.owner_control_version, Math.max(now, Number(job.updated_at) + 1), job.id,
-        job.created_at, job.updated_at, raw.result_json, authorization.owner_id,
-        authorization.authorization_id, authorization.device_id, control.owner_control_version,
+        job.created_at, job.updated_at, raw.result_json, job.goal, raw.optional_context, authorization.owner_id,
+        authorization.authorization_id, authorization.device_id, authorization.repository,
+        authorization.base_ref, authorization.scope_json, control.owner_control_version,
         MAINTENANCE_FENCE_ID, `LEASED:${lease.owner}`, now);
     const audit = env.DB.prepare(`INSERT INTO permission_audit
       (event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
