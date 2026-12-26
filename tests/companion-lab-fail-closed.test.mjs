@@ -255,3 +255,18 @@ test('public storage admission refuses privileged and impersonated tokens even i
   for(const marker of ['MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK'])
     assert.ok(harness.includes(marker),marker);
 });
+
+
+test('native child supervisor holds a distinct exclusive lifetime lease until job disposal', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const ctor = job.slice(job.indexOf('internal CompanionLabChildJob('), job.indexOf('internal static SortedDictionary'));
+  assert.match(ctor, /new Mutex\(false, context\.DesktopMutexName \+ "\.Supervisor", out created\)/);
+  assert.match(ctor, /if \(!created\) \{[\s\S]*lease\.Dispose\(\);[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
+  assert.ok(ctor.indexOf('MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE') < ctor.indexOf('var handle = CreateJobObject'));
+  assert.match(ctor, /this\.supervisorLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}\s*finally \{ supervisorLease\.Dispose\(\); \}/);
+  assert.match(fixture, /using \(var duplicate = new CompanionLabChildJob[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
+  assert.match(fixture, /MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK/);
+});
