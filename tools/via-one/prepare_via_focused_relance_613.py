@@ -10,12 +10,32 @@ ANCHOR=b"// VIA green shell. Existing route and capability checks remain authori
 ROUTE=b" if(i!==0)return;\n const root=document.querySelector('#view');"
 JS=r"""
 // A dedicated, reversible relaunch workspace. Never replace native handlers.
+let via613StopWatcher=null;
+function splitClassic613(workspace){
+ const list=workspace.querySelector('#chatList'),message=workspace.querySelector('#classicText');
+ if(!list||!message)return false;
+ let common=list.parentElement;
+ while(common&&common!==workspace&&!common.contains(message))common=common.parentElement;
+ if(!common||common===workspace)return false;
+ let a=list,b=message;
+ while(a.parentElement&&a.parentElement!==common)a=a.parentElement;
+ while(b.parentElement&&b.parentElement!==common)b=b.parentElement;
+ const controls=['classicWait','classicMax','unlimited','activate','deactivate'];
+ // A two-column layout is used only when the existing structure already
+ // puts all of the settings in their own branch. Otherwise retain its order.
+ if(a===b||a.parentElement!==common||b.parentElement!==common||
+    controls.some(id=>!b.querySelector('#'+id))||
+    [...common.children].indexOf(b)!==[...common.children].indexOf(a)+1)return false;
+ common.classList.add('via613-split');a.classList.add('via613-list');b.classList.add('via613-setting');
+ return true;
+}
 function focusedClassic613(i){
  const root=document.querySelector('#view'),body=document.body;
- if(i!==6){body.classList.remove('via613-relance','via613-mel-open');return}
+ if(i!==6){body.classList.remove('via613-relance','via613-mel-open');if(via613StopWatcher){via613StopWatcher.disconnect();via613StopWatcher=null}return}
  if(!root)return;
  if(root.querySelector('#via613-workspace'))return;
  body.classList.remove('via613-relance','via613-mel-open');
+ if(via613StopWatcher){via613StopWatcher.disconnect();via613StopWatcher=null}
  const ids=['chatList','classicText','classicWait','classicMax','unlimited','activate','deactivate','stopAll','activateAll','manual','retry'];
  const nodes=ids.map(id=>root.querySelector('#'+id));
  if(nodes.some(n=>!n))return; // Fail closed on a different native layout.
@@ -35,6 +55,13 @@ function focusedClassic613(i){
   #via613-workspace .via613-topline button{background:transparent;border:1px solid #91b6ac;color:#12695d;min-height:40px;padding:8px 13px;border-radius:10px}
   #via613-workspace #classicText{width:100%;max-width:100%;min-height:42px}
   #via613-workspace #chatList{max-height:min(45vh,420px);overflow:auto;scrollbar-gutter:stable}
+  #via613-workspace .via613-split{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px;align-items:start}
+  #via613-workspace .via613-split>*{grid-column:1/-1;min-width:0}
+  #via613-workspace .via613-split>.via613-list{grid-column:1}
+  #via613-workspace .via613-split>.via613-setting{grid-column:2}
+  #via613-workspace .via613-topline .via613-stop{border-color:#d6a4a8;color:#9e2c36;margin-left:auto}
+  #via613-workspace .via613-topline button:disabled{opacity:.55;cursor:not-allowed}
+  @media(max-width:1100px){#via613-workspace .via613-split{grid-template-columns:minmax(0,1fr)}#via613-workspace .via613-split>.via613-list,#via613-workspace .via613-split>.via613-setting{grid-column:1}}
   #via613-workspace #activate{background:#00675e;color:#fff}
   #via613-workspace #deactivate,#via613-workspace #stopAll{border:1px solid #a34a4a;color:#952c34;background:transparent}
   #via613-workspace button:focus-visible,#via613-other summary:focus-visible{outline:2px solid #168575;outline-offset:3px}
@@ -47,6 +74,14 @@ function focusedClassic613(i){
  const bar=document.createElement('div');bar.className='via613-topline';
  const hint=document.createElement('span');hint.textContent='Sélectionne une conversation, règle son message, puis démarre.';
  bar.append(hint);
+ const originalStop=root.querySelector('#stopAll');
+ if(originalStop&&originalStop.tagName==='BUTTON'){
+  const stop=document.createElement('button');stop.type='button';stop.className='via613-stop';stop.textContent='Arrêter toutes les relances';
+  const sync=()=>{stop.disabled=!!originalStop.disabled};
+  sync();stop.onclick=()=>{if(!originalStop.disabled&&root.contains(originalStop))originalStop.click()};
+  if(typeof MutationObserver!=='undefined'){via613StopWatcher=new MutationObserver(sync);via613StopWatcher.observe(originalStop,{attributes:true,attributeFilter:['disabled']})}
+  bar.append(stop);
+ }
  if(typeof has==='function'&&has('mel')){
   const mel=document.createElement('button');mel.type='button';mel.textContent='Afficher MEL';mel.setAttribute('aria-expanded','false');
   mel.onclick=()=>{const open=body.classList.toggle('via613-mel-open');mel.textContent=open?'Masquer MEL':'Afficher MEL';mel.setAttribute('aria-expanded',String(open))};
@@ -56,6 +91,9 @@ function focusedClassic613(i){
  if(head)head.after(workspace);else root.prepend(workspace);
  if(title)title.textContent='Relance automatique';
  primary.forEach(ch=>workspace.append(ch));
+ const start=root.querySelector('#activate');
+ if(start&&start.tagName==='BUTTON')start.textContent='Appliquer et démarrer';
+ splitClassic613(workspace);
  // Keep everything else accessible. No native action or status is deleted.
  const other=children.filter(ch=>ch!==head&&!primary.includes(ch));
  if(other.length){
