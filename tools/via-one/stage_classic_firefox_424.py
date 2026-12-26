@@ -17,6 +17,8 @@ import stage_mozilla_firefox as moz
 import rebind_final_companion as rebind
 
 VERSION = "4.2.4"
+APPROVED_XPI_SHA = "4c70b0f123d55ae40f9df990bccb59d78b15bcd4717a0a6da8d4aff2c761e4b4"
+UNSIGNED_424_SHA = "7c93bde9ea434d4eefd47e535b29c7a56291bf79cfcdfc3aee6ecf917902ed2b"
 CONTENT_SHA = "ce2e742532990b1f59a4d0b5d0faeab5163d0178a21f4f0011bbf6243a1572d9"
 FLAGS = ("host_compiled", "host_signed", "release_approved", "installed")
 
@@ -48,7 +50,11 @@ def baseline(signed423):
 
 
 def build(signed423):
-    original=baseline(signed423)
+    return build_from_unsigned(baseline(signed423))
+
+
+def build_from_unsigned(original):
+    bundle.need(bundle.sha(original)==moz.UNSIGNED_SHA,"CLASSIC_424_UNSIGNED_BASE")
     files=bundle.entries(original)
     old=dict(files)
     source=classic.transform(files["content.js"]).encode("utf-8")
@@ -58,7 +64,16 @@ def build(signed423):
     files["popup.html"]=bundle.swap(files["popup.html"],b'4.2.3',b'4.2.4')
     bundle.need(json.loads(files["manifest.json"])==dict(json.loads(old["manifest.json"]),version=VERSION),"CLASSIC_424_MANIFEST")
     bundle.need({k for k in files if files[k]!=old[k]}=={"content.js","manifest.json","popup.html"},"CLASSIC_424_CHANGED_FILES")
-    return archive(files)
+    result=archive(files)
+    bundle.need(bundle.sha(result)==UNSIGNED_424_SHA,"CLASSIC_424_UNSIGNED_PIN")
+    return result
+
+
+def approved_payload(old_unsigned, candidate):
+    """Pair only the exact AMO-approved 4.2.4 bytes with the qualified payload."""
+    unsigned=build_from_unsigned(old_unsigned)
+    meta=moz.verify_payload(unsigned,candidate,APPROVED_XPI_SHA)
+    return unsigned,meta
 
 
 def bind_host(cs, old_xpi, candidate, candidate_sha):
@@ -78,9 +93,9 @@ def stage(review, signed423_path, candidate_path, expected_sha, output):
     original=data[bundle.XPI]
     signed423=bundle.read_plain(signed423_path,moz.MAX_XPI)
     bundle.need(original==baseline(signed423),"CLASSIC_424_REVIEW_BASELINE")
-    unsigned=build(signed423)
+    bundle.need(expected_sha==APPROVED_XPI_SHA,"CLASSIC_424_APPROVED_PIN")
     candidate=bundle.read_plain(candidate_path,moz.MAX_XPI)
-    meta=moz.verify_payload(unsigned,candidate,expected_sha)
+    unsigned,meta=approved_payload(original,candidate)
     changed=bind_host(changed,original,candidate,expected_sha)
     data[bundle.XPI]=candidate
     blank=bundle.swap(changed,rebind.REVIEW_COMPONENT.encode(),b"0"*16,2)
@@ -120,6 +135,11 @@ def run_tests(raw):
     class Contracts(unittest.TestCase):
         def test_rebuild_423(self): self.assertEqual(bundle.sha(old),moz.UNSIGNED_SHA)
         def test_repeatable(self): self.assertEqual(unsigned,build(raw))
+        def test_unsigned_base_equivalent(self): self.assertEqual(unsigned,build_from_unsigned(old))
+        def test_unsigned_identity_rejected(self):
+            with self.assertRaises(ValueError):build_from_unsigned(old+b"x")
+        def test_approval_is_pinned(self):
+            with self.assertRaises(ValueError):approved_payload(old,unsigned)
         def test_only_three_changes(self):
             before=bundle.entries(old)
             self.assertEqual({k for k in files if files[k]!=before[k]},{"content.js","manifest.json","popup.html"})
