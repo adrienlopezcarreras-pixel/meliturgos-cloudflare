@@ -158,8 +158,9 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
   const deps = {
     readFiles: read,
     ownerStopped: () => ownerStopped(db, checkAuthority),
+    // Repair/consult events are persisted in the fenced checkpoint.
+    // The orchestrator's optional observer is not a second journal.
     saveCheckpoint,
-    journal: async () => {},
     consult: typeof consult === 'function' ? consult : undefined,
     generate: async ({ content }) => {
       const result = await executeCoder(env, job, task, { workerSha, fetchImpl, promptOverride: content, contextBaseSha });

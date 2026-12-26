@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources,copyBackupProofMissionSources,copyDeepAuditMissionSources,copyManifestReadinessMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources,copyBackupProofMissionSources,copyDeepAuditMissionSources,copyManifestReadinessMissionSources,copyDomainAuditMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import { auditEditContract, auditContractForTask } from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
@@ -18,7 +18,7 @@ const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt)
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false, lifeSource = false, backupProofSource = false, deepAuditSource = false, manifestReadinessSource = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false, lifeSource = false, backupProofSource = false, deepAuditSource = false, manifestReadinessSource = false, domainSource = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -59,6 +59,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
   if(backupProofSource) await copyBackupProofMissionSources(repo);
   if(deepAuditSource) await copyDeepAuditMissionSources(repo);
   if(manifestReadinessSource) await copyManifestReadinessMissionSources(repo);
+  if(domainSource) await copyDomainAuditMissionSources(repo);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -278,11 +279,22 @@ test('MAX3 rechecks owner authority after staging and before creating a commit',
   assert.equal(run(path.join(f.repo, '.git', 'max3-worktrees', commandId), 'rev-parse', 'HEAD'), f.baseSha);
 });
 
+test('MAX3 rechecks owner STOP after signer verification and before the signature side effect', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  await assert.rejects(executeMax3AuditEdit(options(f, async () => ++checks !== 7)),
+    { code: 'MAX3_AUTHORITY_REQUIRED' });
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+  assert.equal(run(worktree, 'diff', '--cached', '--name-only'), 'src/diagnostics/domain-audit.js');
+});
+
 test('MAX3 refuses a candidate update after commit and before recording the result ref', async t => {
   const f = await fixture(t);
   let checks = 0;
   const authority = async () => {
-    if (++checks === 7) {
+    if (++checks === 8) {
       await writeFile(path.join(f.repo, 'concurrent.txt'), 'new commit\n');
       run(f.repo, 'add', 'concurrent.txt');
       run(f.repo, 'commit', '-m', 'concurrent');
@@ -379,7 +391,7 @@ test('MAX3 refuses a valid signed exact edit without the required co-author',asy
   await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
 });
 
-test('MAX3 rechecks the configured signer after the last authority callback',async t=>{
+test('MAX3 rechecks the configured signer after the staging authority callback',async t=>{
   const f=await fixture(t);
   let checks=0;
   await assert.rejects(executeMax3AuditEdit(options(f,async ()=>{
@@ -483,6 +495,29 @@ test('contract registry metadata loads without installed parser, but edits fail 
   assert.equal(await registry.auditProposalMatches(contract,{path:contract.path,before:backupBefore,after:backupAfter}),false);
 });
 
+for(const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05']) test(`MAX3 ${roadmapId} runs the actual domain audit source and unchanged existing suite in signed Git`,async t=>{
+  const f=await fixture(t,{domainSource:true});
+  const contract=auditEditContract(roadmapId);
+  const input={...options(f),roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.equal(await readFile(path.join(f.repo,'tests/domain-audit.test.mjs'),'utf8'),
+    await readFile(new URL('../domain-audit.test.mjs',import.meta.url),'utf8'));
+  const failure=roadmapId==='MEL-AUDIT-03'?'future chat events do not produce weekly findings':'future backup evidence is invalid';
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes(failure)&&String(error.stdout).includes('AssertionError'));
+  const result=await executeMax3AuditEdit(input);
+  assert.equal(result.roadmap_id,roadmapId);
+  assert.deepEqual(result.tests,contract.tests);
+  assert.equal(result.signature_verified,true);
+  assert.equal(result.signer_fingerprint,f.signer.fingerprint);
+  assert.equal(run(f.repo,'show','-s','--format=%G?%n%GF',result.commit_sha),`G\n${f.signer.fingerprint}`);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
+});
+
 test('MAX3 applies the third contract to the real outcome-loop source, runs its regression and exact existing tests, then reconciles',async t=>{
   const f=await fixture(t,{outcomeSource:true});
   const contract=auditEditContract('MEL-AUDIT-07');
@@ -584,7 +619,7 @@ test('candidate environment is isolated',()=>{
 test('owner revocation at final publication gate leaves an unrecorded committed worktree without result ref',async t=>{
   const f=await fixture(t);
   let checks=0;
-  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==8)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==9)),{code:'MAX3_AUTHORITY_REQUIRED'});
   assert.equal(run(f.repo,'for-each-ref','--format=%(refname)','refs/max3/'+commandId),'');
   const worktree=path.join(f.repo,'.git','max3-worktrees',commandId);
   assert.equal(run(worktree,'rev-parse','HEAD^'),f.baseSha);
@@ -594,7 +629,7 @@ test('owner revocation at final publication gate leaves an unrecorded committed 
 test('revocation after local ref creation cannot return success; exact receipt can be reconciled without a duplicate commit',async t=>{
   const f=await fixture(t);
   let checks=0;
-  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==9)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==10)),{code:'MAX3_AUTHORITY_REQUIRED'});
   const ref='refs/max3/'+commandId;
   const sha=run(f.repo,'rev-parse',ref);
   assert.equal(run(f.repo,'rev-parse',ref+'^'),f.baseSha);

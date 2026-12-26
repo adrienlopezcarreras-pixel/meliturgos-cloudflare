@@ -22,7 +22,7 @@ const cli=fileURLToPath(new URL('../../scripts/max3-lab-local-runtime.mjs',impor
 const ps=fileURLToPath(new URL('./companion-lab-persistent-listener-smoke.ps1',import.meta.url));
 const split=process.argv.includes('--split-accounts');
 const base=realpathSync.native(mkdtempSync(join(split?process.env.ProgramData:tmpdir(),'max3-persistent-native-')));
-const client=join(base,'client'),worker=join(base,'worker');
+const client=join(base,'client'),worker=join(base,'MEL-Max3-Lab','worker');
 const databasePath=join(worker,'max3-lab-pairing.sqlite');
 const expiry=Date.now()+240000;
 const scope={MAX3_LAB_DB_ID:'fe'.repeat(32),MAX3_LAB_PAIRING_ID:'11'.repeat(16),
@@ -46,6 +46,19 @@ function run(executable,args,env,timeout,input=false){
     if(child.exitCode===null&&child.signalCode===null)child.kill();
     await exited;
   }};
+}
+async function provision(){
+  const listenerSystem=Object.fromEntries(Object.entries(systemEnv).filter(([key])=>['systemroot','windir','systemdrive'].includes(key.toLowerCase())));
+  const env={...listenerSystem,...LAB_WINDOWS_UNUSED_ENV,TEMP:worker,TMP:worker,
+    MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:scope.MAX3_LAB_DB_ID,MAX3_LAB_PAIRING_SOURCE_SHA:scope.MAX3_LAB_PAIRING_SOURCE_SHA};
+  const process=run(processExec,[cli,'--provision-db'],env,30000);
+  try{
+    const result=await process.exited;
+    assert.equal(result.code,0,'native offline DB provisioning failed: '+result.stderr.slice(0,1000));
+    assert.match(result.stdout,/^MAX3_LAB_LOCAL_DATABASE_PROVISIONED_UNPAIRED\s*$/m);
+    console.log('MAX3_LAB_PERSISTENT_NATIVE_PROVISION_OK');
+  }finally{await process.stop().catch(()=>{});}
 }
 async function start(mode){
   const pairing=mode==='pairing';
@@ -129,13 +142,9 @@ function checkDatabase(){
 }
 let listener;
 try{
-  mkdirSync(client);mkdirSync(worker);
+  mkdirSync(client);mkdirSync(worker,{recursive:true});
   await stage('Protect');
-  const db=new DatabaseSync(databasePath);
-  try{
-    db.exec('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)');
-    db.prepare('INSERT INTO max3_lab_database_identity VALUES(1,?,?,?)').run(scope.MAX3_LAB_DB_ID,'MAX3_LAB_PAIRING_ONLY',scope.MAX3_LAB_PAIRING_SOURCE_SHA);
-  }finally{db.close();}
+  await provision();
   listener=await start('pairing');
   await stage('Pair');
   await listener.stop();listener=null;

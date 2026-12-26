@@ -4,7 +4,7 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { readMax3CommandFence, persistMax3CommandReceipt, createMax3SourceFence } from './command-authority.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
-import { fitsCoderPrompt } from './context-budget.js';
+import { admittedPromptSha, fitsCoderPrompt } from './context-budget.js';
 import { auditEditContract, auditContractForTask, validAuditReplacement } from './audit-edit-contracts.js';
 
 const model = 'mimo-v2.6:9b-q4_K_M';
@@ -102,6 +102,12 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   if (!['light', 'balanced', 'performance'].includes(profile)) return wait('MAX3_CODER_PROFILE_REQUIRED');
   let content = `Propose une petite tâche de développement pour cette mission, sans générer de code :\n${task.goal}`;
   const hasPromptOverride = typeof promptOverride === 'string' && !!promptOverride.trim();
+  const requiresContext = hasPromptOverride || env.MAX3_ORCHESTRATOR_ENABLED === 'true' ||
+    Object.hasOwn(job.result_json, 'max3_checkpoint');
+  const promptSha = requiresContext && hasPromptOverride
+    ? admittedPromptSha(job.result_json.max3_checkpoint, [{ role: 'user', content: promptOverride }], { requirePending: true })
+    : null;
+  if (requiresContext && !promptSha) return wait('MAX3_CODER_CONTEXT_PROOF_INVALID');
   let editBaseSha, editWorkerSha;
   const contract=auditContractForTask(task);
   if (auditEditContract(task.roadmapId) && !contract) return wait('MAX3_CODER_SCOPE_INVALID');
@@ -137,6 +143,7 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   });
   const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload: {
     max3_job_id: job.id, ...(editBaseSha ? { max3_base_sha: editBaseSha, max3_worker_sha: editWorkerSha, max3_roadmap_id:contract.roadmapId } : {}),
+    ...(promptSha ? { max3_context_sha256: promptSha } : {}),
     model, model_digest: digest, local_only: true,
     required_compute_profile: profile, messages: [{ role: 'user', content }],
     temperature: 0, max_tokens: 256,

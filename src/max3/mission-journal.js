@@ -93,11 +93,61 @@ function validatePersistedMission(mission,id,version) {
   }catch{fail('MAX3_JOURNAL_CORRUPT');}
 }
 
+// A runtime journal write is subject to the same owner epoch and assignment
+// as its caller. Use the exact control snapshot, not an earlier boolean
+// authorization check; evaluating these predicates in the CAS closes the
+// gap between a STOP/revocation and the persisted transition.
+const runtimeAuthoritySql = `EXISTS (SELECT 1 FROM dev_bridge_state c
+    WHERE c.bridge_id=? AND c.last_seen=? AND c.status=? AND c.metadata_json=?
+      AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
+      AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+      AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+      AND json_extract(c.metadata_json,'$.max_autonomy')=1
+      AND json_extract(c.metadata_json,'$.repair') IS NULL
+      AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)
+  AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')
+  AND EXISTS (SELECT 1 FROM max3_authorizations a
+    JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+    JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+    WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+      AND a.repository=? AND a.base_ref=? AND a.scope_json=? AND b.revoked_at IS NULL AND d.halted=0)
+  AND EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=? AND j.created_at=?
+    AND j.requested_by='mel-autonomy' AND j.status='MAX3_ASSIGNED'
+    AND json_extract(j.result_json,'$.max3_assignment')=json(?))`;
+
+function runtimeAuthorityBindings(fence) {
+  const { controlSnapshot, maintenanceFenceId, authorization, jobId, jobCreatedAt, assignment } = fence;
+  if (!Array.isArray(controlSnapshot) || controlSnapshot.length !== 5 ||
+      controlSnapshot[0] !== 'mel-autonomy-control' || !Number.isSafeInteger(controlSnapshot[1]) ||
+      !nonempty(controlSnapshot[2]) || !nonempty(controlSnapshot[4]) ||
+      !nonempty(maintenanceFenceId) || !identifier(jobId) || !Number.isSafeInteger(jobCreatedAt) ||
+      !authorization || !assignment || assignment.job_created_at !== jobCreatedAt ||
+      assignment.owner !== authorization.owner_id || assignment.authorization_id !== authorization.authorization_id ||
+      assignment.device_id !== authorization.device_id || assignment.repository !== authorization.repository ||
+      assignment.base_ref !== authorization.base_ref ||
+      ![authorization.owner_id, authorization.authorization_id, authorization.device_id, authorization.repository,
+        authorization.base_ref, authorization.scope_json].every(nonempty)) fail('MAX3_JOURNAL_AUTHORITY_INVALID');
+  return [controlSnapshot[0], controlSnapshot[1], controlSnapshot[2], controlSnapshot[4], maintenanceFenceId,
+    authorization.owner_id, authorization.authorization_id, authorization.device_id, authorization.repository,
+    authorization.base_ref, authorization.scope_json, jobId, jobCreatedAt, JSON.stringify(assignment)];
+}
+
 // This journal records claims; it neither grants authority nor performs actions.
 export class Max3MissionJournal {
-  constructor(db) {
+  #authorityBindings;
+  #runtimeJobId;
+
+  constructor(db, { runtimeFence = null } = {}) {
     if (!db?.prepare) fail('MAX3_DATABASE_REQUIRED');
     this.db = db;
+    this.#authorityBindings = runtimeFence === null ? null : runtimeAuthorityBindings(runtimeFence);
+    this.#runtimeJobId = runtimeFence?.jobId ?? null;
+  }
+
+  async assertRuntimeAuthority() {
+    if (this.#authorityBindings && !await this.db.prepare(
+      `SELECT 1 AS allowed WHERE ${runtimeAuthoritySql}`
+    ).bind(...this.#authorityBindings).first()) fail('MAX3_JOURNAL_AUTHORITY_REVOKED');
   }
 
   async initialize() {
@@ -107,6 +157,7 @@ export class Max3MissionJournal {
   }
 
   async create(input = {}) {
+    if (this.#authorityBindings) fail('MAX3_JOURNAL_AUTHORITY_INVALID');
     const mission = prepareMax3Mission(input);
     const written = await this.db.prepare(
       'INSERT OR IGNORE INTO max3_missions(id,version,document) VALUES(?,?,?)'
@@ -115,13 +166,17 @@ export class Max3MissionJournal {
     return mission;
   }
 
-  async get(id) {
+  async #snapshot(id) {
     if (!identifier(id)) fail('MAX3_MISSION_ID_INVALID');
     const row = await this.db.prepare('SELECT version,document FROM max3_missions WHERE id=?').bind(id).first();
     if (!row) return null;
     let mission;
     try { mission = JSON.parse(row.document); } catch { fail('MAX3_JOURNAL_CORRUPT'); }
-    return validatePersistedMission(mission,id,row.version);
+    return { mission: validatePersistedMission(mission,id,row.version), document: row.document };
+  }
+
+  async get(id) {
+    return (await this.#snapshot(id))?.mission ?? null;
   }
 
   async transition({ id, expectedVersion, eventId, to, reason, evidence = null, result = null, at = Date.now() } = {}) {
@@ -129,8 +184,11 @@ export class Max3MissionJournal {
         !Object.hasOwn(transitions, to) || !nonempty(reason) || !Number.isSafeInteger(at) || at < 1 ||
         (evidence !== null && !nonempty(evidence)) || (result !== null && !nonempty(result)))
       fail('MAX3_TRANSITION_INVALID');
-    const mission = await this.get(id);
-    if (!mission) fail('MAX3_MISSION_NOT_FOUND');
+    if (this.#authorityBindings && id !== this.#runtimeJobId) fail('MAX3_JOURNAL_AUTHORITY_INVALID');
+    await this.assertRuntimeAuthority();
+    const snapshot = await this.#snapshot(id);
+    if (!snapshot) fail('MAX3_MISSION_NOT_FOUND');
+    const { mission, document } = snapshot;
     const previous = mission.history.find(event => event.id === eventId);
     if (previous) {
       if (previous.version !== expectedVersion + 1 || previous.to !== to || previous.reason !== reason ||
@@ -143,10 +201,16 @@ export class Max3MissionJournal {
       ...mission, ...projectEvent(mission,event), history:[...mission.history,event],
       evidence:evidence ? [...mission.evidence,evidence] : mission.evidence
     };
+    // Compare the exact validated document as well as its version. A
+    // concurrent same-version mutation must not be erased by a stale writer.
     const written = await this.db.prepare(
-      'UPDATE max3_missions SET version=?,document=? WHERE id=? AND version=?'
-    ).bind(updated.version, JSON.stringify(updated), id, expectedVersion).run();
-    if (written?.meta?.changes !== 1) fail('MAX3_VERSION_CONFLICT');
+      'UPDATE max3_missions SET version=?,document=? WHERE id=? AND version=? AND document=?' +
+      (this.#authorityBindings ? ' AND '+runtimeAuthoritySql : '')
+    ).bind(updated.version, JSON.stringify(updated), id, expectedVersion, document, ...(this.#authorityBindings || [])).run();
+    if (written?.meta?.changes !== 1) {
+      await this.assertRuntimeAuthority();
+      fail('MAX3_VERSION_CONFLICT');
+    }
     return { mission: updated, replayed: false };
   }
 }

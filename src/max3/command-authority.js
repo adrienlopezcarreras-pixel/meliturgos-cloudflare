@@ -4,6 +4,7 @@ import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-
 import { MAINTENANCE_FENCE_ID, readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { prepareRoadmapTask } from './roadmap-task.js';
+import { admittedPromptSha } from './context-budget.js';
 import { auditEditContract, auditContractForTask, auditProposalMatches } from './audit-edit-contracts.js';
 
 const nowSql = "(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
@@ -41,6 +42,14 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running', r
       return denied('MAX3_ASSIGNMENT_REQUIRED');
     const result = JSON.parse(raw.result_json), assignment = result?.max3_assignment;
     const receiptKey = isGit ? 'max3_git' : 'max3_coder';
+    // A bound plan cannot become a legacy unbound command by disabling the
+    // feature or deleting its checkpoint. The plan hash is itself receipt-bound.
+    if (!isGit && (Object.hasOwn(p, 'max3_context_sha256') ||
+        Object.hasOwn(result, 'max3_checkpoint') || env.MAX3_ORCHESTRATOR_ENABLED === 'true')) {
+      const digest = admittedPromptSha(result.max3_checkpoint, p.messages, { requirePending: mode === 'reserve' });
+      if (!digest || p.max3_context_sha256 !== digest)
+        return denied('MAX3_CODER_CONTEXT_PROOF_INVALID');
+    }
     // Reservation uses the same plan/authority fence as dispatch but checks
     // the proposed receipt before it exists. An occupied slot is immutable.
     if (mode === 'reserve' && (!reservation || Object.hasOwn(result || {}, receiptKey) ||
@@ -112,7 +121,7 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running', r
         AND json_extract(c.metadata_json,'$.repair') IS NULL
         AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
         ${p.max3_base_sha !== undefined ? "AND json_extract(c.metadata_json,'$.launch_approved_sha')=?" : ''})
-      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')
       ${mode === 'result' ? '' : `AND ?>${nowSql}`}`;
     return { ok: true, required: true, sql, bindings: [
       owner, raw.id, raw.created_at, raw.updated_at, raw.goal, raw.optional_context, raw.result_json,

@@ -125,3 +125,23 @@ test('signing gate refuses malformed, oversized and aliased inputs without loggi
   const accepted=run();assert.equal(accepted.status,0,accepted.stderr);assert.match(accepted.stdout.trim(),/^[0-9a-f]{64}$/);
   assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
 });
+
+test('signing gate returns the authenticated validity window with the single-use digest on request',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'owner-approval-window-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const approval=issueOwnerApproval({...ownerBase,now:Date.now()},ownerKeys.privateKey);
+  const keyFile=join(dir,'key.pem'),approvalFile=join(dir,'approval.json'),ledger=join(dir,'ledger');
+  writeFileSync(keyFile,ownerKeys.publicKey.export({format:'pem',type:'spki'}));
+  writeFileSync(approvalFile,JSON.stringify(approval));
+  const args=['--approval',approvalFile,'--key-file',keyFile,'--ledger-dir',ledger,
+    '--artifact-sha256',base.artifactSha256,'--thumbprint',base.signerThumbprint,'--source-sha',base.sourceSha,
+    '--owner-public-key-sha256',ownerPin,'--operation',ownerBase.operation,'--signed-engine-sha256',ownerBase.signedEngineSha256,
+    '--receipt-format','validity-v1'];
+  const run=(argv=args)=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url)),...argv],{encoding:'utf8'});
+  const invalid=run(args.map(v=>v==='validity-v1'?'unknown':v));
+  assert.equal(invalid.status,1);assert.equal(existsSync(ledger),false);
+  const ok=run();assert.equal(ok.status,0,ok.stderr);
+  const [digest,issued,expires,...extra]=ok.stdout.trim().split('|');
+  assert.match(digest,/^[0-9a-f]{64}$/);assert.equal(extra.length,0);
+  assert.equal(Number(issued),Date.parse(approval.issued_at));assert.equal(Number(expires),Date.parse(approval.expires_at));
+  assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
+});

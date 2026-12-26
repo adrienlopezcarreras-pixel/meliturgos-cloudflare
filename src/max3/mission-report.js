@@ -3,8 +3,10 @@
 
 export function buildMissionReport({ mission, attempts, outcome, commit = null, consultations = [], simulated = false, ci = null, at = Date.now() }) {
   const last = attempts[attempts.length - 1] || null;
+  // An absent/malformed SHA must never compare equal to another absent SHA.
+  const matchesCommit = typeof commit?.sha === 'string' && /^[a-f0-9]{40}$/.test(commit.sha) && ci?.sha === commit.sha;
   const qualification = simulated ? 'SIMULATED_NOT_QUALIFYING'
-    : outcome === 'COMMITTED' && ci?.conclusion === 'success' && ci.sha === commit?.sha ? 'REAL_CI_VERIFIED' : 'REAL_UNVERIFIED';
+    : outcome === 'COMMITTED' && last?.result === 'COMMITTED' && last.tests_ok === true && ci?.conclusion === 'success' && matchesCommit ? 'REAL_CI_VERIFIED' : 'REAL_UNVERIFIED';
   return {
     schema: 'mel.max3-report.v1',
     mission_id: mission.id, goal: mission.goal, generated_at: at,
@@ -16,7 +18,7 @@ export function buildMissionReport({ mission, attempts, outcome, commit = null, 
     consultations: consultations.map(row => ({ id: row.id, status: row.status, advisory: true })),
     verification: {
       tests: last?.tests_ok === true ? 'PASSED_BY_COMPANION' : 'NOT_PASSED',
-      ci: ci ? { conclusion: ci.conclusion, sha: ci.sha, matches_commit: ci.sha === commit?.sha } : 'NOT_VERIFIED',
+      ci: ci ? { conclusion: ci.conclusion, sha: ci.sha, matches_commit: matchesCommit } : 'NOT_VERIFIED',
       physical: 'NOT_QUALIFIED',
     },
     qualification,

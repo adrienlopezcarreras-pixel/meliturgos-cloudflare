@@ -247,6 +247,8 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await authorize();
   if (JSON.stringify(await signer()) !== JSON.stringify(configuredSigner))
     fail('MAX3_GIT_SIGNER_MISMATCH');
+  // The signer inspection may take time; recheck STOP before creating a signature.
+  await authorize();
   await git(['-c', 'user.name=MEL MAX3', '-c', 'user.email=max3@localhost',
     '-c',`gpg.format=${configuredSigner.format}`, 'commit', `-S${configuredSigner.key}`,
     '-m', commitTitle, '-m', commitTrailer], worktree);

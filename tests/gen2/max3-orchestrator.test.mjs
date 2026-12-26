@@ -37,6 +37,18 @@ test('context admission counts real bytes, keeps a focused excerpt and never sil
   assert.throws(() => admitContext({ instruction: 'x'.repeat(5000), files: [], budgetBytes: 3000 }), { code: 'MAX3_CONTEXT_TOO_LARGE' });
 });
 
+test('a focused excerpt or truncated diagnostic never claims a complete context', () => {
+  const big=Array.from({length:400},(_,i)=>'const line'+i+' = '+i+';').join('\n');
+  const onlyExcerpt=admitContext({instruction:'Corrige',files:[{path:'a.js',content:big,focusLine:200}],budgetBytes:3000});
+  assert.equal(onlyExcerpt.manifest[0].mode,'excerpt');
+  assert.equal(onlyExcerpt.complete,false);
+  const clipped=admitContext({instruction:'Corrige',files:[{path:'a.js',content:'const a=1;'}],errors:'x'.repeat(5000),budgetBytes:3000});
+  assert.equal(clipped.manifest[0].truncated,true);
+  assert.equal(clipped.complete,false);
+  const full=admitContext({instruction:'Corrige',files:[{path:'a.js',content:'const a=1;'}],errors:'Error'});
+  assert.equal(full.complete,true);
+});
+
 test('failures are classified and a strategy is never repeated against the same failure', () => {
   assert.equal(analyzeFailure('SyntaxError: Unexpected token }').kind, 'SYNTAX');
   assert.equal(analyzeFailure('Error [ERR_MODULE_NOT_FOUND]').kind, 'MISSING_MODULE');
@@ -68,6 +80,43 @@ test('a failing attempt is reverted, corrected autonomously and committed only a
   assert.equal(result.report.qualification, 'SIMULATED_NOT_QUALIFYING');
   assert.equal(result.report.verification.ci, 'NOT_VERIFIED');
   assert.equal(result.report.attempts.length, 2);
+});
+
+test('a malformed test verdict cannot authorize a commit or another attempt', async () => {
+  for (const verdict of [1, 'true', 'false', {}, [], null, undefined]) {
+    const {deps,log}=fakes([{proposal:'scoped edit',ok:verdict}]);
+    const result=await runMax3Mission({mission,deps});
+    assert.equal(result.outcome,'BLOCKED');
+    assert.equal(result.waitingOn,'MAX3_TEST_RECEIPT_INVALID');
+    assert.equal(log.commits,0);
+    assert.equal(log.reverts,0);
+    assert.equal(log.prompts.length,1);
+    assert.equal(result.checkpoint.attempts.at(-1).failure_kind,'MAX3_TEST_RECEIPT_INVALID');
+  }
+});
+
+test('missing, malformed or unavailable owner STOP verdict refuses before any dispatch', async () => {
+  const unknown=async()=>{throw new Error('authority unavailable');};
+  for (const ownerStopped of [undefined,async()=>undefined,async()=>null,async()=>0,async()=>'',unknown]) {
+    const {deps,log}=fakes([{proposal:'scoped edit',ok:true}],{ownerStopped});
+    const result=await runMax3Mission({mission,deps});
+    assert.equal(result.outcome,'STOPPED');
+    assert.equal(log.prompts.length,0);
+    assert.equal(log.commits,0);
+    assert.equal(log.saved.length,0);
+  }
+});
+
+test('unknown owner STOP verdict after tests withholds commit and preserves durable attempt', async () => {
+  let verdict=false;
+  const {deps,log}=fakes([{proposal:'scoped edit',ok:true}],{
+    ownerStopped:async()=>verdict,
+    runTests:async()=>{verdict=undefined;return {ok:true};},
+  });
+  const result=await runMax3Mission({mission,deps});
+  assert.equal(result.outcome,'STOPPED');
+  assert.equal(log.commits,0);
+  assert.deepEqual(result.checkpoint,log.saved.at(-1));
 });
 
 test('an out-of-scope edit is reverted, never committed and escalated to the owner', async () => {
@@ -140,6 +189,23 @@ test('a report only claims real CI verification for the exact commit of a non si
   const ok = buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit, ci: { conclusion: 'success', sha: commit.sha } });
   assert.equal(ok.qualification, 'REAL_CI_VERIFIED');
   assert.equal(ok.done, false);
+  for (const [invalidCommit, ci] of [
+    [null, { conclusion: 'success' }],
+    [{}, { conclusion: 'success' }],
+    [{ sha: '' }, { conclusion: 'success', sha: '' }],
+    [{ sha: 'malformed' }, { conclusion: 'success', sha: 'malformed' }],
+  ]) {
+    const report = buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit: invalidCommit, ci });
+    assert.equal(report.qualification, 'REAL_UNVERIFIED');
+    assert.equal(report.verification.ci.matches_commit, false);
+    assert.equal(report.done, false);
+  }
+  for (const badAttempts of [[], [{ result: 'COMMITTED', tests_ok: false }], [{ result: 'PENDING', tests_ok: true }]]) {
+    assert.equal(buildMissionReport({ mission, attempts: badAttempts, outcome: 'COMMITTED', commit,
+      ci: { conclusion: 'success', sha: commit.sha } }).qualification, 'REAL_UNVERIFIED');
+  }
+  assert.equal(buildMissionReport({ mission, attempts, outcome: 'COMMITTED', commit, simulated: true,
+    ci: { conclusion: 'success', sha: commit.sha } }).qualification, 'SIMULATED_NOT_QUALIFYING');
 });
 
 test('MAX3 modules hash without Node built-ins and match node:crypto, so the Worker bundle stays valid', async () => {

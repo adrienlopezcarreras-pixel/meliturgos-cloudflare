@@ -1,6 +1,7 @@
 import { admitContext, MAX3_MODEL } from './context-budget.js';
 import { analyzeFailure, decideNextStep } from './repair-loop.js';
 import { buildMissionReport } from './mission-report.js';
+import { sha256Hex } from './sha256.js';
 
 // MEL CORE decides; MAX3 orchestrates through injected, authority-checked
 // executors (Companion for files/tests/git, the one local coder, ChatGPT).
@@ -19,6 +20,12 @@ const inScope = (paths, allowed) => Array.isArray(paths) && paths.length > 0 && 
 export async function runMax3Mission({ mission, deps, checkpoint = null, simulated = false, maxAttempts = 4 }) {
   let cp = checkpoint ? structuredClone(checkpoint) : { attempts: [], consultation: null, lastFailure: null };
   let durableCp = structuredClone(cp);
+  // Only an explicit false from the live STOP adapter authorizes progress.
+  // An absent, malformed or failed authority check must not become consent.
+  const stopped = async () => {
+    try { return typeof deps.ownerStopped !== 'function' || await deps.ownerStopped() !== false; }
+    catch { return true; }
+  };
   const save = async () => { await deps.saveCheckpoint(cp); durableCp = structuredClone(cp); };
   // Consultation identity and bounded advisory context survive process restarts.
   const consultations = Array.isArray(cp.consultations) ? cp.consultations : [];
@@ -40,7 +47,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   const report = ({ outcome, commit = null, waitingOn = null, at = Date.now() }) => ({ outcome, waitingOn, checkpoint: cp,
     report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations: cp.consultations || [], simulated, at }) });
   const finish = async (outcome, commit = null, waitingOn = null) => {
-    if (outcome === 'STOPPED' || await deps.ownerStopped()) {
+    if (outcome === 'STOPPED' || await stopped()) {
       cp = structuredClone(durableCp);
       return report({ outcome: 'STOPPED' });
     }
@@ -52,13 +59,13 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   // Once a scoped commit or definitive failure has been recorded, subsequent
   // ticks only return the same evidence. Older checkpoints lacking that
   // evidence require reconciliation rather than executing again.
-  if (await deps.ownerStopped()) return report({ outcome: 'STOPPED' });
+  if (await stopped()) return report({ outcome: 'STOPPED' });
   if (cp.terminal) return report(cp.terminal);
   if (['COMMITTED', 'BLOCKED', 'CONTEXT_REJECTED'].includes(cp.attempts.at(-1)?.result))
     return finish('BLOCKED', null, 'MAX3_TERMINAL_CHECKPOINT_RECONCILIATION_REQUIRED');
 
   if (cp.consultation) {
-    if (await deps.ownerStopped()) return finish('STOPPED');
+    if (await stopped()) return finish('STOPPED');
     // A previous submit may have reached ChatGPT before its ID was recorded.
     // Never submit again on uncertainty; the transport must reconcile the key.
     if (!cp.consultation.id) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
@@ -71,7 +78,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         return finish('BLOCKED', null, error.code);
       return finish('WAITING_CHATGPT', null, 'MAX3_CHATGPT_POLL_UNAVAILABLE');
     }
-    if (await deps.ownerStopped()) return finish('STOPPED');
+    if (await stopped()) return finish('STOPPED');
     if (answer?.id !== cp.consultation.id || !remember(answer, cp.consultation.key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECEIPT_MISMATCH');
     if (answer.status === 'EXPIRED') {
       cp.consultation = null;
@@ -87,14 +94,14 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   let strategy = resuming() ? cp.attempts[cp.attempts.length - 1].strategy
     : cp.attempts.length ? cp.nextStrategy || 'RETRY_WITH_ERROR' : 'MINIMAL_EDIT';
   while (cp.attempts.length < maxAttempts || resuming()) {
-    if (await deps.ownerStopped()) return finish('STOPPED');
+    if (await stopped()) return finish('STOPPED');
     let attempt, generated;
     // A persisted command receipt owns the original admitted prompt. Poll it
     // without fetching a potentially different HEAD or requiring GitHub to
     // be available. The driver's resume adapter is strictly observation-only.
     if (resuming() && typeof deps.resumeGenerate === 'function') {
       const resumed = await deps.resumeGenerate();
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       if (resumed?.reserved === true) {
         attempt = cp.attempts.at(-1);
         generated = resumed.result;
@@ -110,7 +117,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         // the checkpoint and allow a later tick to try the read again.
         return finish('WAITING', null, 'MAX3_CONTEXT_SOURCE_UNAVAILABLE');
       }
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       let admission;
       try {
         admission = admitContext({
@@ -124,25 +131,35 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         else cp.attempts.push(rejected);
         return finish('ESCALATED');
       }
-      if (resuming()) attempt = cp.attempts.at(-1);
-      else {
-        attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
+      // Only the unreserved path can admit a new prompt. Persist the exact
+      // admission manifest and hash (not raw source) before dispatch, including
+      // after a restart where the source changed before any command reservation.
+      const context = { bytes: admission.total_bytes, complete: admission.complete,
+        prompt_sha256: sha256Hex(admission.content), manifest: admission.manifest };
+      if (resuming()) {
+        attempt = cp.attempts.at(-1);
+        if (JSON.stringify(attempt.context) !== JSON.stringify(context)) {
+          attempt.context = context;
+          await save();
+        }
+      } else {
+        attempt = { strategy, result: 'PENDING', context };
         cp.attempts.push(attempt);
         await save(); // an interruption after this point resumes this very attempt
       }
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
     }
-    if (await deps.ownerStopped()) return finish('STOPPED');
+    if (await stopped()) return finish('STOPPED');
     let failureOutput = '';
     if (generated?.pending) return finish('WAITING', null, generated.status);
     if (generated?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = generated.status; return finish('BLOCKED', null, generated.status); }
     const proposal = clean(generated?.failure ? '' : generated);
     if (!proposal) failureOutput = generated?.failure ? String(generated.failure) : '';
     else {
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       const applied = await deps.apply(proposal);
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       if (applied?.blocked) {
         attempt.result = 'BLOCKED';
         attempt.failure_kind = applied.status || 'MAX3_APPLY_RECEIPT_INVALID';
@@ -155,15 +172,22 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       }
       if (!inScope(applied.changedPaths, mission.files)) { failureOutput = 'scope violation: path outside the allowed set'; }
       else {
-        if (await deps.ownerStopped()) return finish('STOPPED');
+        if (await stopped()) return finish('STOPPED');
         const tests = await deps.runTests();
-        if (await deps.ownerStopped()) return finish('STOPPED');
+        if (await stopped()) return finish('STOPPED');
         if (tests?.pending) return finish('WAITING', null, tests.status);
         if (tests?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = tests.status; return finish('BLOCKED', null, tests.status); }
+        // A missing or non-boolean test receipt is uncertain, not a
+        // passing test and not a proven failure eligible for another attempt.
+        if (tests?.ok !== true && tests?.ok !== false) {
+          attempt.result = 'BLOCKED';
+          attempt.failure_kind = 'MAX3_TEST_RECEIPT_INVALID';
+          return finish('BLOCKED', null, attempt.failure_kind);
+        }
         attempt.tests_ok = tests.ok === true;
-        if (tests.ok) {
+        if (tests.ok === true) {
           const commit = await deps.commit();
-          if (await deps.ownerStopped()) return finish('STOPPED');
+          if (await stopped()) return finish('STOPPED');
           if (!/^[a-f0-9]{40}$/.test(commit?.sha || '') || !Array.isArray(commit?.paths) || !commit.paths.length || !inScope(commit.paths, mission.files)) {
             attempt.result = 'BLOCKED';
             attempt.failure_kind = 'MAX3_COMMIT_RECEIPT_INVALID';
@@ -182,7 +206,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     await note('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
     if (decision.action === 'ESCALATE_OWNER') cp.terminal = terminal('ESCALATED');
     cp.nextStrategy = decision.strategy === 'CONSULT_CHATGPT' ? 'RETRY_WITH_ERROR' : decision.strategy;
-    if (await deps.ownerStopped()) return finish('STOPPED');
+    if (await stopped()) return finish('STOPPED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
       const key = `${mission.id}:${cp.attempts.length}`;
       // Commit the request identity BEFORE invoking the external adapter.
@@ -197,12 +221,12 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     await save();
     if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       const key = cp.consultation.key;
       let consult;
       try { consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key }); }
       catch { return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED'); }
-      if (await deps.ownerStopped()) return finish('STOPPED');
+      if (await stopped()) return finish('STOPPED');
       if (!remember(consult, key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
       cp.consultation.id = consult.id;
       await note('CONSULTING_GPT', { id: consult.id });

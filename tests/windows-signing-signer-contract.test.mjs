@@ -27,3 +27,13 @@ test('the gate is pinned to the owner public key and binds the exact signing ope
   assert.match(signer,/'--review-approval-sha256', \$ExpectedViaApprovalSha256/);
   assert.match(signer,/'VIA_INITIAL_ENGINE'.*'ENGINE_ONLY'.*'PRESERVE_SIGNED_ENGINE'/);
 });
+
+test('each local signature checks the authenticated approval window immediately before the key is used',()=>{
+  assert.match(signer,/'--receipt-format', 'validity-v1'/);
+  assert.match(signer,/\$gateReceipt = & node \$gate/);
+  const sign=signer.indexOf('Set-AuthenticodeSignature');
+  const fence=signer.lastIndexOf('WINDOWS_SIGN_OPERATION_APPROVAL_EXPIRED',sign);
+  assert.ok(fence>signer.indexOf('foreach ($file in $targets)',signer.indexOf('windows-signing-gate.mjs')));
+  assert.match(signer.slice(fence,sign),/\}\s*\}\s*\$sig = $/);
+  assert.match(signer.slice(fence-500,sign),/\$signingNow -lt \$approvalIssuedMs -or \$signingNow -ge \$approvalExpiresMs/);
+});

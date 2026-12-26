@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync, readFileSync, readdirSync, mkdirSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -263,6 +263,28 @@ test('replacing the live database pathname with an exact copy is refused even wh
   }finally{await listener.close();}
 });
 
+test('moving the same live database inode into a replacement parent directory refuses pairing proof',
+  {skip:process.platform==='win32'?'open SQLite directory rename is platform-dependent':false},async t=>{
+  const f=fixture(t);f.provision();
+  const worker=join(f.dir,'worker'), previous=join(f.dir,'previous-worker');
+  mkdirSync(worker);
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  renameSync(f.databasePath,databasePath);
+  const listener=await startLabPairingListener({...f,databasePath});
+  try{
+    assert.equal((await post('pairing/proof',f.ticket)).status,200);
+    renameSync(worker,previous);
+    mkdirSync(worker);
+    renameSync(join(previous,'max3-lab-pairing.sqlite'),databasePath);
+    // The path, database inode and schema remain unchanged. The ACL-bearing
+    // parent is not the directory admitted when the listener started.
+    const denied=await post('pairing/proof',f.ticket);
+    assert.equal(denied.status,503);
+    assert.equal(denied.body.ok,false);
+    assert.equal(Object.hasOwn(denied.body,'proof'),false);
+  }finally{await listener.close();}
+});
+
 test('one local database cannot be re-enrolled to a different pair or device even with the same lab marker',async t=>{
   const f=fixture(t);f.provision();
   let listener=await startLabPairingListener(f);
@@ -312,6 +334,77 @@ test('foreign association injected after startup blocks authenticated status unt
       assert.equal(await verifyLabHaltedStatus({token:local.token,request:fresh,response:accepted.body}),true);
     }finally{external.close();}
   }finally{if(listener)await listener.close();}
+});
+
+test('listener readiness refuses an incomplete halted association even with the correct pair and database',async t=>{
+  const f=fixture(t);f.provision();let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    assert.equal((await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation})).status,200);
+    await listener.close();listener=null;
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+    const statusConfig={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
+    const external=new DatabaseSync(f.databasePath);
+    try{
+      const device=external.prepare('SELECT * FROM computer_devices').get();
+      const receipt=external.prepare('SELECT * FROM max3_lab_pairing_receipts').get();
+      const key=external.prepare('SELECT credential FROM max3_lab_status_keys').get().credential;
+      for(const [mutation,restore,value] of [
+        ["UPDATE computer_devices SET metadata='{}'","UPDATE computer_devices SET metadata=?",device.metadata],
+        ["UPDATE computer_devices SET capabilities='[1]'","UPDATE computer_devices SET capabilities=?",device.capabilities],
+        ["UPDATE computer_devices SET allowed_apps='[1]'","UPDATE computer_devices SET allowed_apps=?",device.allowed_apps],
+        ["UPDATE computer_devices SET name='ordinary'","UPDATE computer_devices SET name=?",device.name],
+        ["UPDATE computer_devices SET created_at=1","UPDATE computer_devices SET created_at=?",device.created_at],
+        ["UPDATE max3_lab_status_keys SET credential='invalid'","UPDATE max3_lab_status_keys SET credential=?",key],
+        ["UPDATE max3_lab_pairing_receipts SET nonce='invalid'","UPDATE max3_lab_pairing_receipts SET nonce=?",receipt.nonce],
+        ["UPDATE max3_lab_pairing_receipts SET attempt_id='invalid'","UPDATE max3_lab_pairing_receipts SET attempt_id=?",receipt.attempt_id]
+      ]){
+        external.exec(mutation);
+        try{
+          await assert.rejects(async()=>{const unexpected=await startLabPairingListener({...f,config:statusConfig});await unexpected.close();},/FOREIGN_ASSOCIATION/,mutation);
+        }finally{external.prepare(restore).run(value);}
+      }
+    }finally{external.close();}
+    listener=await startLabPairingListener({...f,config:statusConfig});
+    const request=await makeLabHaltedStatusRequest({token:local.token,ticket:f.ticket,challenge:'93'.repeat(32)});
+    assert.equal((await post('status',request)).status,200);
+  }finally{if(listener)await listener.close();}
+});
+
+test('a live pairing listener pins the committed generation and cannot re-enroll after its rows disappear',async t=>{
+  const f=fixture(t);f.provision();const listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const confirmation={...f.ticket,confirmation:local.confirmation};
+    assert.equal((await post('pairing/confirm',confirmation)).status,200);
+    const external=new DatabaseSync(f.databasePath);
+    try{
+      const tables=['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys'];
+      const snapshot=tables.map(name=>external.prepare('SELECT * FROM '+name).get());
+      external.prepare("UPDATE max3_lab_status_keys SET credential=?").run('45'.repeat(32));
+      assert.equal((await post('pairing/proof',f.ticket)).status,503);
+      external.prepare("UPDATE max3_lab_status_keys SET credential=?").run(snapshot[2].credential);
+      assert.equal((await post('pairing/proof',f.ticket)).status,200);
+      external.exec('BEGIN IMMEDIATE;DELETE FROM max3_lab_status_keys;DELETE FROM max3_lab_pairing_receipts;DELETE FROM computer_devices;COMMIT;');
+      assert.equal((await post('pairing/proof',f.ticket)).status,503);
+      // A repeated confirmation is sent only in this disposable database to
+      // prove the listener refuses a replay after loss of its durable rows.
+      assert.equal((await post('pairing/confirm',confirmation)).status,503);
+      for(const name of tables)assert.equal(external.prepare('SELECT COUNT(*) AS n FROM '+name).get().n,0);
+      external.exec('BEGIN IMMEDIATE');
+      for(let index=0;index<tables.length;index++){
+        const row=snapshot[index],columns=Object.keys(row);
+        external.prepare('INSERT INTO '+tables[index]+'('+columns.join(',')+') VALUES('+columns.map(()=>'?').join(',')+')').run(...Object.values(row));
+      }
+      external.exec('COMMIT');
+      const reconciliation=await makeLabPairingReconciliation({secret,ticket:f.ticket,challenge:'94'.repeat(32)});
+      const recovered=await post('pairing/reconcile',reconciliation);
+      assert.equal(recovered.status,200);
+      assert.equal(await verifyLabPairingReceipt({secret,ticket:f.ticket,receipt:recovered.body,reconciliationNonce:'94'.repeat(32)}),true);
+    }finally{external.close();}
+  }finally{await listener.close();}
 });
 
 // CLI refuses arbitrary inherited variables rather than attempting to
@@ -412,4 +505,129 @@ test('ticket expiration inside enrollment transaction rolls back every associati
     }finally{db.close();}
     assert.equal((await post('pairing/proof',f.ticket)).status,403);
   }finally{await listener.close();t.mock.restoreAll();}
+});
+
+test('WAL-format laboratory DB is refused before a listener can create or use SQLite sidecars', async t => {
+  const f=fixture(t);f.provision();
+  let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    assert.equal((await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation})).status,200);
+  }finally{await listener.close();}
+  const db=new DatabaseSync(f.databasePath);
+  try{assert.equal(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode,'wal');}
+  finally{db.close();}
+  const before=readFileSync(f.databasePath);
+  assert.equal(before[18],2);assert.equal(before[19],2);
+  const files=readdirSync(f.dir).sort();
+  assert.deepEqual(files,['max3-lab-pairing.sqlite']);
+  const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+  const statusConfig={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
+  for(const config of [statusConfig,f.config]){
+    await assert.rejects(async()=>{
+      const unexpected=await startLabPairingListener({...f,config});
+      await unexpected.close();
+    },/MAX3_LAB_LOCAL_DB_JOURNAL_MODE_INVALID/);
+    assert.deepEqual(readdirSync(f.dir).sort(),files);
+    assert.deepEqual(readFileSync(f.databasePath),before);
+  }
+});
+
+test('explicit offline provisioning creates one new dedicated database, never overwrites it, and permits real pairing', async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const provision=extra=>spawnSync(process.execPath,[cli,'--provision-db'],{
+    env:{...env,...extra},encoding:'utf8',timeout:10000});
+  const result=provision();
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/^MAX3_LAB_LOCAL_DATABASE_PROVISIONED_UNPAIRED$/m);
+  assert.deepEqual(readdirSync(worker),['max3-lab-pairing.sqlite']);
+  const before=readFileSync(databasePath);
+  const db=new DatabaseSync(databasePath,{readOnly:true});
+  try {
+    assert.deepEqual({...db.prepare('SELECT * FROM max3_lab_database_identity').get()},
+      {singleton:1,lab_id:labId,scope:'MAX3_LAB_PAIRING_ONLY',source_sha:f.ticket.source_sha});
+    for(const table of ['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys'])
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);
+  }finally{db.close();}
+  assert.equal(provision().status,1);
+  assert.deepEqual(readFileSync(databasePath),before);
+  // No listener or activation was started by provisioning: the actual
+  // pairing-only listener can now exclusively bind its normal port.
+  const listener=await startLabPairingListener({...f,databasePath});
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(result.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket:f.ticket,receipt:result.body}),true);
+    assert.equal((await post('commands/next',{})).status,403);
+  }finally{await listener.close();}
+  assert.equal(provision().status,1);
+});
+
+test('offline provisioning refuses ordinary paths, ambient credentials, invalid identifiers and orphaned sidecars', async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const ordinary=join(f.dir,'MEL','worker');
+  mkdirSync(ordinary,{recursive:true});
+  const ordinaryPath=join(ordinary,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const attempt=extra=>spawnSync(process.execPath,[cli,'--provision-db'],{env:{...env,...extra},encoding:'utf8',timeout:10000});
+  for(const extra of [{MAX3_LAB_DB_FILE:ordinaryPath},{GITHUB_TOKEN:'fixture-not-a-secret'},
+    {MAX3_LAB_DB_ID:'00'.repeat(32)},{MAX3_LAB_PAIRING_SOURCE_SHA:'not-a-sha'},
+    {MAX3_LAB_LOCAL_LISTENER_ENABLED:'true'},{MAX3_LAB_LOCAL_PROVISION_ENABLED:'false'}]){
+    assert.equal(attempt(extra).status,1);
+    assert.equal(existsSync(databasePath),false);
+    assert.equal(existsSync(ordinaryPath),false);
+  }
+  const orphan=databasePath+'-wal';
+  const empty=new DatabaseSync(orphan);empty.close();
+  const before=readFileSync(orphan);
+  assert.equal(attempt({}).status,1);
+  assert.equal(existsSync(databasePath),false);
+  assert.deepEqual(readFileSync(orphan),before);
+});
+
+test('two independent provisioning processes cannot overwrite an identical dedicated database',async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const attempts=await Promise.all([0,1].map(async()=>{
+    const child=spawn(process.execPath,[cli,'--provision-db'],{env,stdio:'ignore',windowsHide:true});
+    const [code]=await once(child,'exit');return code;
+  }));
+  assert.deepEqual(attempts.sort(),[0,1]);
+  assert.deepEqual(readdirSync(worker),['max3-lab-pairing.sqlite']);
+  const db=new DatabaseSync(databasePath,{readOnly:true});
+  try{
+    assert.equal(db.prepare('SELECT lab_id FROM max3_lab_database_identity').get().lab_id,labId);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM computer_devices').get().n,0);
+  }finally{db.close();}
+});
+
+test('provisioning refuses an aliased laboratory root without writing into its target',async t=>{
+  const f=fixture(t);
+  const target=join(f.dir,'other-tree');
+  mkdirSync(join(target,'worker'),{recursive:true});
+  const alias=join(f.dir,'MEL-Max3-Lab');
+  symlinkSync(target,alias,process.platform==='win32'?'junction':'dir');
+  const result=spawnSync(process.execPath,[cli,'--provision-db'],{env:{...systemEnv(f.dir),
+    MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:join(alias,'worker','max3-lab-pairing.sqlite'),
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha},encoding:'utf8',timeout:10000});
+  assert.equal(result.status,1);
+  assert.deepEqual(readdirSync(join(target,'worker')),[]);
 });

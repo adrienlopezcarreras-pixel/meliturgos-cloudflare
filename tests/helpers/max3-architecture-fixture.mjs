@@ -100,14 +100,23 @@ export async function copyDeepAuditMissionSources(repo){
 // suite. Include its literal dynamic import as a separate root. This keeps
 // the fixture coupled to the real module graph rather than retired modules.
 export async function copyManifestReadinessMissionSources(repo){
+  await copyStaticMissionSources(repo,['src/roadmap/manifest-01-acceptance.js','tests/autonomy-readiness.test.mjs']);
+}
+
+// Include the literal dynamic imports of the unmodified domain audit suite.
+export async function copyDomainAuditMissionSources(repo){
+  await copyStaticMissionSources(repo,['src/diagnostics/domain-audit.js','tests/domain-audit.test.mjs',
+    'src/evaluation/capability-watch.js','tests/helpers/sqlite-d1.mjs']);
+}
+async function copyStaticMissionSources(repo,roots){
   const root=fileURLToPath(new URL('../../',import.meta.url));
-  const queue=['src/roadmap/manifest-01-acceptance.js','tests/autonomy-readiness.test.mjs'];
+  const queue=[...roots];
   const seen=new Set();
   while(queue.length){
     const file=queue.shift();
     if(seen.has(file))continue;
     if(path.isAbsolute(file)||file==='..'||file.startsWith('..'+path.sep)||seen.size>=200)
-      throw Error('MAX3_READINESS_FIXTURE_GRAPH_OUT_OF_BOUNDS');
+      throw Error('MAX3_MISSION_FIXTURE_GRAPH_OUT_OF_BOUNDS');
     seen.add(file);
     const source=path.join(root,file);
     const ast=parse(await readFile(source,'utf8'),{ecmaVersion:'latest',sourceType:'module'});

@@ -295,13 +295,21 @@ try {
     }
     $gate = Join-Path $PSScriptRoot 'ci\windows-signing-gate.mjs'
     $operation = if ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
-    $gateScope = @('--owner-public-key-sha256', $OperationApprovalOwnerPublicKeySha256, '--operation', $operation)
+    $gateScope = @('--owner-public-key-sha256', $OperationApprovalOwnerPublicKeySha256, '--operation', $operation, '--receipt-format', 'validity-v1')
     if ($PreserveSignedEngine) { $gateScope += @('--signed-engine-sha256', $ExpectedSignedEngineSha256) }
     if ($ViaInitialPackageEngine) { $gateScope += @('--review-approval-sha256', $ExpectedViaApprovalSha256) }
     try {
-      $null = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
+      $gateReceipt = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
         --artifact-sha256 $ExpectedStageProofSha256 --thumbprint $ExpectedSignerThumbprint --source-sha $OperationSourceSha @gateScope
-      if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
+      if ($LASTEXITCODE -ne 0 -or @($gateReceipt).Count -ne 1 -or
+          -not ([string]$gateReceipt -cmatch '\A[0-9a-f]{64}\|([0-9]{1,15})\|([0-9]{1,15})\z')) {
+        throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED'
+      }
+      $approvalIssuedMs = [long]$Matches[1]
+      $approvalExpiresMs = [long]$Matches[2]
+      if ($approvalExpiresMs -le $approvalIssuedMs -or $approvalExpiresMs - $approvalIssuedMs -gt 600000) {
+        throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED'
+      }
     } catch { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
   }
   foreach ($file in $targets) {
@@ -333,6 +341,14 @@ try {
       Assert-LocalSigningTarget $ViaIndependentApproval
       if ((Get-FileHash -LiteralPath $ViaIndependentApproval -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedViaApprovalSha256) {
         throw 'WINDOWS_SIGN_VIA_APPROVAL_CHANGED'
+      }
+    }
+    if ($UseCurrentUserCertificate) {
+      # The gate burns the nonce, but does not extend the owner's deadline.
+      # Check at every signature boundary, including after hashing/review.
+      $signingNow = ([DateTimeOffset]::UtcNow).ToUnixTimeMilliseconds()
+      if ($signingNow -lt $approvalIssuedMs -or $signingNow -ge $approvalExpiresMs) {
+        throw 'WINDOWS_SIGN_OPERATION_APPROVAL_EXPIRED'
       }
     }
     $sig = Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $cert -HashAlgorithm SHA256

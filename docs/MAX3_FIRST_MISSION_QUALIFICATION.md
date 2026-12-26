@@ -6,16 +6,16 @@ Distinction : implémenté (code) · testé (tests avec exécuteurs simulés + S
 
 ## Garde-fou
 
-`MAX3_ORCHESTRATOR_ENABLED` reste **absent/`false`** jusqu'à la fin de la qualification du préalable 1 à 7 ci-dessous. Seul le propriétaire l'active, pour la mission MEL-AUDIT-03 uniquement. Aucune protection Git, signature ou co-auteur n'est contournée ; MAX2 n'est pas réactivé.
+**Aucune activation n'est autorisée par ce document.** Les flags d'affectation, codeur et orchestration restent absents/désactivés dans l'environnement de qualification jusqu'à validation coordonnée des PR et autorisation opérationnelle explicite du propriétaire sur l'instance isolée. Le STOP propriétaire reste prioritaire. Désactiver uniquement `MAX3_ORCHESTRATOR_ENABLED` n'est pas une procédure d'arrêt : le runtime conserve un parcours codeur borné lorsque `MAX3_CODER_ENABLED=true`. La procédure d'arrêt doit faire constater le STOP/révocation et neutraliser l'affectation et le codeur, sans effacer de reçu. Aucune protection Git, signature ou co-auteur n'est contournée ; MAX2 n'est pas réactivé.
 
 ## Préalables (tous requis, à prouver avant le lancement)
 
-1. SHA exact `S` de `feat/max3-functional-core` : CI verte sur `S` (Linux Contracts, Portability Restore, Windows). Les runs `action_required` d’anciens SHA ne constituent pas une preuve du HEAD ; conserver les résultats exacts du SHA qualifié.
-2. L'échec `tests/gen2/max2-101-retries.test.mjs` (délai de 170 s) est résolu avec #4406 ; il n'est pas masqué.
-3. Companion à l'engine exécutant `S`, mutex `Local\MEL.DevExecutor` unique, un seul superviseur (aucun processus MAX2).
+1. SHA exact `S` de l'arbre assemblé et approuvé : qualification des sept workflows sur `S` (voir politique candidate et preuve ci-dessous). Les runs `action_required` d’anciens SHA ne constituent pas une preuve du HEAD ; conserver les résultats exacts du SHA qualifié.
+2. La régression historique `tests/gen2/max2-101-retries.test.mjs` doit réussir sur l'arbre assemblé ; preuve de passage sur un SHA historique ne remplace pas le nouveau verdict. La coordination #4406 reste hors de ce lot.
+3. Companion isolé, engine et superviseur de provenance attestée à `S`, installation et transport de commandes qualifiés, stockage/identités distincts de la production (#4404). La paire HALTED hébergée et une sonde de mutex ne suffisent pas. Aucun processus MAX2 dans le laboratoire.
 4. Le codeur MAX3 sélectionne exclusivement `mimo-v2.6:9b-q4_K_M` ; `MAX3_MIMO_MODEL_DIGEST` = digest réellement lu (`ollama show`/`/api/tags`).
-5. `MAX3_CODER_ENABLED=true`, mission MEL-AUDIT-03 affectée et autorisée par le propriétaire, STOP propriétaire testé (voir critère d'arrêt).
-6. Git local : signature/co-auteur actifs ; worktree propre, branche de travail dédiée, aucune écriture sur main/candidate/release.
+5. Inventaire de configuration validé sans activation : le futur parcours intégral exige `MEL_AUTONOMY_ENGINE=MAX3_ONLY`, `MAX3_ASSIGNMENT_ENABLED=true`, `MAX3_CODER_ENABLED=true` et `MAX3_ORCHESTRATOR_ENABLED=true`, grant unique limité à MEL-AUDIT-03 et appareil/base/révision exacts, STOP et révocation testés sur le laboratoire. Ces valeurs sont des préconditions de future exécution, pas des instructions à appliquer maintenant.
+6. Git local : signature/co-auteur actifs ; base distante `candidate/…` dédiée en lecture, worktree isolé, résultat sur `refs/max3/<commande>` uniquement, aucune écriture directe sur une branche ou push automatique.
 7. Cibles #4403/#4409 : isolation du compte de signature qualifiée si la mission doit toucher un artefact signé (MEL-AUDIT-03 n'en touche pas).
 
 ## Commandes de vérification physique (ChatGPT via Companion, PowerShell 5.1)
@@ -51,9 +51,11 @@ sonde. Conserver : sortie complète, SHA, digest du modèle.
 
 ## Exécution (propriétaire)
 
-1. Activer `MAX3_ORCHESTRATOR_ENABLED=true` pour le seul tick de qualification.
-2. Laisser MAX3 traiter MEL-AUDIT-03 : lecture du contexte → MiMo → application dans le worktree par mission → tests → commit local signé.
-3. Désactiver `MAX3_ORCHESTRATOR_ENABLED` dès la fin ou au premier critère d'arrêt.
+Seulement après validation des préalables, intégration coordonnée et autorisation spécifique de cette opération sur l'instance isolée :
+1. Admission d'une seule mission MEL-AUDIT-03, sous un grant borné à son contrat et à son appareil.
+2. Observer la lecture du contexte → MiMo → application dans le worktree → tests → commit local signé. Plusieurs ticks peuvent être nécessaires : reprendre uniquement le même job et ses reçus persistés, sans resoumettre une commande incertaine ni ouvrir une deuxième mission.
+3. En fin de mission ou au premier critère d'arrêt, faire constater le STOP et la révocation par le canal propriétaire, neutraliser l'affectation et le codeur, conserver les reçus et checkpoint. Une éventuelle signature déjà en cours n'est pas annulée par le simple changement d'un flag : réconcilier en lecture seule.
+4. La publication éventuelle du commit de mission et la CI exacte sont des opérations distinctes, soumises à l'autorisation de publication. Aucune action sur la production ni fusion de ces PR n'est prescrite.
 
 ## Résultat attendu
 
@@ -81,7 +83,22 @@ Commandes et sorties ci-dessus, SHA `S`, digest MiMo, reçus Companion (coder et
 
 ## Limites connues
 
-Le runner Git/Companion et la validation du coder prennent en charge trois contrats explicites : MEL-AUDIT-03 (exclure les événements futurs de l’audit chat), MEL-AUDIT-05 (une date de sauvegarde future ne constitue pas une preuve saine) et MEL-AUDIT-07 (exclure les constats malformés de la sélection des réparations). Le troisième contrat vise `src/diagnostics/outcome-loop.js`, distinct de domain-audit.js ; le registre épingle le fichier source, le symbole de contexte, le fichier de test, la régression et le message du commit. Le contrôle AST exige la déclaration existante suivie seulement du filtrage prévu, sans affaiblir les délais ou l’escalade. Le test de régression échoue sur le vrai source initial ; le test Git jetable applique la correction, lance cette régression et le fichier de test existant exact, signe puis réconcilie le même ref. Ce n’est pas une qualification du modèle physique ni de la mission complète. Les autres contrats et les missions génériques ne sont pas exécutables par cet adaptateur. Les dix missions physiques restent non qualifiées. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (le journal est linéaire).
+Le registre `src/max3/audit-edit-contracts.js` admet désormais dix contrats bornés, dans l'ordre de préparation suivant (une régression de référence obligatoire s'ajoute à chaque suite indiquée) :
+
+| Contrat | Fichier éditable | Suites métier exactes |
+|---|---|---|
+| MEL-AUDIT-03 | `src/diagnostics/domain-audit.js` | `tests/domain-audit.test.mjs` |
+| MEL-AUDIT-05 | `src/diagnostics/domain-audit.js` | `tests/domain-audit.test.mjs` |
+| MEL-AUDIT-07 | `src/diagnostics/outcome-loop.js` | `tests/outcome-loop.test.mjs` |
+| MEL-AUDIT-04 | `src/diagnostics/architecture-audit-store.js` | `tests/architecture-audit.test.mjs`, `tests/ui-production-audit.test.mjs` |
+| MEL-AUDIT-02 | `src/diagnostics/development-audit.js` | `tests/development-audit.test.mjs` |
+| MEL-AUDIT-06 | `scripts/workers-ai-catalog-diff.mjs` | `tests/development-audit.test.mjs`, `tests/workers-ai-catalog-proposals.test.mjs` |
+| MEL-LIFE-01 | `src/continuity/life-contingency.js` | `tests/life-contingency.test.mjs` |
+| MEL-MANIFEST-04 | `src/backup/system-backup-runtime.js` | `tests/predeploy-d1-restore-proof.test.mjs` |
+| MEL-MANIFEST-05 | `src/capabilities/self-audit-capability.js` | `tests/self-audit-deep.test.mjs` |
+| MEL-MANIFEST-01 | `src/roadmap/manifest-01-acceptance.js` | `tests/autonomy-readiness.test.mjs` |
+
+Les tests Git jetables utilisent le vrai source, la régression et les suites existantes ; les signatures sont de fixture. Les dix contrats préparés ne sont pas dix missions MiMo/Companion physiques. Les missions génériques restent non prises en charge. La première mission ne permet pas de lancer automatiquement les neuf autres : chaque base, contrat, grant, reçu et résultat doit être vérifié indépendamment. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (journal linéaire).
 
 ### Signature Git de la mission (distincte d'Authenticode)
 
@@ -126,10 +143,23 @@ nouvelle commande Companion, lorsque le propriétaire configure explicitement
 `MEL_GITHUB_TOKEN` autorisé en lecture du dépôt et des Actions, et
 `MAX3_CI_REQUIRED_POLICY_JSON` (au moins deux identifiants numériques
 de workflows distincts, nom exact du job et nom exact de l'étape de test).
-Exemple de forme, pour le dépôt de qualification concerné : 
-`[{"workflow_id":367098535,"job":"validate","step":"Full test suite"},{"workflow_id":438117777,"job":"contracts","step":"Run selected security, syntax, business tests and at most one full regression"}]`.
-Le propriétaire doit confirmer la politique complète; cet exemple ne
-remplace pas les sept workflows de qualification du projet.
+Politique candidate complète : [MAX3_CI_QUALIFICATION_POLICY.json](MAX3_CI_QUALIFICATION_POLICY.json).
+Les sept IDs, noms de jobs et noms d'étapes sont relevés dans les
+métadonnées GitHub du SHA historique exact `650cfac88c6fa4b793be828d033bc0544ac06afa`
+(7/7 workflows réussis, aucune mission physique).
+
+| Workflow ID | Run de référence | Job ID | Étape effectivement réussie |
+|---|---:|---:|---|
+| 385350818 | 51970087498 | 160682759883 | Run node --test tests/gen2/companion-ready-device-selection.test.mjs tests/native-chat-companion-fallback.test.mjs |
+| 385217292 | 51970087497 | 160682759932 | Run node --test tests/gen2/companion-sovereignty-timeout-cancel.test.mjs |
+| 385346713 | 51970087506 | 160682760211 | Run node --test tests/gen2/companion-sovereignty-d1-init-cache.test.mjs tests/gen2/companion-sovereignty-timeout-cancel.test.mjs |
+| 367098535 | 51970087669 | 160682760081 | Full test suite |
+| 438087004 | 51970087515 | 160682760656 | Compile isolated durable journal and qualify Windows fixtures |
+| 438117777 | 51970087490 | 160682760316 | Run selected security, syntax, business tests and at most one full regression |
+| 367098099 | 51970087524 | 160683110921 | Verify local-store signing with disposable CI certificate |
+
+Ces références qualifient le format et les noms observés, pas leur déclenchement dans une future mission.
+Une étape désactivée par le routeur, un workflow non déclenché, une autre tentative ou un job absent doit bloquer ; ne jamais réduire la politique pour obtenir du vert. Le propriétaire/coordonateur doit confirmer cette politique et son routage sur l'arbre assemblé avant une configuration effective. Un seul job/étape témoin par workflow est contrôlé par l'observateur, en plus de la réussite globale du workflow ; cela ne vérifie pas toutes les autres étapes conditionnelles. Le certificat utilisé dans l'étape Windows est celui de CI, pas celui du propriétaire. Aucune variable ni autorisation n'a été configurée par ce relevé.
 
 Après publication autorisée séparément du commit, le worker effectue
 uniquement des GET GitHub (aucun push, aucune création de PR ou de run).

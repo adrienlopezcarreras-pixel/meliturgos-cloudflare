@@ -103,7 +103,7 @@ function ticketFrom(body,configured,now,extra) {
   return body;
 }
 
-function haltedMetadata(t) {
+export function haltedMetadata(t) {
   return JSON.stringify({scope:'MAX3_LAB',pairing_id:t.pairing_id,source_sha:t.source_sha,
     allowed_paths:[],remote_access_enabled:false,local_compute_enabled:false});
 }
@@ -197,6 +197,24 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
   // Recheck identity in the transaction's INSERT and reconciliation SELECT.
   // The earlier binding check alone is not a guard against a changed marker.
   const identityFence="EXISTS (SELECT 1 FROM max3_lab_database_identity WHERE singleton=1 AND lab_id=? AND scope='MAX3_LAB_PAIRING_ONLY' AND source_sha=?)";
+  // A dedicated lab database may contain exactly one complete association.
+  // Evaluate the cardinality fences in the same SQL snapshot as the write/read.
+  const emptyAssociationFence=`NOT EXISTS (SELECT 1 FROM computer_devices)
+    AND NOT EXISTS (SELECT 1 FROM max3_lab_pairing_receipts)
+    AND NOT EXISTS (SELECT 1 FROM max3_lab_status_keys)`;
+  const singleAssociationFence=`(SELECT COUNT(*) FROM computer_devices)=1
+    AND (SELECT COUNT(*) FROM max3_lab_pairing_receipts)=1
+    AND (SELECT COUNT(*) FROM max3_lab_status_keys)=1`;
+  const readExactHalted=(t,credentials,at)=>labDb.prepare(`SELECT r.pairing_id,r.confirmed_at,r.attempt_id FROM max3_lab_pairing_receipts r
+        JOIN computer_devices d ON d.id=r.device_id
+        JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id AND k.credential=?
+        WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND r.nonce=?
+          AND r.token_hash=? AND d.token_hash=r.token_hash
+          AND r.confirmed_at>0 AND r.confirmed_at<=? AND r.confirmed_at<?
+          AND d.created_at=r.confirmed_at AND d.halted=1 AND d.last_seen_at=0
+          AND d.name='MAX3 Lab' AND d.platform='windows'
+          AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=? AND ${singleAssociationFence} AND ${identityFence}`)
+        .bind(credentials.statusKey,t.pairing_id,t.device_id,t.source_sha,t.nonce,credentials.hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
   return {
     async prove(body) {
       const t=ticketFrom(body,configured,now(),null);
@@ -220,9 +238,9 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       const results=await labDb.batch([
         labDb.prepare(`INSERT OR IGNORE INTO max3_lab_pairing_receipts
           (pairing_id,device_id,source_sha,nonce,token_hash,confirmed_at,attempt_id)
-          SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM computer_devices WHERE id=?)
+          SELECT ?,?,?,?,?,?,? WHERE ${emptyAssociationFence}
             AND ${identityFence}`)
-          .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,attempt,t.device_id,databaseIdentity,t.source_sha),
+          .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,attempt,databaseIdentity,t.source_sha),
         labDb.prepare(`INSERT INTO computer_devices
           (id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata)
           SELECT device_id,token_hash,'MAX3 Lab','windows','[]','[]',1,confirmed_at,0,?
@@ -236,7 +254,15 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
         await assertLabDatabaseIdentity(identityEnv);
         throw fail('MAX3_LAB_PAIRING_ALREADY_USED_OR_DEVICE_EXISTS',409);
       }
-      return receipt(secret,t);
+      // Commit may already be durable even if response signing or the
+      // final read fails. Never undo or resend it on that uncertainty.
+      validate(t,now());
+      const confirmed=await receipt(secret,t);
+      const current=await readExactHalted(t,credentials,at);
+      validate(t,now());
+      if(!current||current.attempt_id!==attempt||current.confirmed_at!==at)
+        throw fail('MAX3_LAB_PAIRING_CONFIRMATION_UNCONFIRMED',409);
+      return confirmed;
     },
     async reconcile(body) {
       const t=ticketFrom(body,configured,now(),['reconciliation_nonce','reconciliation']);
@@ -245,25 +271,21 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       if(!await verify(secret,t,'device-reconcile',t.reconciliation,challenge))
         throw fail('MAX3_LAB_PAIRING_RECONCILIATION_INVALID',403);
       const credentials=await tokenCredentials(secret,t);
-      const hash=credentials.hash;
       const at=now();
       validate(t,at);
-      // One consistent read, no table creation, INSERT, UPDATE, heartbeat or
-      // grant. Missing/changed device or absent schema can never prove a
-      // previous failure. No implicit new confirmation is allowed.
-      const current=await labDb.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
-        JOIN computer_devices d ON d.id=r.device_id
-        JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id AND k.credential=?
-        WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND r.nonce=?
-          AND r.token_hash=? AND d.token_hash=r.token_hash
-          AND r.confirmed_at>0 AND r.confirmed_at<=? AND r.confirmed_at<?
-          AND d.created_at=r.confirmed_at AND d.halted=1 AND d.last_seen_at=0
-          AND d.name='MAX3 Lab' AND d.platform='windows'
-          AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=? AND ${identityFence}`)
-        .bind(credentials.statusKey,t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
+      // Read the exact halted generation in one consistent SQL snapshot.
+      // Re-read after asynchronous signing before releasing the proof.
+      // No table creation, writes, heartbeat, grant or implicit confirmation.
+      const readHalted=()=>readExactHalted(t,credentials,at);
+      const current=await readHalted();
       validate(t,now());
       if(!current) throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
-      return receipt(secret,t,challenge);
+      const recovered=await receipt(secret,t,challenge);
+      const latest=await readHalted();
+      validate(t,now());
+      if(!latest||JSON.stringify(latest)!==JSON.stringify(current))
+        throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
+      return recovered;
     },
     async status(body) {
       const fields=['pairing_id','device_id','source_sha','challenge','requested_at','proof'];
@@ -283,7 +305,7 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
           AND d.token_hash=r.token_hash AND d.created_at=r.confirmed_at
           AND r.confirmed_at>0 AND r.confirmed_at<=? AND d.halted=1 AND d.last_seen_at=0
           AND d.name='MAX3 Lab' AND d.platform='windows' AND d.capabilities='[]' AND d.allowed_apps='[]'
-          AND d.metadata=? AND ${identityFence}`)
+          AND d.metadata=? AND ${singleAssociationFence} AND ${identityFence}`)
         .bind(body.pairing_id,body.device_id,body.source_sha,now(),haltedMetadata(body),databaseIdentity,body.source_sha).first();
       const current=await readHalted();
       if(!current || typeof current.credential!=='string' || !HEX_64.test(current.credential) ||

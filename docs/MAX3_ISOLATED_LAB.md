@@ -36,6 +36,22 @@ Le test Windows emploie uniquement un EXE de fixture, un enfant et un
 petit-enfant, vérifie les valeurs de contexte et les arguments, l'absence
 de variables ambiantes, leur appartenance au même job puis leur fin à la
 fermeture du job. Il n'exécute ni moteur Companion ni commande de production.
+
+La primitive `StopAndConfirm()` ajoute un arrêt explicite et borné du job :
+`TerminateJobObject`, puis lecture de `ActiveProcesses` via
+`QueryInformationJobObject` jusqu'à zéro (10 secondes maximum). Le verrou
+interdit un nouveau lancement pendant l'arrêt et le handle est fermé en
+toute issue. Une erreur, un délai dépassé ou une fermeture sans lecture
+confirmée ne produit pas de preuve positive ; seul un arrêt déjà confirmé
+est idempotent. La fermeture kill-on-close reste le filet de sécurité.
+La fixture native conserve le test de fermeture et ajoute un second job
+réel avec un enfant et un petit-enfant, vérification de leur sortie,
+refus de relance et marqueur `MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK` obligatoire
+sur le runner Windows sous compte non administrateur. Les tests de structure
+locaux ne prouvent pas cette exécution Windows ; elle doit être confirmée
+par la CI du commit. Ce mécanisme reste une primitive de durée de vie,
+non raccordée à l'autorité STOP du moteur complet.
+
 Un job est un mécanisme de durée de vie, **pas** un sandbox d'accès :
 il ne prouve pas l'isolement de jeton/compte, des chemins face à une course,
 des clés, du réseau, ni l'absence de services externes. Le code de démarrage
@@ -87,8 +103,11 @@ le contrôle.
 
 La commande dédiée `--max3-lab-storage-check <SID_LAB> <SID_PRODUCTION>`
 est traitée avant toute initialisation de production et quitte avec code 0
-uniquement après ces contrôles, code 2 sinon. Elle ne crée ni répertoire,
-ni configuration, ni processus enfant. Les SID doivent provenir d'une
+uniquement après ces contrôles **et** la vérification du jeton natif
+du processus (avant et après le contrôle ACL), code 2 sinon. Les jetons
+administrateur, UAC filtrés ou impersonés sont refusés même lorsque
+l'arbre NTFS serait accepté par l'inspecteur ACL seul. Elle ne crée
+ni répertoire, ni configuration, ni processus enfant. Les SID doivent provenir d'une
 identification réellement indépendante des deux comptes, pas d'une valeur
 inventée ; la commande n'atteste pas leur provenance. Elle exige les fichiers
 de configuration et moteur déjà présents, sans lire leur contenu.
@@ -137,13 +156,22 @@ Les domaines distincts sont `worker-proof`, `device-confirmation`,
 `device-token` et `worker-confirmed-halted`. Les preuves utilisent l'hex
 minuscule ; le token utilise Base64URL sans padding. Le client de référence
 JS vérifie la preuve du worker avant d'établir la confirmation, et le reçu
-authentifié après enregistrement. Les deux écritures D1 (reçu unique et
-device) appartiennent à un même batch, avec refus des tickets rejoués ou
-identifiants déjà présents : aucune réassociation, aucun unhalt, aucune
+authentifié après enregistrement. Les trois écritures D1 (reçu unique,
+device et clé d'état) appartiennent à un même batch, avec refus des
+tickets rejoués ou identifiants déjà présents : aucune réassociation,
+aucun unhalt, aucune
 commande, aucun grant implicite. Le hash SHA-256 du token et une clé HMAC dérivée réservée à la lecture
 d'état sont conservés dans la base dédiée ; le token brut ne l'est pas.
 Le device est enregistré en STOP, sans capacités, chemins,
-applications, heartbeat ou permission locale.
+applications, heartbeat ou permission locale. Après le commit et le
+calcul HMAC, la confirmation relit l'association HALTED exacte et vérifie
+l'identifiant de tentative et le timestamp qu'elle vient d'enregistrer,
+ainsi que la validité du ticket. Une mutation du device, du marqueur, du
+reçu ou de la clé d'état, ou une expiration, supprime la réponse de succès
+sans annuler ni rejouer le commit déjà durable. Deux régressions SQLite
+couvrent ces cas ; le résultat incertain impose la réconciliation
+distincte, pas une nouvelle confirmation. La preuve reste un instantané
+et ne constitue pas un verrou sur les mutations ultérieures.
 
 Les tests SQLite couvrent les scopes erronés, la preuve falsifiée, la
 concurrence, l'interruption transactionnelle et l'absence de mutation après
@@ -484,13 +512,20 @@ appel explicite séparé de `Resolve-Max3LabPairingClient` peut interroger
 `/api/max3/lab/pairing/reconcile` **dans la fenêtre du ticket initial**.
 Il génère un challenge aléatoire de 32 octets et signe le transcript
 d'appairage prolongé par ce challenge (domaine `device-reconcile`).
-Le worker vérifie le ticket et ce HMAC, puis effectue une seule lecture
-JOIN du reçu et du device correspondants. Il exige l'identité, le SHA,
+Le worker vérifie le ticket et ce HMAC, puis lit par JOIN le reçu, le
+device et la clé d'état correspondants dans un même instantané SQL. Il
+exige l'identité, le SHA,
 le nonce et le hash du token exacts, une inscription HALTED sans mutation
 ni heartbeat/capacité/grant, et le timestamp de confirmation valide.
 Il ne crée même pas de table. Le reçu de réconciliation signe le même
 challenge avec le domaine `worker-reconciled-halted` ; un ancien reçu
-de confirmation, ou celui d'un autre challenge, est refusé.
+de confirmation, ou celui d'un autre challenge, est refusé. Après le
+calcul HMAC asynchrone, il relit la même génération (dont attempt_id
+et confirmed_at) et revalide l'expiration avant de publier la preuve.
+Le test SQLite modifie l'état HALTED, l'identité ou la génération après
+la première lecture et exige un refus sans écriture de réconciliation.
+Un second test expire le ticket à la lecture finale. Cette preuve reste
+un instantané et ne garantit pas l'immuabilité après la dernière lecture.
 
 Un échec de lecture, un reçu introuvable, modifié ou expiré ne prouve
 pas un échec d'appairage ; **aucune réémission automatique n'est autorisée**.
@@ -815,8 +850,16 @@ observée à l'ouverture, avant transaction puis avant commit ou retour de
 lecture. Un lien physique ajouté après le démarrage ou un fichier de
 remplacement au même chemin font refuser la requête ; un test sur disque
 vérifie l'absence d'association créée et l'absence de preuve de statut.
-Le test de remplacement par renommage est limité aux plateformes où le
-renommage d'un fichier SQLite ouvert est pris en charge.
+L'identité (volume et inode) de chaque répertoire ancêtre est aussi
+mémorisée avant l'ouverture SQLite et contrôlée à chaque vérification.
+Déplacer le même fichier dans un répertoire de remplacement au même
+chemin ne suffit donc plus à obtenir une preuve d'appairage. La régression
+locale reproduit ce cas sur un vrai listener HTTP et une vraie base SQLite.
+Les tests de remplacement par renommage sont limités aux plateformes où le
+renommage d'un fichier ou répertoire SQLite ouvert est pris en charge.
+Ce contrôle ponctuel ne verrouille pas les répertoires et ne garantit pas
+la résistance aux mutations concurrentes effectuées puis annulées entre
+deux contrôles.
 
 Ce contrôle complète les ACL, sans remplacer la qualification physique
 des permissions ni prétendre rendre le système de fichiers inviolable
@@ -854,8 +897,8 @@ doit réussir, et les deux lectures authentifiées après redémarrage
 doivent conserver la base et le record d'inscription à l'identique.
 Les processus de client sont distincts et le compte jetable est
 supprimé à la fin. Le scénario négatif précédent reste exécuté.
-Le marqueur final MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK est requis
-pour valider ce parcours ; aucun succès n'est revendiqué avant la CI.
+Le marqueur final `MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK` a été
+observé dans le journal du job Windows 160678361082, [CI 51968698328](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/51968698328), avec les marqueurs DPAPI, ACL et redémarrage natif. Le même job confirme le probe PowerShell 5.1 sous compte non administrateur et la protection native des chemins (`MAX3_NATIVE_POWERSHELL51_CONTEXT_OK` et `MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK`).
 Il s'agit d'une qualification hébergée de la paire listener/client,
 pas du superviseur complet, d'une autorisation de commandes, d'une
 activation ni d'une installation physique.
@@ -873,6 +916,22 @@ Une ligne étrangère ajoutée après démarrage bloque également la lecture
 authentifiée ; le listener ne supprime et ne répare aucune donnée. Ce contrôle
 complète, sans remplacer, la protection des droits/identités et des secrets
 sur le poste isolé. Il ne rend pas les commandes ou l'activation disponibles.
+
+Au démarrage, l'association doit également respecter les champs HALTED
+exacts : nom et plateforme, métadonnées canoniques, capacités et
+applications vides, dates de création/confirmation corrélées, formats du
+nonce, de l'identifiant de tentative et des deux empreintes non nulles.
+Chaque transaction vérifie ces invariants. Le processus conserve uniquement
+l'empreinte de la génération observée au démarrage ou effectivement
+committée par son propre appairage. Une modification, une suppression
+complète des trois lignes ou l'apparition d'une génération étrangère après
+démarrage fait échouer la transaction sans réassociation. La génération
+n'est mémorisée qu'après COMMIT, pas après un INSERT annulé.
+Les tests utilisent une vraie base SQLite et le listener HTTP local ;
+ils altèrent puis restaurent les lignes dans une fixture jetable. Cette
+protection en mémoire ne détecte pas un effacement/rollback complet du
+fichier réalisé hors ligne avant le démarrage suivant. Elle ne prouve
+ni l'intégrité de l'hôte ni la provenance physique des identités.
 
 ### Arrêt borné du listener HALTED
 
@@ -909,3 +968,71 @@ sur ce scénario ; après correction les suites locales réussissent.
 Le contrôle repose sur l'horloge de l'hôte et le dernier contrôle
 synchrone avant COMMIT ; il ne constitue pas un verrou temporel matériel,
 une qualification du poste physique ou une activation des commandes.
+
+### Format de journal SQLite du listener dédié
+
+Le listener exige désormais le format SQLite à journal de rollback
+(octets de version lecture/écriture de l'en-tête égaux à 1). Le mode WAL
+peut créer ou utiliser des fichiers auxiliaires WAL/SHM même avec une
+connexion SQLite ouverte en lecture seule. La présence de ces fichiers
+ou d'un en-tête WAL est refusée avant ouverture SQLite et lors des
+contrôles de chemin ultérieurs. Le listener n'effectue ni conversion,
+ni checkpoint WAL, ni suppression des fichiers auxiliaires. Le journal
+de rollback ordinaire reste autorisé sous les contrôles de chemin
+existants, notamment pour la reprise après interruption. La fixture
+réalise un enrôlement jetable, convertit cette base de test en WAL puis
+vérifie que les deux modes refusent son ouverture sans modifier ses
+octets ni créer de fichiers. Ce contrôle ne remplace ni les ACL NTFS,
+ni le provisionnement indépendant, ni une protection atomique contre
+un changement de fichier ou de mode imposé par un autre processus.
+
+### Provisionnement hors ligne de la base d'appairage
+
+Le CLI distinct `node scripts/max3-lab-local-runtime.mjs --provision-db`
+prépare uniquement une base vide, sans écoute HTTP, sans appairage,
+sans grant, sans clé et sans démarrage Companion. Il exige un compte
+worker et un répertoire déjà provisionnés et qualifiés indépendamment,
+avec chemin canonique absolu se terminant exactement par
+`MEL-Max3-Lab/worker/max3-lab-pairing.sqlite` (séparateurs Windows sur
+Windows). Le répertoire n'est jamais créé par le CLI. L'environnement
+doit être construit de façon indépendante avant Node, avec les seuls
+paramètres non secrets `MAX3_LAB_LOCAL_PROVISION_ENABLED=true`,
+`MAX3_LAB_DB_FILE`, `MAX3_LAB_DB_ID` et
+`MAX3_LAB_PAIRING_SOURCE_SHA`, plus les variables système minimales
+précisées pour le listener. Aucune variable d'appairage, de démarrage
+listener ou de production n'est admise.
+
+La création exclusive refuse tout fichier existant, les alias de
+répertoires et les auxiliaires orphelins. Une transaction SQLite crée
+le marqueur et les trois tables du protocole vides ; le marqueur
+`MAX3_LAB_LOCAL_DATABASE_PROVISIONED_UNPAIRED` n'atteste que ce
+provisionnement, pas l'identité indépendante de la machine ou du SHA.
+Un échec peut laisser un fichier incomplet ; il n'est jamais supprimé
+ni écrasé automatiquement. Les contrôles ponctuels des identités de
+fichier et de répertoires ne constituent pas une garantie contre les
+courses malveillantes : les ACL NTFS du compte worker restent une
+condition externe. Le mode listener reste distinct et ne démarre pas
+MAX3. Aucun usage sur le Companion de production n'est autorisé.
+
+La fixture Windows persistante utilise également ce CLI après la pose
+de son ACL worker, au lieu de créer directement le marqueur SQLite.
+Elle exige le marqueur `MAX3_LAB_PERSISTENT_NATIVE_PROVISION_OK` avant
+l'appairage et le redémarrage en lecture seule, y compris dans le
+scénario à deux identités Windows distinctes. La nouvelle exécution
+native reste à qualifier en CI ; cela ne vérifie pas un poste physique.
+
+
+### Admission du stockage et refus des comptes privilégiés
+
+La commande de précontrôle publique utilise désormais
+`InspectIsolatedStorageForAdmission`, qui applique la même vérification
+de l'identité native que le job d'enfants, sans lancer de processus.
+Le test Windows hébergé construit un arbre ACL valide sous le compte
+privilégié du runner et vérifie que l'inspecteur ACL seul l'accepte,
+mais que l'admission le refuse. Il vérifie également le refus d'une
+impersonation (même SID) et l'acceptation du contrôle sous le vrai compte
+non administrateur du scénario à deux identités. Ces trois verdicts
+sont des marqueurs obligatoires dans le harness ; ils restent à
+qualifier sur la CI du nouveau commit. Aucune preuve de provenance du
+SID physique, de signature, d'appairage ou d'autorisation de démarrage
+n'est produite par ce précontrôle.

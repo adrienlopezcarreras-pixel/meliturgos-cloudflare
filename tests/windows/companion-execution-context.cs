@@ -117,6 +117,14 @@ public static class CompanionExecutionContextSmoke
         string temp = Environment.GetEnvironmentVariable("TEMP");
         Check(!String.IsNullOrEmpty(temp) && temp == Environment.GetEnvironmentVariable("TMP"), "isolated temporary directory");
         Check(Path.GetFileName(temp) == "tmp" && Path.GetFileName(Path.GetDirectoryName(temp)) == "MEL-Max3-Lab", "temporary scope");
+        string root = Path.GetDirectoryName(temp);
+        string profile = Path.Combine(root, "profile");
+        Check(Environment.GetEnvironmentVariable("HOME") == profile &&
+            Environment.GetEnvironmentVariable("USERPROFILE") == profile &&
+            Environment.GetEnvironmentVariable("APPDATA") == Path.Combine(profile,"Roaming") &&
+            Environment.GetEnvironmentVariable("LOCALAPPDATA") == Path.Combine(profile,"Local") &&
+            Environment.GetEnvironmentVariable("GIT_CONFIG_GLOBAL") == Path.Combine(profile,".gitconfig"),
+            "all environment-based profile and Git paths stay inside the lab");
         Check(Environment.GetEnvironmentVariable("MEL_LAB_MODE") == "1", "lab context inherited");
         Check(Environment.GetEnvironmentVariable("MEL_COMPANION_HEADLESS") == "1", "headless context inherited");
         Check(Environment.GetEnvironmentVariable("GIT_CONFIG_NOSYSTEM") == "1" &&
@@ -134,12 +142,14 @@ public static class CompanionExecutionContextSmoke
         if (args[0] == "--job-grandchild") {
             Check(args.Length == 3, "grandchild arguments");
             CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]);
+            File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "grandchild.profile"), "grandchild");
             File.WriteAllText(Path.Combine(temp, "grandchild.ready"), "ready");
             System.Threading.Thread.Sleep(60000);
             return;
         }
         Check(args.Length == 5 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
         CompanionLabChildJob.AssertLaunchIdentity(args[3], args[4]);
+        File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "child.profile"), "child");
         string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
         var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild " + args[3] + " " + args[4]);
         psi.UseShellExecute = false; psi.CreateNoWindow = true;
@@ -169,6 +179,9 @@ public static class CompanionExecutionContextSmoke
             string profile = Path.Combine(context.DataDirectory, "profile");
             foreach(string path in new[]{temp, profile, Path.Combine(profile,"Roaming")})
                 Directory.CreateDirectory(path, PrivateDirectoryAcl(current));
+            string local = Path.Combine(profile,"Local");
+            Reject(() => CompanionLabChildJob.BuildEnvironment(context), "MAX3_LAB_CHILD_DIRECTORIES_REQUIRED");
+            Directory.CreateDirectory(local, PrivateDirectoryAcl(current));
             string source = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             string image = Path.Combine(context.DataDirectory, "job probe.exe");
             string expectedImageSha;
@@ -178,11 +191,42 @@ public static class CompanionExecutionContextSmoke
             File.Copy(source, image);
             foreach(string path in new[]{context.ConfigPath,context.EnginePath,image})
                 File.SetAccessControl(path, PrivateFileAcl(current));
-            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 7, "prelaunch fixture tree");
+            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 8, "prelaunch fixture tree");
             var env = CompanionLabChildJob.BuildEnvironment(context);
-            Check(env["TEMP"] == temp && env["HOME"] == profile && !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
+            Check(env["TEMP"] == temp && env["HOME"] == profile && env["LOCALAPPDATA"] == local &&
+                !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
             var production = CompanionExecutionContext.FromArguments(new string[0], parent);
             Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+            // Use the actual launch-scoped directory lease. A local
+            // executable and system PowerShell must have the same protection.
+            using (var working = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {
+                foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                    string moved = path + ".moved";
+                    bool blocked = false;
+                    try { Directory.Move(path,moved); }
+                    catch(IOException) { blocked = true; }
+                    catch(UnauthorizedAccessException) { blocked = true; }
+                    finally { if (Directory.Exists(moved)) Directory.Move(moved,path); }
+                    Check(blocked,"working directory rename denied while leased: "+Path.GetFileName(path));
+                }
+            }
+            // Positive control for every path after all handles are released.
+            foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                Directory.Move(path,path+".moved");
+                Directory.Move(path+".moved",path);
+            }
+            // A reparse point on the last branch must fail after the previous
+            // directories were opened, with all prior leases then released.
+            Directory.Move(local,local+".original");
+            try {
+                CreateLink("/J",local,temp);
+                try { Reject(() => { using (var invalid = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {} },
+                    "MAX3_LAB_DIRECTORY_ANCESTRY_INVALID"); }
+                finally { Directory.Delete(local); }
+            } finally { Directory.Move(local+".original",local); }
+            Directory.Move(temp,temp+".moved");
+            Directory.Move(temp+".moved",temp);
+            Console.WriteLine("MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK");
             // Exercise the same lease used by suspended creation, using only
             // this fixture image; no real engine/production path is involved.
             using (var lease = new CompanionExecutionContext.LabImageLease(image, expectedImageSha, true)) {
@@ -217,9 +261,50 @@ public static class CompanionExecutionContextSmoke
                 using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
                 using (var impersonation = identity.Impersonate()) {
                     Reject(() => job.Start(image, new[] {"--invalid-impersonation-probe"}, expectedImageSha), "MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
+                    Reject(() => context.InspectIsolatedStorageForAdmission(current.Value, other.Value), "MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
                 }
                 Check(!File.Exists(Path.Combine(temp, "child.ready")), "impersonated launch started no child");
                 Console.WriteLine("MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED");
+                Console.WriteLine("MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED");
+                // Real Windows PowerShell 5.1 under the same native job and
+                // account. No engine script, no network, no production data.
+                string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                string psHash;
+                using (var stream = File.OpenRead(ps))
+                using (var digest = System.Security.Cryptography.SHA256.Create())
+                    psHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                string command = "$ErrorActionPreference='Stop';" +
+                    "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
+                    "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
+                    "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
+                    "foreach($group in $i.Groups){if($group.Value -ceq 'S-1-5-32-544'){exit 13}}" +
+                    "}finally{$i.Dispose()};" +
+                    "$r=[IO.Path]::GetDirectoryName($env:TEMP);$p=[IO.Path]::Combine($r,'profile');" +
+                    "if($PWD.Path -cne $r -or $env:TMP -cne $env:TEMP -or $env:HOME -cne $p -or " +
+                    "$env:USERPROFILE -cne $p -or $env:LOCALAPPDATA -cne [IO.Path]::Combine($p,'Local') -or " +
+                    "$env:APPDATA -cne [IO.Path]::Combine($p,'Roaming') -or " +
+                    "$env:GIT_CONFIG_GLOBAL -cne [IO.Path]::Combine($p,'.gitconfig') -or " +
+                    "$env:GIT_CONFIG_NOSYSTEM -cne '1' -or $env:GIT_TERMINAL_PROMPT -cne '0' -or " +
+                    "$env:MEL_LAB_MODE -cne '1' -or $env:MEL_JOB_PROBE_SECRET -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){exit 14};" +
+                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
+                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');exit 0";
+                // A cold Windows PowerShell/.NET startup on a fresh profile can
+                // exceed the inert child budget. Still fail closed at a bounded
+                // deadline; the enclosing job kills every descendant on failure.
+                // EncodedCommand avoids Windows PowerShell's additional command
+                // line parsing layer; the decoded script is exactly the above.
+                string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
+                using (var shell = job.Start(ps, new[] {"-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",encoded}, psHash)) {
+                    Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
+                    Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
+                    uint exitCode = shell.ExitCode();
+                    Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
+                }
+                Check(File.ReadAllText(Path.Combine(local,"ps51.profile")) == "ps51" &&
+                    File.ReadAllText(Path.Combine(temp,"ps51.temp")) == "ps51" &&
+                    !File.Exists(Path.Combine(parent,"ps51.profile")) && !File.Exists(Path.Combine(parent,"ps51.temp")),
+                    "native PowerShell writes confined");
+                Console.WriteLine("MAX3_NATIVE_POWERSHELL51_CONTEXT_OK");
                 using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -242,9 +327,45 @@ public static class CompanionExecutionContextSmoke
                     try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
                     catch (ObjectDisposedException) { rejected=true; }
                     Check(rejected, "closed job cannot create new child");
+                    Reject(() => job.StopAndConfirm(), "MAX3_LAB_CHILD_STOP_UNCONFIRMED");
                 }
             }
-            Check(!Directory.Exists(Path.Combine(parent, "MEL")), "production root untouched");
+            // Repeat with a fresh native job to qualify an explicit stop
+            // independently of the already tested kill-on-close fallback.
+            File.Delete(Path.Combine(temp, "child.ready"));
+            File.Delete(Path.Combine(temp, "grandchild.ready"));
+            using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
+                    string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    int grandchildId=0;
+                    while (clock.ElapsedMilliseconds < 10000) {
+                        if (File.Exists(ready) && File.Exists(second) &&
+                            Int32.TryParse(File.ReadAllText(ready), out grandchildId) && grandchildId > 0) break;
+                        if (child.WaitForExit(0)) throw new Exception("inert child exited before explicit stop");
+                        System.Threading.Thread.Sleep(100);
+                    }
+                    Check(grandchildId > 0 && File.Exists(second), "explicit stop probes ready");
+                    using (var direct = System.Diagnostics.Process.GetProcessById(child.Id))
+                    using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
+                        Check(job.Contains(direct) && job.Contains(grandchild), "explicit stop job membership");
+                        Check(!direct.HasExited && !grandchild.HasExited, "explicit stop starts with active descendants");
+                        job.StopAndConfirm();
+                        Check(child.WaitForExit(1000) && grandchild.WaitForExit(1000), "explicit stop confirms descendant exit");
+                        job.StopAndConfirm(); // only a previously confirmed stop is idempotent
+                    }
+                    bool rejected = false;
+                    try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
+                    catch (ObjectDisposedException) { rejected=true; }
+                    Check(rejected, "confirmed stop cannot create new child");
+                }
+            }
+            Console.WriteLine("MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK");
+            Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
+                File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
+            Check(!File.Exists(Path.Combine(parent, "child.profile")) && !File.Exists(Path.Combine(parent, "grandchild.profile")) &&
+                !Directory.Exists(Path.Combine(parent, "MEL")), "parent and production root untouched");
+            Console.WriteLine("MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK");
             Console.WriteLine("COMPANION_LAB_CHILD_JOB_FIXTURE_OK");
         } finally {
             Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", previous);
@@ -300,14 +421,14 @@ public static class CompanionExecutionContextSmoke
             bool refused = false;
             try {
                 var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
-                otherContext.InspectIsolatedStorage(lab.Value, foreign.Value);
+                otherContext.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value);
             } catch (UnauthorizedAccessException) { refused = true; }
-              catch (InvalidOperationException error) { refused = error.Message == "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH"; }
+              catch (InvalidOperationException error) { refused = error.Message == "MAX3_LAB_CHILD_ACCOUNT_MISMATCH"; }
             Check(refused, "native storage inspector accepted a foreign account");
             bool relabelRefused = false;
             try {
                 var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
-                otherContext.InspectIsolatedStorage(foreign.Value, lab.Value);
+                otherContext.InspectIsolatedStorageForAdmission(foreign.Value, lab.Value);
             } catch (UnauthorizedAccessException) { relabelRefused = true; }
               catch (IOException error) { relabelRefused = error.Message == "MAX3_LAB_STORAGE_OWNER_MISMATCH"; }
             Check(relabelRefused, "foreign account relabelled the lab storage as its own");
@@ -324,8 +445,9 @@ public static class CompanionExecutionContextSmoke
             File.SetAccessControl(context.ConfigPath, PrivateFileAcl(lab));
             File.SetAccessControl(context.EnginePath, PrivateFileAcl(lab));
         }
-        Check(context.InspectIsolatedStorage(lab.Value, foreign.Value) == 3, "actual lab storage not accepted");
-        Reject(() => context.InspectIsolatedStorage(foreign.Value, lab.Value), "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+        Check(context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value) == 3, "actual non-admin lab storage not accepted");
+        Reject(() => context.InspectIsolatedStorageForAdmission(foreign.Value, lab.Value), "MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
+        Console.WriteLine("MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK");
         Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only", "fixture bytes changed");
         Console.WriteLine(phase == "create" ? "MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK" : "MAX3_NATIVE_STORAGE_LAB_RECHECK_OK");
     }
@@ -333,9 +455,28 @@ public static class CompanionExecutionContextSmoke
     public static void Main(string[] args)
     {
         if (args.Length != 0 && args[0] == "--native-storage-privileged-check") {
-            Check(args.Length == 3, "privileged fixture arguments");
+            Check(args.Length == 4, "privileged fixture arguments");
             Reject(() => CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]), "MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
             Console.WriteLine("MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED");
+            string parent = Path.GetFullPath(args[3]);
+            Check(Path.GetFileName(parent) == "work" &&
+                Path.GetFileName(Path.GetDirectoryName(parent)).StartsWith("max3-native-storage-fixture-", StringComparison.Ordinal),
+                "privileged storage fixture root");
+            var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+            var owner = new System.Security.Principal.SecurityIdentifier(args[1]);
+            Check(!Directory.Exists(context.DataDirectory), "privileged fixture root already exists");
+            Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(owner));
+            try {
+                File.WriteAllText(context.ConfigPath, "{}");
+                File.WriteAllText(context.EnginePath, "# fixture only");
+                File.SetAccessControl(context.ConfigPath, PrivateFileAcl(owner));
+                File.SetAccessControl(context.EnginePath, PrivateFileAcl(owner));
+                Check(context.InspectIsolatedStorage(args[1], args[2]) == 3, "privileged ACL-only control");
+                Reject(() => context.InspectIsolatedStorageForAdmission(args[1], args[2]), "MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+                Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only",
+                    "privileged storage admission altered fixture");
+                Console.WriteLine("MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED");
+            } finally { Directory.Delete(context.DataDirectory, true); }
             return;
         }
         if (args.Length != 0 && args[0] == "--native-storage-account") { NativeStorageAccountFixture(args); return; }
