@@ -62,6 +62,7 @@ import { getHumanActionsRequired } from '../roadmap/human-actions-required.js';
 import { normalizeChatGPTArchive } from '../persistence/chatgpt-archive-importer.js';
 import { createConversationService } from '../conversations/conversation-service.js';
 import { prepareDevelopmentRequest } from '../evolution/development-preflight.js';
+import { inspectModuleLabSourcePreflight } from '../modules/module-lab-source-inspection.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { createProviderEscapeCapsule, providerEscapeSummary } from '../portability/provider-escape-capsule.js';
 import { auditDataIntegrity } from '../diagnostics/data-integrity.js';
@@ -109,7 +110,8 @@ const developmentPreflightInputSchema = {
   properties: {
     goal: { type: 'string', minLength: 0, maxLength: 4000 },
     context: { type: 'object', additionalProperties: true },
-    minResponses: { type: 'integer', minimum: 2, maximum: 12 }
+    minResponses: { type: 'integer', minimum: 2, maximum: 12 },
+    inspection_paths: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 500 } }
   },
   additionalProperties: false
 };
@@ -981,7 +983,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   // Owner policy: paid Vercel is excluded from MEL's production capability inventory.
   // Keep Cloudflare as the deployment provider; no environment flag can re-enable Vercel.
   const includeVercel = false;
-  registerGitHubCodeCapabilities(bus, {
+  const deployedCodeReader = registerGitHubCodeCapabilities(bus, {
     repository: githubRepository,
     branch: githubBranch,
     pinnedSha: /^[0-9a-f]{40}$/i.test(deployedSha) ? deployedSha : '',
@@ -1102,11 +1104,15 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
 
   bus.discover({
     id: 'evolution.preflight', name: 'Préflight de nouvelle compétence', category: 'evolution', version: '1.1.0', provider: 'mel',
-    description: 'Reports the independent authorization required before generation; no model is called.',
+    description: 'Reports the independent authorization required before generation; optional inspection_paths reads selected source files at the server-pinned SHA for the owner. No model is called or generation authorized.',
     input_schema: developmentPreflightInputSchema,
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
-  }, async input => {
+  }, async (input, context = {}) => {
+    if (input.inspection_paths) return inspectModuleLabSourcePreflight({
+      env: runtimeEnv, goal: input.goal, paths: input.inspection_paths,
+      reader: deployedCodeReader, deployedSha: deployedSha.toLowerCase(), actor: context.owner, signal: context.signal
+    });
     return prepareDevelopmentRequest({ goal: input.goal });
   });
 
