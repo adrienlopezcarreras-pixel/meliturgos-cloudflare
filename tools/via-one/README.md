@@ -55,8 +55,8 @@ Statut IN_PROGRESS / XP MEL : NON (règles existantes : preuve intégrée, séle
 - Le correctif est désormais appliqué aux deux détecteurs du véritable XPI embarqué de VIA (content et read-test), version 4.2.3. Identifiant, permissions, protocole hôte et moteur signé existant inchangés. Le XPI et son empreinte attendue côté C# sont régénérés ensemble ; 32 des 33 ressources privées restent identiques.
 - Reproduction sur les entrées privées de revue 6.0.13 :
 ```sh
-python3 integrate_via_firefox.py stage /path/to/final-engine-review-inputs-r1 /new/private/output
-python3 test_via_firefox_package.py --help
+python3 integrate_via_firefox.py /path/to/final-engine-review-inputs-r1 /new/private/output
+python3 test_via_firefox_package.py /path/to/final-engine-review-inputs-r1 /new/private/output /path/to/firefox /new/private/test-results.json
 ```
 - Candidat évalué : XPI SHA-256 `c5e8a45f749a1c05f5546ef75a97e46bd81f1b37df65fe4992c27f78e94d17b5`. Les sept scripts passent la vérification syntaxique ; 25/25 scénarios Firefox réussissent sur les deux détecteurs issus du véritable paquet, dans un profil de test séparé. Les relances sur conversations réelles ont été observées avec l'extension temporaire 1.4.10, pas encore avec l'hôte VIA final.
 - Le pipeline `rebind_final_companion.py` applique ce correctif lors de la reconstruction finale. L'ancien moteur signé reste intact durant la revue ; le verrou de qualification du nouveau moteur, les vérifications de signature et le contrôle de diffusion restent obligatoires.
