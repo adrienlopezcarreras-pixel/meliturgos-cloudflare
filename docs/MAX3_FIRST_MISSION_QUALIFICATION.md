@@ -201,3 +201,30 @@ de fixture et reste distinct de l'exécution physique. La modification
 du source métier est effectuée uniquement dans les dépôts de test ;
 elle n'est pas livrée par cette PR. Quatre contrats d'édition sont admis,
 pas quatre missions physiques qualifiées.
+
+### Cinquième et sixième contrats — MEL-AUDIT-02 et MEL-AUDIT-06
+
+MEL-AUDIT-02 refuse les horodatages non entiers sûrs, non numériques ou
+non positifs avant toute création de table ou persistance du rapport
+hebdomadaire. La régression utilise SQLite réelle et vérifie aussi la
+persistance et le rejeu d'une mesure valide. MEL-AUDIT-06 exclut les
+identifiants de modèle dont les déclarations de tâche du catalogue se
+contredisent ou sont absentes, dans les deux ordres, sans assouplir les
+prix ni les exclusions déjà existants. Le résultat reste une proposition
+hors-ligne et ne peut autoriser aucune inférence.
+
+Le lecteur de contexte épinglé accepte désormais une déclaration de
+fonction de premier niveau portant l'identifiant exact du contrat,
+en plus d'une déclaration de variable ; il n'admet aucune modification
+supplémentaire. Les deux contrats conservent les garde-fous du runner :
+source et fichier de tests réels, AST déterministe, régression rouge sur
+le source initial, suites exactes, signature de fixture et réconciliation
+du même ref. Le contrat catalogue exige les deux suites roadmap.
+Les tests existants de développement utilisent leurs fixtures de
+fournisseur : aucune inférence externe et aucun nouveau codeur.
+Ces deux éditions métier sont réalisées uniquement dans des dépôts
+jetables, pas appliquées sur la branche de cette PR. L'intégration D1
+avec retour MiMo de fixture doit encore passer en CI exacte.
+Six contrats préparés ne prouvent pas six missions réelles ; la
+qualification des dix missions physiques et la généralisation des
+autres contrats restent à réaliser.

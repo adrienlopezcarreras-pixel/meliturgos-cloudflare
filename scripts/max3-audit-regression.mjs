@@ -74,4 +74,32 @@ if(roadmapId==='MEL-AUDIT-03') {
     assert.equal((await storeArchitectureReport(db,changedReport,{sha,now:now+1})).status,'ARCHITECTURE_REPORT_ALREADY_STORED');
     assert.deepEqual(await readArchitectureReport(db),original);
   });
+} else if(roadmapId==='MEL-AUDIT-02') {
+  const {persistWeeklyDevelopmentAudit}=await import(pathToFileURL(resolve(process.cwd(),'src/diagnostics/development-audit.js')).href);
+  const {sqliteD1}=await import(pathToFileURL(resolve(process.cwd(),'tests/helpers/sqlite-d1.mjs')).href);
+  test('invalid clocks cannot create a weekly report or findings',async t=>{
+    const db=sqliteD1();t.after(()=>db.close());
+    const report={findings:[{code:'MISSION_LOOP',detail:'fixture'}]};
+    for(const now of [null,false,'123',0,-1,1.5,Number.MAX_SAFE_INTEGER+1,NaN,Infinity])
+      await assert.rejects(persistWeeklyDevelopmentAudit(db,report,{now}),{code:'DEVELOPMENT_AUDIT_TIME_INVALID'});
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'mel_development_audit_%'").first()).n,0);
+    const valid=await persistWeeklyDevelopmentAudit(db,report,{now});
+    assert.equal(valid.persisted,true);assert.equal(valid.findings_recorded,1);
+    assert.deepEqual(await persistWeeklyDevelopmentAudit(db,report,{now}),valid);
+  });
+} else if(roadmapId==='MEL-AUDIT-06') {
+  const {benchmarkProposals,newCatalogModels}=await import(pathToFileURL(resolve(process.cwd(),'scripts/workers-ai-catalog-diff.mjs')).href);
+  test('conflicting catalog task declarations veto the model in both record orders',()=>{
+    const row=(name,task)=>({name,task:{name:task},properties:[{property_id:'price',value:[{price:0}]}]});
+    const freeText=row('@cf/new/ambiguous','Text Generation');
+    const good=row('@cf/new/valid','Text Generation');
+    for(const conflictingTask of [row(freeText.name,'Text Embeddings'),{...freeText,task:null}]){
+      for(const rows of [[freeText,conflictingTask,good],[good,conflictingTask,freeText]]){
+        assert.deepEqual(benchmarkProposals({result:rows}).map(x=>x.model),[good.name]);
+        assert.deepEqual(newCatalogModels({result:rows}),[good.name]);
+      }
+    }
+    assert.deepEqual(benchmarkProposals({result:[good,good]}).map(x=>x.model),[good.name]);
+    assert.deepEqual(benchmarkProposals({result:[good]},{measured:[good.name]}),[]);
+  });
 } else throw new Error('MAX3_AUDIT_REGRESSION_CONTRACT_UNKNOWN');

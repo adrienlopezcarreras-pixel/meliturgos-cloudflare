@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 import { Max3MissionJournal } from '../../src/max3/mission-journal.js';
@@ -364,7 +364,7 @@ function auditSourceFetch(source, sha = 'c'.repeat(40), sourcePath='src/diagnost
   };
 }
 
-test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approved SHA', () => fixture(async context => {
+test('MAX3 asks MiMo for the scoped audit edit using source pinned to the approved SHA', () => fixture(async context => {
   const { db, env, repository } = context;
   const sha = 'a'.repeat(40);
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
@@ -443,7 +443,7 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   return { gitTick, gitCommand, deviceRequest };
 }
 
-test('MAX3 routes the saved Qwen edit to one fenced git command and reports its commit without claiming CI', () => fixture(async context => {
+test('MAX3 routes the saved MiMo edit to one fenced git command and reports its commit without claiming CI', () => fixture(async context => {
   const { db, env, repository } = context;
   const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context);
   const plan = JSON.parse(gitCommand.plan_json);
@@ -550,7 +550,7 @@ test('MAX3 git admission and running authority do not depend on inference readin
   assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
+for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
   const dir = await mkdtemp(path.join(tmpdir(), 'max3-full-git-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
@@ -563,7 +563,7 @@ for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT
   await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
   await mkdir(path.join(repo, 'tests'));
   const contract=auditEditContract(roadmapId);
-  const source = ['MEL-AUDIT-07','MEL-AUDIT-04'].includes(roadmapId) ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const source = ['MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06'].includes(roadmapId) ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const time = value => value;
 export function auditChat(events, { now }) {
   const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
@@ -580,8 +580,10 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
 }
 `;
   await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
+  await mkdir(path.dirname(path.join(repo,contract.path)),{recursive:true});
   await writeFile(path.join(repo,contract.path),source);
   if(roadmapId==='MEL-AUDIT-04') await copyArchitectureMissionSources(repo);
+  else if(['MEL-AUDIT-02','MEL-AUDIT-06'].includes(roadmapId)) await copyDevelopmentMissionSources(repo);
   else if(roadmapId==='MEL-AUDIT-07') {
     for(const file of [contract.testPath,'src/diagnostics/self-audit-supervisor.js'])
       await writeFile(path.join(repo,file),await readFile(new URL('../../'+file,import.meta.url),'utf8'));
@@ -753,7 +755,7 @@ test('MAX3 correction loop refuses an override read from an older remote revisio
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-test('MAX3 rejects a Qwen edit containing extra code', () => fixture(async context => {
+test('MAX3 rejects a MiMo edit containing extra code', () => fixture(async context => {
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
@@ -793,7 +795,7 @@ test('MAX3 does not publish an edit after the approved launch changes during inf
   assert.equal((await repository.get('max3-assignment-test')).result_json.max3_coder_result, undefined);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-test('MAX3 dispatches one Qwen command through actual claim and records the answer without MAX2', () => fixture(async context => {
+test('MAX3 dispatches one MiMo command through actual claim and records the answer without MAX2', () => fixture(async context => {
   const { db, env, repository } = context;
   const { tick, command, deviceRequest } = await startCoder(context);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_CODER_QUEUED');

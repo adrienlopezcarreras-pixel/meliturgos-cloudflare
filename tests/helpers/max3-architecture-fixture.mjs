@@ -23,3 +23,26 @@ export async function copyArchitectureMissionSources(repo){
     await cp(new URL('../../'+file,import.meta.url),target);
   }
 }
+
+// Both development and catalog contracts execute the exact existing suites.
+// All provider invocations in those suites use their own test fixtures.
+const developmentFiles=[
+  'src/diagnostics/development-audit.js','tests/development-audit.test.mjs',
+  'tests/workers-ai-catalog-proposals.test.mjs','scripts/workers-ai-catalog-diff.mjs',
+  'src/evolution/autonomy-metrics.js','src/models/ModelRegistry.js',
+  'src/augmentio/default-pool.js','src/augmentio/zero-euro-governor.js',
+  'src/models/workers-ai-retirements.js','src/core/contracts.js',
+  'src/augmentio/zero-cost-proof-store.js','src/augmentio/inference-policy.js',
+  'src/augmentio/provider-pool.js','src/augmentio/workers-ai-adapter.js',
+  'src/augmentio/workers-ai-zero-cost-proof.js','src/augmentio/http-chat-adapter.js',
+  'src/media/browser-run-zero-cost-proof.js','src/platform/github-action-relay.js',
+  'src/models/visible-output.js','src/augmentio/provider-adapter.js',
+  'src/core/fetch-without-redirect.js','tests/helpers/sqlite-d1.mjs',
+];
+export async function copyDevelopmentMissionSources(repo){
+  for(const file of developmentFiles){
+    const target=path.join(repo,file);
+    await mkdir(path.dirname(target),{recursive:true});
+    await cp(new URL('../../'+file,import.meta.url),target);
+  }
+}

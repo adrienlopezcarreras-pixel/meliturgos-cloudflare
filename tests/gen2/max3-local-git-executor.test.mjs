@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import { auditEditContract, auditContractForTask } from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
@@ -18,7 +18,7 @@ const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt)
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -54,6 +54,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
       await cp(new URL('../../'+file,import.meta.url),path.join(repo,file));
   }
   if(architectureSource) await copyArchitectureMissionSources(repo);
+  if(developmentSource) await copyDevelopmentMissionSources(repo);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -529,4 +530,24 @@ test('fourth contract refuses a failure in its second required suite and publish
     proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
   await assert.rejects(executeMax3AuditEdit(input),{code:'MAX3_LOCAL_COMMAND_FAILED'});
   assert.equal(run(f.repo,'for-each-ref','--format=%(refname)','refs/max3/'+commandId),'');
+});
+
+for(const roadmapId of ['MEL-AUDIT-02','MEL-AUDIT-06']) test(`MAX3 ${roadmapId} applies the reviewed edit to the real source and reconciles every required test`,async t=>{
+  const f=await fixture(t,{developmentSource:true});
+  const contract=auditEditContract(roadmapId);
+  const task={roadmapId,files:[contract.path,...contract.testPaths],tests:contract.testPaths};
+  assert.equal(auditContractForTask(task),contract);
+  assert.equal(auditContractForTask({...task,tests:task.tests.slice(0,-1)}),null);
+  const input={...options(f),roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes(roadmapId==='MEL-AUDIT-02'?'invalid clocks cannot create a weekly report':'conflicting catalog task declarations'));
+  const result=await executeMax3AuditEdit(input);
+  assert.deepEqual(result.tests,contract.tests);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
 });

@@ -28,8 +28,9 @@ async function prepareAuditPrompt(env, contract, workerSha, fetchImpl) {
   try {
     const declarations = parse(source.content, { ecmaVersion: 'latest', sourceType: 'module' }).body
       .map(node=>node.type==='ExportNamedDeclaration'?node.declaration:node)
-      .filter(node => node?.type === 'VariableDeclaration' &&
-        node.declarations.some(declaration => declaration.id?.name === contract.contextSymbol));
+      .filter(node => (node?.type === 'VariableDeclaration' &&
+        node.declarations.some(declaration => declaration.id?.name === contract.contextSymbol)) ||
+        (node?.type === 'FunctionDeclaration' && node.id?.name === contract.contextSymbol));
     if (declarations.length !== 1) return wait('MAX3_CODER_SOURCE_CHANGED');
     contextDefinition = source.content.slice(declarations[0].start, declarations[0].end);
   } catch { return wait('MAX3_CODER_SOURCE_CHANGED'); }
