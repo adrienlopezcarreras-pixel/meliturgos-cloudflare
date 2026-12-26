@@ -8,6 +8,7 @@ import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../
 import { prepareRoadmapTask } from './roadmap-task.js';
 import { Max3MissionJournal, prepareMax3Mission } from './mission-journal.js';
 
+const MAX3_MAX_ATTEMPTS = 4;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const activeControl = control => control && !control.paused && !control.owner_stopped &&
   !isLegacyOwnerMaxStop(control) && control.max_autonomy === true &&
@@ -197,7 +198,7 @@ async function assignMax3Mission(env, job, task, authorization, control, lease) 
     fail('MAX3_ASSIGNMENT_CONFLICT');
   const now = Date.now();
   await new Max3MissionJournal(env.DB).initialize();
-  const mission = prepareMax3Mission({ id: job.id, ...missionContract(job, task, authorization), maxAttempts: 1, at: now });
+  const mission = prepareMax3Mission({ id: job.id, ...missionContract(job, task, authorization), maxAttempts: MAX3_MAX_ATTEMPTS, at: now });
   const missionJson = JSON.stringify(mission);
   const assignmentJson = JSON.stringify(assignment);
   const updatedAt = Math.max(now, Number(job.updated_at) + 1);
@@ -344,6 +345,13 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       return observeMax3Ci(env,job,{fetchImpl});
     }
     if (env.MAX3_CODER_ENABLED === 'true' && env.MAX3_ORCHESTRATOR_ENABLED === 'true') {
+      // The durable journal is the attempt authority. Older missions recorded
+      // a budget of one; never silently expand it on a later runtime tick.
+      const maxAttempts = mission.budget.maxAttempts;
+      const checkpoint = job.result_json?.max3_checkpoint;
+      if (maxAttempts > MAX3_MAX_ATTEMPTS ||
+          (checkpoint && (!Array.isArray(checkpoint.attempts) || checkpoint.attempts.length > maxAttempts)))
+        return { status: 'MAX3_ATTEMPT_BUDGET_RECONCILIATION_REQUIRED', advanced: false };
       // The correction loop (context admission, repair, resume, report) owns coder and git dispatch.
       if (['RECEIVED', 'VALIDATING', 'PLANNING'].includes(mission.state))
         await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
@@ -383,7 +391,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         });
       }
       const driven = await (driver || driveMax3Mission)(env, job, task,
-        { workerSha: control.launch_approved_sha, fetchImpl, consult: missionConsult, checkAuthority });
+        { workerSha: control.launch_approved_sha, fetchImpl, consult: missionConsult, checkAuthority, maxAttempts });
       if (driven.status === 'MAX3_STOPPED') return driven;
       if (!await checkAuthority()) return { status: 'MAX3_STOPPED', advanced: false };
       const fresh = await repository.get(job.id);

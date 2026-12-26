@@ -585,3 +585,73 @@ for (const stage of ['assignment','resume']) test('atomic '+stage+' refuses mixe
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action=?").bind(stage==='assignment'?'MAX3_JOB_ASSIGNED':'MAX3_ASSIGNMENT_RESUMED').first()).n,0);
   } finally {db.close();}
 });
+
+for (const stage of ['fresh','legacy','excessive','overrun']) test('runtime enforces persisted retry budget: '+stage,async()=>{
+  const {runMax3RuntimeTick,setMax3Authorization}=await import('../../src/max3/runtime.js');
+  const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
+  const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
+  const {Max3MissionJournal}=await import('../../src/max3/mission-journal.js');
+  const db=sqliteD1();
+  try {
+    const repository=new D1DevJobRepository(db); await repository.init();
+    const worker='a'.repeat(40),now=Date.now();
+    const env={DB:db,MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'test-only',
+      MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',
+      MEL_GITHUB_REPOSITORY:'owner/repo',MEL_GITHUB_BRANCH:'main',
+      MAX3_GIT_SIGNER_FINGERPRINT:'SHA256:'+'x'.repeat(43)};
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
+      .bind(JSON.stringify({max_autonomy:true,paused:false,owner_control_version:1,launch_approved_sha:worker})).run();
+    await db.prepare('CREATE TABLE permission_device_bindings(owner_id TEXT,device_id TEXT,token_hash TEXT,revoked_at INTEGER)').run();
+    await db.prepare('CREATE TABLE permission_audit(event_id TEXT PRIMARY KEY,owner_id TEXT,actor_id TEXT,grant_id TEXT,action TEXT,event_at INTEGER,details_json TEXT)').run();
+    await db.prepare("INSERT INTO permission_device_bindings VALUES('owner','pc-1','hash',NULL)").run();
+    const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
+      engine_version:'1.5.52',engine_heartbeat_at:now,local_only_ollama_contract:'v1',
+      local_only_model_digest_contract:'v1',max2_observed_cpu_guard_contract:'v3',
+      local_compute_telemetry:{observed_at:now,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+    await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES('pc-1','hash','PC','windows','[]','[]',0,1,?,?)").bind(now,JSON.stringify(metadata)).run();
+    const item=flattenRoadmap().find(row=>row.id==='MEL-AUDIT-03');
+    const job=await repository.create({id:'budget-'+stage,requested_by:'mel-autonomy',
+      goal:roadmapCodeMissionGoal(item),optional_context:{roadmap_id:item.id,
+        ...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof,source:'autonomy-supervisor'}});
+    await setMax3Authorization({env,owner:'owner',actor:'owner',deviceId:'pc-1',repository:'owner/repo',baseRef:'main',roadmapIds:[item.id]});
+
+    assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+    const journal=new Max3MissionJournal(db);
+    if(stage==='fresh'){
+      assert.equal((await journal.get(job.id)).budget.maxAttempts,4);
+    }else{
+      await db.prepare("UPDATE max3_missions SET document=json_set(document,'$.budget.maxAttempts',?) WHERE id=?")
+        .bind(stage==='excessive'?5:1,job.id).run();
+    }
+    if(stage==='overrun'){
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint',json(?)) WHERE id=?")
+        .bind(JSON.stringify({attempts:[{result:'FAILED'},{result:'PENDING'}]}),job.id).run();
+    }
+    env.MAX3_CODER_ENABLED='true';env.MAX3_ORCHESTRATOR_ENABLED='true';
+    let calls=0;
+    const driver=async(env,job,task,options)=>{
+      calls++;
+      if(stage==='excessive'||stage==='overrun') assert.fail('driver dispatched despite invalid budget');
+      const limit=stage==='fresh'?4:1;
+      assert.equal(options.maxAttempts,limit);
+      const ex=executors({coder:Array.from({length:limit},()=>({status:'MAX3_CODER_EDIT_INVALID',code:'SyntaxError'})),git:[]});
+      const result=await driveMax3Mission(env,job,task,{...options,...common(ex),readFile:async()=>task.files.map(path=>({path,content:'const fixture = true;\n'}))});
+      assert.equal(result.status,'MAX3_ESCALATED');
+      assert.ok(ex.calls.coder<=limit);
+      assert.equal(ex.calls.git,0);
+      if(stage==='legacy') assert.equal(ex.calls.coder,1);
+      return result;
+    };
+    const result=await runMax3RuntimeTick(env,{repository,driver});
+    if(stage==='excessive'||stage==='overrun'){
+      assert.equal(calls,0);
+      assert.equal(result.status,'MAX3_ATTEMPT_BUDGET_RECONCILIATION_REQUIRED');
+      assert.equal(result.advanced,false);
+    }else{
+      assert.equal(calls,1);
+      assert.equal(result.status,'MAX3_ESCALATED');
+      assert.equal((await journal.get(job.id)).budget.maxAttempts,stage==='fresh'?4:1);
+    }
+  }finally{db.close();}
+});
