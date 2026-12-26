@@ -271,13 +271,14 @@ public static class CompanionExecutionContextSmoke
                 Console.WriteLine("MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED");
                 Console.WriteLine("MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED");
                 // Real Windows PowerShell 5.1 under the same native job and
-                // account. No engine script, no network, no production data.
+                // account, using a local inert script at the exact engine path.
+                // No network, execution-policy override or production data.
                 string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
                 string psHash;
                 using (var stream = File.OpenRead(ps))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     psHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-                string command = "$ErrorActionPreference='Stop';" +
+                string command = "param([switch]$Max3Lab);if(-not $Max3Lab){exit 15};$ErrorActionPreference='Stop';" +
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
                     "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
@@ -295,10 +296,14 @@ public static class CompanionExecutionContextSmoke
                 // A cold Windows PowerShell/.NET startup on a fresh profile can
                 // exceed the inert child budget. Still fail closed at a bounded
                 // deadline; the enclosing job kills every descendant on failure.
-                // EncodedCommand avoids Windows PowerShell's additional command
-                // line parsing layer; the decoded script is exactly the above.
-                string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
-                using (var shell = job.Start(ps, new[] {"-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",encoded}, psHash)) {
+                File.WriteAllText(context.EnginePath, command, System.Text.Encoding.UTF8);
+                string scriptHash;
+                using (var stream = File.OpenRead(context.EnginePath))
+                using (var digest = System.Security.Cryptography.SHA256.Create())
+                    scriptHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                Reject(() => job.StartPowerShellEngine(psHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Check(!File.Exists(Path.Combine(temp,"ps51.temp")), "invalid script digest launched no engine");
+                using (var shell = job.StartPowerShellEngine(psHash, scriptHash)) {
                     Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
                     Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
                     uint exitCode = shell.ExitCode();
@@ -309,6 +314,19 @@ public static class CompanionExecutionContextSmoke
                     !File.Exists(Path.Combine(parent,"ps51.profile")) && !File.Exists(Path.Combine(parent,"ps51.temp")),
                     "native PowerShell writes confined");
                 Console.WriteLine("MAX3_NATIVE_POWERSHELL51_CONTEXT_OK");
+                // Even after the child handle was disposed, the script cannot
+                // be edited or replaced, and a second engine is rejected.
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
+                bool scriptWriteBlocked = false;
+                try { using (var writer = new FileStream(context.EnginePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
+                catch (IOException) { scriptWriteBlocked = true; }
+                Check(scriptWriteBlocked, "script remained pinned after child exit");
+                bool scriptRenameBlocked = false;
+                string movedScript = context.EnginePath + ".moved";
+                try { File.Move(context.EnginePath, movedScript); }
+                catch (IOException) { scriptRenameBlocked = true; }
+                finally { if (File.Exists(movedScript)) File.Move(movedScript, context.EnginePath); }
+                Check(scriptRenameBlocked, "script rename refused for job lifetime");
                 using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -334,6 +352,11 @@ public static class CompanionExecutionContextSmoke
                     Reject(() => job.StopAndConfirm(), "MAX3_LAB_CHILD_STOP_UNCONFIRMED");
                 }
             }
+            // Positive control: disposing the job releases the script lease.
+            using (var writer = new FileStream(context.EnginePath, FileMode.Open, FileAccess.Write, FileShare.None)) {}
+            File.Move(context.EnginePath, context.EnginePath + ".moved");
+            File.Move(context.EnginePath + ".moved", context.EnginePath);
+            Console.WriteLine("MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK");
             // Repeat with a fresh native job to qualify an explicit stop
             // independently of the already tested kill-on-close fallback.
             File.Delete(Path.Combine(temp, "child.ready"));

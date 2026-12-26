@@ -376,6 +376,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly string labSid, productionSid;
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
     readonly Mutex supervisorLease;
+    CompanionExecutionContext.LabImageLease engineLease;
     readonly object gate = new object();
     bool stopConfirmed;
 
@@ -613,6 +614,27 @@ internal sealed class CompanionLabChildJob : IDisposable
         return result.ToString();
     }
 
+    // Dedicated engine entry, separate from the generic fixture entry.
+    // The expected hashes must be obtained from independent provenance.
+    // Keep the exact script and its ancestors pinned for the entire job,
+    // not just until powershell.exe has been resumed. No policy override.
+    internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
+            if (engineLease != null) throw new InvalidOperationException("MAX3_LAB_ENGINE_ALREADY_STARTED");
+            AssertLaunchIdentity(labSid, productionSid);
+            var lease = new CompanionExecutionContext.LabImageLease(context.EnginePath, expectedEngineSha256, true);
+            try {
+                string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                var child = Start(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
+                    "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256);
+                engineLease = lease;
+                return child;
+            } catch { lease.Dispose(); throw; }
+        }
+    }
+
     internal Child Start(string executable, string[] arguments, string expectedImageSha256)
     {
         lock (gate) {
@@ -730,7 +752,10 @@ internal sealed class CompanionLabChildJob : IDisposable
             // Close the job before releasing exclusivity. An unconfirmed
             // stop is still not evidence of termination or permission to restart.
             try { job.Dispose(); }
-            finally { supervisorLease.Dispose(); }
+            finally {
+                try { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
+                finally { supervisorLease.Dispose(); }
+            }
         }
     }
 

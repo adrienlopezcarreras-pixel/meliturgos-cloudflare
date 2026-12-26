@@ -266,7 +266,27 @@ test('native child supervisor holds a distinct exclusive lifetime lease until jo
   assert.match(ctor, /if \(!created\) \{[\s\S]*lease\.Dispose\(\);[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
   assert.ok(ctor.indexOf('MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE') < ctor.indexOf('var handle = CreateJobObject'));
   assert.match(ctor, /this\.supervisorLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
-  assert.match(job, /try \{ job\.Dispose\(\); \}\s*finally \{ supervisorLease\.Dispose\(\); \}/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}\s*finally \{[\s\S]*finally \{ supervisorLease\.Dispose\(\); \}/);
   assert.match(fixture, /using \(var duplicate = new CompanionLabChildJob[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
   assert.match(fixture, /MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK/);
+});
+
+
+test('dedicated PowerShell entry pins its exact script and permits only one launch per native job', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const entry = job.slice(job.indexOf('internal Child StartPowerShellEngine'), job.indexOf('internal Child Start('));
+  assert.match(entry, /lock \(gate\)/);
+  assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
+  assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
+  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256/);
+  assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
+  assert.match(entry, /engineLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
+  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\)\)/);
+  assert.match(fixture, /script remained pinned after child exit/);
+  assert.match(fixture, /MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK/);
+  assert.match(harness, /'MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK'/);
 });
