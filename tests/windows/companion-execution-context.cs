@@ -264,6 +264,38 @@ public static class CompanionExecutionContextSmoke
                 }
                 Check(!File.Exists(Path.Combine(temp, "child.ready")), "impersonated launch started no child");
                 Console.WriteLine("MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED");
+                // Real Windows PowerShell 5.1 under the same native job and
+                // account. No engine script, no network, no production data.
+                string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                string psHash;
+                using (var stream = File.OpenRead(ps))
+                using (var digest = System.Security.Cryptography.SHA256.Create())
+                    psHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                string command = "$ErrorActionPreference='Stop';" +
+                    "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
+                    "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
+                    "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
+                    "if(($i.Groups | ForEach-Object {$_.Value}) -contains 'S-1-5-32-544'){exit 13}" +
+                    "}finally{$i.Dispose()};" +
+                    "$r=[IO.Path]::GetDirectoryName($env:TEMP);$p=[IO.Path]::Combine($r,'profile');" +
+                    "if((Get-Location).Path -cne $r -or $env:TMP -cne $env:TEMP -or $env:HOME -cne $p -or " +
+                    "$env:USERPROFILE -cne $p -or $env:LOCALAPPDATA -cne [IO.Path]::Combine($p,'Local') -or " +
+                    "$env:APPDATA -cne [IO.Path]::Combine($p,'Roaming') -or " +
+                    "$env:GIT_CONFIG_GLOBAL -cne [IO.Path]::Combine($p,'.gitconfig') -or " +
+                    "$env:GIT_CONFIG_NOSYSTEM -cne '1' -or $env:GIT_TERMINAL_PROMPT -cne '0' -or " +
+                    "$env:MEL_LAB_MODE -cne '1' -or $env:MEL_JOB_PROBE_SECRET -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){exit 14};" +
+                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
+                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');exit 0";
+                using (var shell = job.Start(ps, new[] {"-NoLogo","-NoProfile","-NonInteractive","-Command",command}, psHash)) {
+                    Check(shell.WaitForExit(10000), "native PowerShell context probe completed");
+                    uint exitCode = shell.ExitCode();
+                    Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
+                }
+                Check(File.ReadAllText(Path.Combine(local,"ps51.profile")) == "ps51" &&
+                    File.ReadAllText(Path.Combine(temp,"ps51.temp")) == "ps51" &&
+                    !File.Exists(Path.Combine(parent,"ps51.profile")) && !File.Exists(Path.Combine(parent,"ps51.temp")),
+                    "native PowerShell writes confined");
+                Console.WriteLine("MAX3_NATIVE_POWERSHELL51_CONTEXT_OK");
                 using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();

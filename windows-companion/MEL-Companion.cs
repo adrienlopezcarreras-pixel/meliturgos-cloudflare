@@ -424,6 +424,9 @@ internal sealed class CompanionLabChildJob : IDisposable
     static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint code);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint timeout);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, out uint exitCode);
 
     static Exception NativeFailure(string code) {
         // Do not surface the command line, credentials or local path.
@@ -663,6 +666,12 @@ internal sealed class CompanionLabChildJob : IDisposable
             if (result == WAIT_OBJECT_0) return true;
             if (result == WAIT_TIMEOUT) return false;
             throw NativeFailure("MAX3_LAB_CHILD_WAIT_FAILED");
+        }
+        internal uint ExitCode() {
+            if (!WaitForExit(0)) throw new InvalidOperationException("MAX3_LAB_CHILD_STILL_RUNNING");
+            uint result;
+            if (!GetExitCodeProcess(process, out result)) throw NativeFailure("MAX3_LAB_CHILD_EXIT_CODE_FAILED");
+            return result;
         }
         public void Dispose() { process.Dispose(); }
     }

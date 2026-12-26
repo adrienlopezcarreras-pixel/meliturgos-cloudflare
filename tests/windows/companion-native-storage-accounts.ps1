@@ -46,7 +46,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {
-      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
         if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
         Write-Output $required
       }
