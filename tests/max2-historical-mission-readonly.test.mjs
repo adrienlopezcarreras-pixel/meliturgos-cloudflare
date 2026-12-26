@@ -70,3 +70,48 @@ test('existing workflow exposes a fixed historical mode without weakening main/o
  assert.match(pr,/tests\/max2-historical-mission-readonly\.test\.mjs/);
  assert.doesNotMatch(pr,/secrets\.|npm ci/);
 });
+
+test('historical identity shape rejects SQLite coercion and malformed identifiers',async()=>{
+ const cases=[
+  {commandId:123,deviceId:456,sessionId:789},
+  {commandId:'command-invalid',deviceId:'device space',sessionId:'session'},
+  {commandId:'command-long',deviceId:'d'.repeat(181),sessionId:'session'},
+  {commandId:'command-null',deviceId:'device\0tail',sessionId:'session'},
+  {commandId:'command-digest',deviceId:'device',sessionId:'session',planDigest:'a'.repeat(64)+'\0tail'},
+  {commandId:'command-operation',deviceId:'device',sessionId:'session',operationId:'local-'+'f'.repeat(64)+'\0tail'}
+ ];
+ for(const raw of cases){
+  const record={...journal(),...raw};
+  const db=dbFixture({local:[record],teachers:[],slots:false});
+  try{
+   db.exec('PRAGMA query_only=OFF');
+   db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?)').run(String(record.commandId),String(record.deviceId),String(record.sessionId),'SUCCEEDED',10,20,30);
+   db.exec('PRAGMA query_only=ON');
+   const p=await call(db);assert.equal(p.ok,true);
+   assert.equal(p.receipts[0].identity_shape_match,false,'bad receipt shape passed: '+String(raw.commandId));
+   assert.equal(p.replay_safe,false);
+  }finally{db.close();}
+ }
+});
+
+test('historical teacher request identity uses a bounded string, not a coerced number',async()=>{
+ const db=dbFixture({local:[],teachers:[{...teacher,identity:{...teacher.identity,requestId:123},requestId:123}],slots:false});
+ try{
+  db.exec('PRAGMA query_only=OFF');
+  db.prepare('UPDATE computer_commands SET session_id=? WHERE id=?').run('session','command-t');
+  db.exec('PRAGMA query_only=ON');
+  const p=await call(db);assert.equal(p.ok,true);assert.equal(p.receipts[0].identity_shape_match,false);
+ }finally{db.close();}
+});
+
+test('historical identity preserves the retired runtime ASCII alphabet and exact length boundary',async()=>{
+ const record={...journal(),commandId:'A-Z_a.b:9',deviceId:'d'.repeat(180),sessionId:'s-_.:0'};
+ const db=dbFixture({local:[record],teachers:[],slots:false});
+ try{
+  db.exec('PRAGMA query_only=OFF');
+  db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?,?)').run(record.commandId,record.deviceId,record.sessionId,'SUCCEEDED',10,20,30);
+  db.exec('PRAGMA query_only=ON');
+  const p=await call(db);assert.equal(p.ok,true);assert.equal(p.receipts[0].identity_shape_match,true);
+  assert.equal(p.cryptographic_receipts_verified,false);assert.equal(p.replay_safe,false);
+ }finally{db.close();}
+});
