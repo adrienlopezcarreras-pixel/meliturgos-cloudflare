@@ -751,8 +751,9 @@ jobs:
         timeout-minutes: 65
         run: |
           node --input-type=module <<'JS'
-          import {execFileSync} from 'node:child_process';
-          import {readFileSync} from 'node:fs';
+          import {execFileSync,spawn} from 'node:child_process';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {createInterface} from 'node:readline';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
           const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit',env:cmd==='npm'&&args.length===1&&args[0]==='test'?{...process.env,MEL_CI_TEST_PARALLEL:'2'}:process.env});
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
@@ -773,9 +774,44 @@ jobs:
           }
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
-            run('npm',['test']);
+            // Retain only structured per-file outcomes, not raw TAP output
+            // (which may contain sensitive fixture values). The original
+            // output and exit status still go to the GitHub job log.
+            const rows = new Map();
+            const child = spawn('npm',['test'],{stdio:['inherit','pipe','inherit'],
+              env:{...process.env,MEL_CI_TEST_PARALLEL:'2'}});
+            const finished = new Promise((resolve,reject)=>{
+              child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
+            });
+            for await(const line of createInterface({input:child.stdout,crlfDelay:Infinity})){
+              console.log(line);
+              if(!line.startsWith('CI_TEST_FILE_TIMING ')||rows.size>=10000)continue;
+              try{
+                const r=JSON.parse(line.slice('CI_TEST_FILE_TIMING '.length));
+                if(typeof r.file==='string'&&/^tests\x2f[a-zA-Z0-9._\x2f-]+\.test\.mjs$/.test(r.file)&&
+                   !r.file.split('/').includes('..')&&Number.isSafeInteger(r.duration_ms)&&r.duration_ms>=0&&
+                   ['passed','failed'].includes(r.status)&&typeof r.timed_out==='boolean'){
+                  rows.set(r.file,{file:r.file,duration_ms:r.duration_ms,status:r.status,timed_out:r.timed_out});
+                }
+              }catch{/* malformed text is not diagnostic evidence */}
+            }
+            const result=await finished;
+            writeFileSync(process.env.RUNNER_TEMP+'/linux-regression-files.json',JSON.stringify({
+              schema:'mel.linux-regression-files/v1',checkout:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+              exit_code:result.code,signal:result.signal,files:[...rows.values()]
+            },null,2));
+            if(result.code!==0||result.signal)throw Error('LINUX_FULL_REGRESSION_FAILED');
           }
           JS
+      - name: Retain full-regression file outcomes on failure
+        if: failure() && steps.plan.outputs.linux == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-regression-files
+          path: ${{ runner.temp }}/linux-regression-files.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Retain browser matrix, inventory, requests and screenshots
         if: always() && steps.plan.outputs.professor_browser == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

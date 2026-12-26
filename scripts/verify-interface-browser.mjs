@@ -70,7 +70,7 @@ try{
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -129,7 +129,29 @@ try{
     record(path,'cleanup:primary-controls:'+width,'measure real Chromium layout without launching','MEL then MAX in the same row, alternate hidden, MAX fail-closed without live state',JSON.stringify(state),
      state.exists&&state.visible&&state.sameRow&&state.ordered&&state.alternateHidden&&state.disabled&&state.labels==='Démarrer MEL / Lancer MAX'?'PASS':'FAIL','browser-results.json');
    }
+   // Replay only a labelled historical notification in the local browser.
+   // No Council action or production command may be invoked.
+   for(const width of [1440,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await navigateAuditDocument({send,evaluate,pause});
+    const result=await evaluate(`(()=>{
+     show('chat');
+     const key='council-local-audit-'+${width},at=Date.now();
+     showCoreMessages([{key,title:'Notification historique de test',text:'Exemple local, aucune mission lancée.',at}],at);
+     const notice=document.querySelector('[data-core-key="'+key+'"]'),button=notice?.querySelector('button');
+     if(button?.textContent!=='Voir l’activité')return {opened:false};
+     button.click();
+     const panel=document.querySelector(${width===1440?"'#desktopActivityPanel'":"'#mobileActivityPanel'"});
+     const visible=!!panel?.getClientRects().length&&!panel.hidden;
+     return {opened:visible,view:document.querySelector('.view.active')?.dataset.panel,label:button.textContent};
+    })()`);
+    record(path,'cleanup:historical-notice:'+width,'open Activity from labelled local notification','Surviving Activity panel opens; mobile switches to overview',JSON.stringify(result),
+      result.opened&&result.label==='Voir l’activité'&&(width===1440||result.view==='overview')?'PASS':'FAIL','browser-results.json');
+   }
    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});
+   const quotaHidden=await evaluate("document.querySelector('#neuronAddDay')?.hidden===true&&!document.querySelector('#neuronAddDay')?.getClientRects().length");
+   record(path,'cleanup:unverified-cloud-quota','inspect initial unverified quota','Extra-day action is hidden until a valid low quota is proven',quotaHidden,quotaHidden?'PASS':'FAIL','browser-results.json');
    await pause(100);
   }
   if(path==='/professor'){

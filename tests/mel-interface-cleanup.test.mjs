@@ -24,3 +24,18 @@ test('MAX3 is the only permitted launch target, state unknown and release pause 
   assert.match(source,/expected_engine:'MAX3_ONLY'/);
   assert.match(api,/body\.expected_engine!=='MAX3_ONLY'\|\|env\?\.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'/);
 });
+
+test('historic Council notices route to the surviving responsive Activity panel',()=>{
+  assert.doesNotMatch(source,/ownerCouncil|Voir le Council|loadCouncil\(/);
+  const notices=source.slice(source.indexOf('function showCoreMessages('),source.indexOf('const read=document.createElement',source.indexOf('function showCoreMessages(')));
+  assert.match(notices,/open.textContent='Voir l’activité'/);
+  assert.match(notices,/if\(missionMobile.matches\)\{\s*show\('overview'\)/);
+  assert.match(notices,/if\(panel\?\.hidden\)mobileActivity\?\.click\(\)/);
+  assert.match(notices,/else if\(desktopPanel\?\.hidden\)qs\('#melFullActivity'\)\?\.click/);
+  assert.doesNotMatch(source,/\.cap-help|\.cap-chip|\.objective-step/);
+});
+test('unknown cloud quota cannot expose or invoke the extra-day button',()=>{
+  assert.match(source,/#neuronAddDay\[hidden\]\{display:none!important\}/);
+  assert.match(source,/if\(neuronAdd.hidden\|\|neuronAdd.disabled\)return/);
+  assert.match(source,/window.__melBudget=null;chip.className='tag warn';chip.textContent='Quota IA cloud : inconnu';if\(add\)add.hidden=true/);
+});

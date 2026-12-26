@@ -195,9 +195,19 @@ test('cloud quota banner does not describe a pause of local MAX', async () => {
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
   assert.equal(chip.textContent, 'Neurones cloud : 7000 / 9000');
   assert.equal(add.hidden, true);
-  data = null;
+  // A transient failure after a genuinely low quota must hide the bonus
+  // action and clear stale evidence rather than leave an actionable button.
+  data = { paused: false, remaining: 100, cap: 9000 };
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
-  assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+  assert.equal(add.hidden, false);
+  for (const invalid of [null, {}, {paused:false,remaining:100,cap:0},
+    {paused:true,remaining:0,cap:9000,reset_at:'unavailable'}]) {
+    data = invalid;
+    await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+    assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+    assert.equal(add.hidden, true);
+    assert.equal(ctx.window.__melBudget, null);
+  }
 });
 
 test('cycle feedback separates runtime veto, no progress and reported progress', async () => {
