@@ -24,9 +24,24 @@ assert.deepEqual(auditCore({lastBackupAt:now},{now}),[]);`,
     regressionName:'max3-audit-backup-regression',
     commitTitle:'fix(audit): reject future backup evidence',
   },
+  {
+    roadmapId:'MEL-AUDIT-07',
+    path:'src/diagnostics/outcome-loop.js',
+    testPath:'tests/outcome-loop.test.mjs',
+    testName:'outcome-loop',
+    contextSymbol:'validOutcomeFinding',
+    before:'const blocked = new Set(escalated.map(row => row.code));',
+    expected:'const blocked = new Set(escalated.map(row => row.code)); findings = Array.isArray(findings) ? findings.filter(validOutcomeFinding) : [];',
+    instruction:'Dans findingsForRepair, conserve la déclaration blocked puis filtre findings avec validOutcomeFinding (tableau invalide = []). Aucun constat malformé ne peut créer une réparation ; ne modifie pas les règles de délai ou d’escalade.',
+    regression:`assert.deepEqual(findingsForRepair([null,{}, {code:'__proto__'}, {code:'WATCH',detail:'ok'}]).map(row=>row.code),['WATCH']);
+assert.deepEqual(findingsForRepair(null),[]);`,
+    regressionName:'max3-audit-outcome-regression',
+    commitTitle:'fix(audit): exclude malformed repair findings',
+  },
 ];
 const contracts=new Map(definitions.map(row=>[row.roadmapId,Object.freeze({
-  ...row,path:target,testPath,tests:Object.freeze([row.regressionName,'domain-audit']),
+  path:target,testPath,contextSymbol:'time',...row,
+  tests:Object.freeze([row.regressionName,row.testName||'domain-audit']),
 })]));
 
 export function auditEditContract(id) { return contracts.get(id) || null; }

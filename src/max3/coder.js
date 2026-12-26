@@ -24,15 +24,16 @@ async function prepareAuditPrompt(env, contract, workerSha, fetchImpl) {
   }
   catch (error) { return { ...wait('MAX3_CODER_SOURCE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
   if (source.content.split(contract.before).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
-  let timeDefinition;
+  let contextDefinition;
   try {
     const declarations = parse(source.content, { ecmaVersion: 'latest', sourceType: 'module' }).body
-      .filter(node => node.type === 'VariableDeclaration' &&
-        node.declarations.some(declaration => declaration.id?.name === 'time'));
+      .map(node=>node.type==='ExportNamedDeclaration'?node.declaration:node)
+      .filter(node => node?.type === 'VariableDeclaration' &&
+        node.declarations.some(declaration => declaration.id?.name === contract.contextSymbol));
     if (declarations.length !== 1) return wait('MAX3_CODER_SOURCE_CHANGED');
-    timeDefinition = source.content.slice(declarations[0].start, declarations[0].end);
+    contextDefinition = source.content.slice(declarations[0].start, declarations[0].end);
   } catch { return wait('MAX3_CODER_SOURCE_CHANGED'); }
-  return { content: `${contract.instruction} Retourne uniquement la ligne corrigée.\n${timeDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}`,
+  return { content: `${contract.instruction} Retourne uniquement la ligne corrigée.\n${contextDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}`,
     baseSha: head.sha, workerSha };
 }
 

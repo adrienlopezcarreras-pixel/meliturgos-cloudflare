@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
+import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 import { Max3MissionJournal } from '../../src/max3/mission-journal.js';
 
@@ -350,14 +351,14 @@ async function startCoder({ db, env, repository, authorize }, { fetchImpl } = {}
   return { tick, command, deviceRequest };
 }
 
-function auditSourceFetch(source, sha = 'c'.repeat(40)) {
+function auditSourceFetch(source, sha = 'c'.repeat(40), sourcePath='src/diagnostics/domain-audit.js') {
   return async url => {
     const requested = new URL(url);
     if (requested.pathname === '/repos/owner/repo/git/ref/heads/candidate/mel-clean-autonomy')
       return Response.json({ object: { sha } });
-    assert.equal(requested.pathname, '/repos/owner/repo/contents/src/diagnostics/domain-audit.js');
+    assert.equal(requested.pathname, '/repos/owner/repo/contents/'+sourcePath);
     assert.equal(requested.searchParams.get('ref'), sha);
-    return Response.json({ type: 'file', path: 'src/diagnostics/domain-audit.js',
+    return Response.json({ type: 'file', path: sourcePath,
       encoding: 'base64', content: Buffer.from(source).toString('base64'), size: Buffer.byteLength(source) });
   };
 }
@@ -411,15 +412,14 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
-  source ||= await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
-  const fetchImpl = auditSourceFetch(source, sha);
+  const contract=auditEditContract(context.item.id);
+  source ||= await readFile(new URL('../../'+contract.path, import.meta.url), 'utf8');
+  const fetchImpl = auditSourceFetch(source, sha,contract.path);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
     outputs: [{ action: 'sovereignty.ai.invoke', backend: 'ollama-localhost', model: 'mimo-v2.6:9b-q4_K_M',
-      model_digest: 'a'.repeat(64), text: context.item.id === 'MEL-AUDIT-05'
-        ? 'const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;'
-        : 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
+      model_digest: 'a'.repeat(64), text: contract.expected,
       network_scope: 'localhost-only', ollama_cloud_disabled: true }],
   } }), env);
   assert.equal(response.status, 200);
@@ -549,7 +549,7 @@ test('MAX3 git admission and running authority do not depend on inference readin
   assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
+for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
   const dir = await mkdtemp(path.join(tmpdir(), 'max3-full-git-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
@@ -561,7 +561,8 @@ for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05']) test(`a simulated MiMo 
   git(repo, 'config', 'user.email', 'test@localhost');
   await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
   await mkdir(path.join(repo, 'tests'));
-  const source = `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const contract=auditEditContract(roadmapId);
+  const source = roadmapId==='MEL-AUDIT-07' ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const time = value => value;
 export function auditChat(events, { now }) {
   const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
@@ -578,8 +579,11 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
 }
 `;
   await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
-  await writeFile(path.join(repo, 'src/diagnostics/domain-audit.js'), source);
-  await writeFile(path.join(repo, 'tests/domain-audit.test.mjs'), "import test from 'node:test'; test('existing',()=>{});\n");
+  await writeFile(path.join(repo,contract.path),source);
+  if(roadmapId==='MEL-AUDIT-07') {
+    for(const file of [contract.testPath,'src/diagnostics/self-audit-supervisor.js'])
+      await writeFile(path.join(repo,file),await readFile(new URL('../../'+file,import.meta.url),'utf8'));
+  } else await writeFile(path.join(repo,contract.testPath),"import test from 'node:test'; test('existing',()=>{});\n");
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'fixture');
   const sha = git(repo, 'rev-parse', 'HEAD');
@@ -606,7 +610,8 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
     } });
   assert.equal(p.max3_roadmap_id,roadmapId);
   assert.equal(proof.roadmap_id,roadmapId);
-  assert.deepEqual(proof.tests,[roadmapId==='MEL-AUDIT-05'?'max3-audit-backup-regression':'max3-audit-regression','domain-audit']);
+  assert.deepEqual(proof.tests,contract.tests);
+  assert.equal(proof.path,contract.path);
   assert.equal(git(repo, 'rev-parse', `${proof.result_ref}^`), sha);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true,
     result: { outputs: [{ action: 'sovereignty.source_control.max3_audit', ...proof }] } }), context.env);
