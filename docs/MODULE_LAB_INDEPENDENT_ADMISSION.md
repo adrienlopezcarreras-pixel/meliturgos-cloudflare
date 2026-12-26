@@ -358,3 +358,60 @@ custody, real manifest generation/qualification, live trust, deployment pin
 attestation, physical validation and independently authorized verification
 and activation remain necessary. Tests use disposable SQLite, signed fixtures
 and simulated GitHub metadata; no production DB is touched.
+
+## Separate registry verification and activation authorization
+
+REGISTER_ONLY cannot activate a skill. A fourth P-256 signer and separate
+MODULE_LAB_ACTIVATION_STORE are required, distinct from admission,
+qualification and release trust. The server requires the explicit
+MODULE_LAB_ACTIVATION_ENABLED=true in addition to the prior private flags.
+No flag, signer, binding, public capability or operational route is
+provisioned. The private composition must supply the actual CapabilityBus
+instance for the pinned deployment, not a requester-supplied descriptor.
+
+inspectModuleLabActivationContext recomputes all release/manifest evidence,
+checks the isolated inert receipt, exact owner control and persisted
+candidate against the deterministic manifest projection. It refuses any
+missing, disabled, unavailable, wrong-version or invalid-contract capability.
+It returns a signing scope only, not permission. The canonical full
+descriptors are hashed as JSON with recursively sorted object keys (array
+order preserved); each handler must exist. No healthcheck, provider or
+capability is invoked. This demonstrates registry/bus metadata identity,
+not physical execution, code provenance of each handler or live health.
+
+The signer stores a compact canonical envelope {proof,signature} at
+module-lab/activation/v1/<grantId>.json. Signed array domain:
+mel.module-lab.registry-activation.v1, followed by values in this order:
+
+grant_id, key_sha256, owner, repository, module_id, candidate_sha,
+manifest_sha256, release_proof_sha256, candidate_record_sha256,
+runtime_contracts_sha256, verified_version, expected_active_version,
+owner_control_version, owner_control_sha256, intent, issued_at, expires_at.
+
+The candidate record hash uses the same canonical JSON rule. Intent must be
+VERIFY_AND_ACTIVATE. The immutable verified version is the manifest version
+plus "-verified"; expected_active_version is the exact current active pointer
+or null. A previous active version, when present, must already have the
+independent Module Lab lineage. The authorization is valid at most 15 minutes
+and no longer than the existing release, qualification and inert receipt.
+Use the same canonical raw P1363 signature format as prior proofs.
+
+activateModuleLabProductionCandidate revalidates the scope, signer, exact
+candidate, runtime contracts and isolated receipt; it rereads the activation
+record and compares runtime handler identity and owner STOP before the SQL
+write. It appends a distinct verified immutable record and moves its pointer
+in one production registry snapshot CAS, fenced by the exact production
+STOP control and earliest expiry. A repeat grant/version or uncertain
+acknowledgement never retries or rewrites; the original candidate remains
+unchanged. Activation metadata records authorization at commit, not ongoing
+execution permission. No handler dispatch, code deployment or public bus
+activation is performed by this function.
+
+The production STOP row and registry CAS share one SQL linearization point.
+The independent proof stores, isolated ledger, in-memory bus and deployed
+instances do not. This is a private registry pointer transition recipe,
+not qualification of live physical runtime dispatch, continuous revocation
+or rollback. Real signer custody, runtime composition, handler qualification
+and end-to-end/physical validation remain open. Local tests use real SQLite,
+actual cryptographic signatures and fixture bus handlers that are never
+called, with simulated GitHub responses. No production service is touched.

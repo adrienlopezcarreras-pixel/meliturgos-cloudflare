@@ -4,7 +4,7 @@ import {restoreD1SkillRegistry} from '../evolution/d1-skill-registry-store.js';
 
 const fail=code=>{throw Object.assign(new Error('MODULE_LAB_PRODUCTION_REGISTRY_'+code),{code:'MODULE_LAB_PRODUCTION_REGISTRY_'+code,status:409});};
 
-async function exactInertReceipt(db,proof,control){
+export async function exactInertReceipt(db,proof,control){
   const row=await db.prepare(`SELECT r.* FROM module_lab_registry_receipts r
     JOIN module_lab_registry_control c ON c.id=1 AND c.owner=r.owner AND c.candidate_sha=r.candidate_sha
       AND c.owner_control_version=r.owner_control_version AND c.owner_control_sha256=r.owner_control_sha256
@@ -24,6 +24,18 @@ async function exactInertReceipt(db,proof,control){
     !Number.isSafeInteger(row.expires_at)||row.expires_at<=Date.now()||row.expires_at>proof.expires_at)
     fail('INERT_RECEIPT_REQUIRED');
   return row;
+}
+
+// Shared deterministic projection for registration and exact activation readback.
+export function moduleLabCandidateInput(proof){
+  const m=proof.manifest,grantId=proof.grant_id;
+  return {skillId:m.skill_id,name:m.name,version:m.version,capabilities:m.capabilities,
+    state:'candidate',evidence:[{id:'module-lab:independent-release-registration',status:'pass',
+      grant_id:grantId,manifest_sha256:proof.manifest_sha256,release_proof_sha256:proof.release_proof_sha256}],
+    metadata:{source:'module-lab',module_id:m.module_id,repository:proof.repository,grant_id:grantId,
+      source_sha:proof.source_sha,candidate_sha:proof.candidate_sha,candidate_digest:proof.candidate_digest,
+      manifest_sha256:proof.manifest_sha256,qualification_sha256:proof.qualification_sha256,
+      release_proof_sha256:proof.release_proof_sha256,release_gate_required:true,activation_allowed:false}};
 }
 
 /** Explicit private composition, no public capability or configured flag.
@@ -56,13 +68,7 @@ export async function registerModuleLabProductionCandidate({env,actor,grantId,re
   if(registry.list().some(r=>r.metadata?.grant_id===grantId||r.metadata?.release_proof_sha256===proof.release_proof_sha256))
     fail('SKILL_CONFLICT_OR_REPLAY');
   const previous=registry.exportSnapshot();
-  const record=registry.register({skillId:m.skill_id,name:m.name,version:m.version,capabilities:m.capabilities,
-    state:'candidate',evidence:[{id:'module-lab:independent-release-registration',status:'pass',
-      grant_id:grantId,manifest_sha256:proof.manifest_sha256,release_proof_sha256:proof.release_proof_sha256}],
-    metadata:{source:'module-lab',module_id:m.module_id,repository:proof.repository,grant_id:grantId,
-      source_sha:proof.source_sha,candidate_sha:proof.candidate_sha,candidate_digest:proof.candidate_digest,
-      manifest_sha256:proof.manifest_sha256,qualification_sha256:proof.qualification_sha256,
-      release_proof_sha256:proof.release_proof_sha256,release_gate_required:true,activation_allowed:false}});
+  const record=registry.register(moduleLabCandidateInput(proof));
   const next=registry.exportSnapshot();
   if(record.state!=='candidate'||JSON.stringify(previous.active)!==JSON.stringify(next.active)||
     JSON.stringify(previous.activation_history)!==JSON.stringify(next.activation_history))fail('ACTIVATION_FORBIDDEN');

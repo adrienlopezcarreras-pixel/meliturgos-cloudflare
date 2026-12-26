@@ -47,3 +47,6 @@ export { verifyModuleLabRegistryManifest } from './module-lab-registry-manifest.
 
 // Private, explicitly enabled candidate-only production registry composition.
 export { registerModuleLabProductionCandidate } from './module-lab-production-registry.js';
+
+// Separate, private owner-authorized registry activation; no public binding.
+export { inspectModuleLabActivationContext, activateModuleLabProductionCandidate } from './module-lab-activation.js';

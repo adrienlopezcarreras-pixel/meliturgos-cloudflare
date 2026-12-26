@@ -4,6 +4,8 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {verifyModuleLabCandidateEvidence} from '../src/modules/module-lab-candidate-evidence.js';
+import {activateModuleLabProductionCandidate,inspectModuleLabActivationContext} from '../src/modules/module-lab-activation.js';
+import {CapabilityBus} from '../src/capabilities/capability-bus.js';
 import {registerModuleLabProductionCandidate} from '../src/modules/module-lab-production-registry.js';
 import {restoreD1SkillRegistry} from '../src/evolution/d1-skill-registry-store.js';
 import {verifyModuleLabRegistryManifest} from '../src/modules/module-lab-registry-manifest.js';
@@ -539,4 +541,144 @@ test('production commit SQL checks combined evidence expiry at database time',as
     q.replace("CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)",String(expiredAt)):q);}};
   await assert.rejects(r.registerProduction({env:{...r.env,DB:wrapped}}),/SKILL_REGISTRY_STORE_CONFLICT_RESTORE_REQUIRED/);
   assert.equal((await restoreD1SkillRegistry(base)).list().length,0);
+});
+
+async function activationFixture(t,{register=true}={}){
+  const r=await productionFixture(t);
+  if(register)await r.registerProduction();
+  const key=keypair(),bus=new CapabilityBus(),calls=[];
+  for(const id of manifest.capabilities)bus.discover({id,name:id,category:'module',version:manifest.version,provider:'fixture',
+    description:'Fixture capability',input_schema:{type:'object'},output_schema:{type:'object'},risk:'LOW',permissions:[],
+    enabled:true,health:'HEALTHY'},async()=>{calls.push(id);return {};});
+  const map=new Map(),store={get:async k=>{
+    const value=map.get(k);return value===undefined?null:{size:Buffer.byteLength(value),body:new Response(value).body};
+  }};
+  const env={...r.env,MODULE_LAB_ACTIVATION_STORE:store,MODULE_LAB_ACTIVATION_PUBLIC_KEY_SPKI:key.spki,MODULE_LAB_ACTIVATION_ENABLED:'true'};
+  const options={env,actor:owner,grantId:id,reader:r.f.reader,bus,fetchImpl:r.fetchImpl};
+  const inspect=(overrides={})=>inspectModuleLabActivationContext({...options,...overrides});
+  const activate=(overrides={})=>activateModuleLabProductionCandidate({...options,...overrides});
+  const scope=register?(await inspect()).scope:null;
+  const activationPath='module-lab/activation/v1/'+id+'.json';
+  const put=(overrides={},signer=key)=>{
+    const p={...scope,issued_at:Date.now()-1,expires_at:Date.now()+45_000,...overrides};
+    const msg=json(['mel.module-lab.registry-activation.v1',p.grant_id,p.key_sha256,p.owner,p.repository,p.module_id,
+      p.candidate_sha,p.manifest_sha256,p.release_proof_sha256,p.candidate_record_sha256,p.runtime_contracts_sha256,
+      p.verified_version,p.expected_active_version,p.owner_control_version,p.owner_control_sha256,p.intent,p.issued_at,p.expires_at]);
+    map.set(activationPath,json({proof:p,signature:sign('sha256',Buffer.from(msg),{key:signer.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64')}));
+  };
+  return {...r,env,bus,calls,key,map,store,scope,activationPath,put,activate,inspect};
+}
+
+test('independent activation signature alone creates a distinct verified active version under exact candidate and runtime contracts',async t=>{
+  const r=await activationFixture(t);
+  const old=await restoreD1SkillRegistry(r.ownerDb),before=old.exportSnapshot();
+  assert.equal((await r.inspect()).activation_allowed,false);
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RECORD_INVALID'});
+  assert.deepEqual((await restoreD1SkillRegistry(r.ownerDb)).exportSnapshot(),before);
+  r.put();const result=await r.activate();
+  assert.equal(result.status,'MODULE_LAB_REGISTRY_VERSION_ACTIVATED');assert.equal(result.capability_dispatched,false);
+  assert.equal(result.deployment_performed,false);assert.equal(r.calls.length,0);
+  const registry=await restoreD1SkillRegistry(r.ownerDb);
+  assert.equal(registry.resolve(manifest.skill_id).version,manifest.version+'-verified');
+  assert.equal(registry.resolve(manifest.skill_id).state,'verified');
+  assert.deepEqual(registry.resolve(manifest.skill_id,manifest.version),before.entries.find(x=>x.skill_id===manifest.skill_id));
+  assert.equal(registry.resolve(manifest.skill_id).metadata.activation_proof_sha256,result.activation_proof_sha256);
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_REPLAY_OR_VERSION_CONFLICT'});
+});
+test('activation is separately disabled, requires independently configured store/key and existing production candidate',async t=>{
+  const r=await activationFixture(t,{register:false});
+  for(const env of [{...r.env,MODULE_LAB_ACTIVATION_ENABLED:undefined},{...r.env,MODULE_LAB_ACTIVATION_STORE:r.env.MODULE_LAB_RELEASE_STORE}])
+    await assert.rejects(r.activate({env}),{code:'MODULE_LAB_ACTIVATION_NOT_CONFIGURED'});
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_CANDIDATE_REQUIRED'});
+  assert.equal(r.calls.length,0);
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list().length,0);
+});
+test('activation grant rejects previous signer keys, wrong scope, forged signature and expired authorization',async t=>{
+  const r=await activationFixture(t);
+  for(const key of [r.releaseKey,r.f.admissionKey,r.f.qualificationKey])
+    await assert.rejects(r.activate({env:{...r.env,MODULE_LAB_ACTIVATION_PUBLIC_KEY_SPKI:key.spki}}),{code:'MODULE_LAB_ACTIVATION_KEY_NOT_INDEPENDENT'});
+  for(const change of [{candidate_sha:source},{manifest_sha256:'f'.repeat(64)},{candidate_record_sha256:'f'.repeat(64)},
+    {runtime_contracts_sha256:'f'.repeat(64)},{expected_active_version:'old'},{intent:'REGISTER_ONLY'},{owner_control_version:43}]){
+    r.put(change);await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_SCOPE_MISMATCH'});
+  }
+  r.put({},r.releaseKey);await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_SIGNATURE_INVALID'});
+  r.put({issued_at:1,expires_at:2});await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_TIME_INVALID'});
+  r.put();r.map.set(r.activationPath,r.map.get(r.activationPath).replace('"intent":"VERIFY_AND_ACTIVATE"','"intent":"REGISTER_ONLY","intent":"VERIFY_AND_ACTIVATE"'));
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_NON_CANONICAL'});
+  assert.equal(r.calls.length,0);assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+});
+test('activation requires healthy exact-version registered capabilities and signed full contracts, not only names',async t=>{
+  const r=await activationFixture(t);r.put();
+  const entry=r.bus.records.get(manifest.capabilities[0]);
+  entry.record.enabled=false;
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RUNTIME_CAPABILITY_UNAVAILABLE'});
+  entry.record.enabled=true;entry.record.health='UNAVAILABLE';
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RUNTIME_CAPABILITY_UNAVAILABLE'});
+  entry.record.health='HEALTHY';entry.record.version='2.0.0';
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RUNTIME_CAPABILITY_UNAVAILABLE'});
+  entry.record.version=manifest.version;entry.record.permissions=['different.permission'];
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_SCOPE_MISMATCH'});
+  entry.record.permissions=[];r.bus.records.delete(manifest.capabilities[0]);
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RUNTIME_CAPABILITY_MISSING'});
+  assert.equal(r.calls.length,0);
+});
+test('activation refuses signer revocation and runtime handler replacement during evidence reread',async t=>{
+  const r=await activationFixture(t);r.put();
+  const original=r.store.get;let reads=0;
+  r.store.get=async k=>{const output=await original(k);if(++reads===2)r.put({expires_at:Date.now()+20_000});return reads===2?original(k):output;};
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_AUTHORIZATION_CHANGED'});
+  r.put();reads=0;
+  r.store.get=async k=>{if(++reads===2)r.bus.records.get(manifest.capabilities[0]).execute=async()=>({});return original(k);};
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_RUNTIME_CONTRACT_CHANGED'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+});
+test('owner STOP wins at SQL activation commit; concurrent valid activation produces exactly one verified version',async t=>{
+  const r=await activationFixture(t);r.put();
+  const base=r.ownerDb;
+  const wrapped={prepare(q){
+    const statement=base.prepare(q);
+    if(!q.startsWith('UPDATE mel_skill_registry_snapshots'))return statement;
+    return {bind(...args){statement.bind(...args);
+      return {run:async()=>{await base.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id=?")
+        .bind('mel-autonomy-control').run();return statement.run();}};}};
+  }};
+  await assert.rejects(r.activate({env:{...r.env,DB:wrapped}}),/SKILL_REGISTRY_STORE_CONFLICT_RESTORE_REQUIRED/);
+  assert.equal((await restoreD1SkillRegistry(base)).list({activeOnly:true}).length,0);
+  await base.prepare("UPDATE dev_bridge_state SET status='RUNNING' WHERE bridge_id=?").bind('mel-autonomy-control').run();
+  const results=await Promise.allSettled([r.activate(),r.activate()]);
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(results.filter(x=>x.status==='rejected').length,1);
+  const registry=await restoreD1SkillRegistry(base);
+  assert.equal(registry.history(manifest.skill_id).length,2);
+  assert.equal(registry.list({activeOnly:true}).length,1);
+});
+test('candidate tampering after registration cannot be accepted by a newly signed scope',async t=>{
+  const r=await activationFixture(t);r.put();
+  const registry=await restoreD1SkillRegistry(r.ownerDb),snapshot=registry.exportSnapshot();
+  const edited=structuredClone(snapshot);
+  edited.entries.find(e=>e.skill_id===manifest.skill_id).capabilities=['module.example.injected'];
+  await registry.store.save(edited);
+  await assert.rejects(r.inspect(),{code:'MODULE_LAB_ACTIVATION_CANDIDATE_MISMATCH'});
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_CANDIDATE_MISMATCH'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+});
+test('activation expiration at database time and lost commit acknowledgement are fail-closed',async t=>{
+  const r=await activationFixture(t);r.put();
+  const base=r.ownerDb;
+  const expiredAt=r.rows()[0].expires_at+1;
+  const expired={prepare(q){return base.prepare(q.startsWith('UPDATE mel_skill_registry_snapshots')?
+    q.replace("CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)",String(expiredAt)):q);}};
+  await assert.rejects(r.activate({env:{...r.env,DB:expired}}),/SKILL_REGISTRY_STORE_CONFLICT_RESTORE_REQUIRED/);
+  assert.equal((await restoreD1SkillRegistry(base)).list({activeOnly:true}).length,0);
+  let writes=0;
+  const lost={prepare(q){const statement=base.prepare(q);
+    if(!q.startsWith('UPDATE mel_skill_registry_snapshots'))return statement;
+    return {bind(...args){statement.bind(...args);
+      return {run:async()=>{writes++;await statement.run();throw Error('lost acknowledgement');}};}};
+  }};
+  await assert.rejects(r.activate({env:{...r.env,DB:lost}}),/SKILL_REGISTRY_STORE_WRITE_UNCONFIRMED_DO_NOT_RETRY/);
+  assert.equal(writes,1);
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_REPLAY_OR_VERSION_CONFLICT'});
+  assert.equal((await restoreD1SkillRegistry(base)).list({activeOnly:true}).length,1);
+  assert.equal(r.calls.length,0);
 });

@@ -186,6 +186,7 @@ export async function verifyModuleLabReleaseEvidence({env,grantId,actor,reader,s
     release_proof_sha256:await hash(bytes),expires_at:Math.min(p.expires_at,q.expires_at),registry_intent:p.registry_intent,...evidence,
     owner:p.owner,source_sha:p.source_sha,repository:p.repository,plan_sha256:p.plan_sha256,
     admission_proof_sha256:q.admission_proof_sha256,admission_key_sha256:q.admission_key_sha256,
+    qualification_key_sha256:q.qualification_key_sha256,release_key_sha256:keySha,
     generation_control_sha256:q.generation_control_sha256,candidate_files:q.candidate_files,branch:q.branch,
     activation_allowed:false,release_allowed:false,registry_write_allowed:false};
 }
