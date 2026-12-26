@@ -636,8 +636,8 @@ internal sealed class CompanionLabChildJob : IDisposable
             var lease = new CompanionExecutionContext.LabImageLease(context.EnginePath, expectedEngineSha256, true);
             try {
                 string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                var child = Start(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
-                    "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256);
+                var child = StartCore(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
+                    "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256, true);
                 engineLease = lease;
                 return child;
             } catch { lease.Dispose(); throw; }
@@ -645,6 +645,12 @@ internal sealed class CompanionLabChildJob : IDisposable
     }
 
     internal Child Start(string executable, string[] arguments, string expectedImageSha256)
+    {
+        // The generic fixture launch cannot use the system PowerShell.
+        return StartCore(executable, arguments, expectedImageSha256, false);
+    }
+
+    private Child StartCore(string executable, string[] arguments, string expectedImageSha256, bool dedicatedPowerShell)
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
@@ -657,9 +663,11 @@ internal sealed class CompanionLabChildJob : IDisposable
             string image = Path.GetFullPath(executable);
             string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            bool isSystemPowerShell = String.Equals(image, powershell, StringComparison.OrdinalIgnoreCase);
+            if (isSystemPowerShell && !dedicatedPowerShell)
+                throw new IOException("MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
             if (!String.Equals(executable, image, StringComparison.OrdinalIgnoreCase) ||
-                (!image.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
-                 !String.Equals(image, powershell, StringComparison.OrdinalIgnoreCase)) ||
+                (dedicatedPowerShell ? !isSystemPowerShell : !image.StartsWith(root, StringComparison.OrdinalIgnoreCase)) ||
                 !File.Exists(image) || !String.Equals(Path.GetExtension(image), ".exe", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
             using (var imageLease = new CompanionExecutionContext.LabImageLease(

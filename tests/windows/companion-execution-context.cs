@@ -278,6 +278,9 @@ public static class CompanionExecutionContextSmoke
                 using (var stream = File.OpenRead(ps))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     psHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                Reject(() => job.Start(ps, new[] {"-NoProfile","-NonInteractive","-Command","exit 0"}, psHash),
+                    "MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
+                Console.WriteLine("MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED");
                 string command = "param([switch]$Max3Lab);if(-not $Max3Lab){exit 15};$ErrorActionPreference='Stop';" +
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +

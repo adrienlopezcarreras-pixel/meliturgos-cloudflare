@@ -281,7 +281,7 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(entry, /lock \(gate\)/);
   assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
   assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
-  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256/);
+  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256, true/);
   assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
   assert.match(entry, /engineLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
   assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
@@ -310,4 +310,21 @@ test('native job holds private directory ancestry until supervisor disposal, inc
   assert.match(fixture, /directory lease retained until supervisor disposal/);
   assert.match(fixture, /Directory\.Move\(path,path\+"\.released"\)/);
   assert.match(harness, /'MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK'/);
+});
+
+test('system PowerShell can only enter through the dedicated pinned-script launch', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const entry = job.slice(job.indexOf('internal Child StartPowerShellEngine'), job.indexOf('internal Child Start('));
+  const generic = job.slice(job.indexOf('internal Child Start('), job.indexOf('private Child StartCore'));
+  const core = job.slice(job.indexOf('private Child StartCore'), job.indexOf('internal bool Contains('));
+  assert.match(entry, /StartCore\(powershell,[\s\S]*expectedPowerShellSha256, true\)/);
+  assert.match(generic, /StartCore\(executable, arguments, expectedImageSha256, false\)/);
+  assert.match(core, /if \(isSystemPowerShell && !dedicatedPowerShell\)[\s\S]*MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED/);
+  assert.match(core, /dedicatedPowerShell \? !isSystemPowerShell : !image\.StartsWith\(root,/);
+  assert.ok(core.indexOf('MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED') < core.indexOf('CreateProcess(image, command'));
+  assert.match(fixture, /job\.Start\(ps, new\[\] \{"-NoProfile","-NonInteractive","-Command","exit 0"\}, psHash\)/);
+  assert.match(harness, /'MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED'/);
 });
