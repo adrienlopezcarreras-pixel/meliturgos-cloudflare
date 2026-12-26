@@ -69,7 +69,7 @@ test('full mode critical interactive fields expose explicit accessible names', a
     'Message à MEL',
     'Filtrer la feuille de route par statut',
     'Filtrer la feuille de route par priorité',
-    'Mission de la réunion multi-IA',
+    'Question à consulter auprès de plusieurs modèles',
     'Nombre de modèles à consulter',
     'Modèle professeur',
     'Objectif de développement',

@@ -12,7 +12,7 @@ const objectiveHide=document.getElementById('objectiveHide');
 const objectiveShow=document.getElementById('objectiveShow');
 const objectiveLayoutKey='mel-professor-objective-float-v1';
 let objectiveLayout={};
-try{
+if(objectivePanel)try{
   const stored=JSON.parse(localStorage.getItem(objectiveLayoutKey)||'{}');
   if(stored&&typeof stored==='object'&&!Array.isArray(stored))objectiveLayout=stored;
 }catch{}
@@ -145,9 +145,9 @@ function objectiveMessage(message){
   if(objectiveNotice){objectiveNotice.textContent=message;objectiveNotice.hidden=!message}
 }
 function renderObjective(plan){
-  if(!objectiveTitle||!objectiveSteps)return;
   if(plan&&plan.id===objectivePlan?.id&&plan.updated_at===objectivePlan?.updated_at)return;
   objectivePlan=plan||null;
+  if(!objectiveTitle||!objectiveSteps)return;
   const hasPlan=Boolean(plan?.steps?.length);
   objectivePanel?.classList.toggle('has-plan',hasPlan);
   if(objectiveField){
@@ -191,7 +191,9 @@ async function objectiveRequest(chat, path, body){
   }finally{clearTimeout(timeout)}
 }
 async function readObjective(keepNotice=false){
-  if(objectiveWriting)return;
+  // The retired panel no longer exists on either active surface. Do not fetch
+  // a hidden plan at page load or chat switch; explicit objective writes remain.
+  if(!objectivePanel||objectiveWriting)return;
   const chat=objectiveChat(),ticket=++objectiveReadVersion;
   try{
     const plan=await objectiveRequest(chat,'');
@@ -267,7 +269,7 @@ function maybeTrackObjective(text){
   if(!/^(?:objectif|but|mission)\\s*[:\\-–]|^(?:je veux|j'aimerais|fais(?:-moi)?|fait|crée|cree|construis|développe|developpe|prépare|prepare|mets en place)\\b/i.test(value))return;
   saveObjective(value).catch(()=>{});
 }
-document.getElementById('objectiveAdd').addEventListener('submit',async event=>{
+document.getElementById('objectiveAdd')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const label=String(objectiveField?.value||'').trim();
   if(!label||objectiveWriting)return;

@@ -134,3 +134,14 @@ test('a proof recipe loads its exact package without accepting the parent packag
   assert.equal(await preparedMissionPackage({}, code, job, [], fetchImpl), null);
   assert.ok(requested.every(path => !path.endsWith('/prepared/GEN2-21.json')));
 });
+
+
+test('superseded UI snapshots remain archived and are not eligible for prepared-package replay',()=>{
+  for(const id of ['MEL-UI-AUDIT-01','MEL-UI-AUDIT-03','MEL-UI-AUDIT-04','MEL-UI-AUDIT-07']){
+    const path='docs/archive/prepared/'+(['MEL-UI-AUDIT-03','MEL-UI-AUDIT-04'].includes(id)?'council-retirement/':'')+id+'.json';
+    const archived=JSON.parse(fs.readFileSync(path,'utf8'));
+    assert.equal(archived.roadmap_id,id);
+    assert.ok(archived.changes.length>=2);
+    assert.equal(fs.existsSync('prepared/'+id+'.json'),false);
+  }
+});

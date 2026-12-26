@@ -5,7 +5,9 @@ import { readFile } from 'node:fs/promises';
 test('Code activity window shows server evidence with expandable details and live polling', async () => {
   const source = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
   assert.match(source, /function melCodeRefreshActivity\(\)/);
-  assert.match(source, /jfetch\('\/api\/gen2\/autonomy\/activity'\)/);
+  assert.match(source, /jfetch\('\/api\/gen2\/autonomy\/activity',\{cache:'no-store'\}\)/);
+  assert.match(source, /if\(url==='\/api\/gen2\/autonomy\/activity'&&opts\.cache==='no-store'\)return fetchJsonWithTimeout\(url,opts,timeout\)/);
+  assert.match(source, /if\(generation!==melActivityReadGeneration\)return/);
   assert.match(source, /data\.timeline/);
   assert.match(source, /data\.jobs/);
   assert.match(source, /data\.workflow_dispatches/);
@@ -58,7 +60,7 @@ async function historyPanel(t,data){
  const dom=new JSDOM(html,{runScripts:'outside-only',pretendToBeVisual:true});
  t.after(()=>dom.window.close());
  const w=dom.window,qs=s=>w.document.querySelector(s);
- Object.assign(w,{qs,melChatRole:'code',melActivity:{work:new Map()},jfetch:async()=>({ok:true,...data}),
+ Object.assign(w,{qs,melChatRole:'code',melActivity:{work:new Map()},jfetch:async(url,opts)=>{assert.equal(url,'/api/gen2/autonomy/activity');assert.equal(opts?.cache,'no-store');return {ok:true,...data};},
   melDisplayMax(data){w.readFailed=!data;},melCodePlanMarkup:()=>'',melActivityText(){}});
  qs('[data-panel="chat"]').classList.add('active');
  qs('#melCodeLivePanel').hidden=false;
