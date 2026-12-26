@@ -318,6 +318,29 @@ test('full Worker exposes authorization only to the primary owner', () => fixtur
   assert.equal((await worker.fetch(secondary, env, {})).status, 401);
 }));
 
+// Under the full parallel Linux regression, a fixed 500 ms polling
+// budget is shorter than observed SQLite/crypto scheduling delays.
+// Keep the real queue assertion, but report a completed tick's actual
+// status immediately rather than treating every failure as a timeout.
+async function awaitQueuedCommand(query, tick, description) {
+  let settled=false, outcome, rejected=false, failure;
+  tick.then(value=>{settled=true;outcome=value;},error=>{settled=true;rejected=true;failure=error;});
+  const deadline=performance.now()+10000;
+  for (;;) {
+    const command=await query();
+    if(command)return command;
+    if(settled){
+      if(rejected)throw failure;
+      // The tick may have committed between the first read and settlement.
+      const last=await query();
+      if(last)return last;
+      assert.fail(description+'; tick completed with '+String(outcome?.status));
+    }
+    assert.ok(performance.now()<deadline,description+'; tick still pending after 10s');
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+}
+
 async function startCoder({ db, env, repository, authorize }, { fetchImpl } = {}) {
   const token = 'max3-test-device-token';
   const digest = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex');
@@ -336,13 +359,9 @@ async function startCoder({ db, env, repository, authorize }, { fetchImpl } = {}
   env.MAX3_CODER_ENABLED = 'true';
   env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
   const tick = runAutonomyRuntimeTick(env, { repository, fetchImpl });
-  let command;
-  for (let i = 0; i < 100; i++) {
-    command = await db.prepare('SELECT * FROM computer_commands LIMIT 1').first();
-    if (command) break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.ok(command, 'MAX3 should queue a Companion command');
+  const command=await awaitQueuedCommand(
+    ()=>db.prepare('SELECT * FROM computer_commands LIMIT 1').first(),
+    tick,'MAX3 should queue a Companion command');
   const deviceRequest = (path, body) => new Request('https://mel.test/api/computer/v1/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { authorization: `Bearer ${token}`, 'x-mel-computer-id': 'pc-1',
@@ -433,13 +452,9 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
     return {outcome};
   }
-  let gitCommand;
-  for (let i = 0; i < 100; i++) {
-    gitCommand = await db.prepare('SELECT * FROM computer_commands WHERE id<>? LIMIT 1').bind(command.id).first();
-    if (gitCommand) break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.ok(gitCommand, 'MAX3 should queue the correlated git command');
+  const gitCommand=await awaitQueuedCommand(
+    ()=>db.prepare('SELECT * FROM computer_commands WHERE id<>? LIMIT 1').bind(command.id).first(),
+    gitTick,'MAX3 should queue the correlated git command');
   return { gitTick, gitCommand, deviceRequest };
 }
 
