@@ -82,6 +82,43 @@ test('a failing attempt is reverted, corrected autonomously and committed only a
   assert.equal(result.report.attempts.length, 2);
 });
 
+test('a malformed test verdict cannot authorize a commit or another attempt', async () => {
+  for (const verdict of [1, 'true', 'false', {}, [], null, undefined]) {
+    const {deps,log}=fakes([{proposal:'scoped edit',ok:verdict}]);
+    const result=await runMax3Mission({mission,deps});
+    assert.equal(result.outcome,'BLOCKED');
+    assert.equal(result.waitingOn,'MAX3_TEST_RECEIPT_INVALID');
+    assert.equal(log.commits,0);
+    assert.equal(log.reverts,0);
+    assert.equal(log.prompts.length,1);
+    assert.equal(result.checkpoint.attempts.at(-1).failure_kind,'MAX3_TEST_RECEIPT_INVALID');
+  }
+});
+
+test('missing, malformed or unavailable owner STOP verdict refuses before any dispatch', async () => {
+  const unknown=async()=>{throw new Error('authority unavailable');};
+  for (const ownerStopped of [undefined,async()=>undefined,async()=>null,async()=>0,async()=>'',unknown]) {
+    const {deps,log}=fakes([{proposal:'scoped edit',ok:true}],{ownerStopped});
+    const result=await runMax3Mission({mission,deps});
+    assert.equal(result.outcome,'STOPPED');
+    assert.equal(log.prompts.length,0);
+    assert.equal(log.commits,0);
+    assert.equal(log.saved.length,0);
+  }
+});
+
+test('unknown owner STOP verdict after tests withholds commit and preserves durable attempt', async () => {
+  let verdict=false;
+  const {deps,log}=fakes([{proposal:'scoped edit',ok:true}],{
+    ownerStopped:async()=>verdict,
+    runTests:async()=>{verdict=undefined;return {ok:true};},
+  });
+  const result=await runMax3Mission({mission,deps});
+  assert.equal(result.outcome,'STOPPED');
+  assert.equal(log.commits,0);
+  assert.deepEqual(result.checkpoint,log.saved.at(-1));
+});
+
 test('an out-of-scope edit is reverted, never committed and escalated to the owner', async () => {
   const { deps, log } = fakes([{ proposal: 'x', ok: true }], { apply: async () => ({ changedPaths: ['src/add.js', '.github/workflows/ci.yml'] }) });
   const result = await runMax3Mission({ mission, deps });
