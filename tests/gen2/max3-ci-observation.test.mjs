@@ -149,6 +149,41 @@ test('migration of a historical green is receipt-bound and revoked observation c
 });
 
 
+test('malformed green history and incoming observations cannot be retained as qualification proof',async()=>{
+  const green=await fixture().run();
+  const failed={status:'MAX3_CI_REMOTE_UNAVAILABLE',verified:false};
+  for(const bad of [
+    {...green,workflows:[]},
+    {...green,workflows:[green.workflows[0],green.workflows[0]]},
+    {...green,workflows:[green.workflows[0],{...green.workflows[1],job_id:green.workflows[0].job_id}]},
+    {...green,workflows:[green.workflows[0],{...green.workflows[1],run_id:green.workflows[0].run_id}]},
+    {...green,workflows:[green.workflows[0],{...green.workflows[1],run_attempt:0}]},
+    {...green,physical_qualification_verified:true},
+    {...green,mission_completed:true},
+    {...green,github_signature_verified:false},
+    {...green,signer_fingerprint_independently_verified:true},
+    {...green,observed_at:0},
+    {...green,status:'MAX3_CI_REMOTE_UNAVAILABLE'},
+  ]){
+    const stale=reconcileMax3CiObservation({proof,repository,observed:failed,previous:bad,lastVerified:bad});
+    assert.equal(stale.lastVerified,null);
+    const incoming=reconcileMax3CiObservation({proof,repository,observed:bad,previous:green,lastVerified:green});
+    assert.equal(incoming.current.verified,false);
+    assert.equal(incoming.current.status,'MAX3_CI_OBSERVATION_INVALID');
+    assert.equal(incoming.current.physical_qualification_verified,false);
+    assert.equal(incoming.current.mission_completed,false);
+    assert.deepEqual(incoming.lastVerified,green);
+  }
+  const mismatch=reconcileMax3CiObservation({proof,repository,observed:{...green,commit_sha:base}});
+  assert.equal(mismatch.current.verified,false);
+  assert.equal(mismatch.lastVerified,null);
+  const oldFailure=reconcileMax3CiObservation({proof,repository,observed:failed}).current;
+  const repaired=reconcileMax3CiObservation({proof,repository,observed:failed,previous:{...oldFailure,observed_at:0}});
+  assert.equal(repaired.changed,true);
+  assert.ok(repaired.current.observed_at>0);
+});
+
+
 test('the qualification runbook enumerates the ten admitted contracts and a valid seven-workflow candidate policy',()=>{
   const doc=readFileSync(new URL('../../docs/MAX3_FIRST_MISSION_QUALIFICATION.md',import.meta.url),'utf8');
   const raw=readFileSync(new URL('../../docs/MAX3_CI_QUALIFICATION_POLICY.json',import.meta.url),'utf8');
