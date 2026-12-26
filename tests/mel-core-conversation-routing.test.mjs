@@ -113,10 +113,18 @@ test('continuity: the ChatGPT answer returns once in the same conversation, and 
     mode = 'down';
     const interrupted = await turn('Bonjour, tu es là ?');
     assert.ok(interrupted.status >= 200 && interrupted.status < 600);
+    const interruptedBody = await interrupted.json();
     mode = 'ok';
 
     const resumed = await (await turn('Merci, on continue.')).json();
-    assert.match(resumed.text, /Utilise une fixture par test/);
+    // An unavailable model may still emit a valid, durably archived fallback
+    // answer. Whether the interruption or resumed turn returns the advice,
+    // the canonical archive must contain it exactly once.
+    assert.equal([interruptedBody,resumed].filter(row=>/Utilise une fixture par test/.test(row.text || '')).length,1);
+    const archived = (await DB.prepare("SELECT content, provenance, metadata FROM archive_messages WHERE conversation_id=? AND provenance='chatgpt-consultation:advisory'").bind('conv-continuity').all()).results;
+    assert.equal(archived.length,1);
+    assert.match(archived[0].content,/Utilise une fixture par test/);
+    assert.equal(JSON.parse(archived[0].metadata).answer_is_advisory,true);
     const next = await (await turn('Et ensuite ?')).json();
     assert.doesNotMatch(next.text, /Utilise une fixture par test/);
     assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n, 0);

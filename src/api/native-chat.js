@@ -2723,16 +2723,9 @@ export async function handleNativeChat(request, env, options = {}) {
   const mediaEvidence=mediaRequest ? toolResults.find(row=>row.capability===mediaRequest.id) : null;
   const visualResponse = withOfficialVisual(qualityGuardedResponseText, activeTaskText, toolResults);
   let responseText = toolExampleRequest ? visualResponse : stripTextToolCalls(visualResponse);
-  // Companion channel to ChatGPT: a difficulty is submitted once, and a
-  // previous answer is handed back once. Both are advisory and best-effort.
+  // Companion advice is archived atomically after final response formatting.
   if (!releaseSmoke && !approvalReplay && env?.DB && env?.MELITURGOS_USER) {
     const consultations = createChatGPTConsultationService({ db: env.DB, owner: String(env.MELITURGOS_USER) });
-    try {
-      const answered = await consultations.takeAnswered({ conversationId });
-      if (answered.length) {
-        responseText += '\n\n' + answered.map(item => `Avis de ChatGPT sur ma question « ${item.question.slice(0, 120)} » (non vérifié, consultation ${item.id}) :\n${item.answer}`).join('\n\n');
-      }
-    } catch {}
     const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
     if ((escalationNeeded || explicitConsult) && !developmentQueued && (explicitConsult || !executionForbidden) && !privateConnectedDataRequest(activeTaskText)) {
       try {
@@ -2837,6 +2830,12 @@ export async function handleNativeChat(request, env, options = {}) {
     } catch { archiveSaved = false; }
   }
 
+  if (archiveSaved && !approvalReplay && env.MELITURGOS_USER) {
+    try {
+      const advice = await createChatGPTConsultationService({db:env.DB,owner:String(env.MELITURGOS_USER)}).archiveAnswered({conversationId});
+      responseText += advice.map(item => '\n\n'+item.text).join('');
+    } catch {}
+  }
   return chatResult({
     ok: true,
     text: responseText,

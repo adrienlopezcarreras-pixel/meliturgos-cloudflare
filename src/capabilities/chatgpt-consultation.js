@@ -132,21 +132,46 @@ export function createChatGPTConsultationService({ db, owner, now = () => Date.n
       const rows = (await statement.all()).results || [];
       return { consultations: rows.map(row => view(row, t)) };
     },
-    // One claim per answer, exclusively within the exact conversation.
-    // Unscoped requests remain accessible to their owner via get/list; they
-    // are not consumed by an unrelated chat turn.
-    async takeAnswered({ conversationId = '', limit = 3 } = {}) {
+    // Archive an advisory message and consume its queue entry in one D1
+    // transaction. A lost HTTP response can then be recovered from conversation
+    // history; an interrupted transaction never silently consumes the answer.
+    // The deterministic archive id also prevents concurrent duplicate inserts.
+    async archiveAnswered({ conversationId = '', limit = 3 } = {}) {
       await ready();
       if (typeof conversationId !== 'string' || conversationId.length > 200)
         throw fail('CONSULTATION_IDENTITY_INVALID');
-      const rows = (await db.prepare(`SELECT * FROM chatgpt_consultations WHERE owner=? AND status='ANSWERED' AND delivered_at IS NULL
-        AND conversation_id=? ORDER BY answered_at ASC LIMIT ?`).bind(owner, conversationId, Math.max(1, Math.min(10, Math.trunc(Number(limit) || 3)))).all()).results || [];
-      const taken = [];
+      if (!conversationId) return [];
+      if (typeof db.batch !== 'function') throw fail('CONSULTATION_ATOMIC_ARCHIVE_REQUIRED', 503);
+      const rows = (await db.prepare(`SELECT c.* FROM chatgpt_consultations c
+        JOIN conversations v ON v.id=c.conversation_id AND v.owner=c.owner
+        WHERE c.owner=? AND c.status='ANSWERED' AND c.delivered_at IS NULL
+          AND c.conversation_id=? ORDER BY c.answered_at ASC, c.id ASC LIMIT ?`)
+        .bind(owner, conversationId, Math.max(1, Math.min(10, Math.trunc(Number(limit) || 3)))).all()).results || [];
+      const archived = [];
       for (const row of rows) {
-        const result = await db.prepare("UPDATE chatgpt_consultations SET delivered_at=? WHERE id=? AND owner=? AND conversation_id=? AND status='ANSWERED' AND delivered_at IS NULL").bind(now(), row.id, owner, conversationId).run();
-        if (result?.meta?.changes > 0) taken.push(view(row, now()));
+        const messageId = 'chatgpt-consultation:' + row.id;
+        const text = `Avis de ChatGPT sur ma question « ${row.question.slice(0, 120)} » (non vérifié, consultation ${row.id}) :\n${row.answer}`;
+        const metadata = JSON.stringify({ consultation_id:row.id, answer_is_advisory:true });
+        const stamp = now()+2;
+        const results = await db.batch([
+          db.prepare(`INSERT OR IGNORE INTO archive_messages
+            (id, conversation_id, role, content, timestamp, provenance, metadata)
+            SELECT ?, c.conversation_id, 'assistant', ?, ?, 'chatgpt-consultation:advisory', ?
+            FROM chatgpt_consultations c JOIN conversations v ON v.id=c.conversation_id AND v.owner=c.owner
+            WHERE c.id=? AND c.owner=? AND c.conversation_id=? AND c.status='ANSWERED'
+              AND c.delivered_at IS NULL AND c.answer=? AND c.question=?`)
+            .bind(messageId,text,stamp,metadata,row.id,owner,conversationId,row.answer,row.question),
+          db.prepare(`UPDATE chatgpt_consultations SET delivered_at=?
+            WHERE id=? AND owner=? AND conversation_id=? AND status='ANSWERED' AND delivered_at IS NULL
+              AND answer=? AND question=?
+              AND EXISTS(SELECT 1 FROM conversations v WHERE v.id=? AND v.owner=?)
+              AND EXISTS(SELECT 1 FROM archive_messages m WHERE m.id=? AND m.conversation_id=?
+                AND m.role='assistant' AND m.content=? AND m.provenance='chatgpt-consultation:advisory' AND m.metadata=?)`)
+            .bind(stamp,row.id,owner,conversationId,row.answer,row.question,conversationId,owner,messageId,conversationId,text,metadata),
+        ]);
+        if (results?.[1]?.meta?.changes === 1) archived.push({ ...view(row, now()), text });
       }
-      return taken;
+      return archived;
     },
     async get({ id }) {
       await ready();

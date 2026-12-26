@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { createChatGPTConsultationService } from '../src/capabilities/chatgpt-consultation.js';
 
+async function archiveFixture(db, ids=['c1']) {
+  await db.prepare("CREATE TABLE conversations (id TEXT PRIMARY KEY, owner TEXT NOT NULL)").run();
+  await db.prepare(`CREATE TABLE archive_messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
+    role TEXT NOT NULL, content TEXT NOT NULL, timestamp INTEGER NOT NULL, provenance TEXT NOT NULL, metadata TEXT NOT NULL)`).run();
+  for (const id of ids) await db.prepare("INSERT INTO conversations VALUES (?,?)").bind(id,'owner').run();
+}
+
 function fixture(t) {
   const DB = sqliteD1({ maintenanceFence: true });
   t.after(() => DB.close());
@@ -29,15 +36,23 @@ test('a question is redacted, idempotent and answered exactly once', async t => 
   assert.equal((await svc.list()).consultations.length, 0);
 });
 
-test('an answer is delivered once to its conversation and survives an interruption', async t => {
+test('an answer is archived and consumed atomically only in its exact conversation', async t => {
   const f = fixture(t);
+  await archiveFixture(f.DB,['c1','other']);
   const q = await f.svc().request({ question: 'Que faire ?', requestKey: 'k', conversationId: 'c1' });
   await f.svc().answer({ id: q.id, answer: 'Fais Y.' });
-  assert.deepEqual(await f.svc().takeAnswered({ conversationId: 'other' }), []);
-  const taken = await f.svc().takeAnswered({ conversationId: 'c1' });
+  assert.deepEqual(await f.svc().archiveAnswered({ conversationId: 'other' }), []);
+  const taken = await f.svc().archiveAnswered({ conversationId: 'c1' });
   assert.equal(taken.length, 1);
   assert.equal(taken[0].answer, 'Fais Y.');
-  assert.deepEqual(await f.svc().takeAnswered({ conversationId: 'c1' }), []);
+  const saved = await f.DB.prepare('SELECT * FROM archive_messages').first();
+  assert.equal(saved.id, 'chatgpt-consultation:'+q.id);
+  assert.equal(saved.content, taken[0].text);
+  assert.equal(saved.conversation_id, 'c1');
+  assert.equal(saved.provenance, 'chatgpt-consultation:advisory');
+  assert.equal(JSON.parse(saved.metadata).answer_is_advisory,true);
+  assert.deepEqual(await f.svc().archiveAnswered({ conversationId: 'c1' }), []);
+  assert.equal((await f.DB.prepare('SELECT delivered_at FROM chatgpt_consultations WHERE id=?').bind(q.id).first()).delivered_at,1002);
 });
 
 test('an expired question cannot be answered and other owners cannot see it', async t => {
@@ -104,10 +119,55 @@ test('expiration is classified before list limit; expired rows do not hide new p
 test('unscoped answer cannot be consumed by an unrelated conversation, but remains available by id', async t => {
   const f = fixture(t);
   const svc = f.svc();
+  await archiveFixture(f.DB,['different']);
   const request = await svc.request({question:'unscoped',requestKey:'unscoped'});
   await svc.answer({id:request.id,answer:'avis privé'});
-  assert.deepEqual(await svc.takeAnswered({conversationId:'different'}),[]);
+  assert.deepEqual(await svc.archiveAnswered({conversationId:'different'}),[]);
   assert.equal((await svc.get({id:request.id})).answer,'avis privé');
-  assert.equal((await svc.takeAnswered({conversationId:''})).length,1);
-  assert.deepEqual(await svc.takeAnswered({conversationId:''}),[]);
+  assert.deepEqual(await svc.archiveAnswered({conversationId:''}),[]);
+  assert.equal((await f.DB.prepare('SELECT delivered_at FROM chatgpt_consultations').first()).delivered_at,null);
+});
+
+
+test('archive and delivery roll back together on an interrupted transaction; retry is safe', async t => {
+  const f=fixture(t);
+  await archiveFixture(f.DB);
+  const svc=f.svc();
+  const q=await svc.request({question:'Q',conversationId:'c1'});
+  await svc.answer({id:q.id,answer:'A'});
+  await f.DB.prepare(`CREATE TRIGGER abort_delivery BEFORE UPDATE OF delivered_at ON chatgpt_consultations
+    BEGIN SELECT RAISE(ABORT,'interrupted'); END`).run();
+  await assert.rejects(svc.archiveAnswered({conversationId:'c1'}),/interrupted/);
+  assert.equal((await f.DB.prepare('SELECT COUNT(*) AS n FROM archive_messages').first()).n,0);
+  assert.equal((await f.DB.prepare('SELECT delivered_at FROM chatgpt_consultations').first()).delivered_at,null);
+  await f.DB.prepare('DROP TRIGGER abort_delivery').run();
+  assert.equal((await f.svc().archiveAnswered({conversationId:'c1'})).length,1);
+  assert.equal((await f.DB.prepare('SELECT COUNT(*) AS n FROM archive_messages').first()).n,1);
+});
+
+test('two simultaneous renderers produce one advisory archive and one delivery receipt', async t => {
+  const f=fixture(t);
+  await archiveFixture(f.DB);
+  const q=await f.svc().request({question:'Q',conversationId:'c1'});
+  await f.svc().answer({id:q.id,answer:'A'});
+  const results=await Promise.all([f.svc().archiveAnswered({conversationId:'c1'}),f.svc().archiveAnswered({conversationId:'c1'})]);
+  assert.equal(results.flat().length,1);
+  assert.equal((await f.DB.prepare('SELECT COUNT(*) AS n FROM archive_messages').first()).n,1);
+});
+
+test('a foreign conversation, conflicting archive id or absent atomic batch cannot consume advice', async t => {
+  const f=fixture(t);
+  await archiveFixture(f.DB);
+  const svc=f.svc();
+  const q=await svc.request({question:'Q',conversationId:'c1'});
+  await svc.answer({id:q.id,answer:'A'});
+  await f.DB.prepare("UPDATE conversations SET owner='other' WHERE id='c1'").run();
+  assert.deepEqual(await svc.archiveAnswered({conversationId:'c1'}),[]);
+  await f.DB.prepare("UPDATE conversations SET owner='owner' WHERE id='c1'").run();
+  const unavailable=createChatGPTConsultationService({db:{prepare:f.DB.prepare},owner:'owner'});
+  await assert.rejects(unavailable.archiveAnswered({conversationId:'c1'}),{code:'CONSULTATION_ATOMIC_ARCHIVE_REQUIRED'});
+  await f.DB.prepare("INSERT INTO archive_messages VALUES (?, 'c1','assistant','other',1,'other','{}')").bind('chatgpt-consultation:'+q.id).run();
+  assert.deepEqual(await svc.archiveAnswered({conversationId:'c1'}),[]);
+  assert.equal((await f.DB.prepare('SELECT delivered_at FROM chatgpt_consultations').first()).delivered_at,null);
+  assert.equal((await f.DB.prepare('SELECT content FROM archive_messages').first()).content,'other');
 });
