@@ -376,6 +376,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly string labSid, productionSid;
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
     readonly Mutex supervisorLease;
+    readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
     CompanionExecutionContext.LabImageLease engineLease;
     readonly object gate = new object();
     bool stopConfirmed;
@@ -538,6 +539,12 @@ internal sealed class CompanionLabChildJob : IDisposable
             throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE");
         }
         try {
+        // Pin the private working/profile/temp directory ancestry for the
+        // entire supervisor lifetime, including intervals between children.
+        // Recheck the storage while the pinned directory handles are held.
+        var lifetime = new CompanionExecutionContext.LabWorkingDirectoryLease(context);
+        try {
+        context.InspectIsolatedStorageForAdmission(approvedLabSid, productionSid);
         // No named job, no inheritable handle and no breakaway flags.
         var handle = CreateJobObject(IntPtr.Zero, null);
         if (handle == null || handle.IsInvalid) {
@@ -557,6 +564,8 @@ internal sealed class CompanionLabChildJob : IDisposable
         this.productionSid = productionSid;
         this.job = handle;
         this.supervisorLease = lease;
+        this.directoryLease = lifetime;
+        } catch { lifetime.Dispose(); throw; }
         } catch { lease.Dispose(); throw; }
     }
 
@@ -754,7 +763,10 @@ internal sealed class CompanionLabChildJob : IDisposable
             try { job.Dispose(); }
             finally {
                 try { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
-                finally { supervisorLease.Dispose(); }
+                finally {
+                    try { directoryLease.Dispose(); }
+                    finally { supervisorLease.Dispose(); }
+                }
             }
         }
     }

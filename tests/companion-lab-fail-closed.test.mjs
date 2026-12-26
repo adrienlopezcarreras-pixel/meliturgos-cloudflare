@@ -290,3 +290,24 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(fixture, /MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK/);
   assert.match(harness, /'MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK'/);
 });
+
+
+test('native job holds private directory ancestry until supervisor disposal, including after confirmed stop', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const ctor = job.slice(job.indexOf('internal CompanionLabChildJob('), job.indexOf('internal static SortedDictionary'));
+  const acquire = ctor.indexOf('var lifetime = new CompanionExecutionContext.LabWorkingDirectoryLease(context)');
+  const recheck = ctor.indexOf('context.InspectIsolatedStorageForAdmission(approvedLabSid, productionSid)');
+  const create = ctor.indexOf('var handle = CreateJobObject');
+  assert.ok(acquire >= 0 && recheck > acquire && create > recheck);
+  assert.match(ctor, /this\.directoryLease = lifetime;[\s\S]*catch \{ lifetime\.Dispose\(\); throw; \}/);
+  const stop = job.slice(job.indexOf('internal void StopAndConfirm()'), job.indexOf('public void Dispose()'));
+  assert.doesNotMatch(stop, /directoryLease\.Dispose/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*directoryLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
+  assert.match(fixture, /active job directory rename denied/);
+  assert.match(fixture, /directory lease retained until supervisor disposal/);
+  assert.match(fixture, /Directory\.Move\(path,path\+"\.released"\)/);
+  assert.match(harness, /'MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK'/);
+});

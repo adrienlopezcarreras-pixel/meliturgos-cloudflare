@@ -342,6 +342,17 @@ public static class CompanionExecutionContextSmoke
                     using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
                         Check(job.Contains(direct) && job.Contains(grandchild), "both processes are in the same job");
                         Check(!direct.HasExited && !grandchild.HasExited, "both children are active");
+                        // The job, not the short suspended-launch scope,
+                        // owns the private directory handles at this point.
+                        foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                            string moved = path + ".live-moved";
+                            bool blocked = false;
+                            try { Directory.Move(path,moved); }
+                            catch (IOException) { blocked = true; }
+                            catch (UnauthorizedAccessException) { blocked = true; }
+                            finally { if (Directory.Exists(moved)) Directory.Move(moved,path); }
+                            Check(blocked,"active job directory rename denied: "+Path.GetFileName(path));
+                        }
                         job.Dispose();
                         Check(child.WaitForExit(10000) && grandchild.WaitForExit(10000), "closing job terminates all descendants");
                     }
@@ -357,6 +368,11 @@ public static class CompanionExecutionContextSmoke
             File.Move(context.EnginePath, context.EnginePath + ".moved");
             File.Move(context.EnginePath + ".moved", context.EnginePath);
             Console.WriteLine("MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK");
+            foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                Directory.Move(path,path+".released");
+                Directory.Move(path+".released",path);
+            }
+            Console.WriteLine("MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK");
             // Repeat with a fresh native job to qualify an explicit stop
             // independently of the already tested kill-on-close fallback.
             File.Delete(Path.Combine(temp, "child.ready"));
@@ -380,6 +396,12 @@ public static class CompanionExecutionContextSmoke
                         job.StopAndConfirm();
                         Check(child.WaitForExit(1000) && grandchild.WaitForExit(1000), "explicit stop confirms descendant exit");
                         job.StopAndConfirm(); // only a previously confirmed stop is idempotent
+                        bool blockedAfterStop = false;
+                        try { Directory.Move(temp,temp+".stopped"); }
+                        catch (IOException) { blockedAfterStop = true; }
+                        catch (UnauthorizedAccessException) { blockedAfterStop = true; }
+                        finally { if (Directory.Exists(temp+".stopped")) Directory.Move(temp+".stopped",temp); }
+                        Check(blockedAfterStop,"directory lease retained until supervisor disposal");
                     }
                     bool rejected = false;
                     try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
