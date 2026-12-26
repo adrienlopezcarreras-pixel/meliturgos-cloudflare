@@ -5,6 +5,7 @@ import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
+import { createConnection } from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +130,51 @@ test('real loopback listener retains exact halted association after database clo
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_commands'").get().n,0);
     }finally{db.close();}
   }finally{if(listener)await listener.close();}
+});
+
+test('HTTP expectation admission refuses unauthorized routes and oversized bodies before 100 Continue',async t=>{
+  const f=fixture(t);f.provision();const listener=await startLabPairingListener(f);
+  try{
+    async function expectRefused(path,headers,expected){
+      await new Promise((ok,fail)=>{
+        const req=request({host:'127.0.0.1',port:17693,path,method:'POST',
+          headers:{'content-type':'application/json','content-length':100,expect:'100-continue',...headers}},res=>{
+          res.resume();res.once('end',()=>{try{assert.equal(res.statusCode,expected);ok();}catch(e){fail(e);}});
+        });
+        req.setTimeout(3000,()=>req.destroy(Error('expectation admission timeout')));
+        req.once('error',fail);
+        req.once('continue',()=>{req.destroy();fail(Error('unexpected 100 Continue'));});
+        req.flushHeaders();
+      });
+    }
+    await expectRefused('/api/max3/lab/commands/next',{},403);
+    await expectRefused('/api/max3/lab/pairing/confirm',{authorization:'Bearer fixture'},403);
+    await expectRefused('/api/max3/lab/pairing/confirm',{host:'localhost:17693'},403);
+    await expectRefused('/api/max3/lab/pairing/confirm',{'content-length':2049},413);
+    assert.equal((await post('pairing/proof',f.ticket)).status,200);
+    const db=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name),['max3_lab_database_identity']);}
+    finally{db.close();}
+  }finally{await listener.close();}
+});
+
+test('HTTP upgrade and CONNECT never establish a laboratory tunnel',async t=>{
+  const f=fixture(t);f.provision();const listener=await startLabPairingListener(f);
+  try{
+    async function refuseTunnel(message){
+      await new Promise((ok,fail)=>{
+        const socket=createConnection({host:'127.0.0.1',port:17693});let bytes=0;
+        socket.setTimeout(3000,()=>socket.destroy(Error('tunnel refusal timeout')));
+        socket.once('connect',()=>socket.write(message));
+        socket.on('data',data=>{bytes+=data.length;});
+        socket.on('error',error=>{if(error.code!=='ECONNRESET')fail(error);});
+        socket.once('close',()=>{try{assert.equal(bytes,0);ok();}catch(e){fail(e);}});
+      });
+    }
+    await refuseTunnel('GET /api/max3/lab/status HTTP/1.1\r\nHost: 127.0.0.1:17693\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    await refuseTunnel('CONNECT 127.0.0.1:17693 HTTP/1.1\r\nHost: 127.0.0.1:17693\r\n\r\n');
+    assert.equal((await post('pairing/proof',f.ticket)).status,200);
+  }finally{await listener.close();}
 });
 
 test('missing DB, foreign schema, wrong marker, hardlinked DB and ambiguous modes fail before listening',async t=>{

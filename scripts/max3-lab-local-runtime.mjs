@@ -336,16 +336,23 @@ export async function startLabPairingListener({databasePath,config}={}){
   const env=Object.freeze({...validated.config,LAB_DB:local.db});
   const send=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','connection':'close'});res.end(JSON.stringify(value));};
   const error=(res,status)=>send(res,status,{ok:false,code:'MAX3_LAB_LOCAL_HTTP_REFUSED'});
-  const server=createServer({requestTimeout:10000,headersTimeout:5000,connectionsCheckingInterval:1000,maxHeaderSize:8192},async(req,res)=>{
+  // Node's default Expect: 100-continue handling sends an interim success
+  // before the request listener runs. Apply the same admission gate before
+  // acknowledging a body, including on the unauthenticated loopback port.
+  function admit(req,res){
+    if(stopping){req.destroy();return false;}
+    if(req.socket.remoteAddress!==HOST||req.socket.localAddress!==HOST||
+      req.headers.host!==HOST+':'+PORT||req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==='host').length!==1||
+      req.method!=='POST'||!ROUTES.has(req.url)||
+      ['authorization','cookie','forwarded','x-forwarded-host','x-forwarded-for','x-forwarded-proto','upgrade'].some(k=>req.headers[k]!==undefined)){
+      req.resume();error(res,403);return false;
+    }
+    if(Number(req.headers['content-length']||0)>2048){req.resume();error(res,413);return false;}
+    return true;
+  }
+  async function handle(req,res){
     try{
-      if(stopping){req.destroy();return;}
-      if(req.socket.remoteAddress!==HOST||req.socket.localAddress!==HOST||
-        req.headers.host!==HOST+':'+PORT||req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==='host').length!==1||
-        req.method!=='POST'||!ROUTES.has(req.url)||
-        ['authorization','cookie','forwarded','x-forwarded-host','x-forwarded-for','x-forwarded-proto'].some(k=>req.headers[k]!==undefined)){
-        req.resume();error(res,403);return;
-      }
-      if(Number(req.headers['content-length']||0)>2048){req.resume();error(res,413);return;}
+      if(!admit(req,res))return;
       const chunks=[];let total=0;
       for await(const chunk of req){
         total+=chunk.length;
@@ -359,7 +366,15 @@ export async function startLabPairingListener({databasePath,config}={}){
       if(stopping||res.destroyed){res.destroy();return;}
       send(res,response.status,value);
     }catch{if(!res.headersSent&&!res.destroyed)error(res,503);else res.destroy();}
+  }
+  const server=createServer({requestTimeout:10000,headersTimeout:5000,connectionsCheckingInterval:1000,maxHeaderSize:8192},handle);
+  server.on('checkContinue',(req,res)=>{
+    if(!admit(req,res))return;
+    res.writeContinue();void handle(req,res);
   });
+  // No alternate protocol or HTTP tunnel is part of the laboratory API.
+  server.on('upgrade',(_req,socket)=>socket.destroy());
+  server.on('connect',(_req,socket)=>socket.destroy());
   server.maxConnections=16;
   try{
     await new Promise((ok,fail)=>{server.once('error',fail);server.listen({host:HOST,port:PORT,exclusive:true},ok);});
