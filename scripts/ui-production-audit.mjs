@@ -307,9 +307,11 @@ export function releaseAuditReport(observations = [], { sha = '', baseUrl = '' }
     events_checked:Number.isSafeInteger(r.activity.events_checked) ? r.activity.events_checked : 0,
   }));
   const complete = pairedObservations(rows, AUDIT_VIEWPORTS);
-  const activityComplete = !activity.length || AUDIT_VIEWPORTS.every(v =>
-    activity.some(a => a.viewport === v.name && a.status === 'PASS' && a.events_checked >= 2)) &&
-    activity.every(a => a.status === 'PASS');
+  const activityComplete = AUDIT_VIEWPORTS.every(v => {
+    const overview = rows.find(r => r.viewport === v.name && r.path === '/professor' && r.panel === 'overview');
+    return overview?.activity?.status === 'PASS' && Number.isSafeInteger(overview.activity.events_checked)
+      && overview.activity.events_checked >= 2;
+  }) && activity.length === AUDIT_VIEWPORTS.length;
   const pinned = /^[a-f0-9]{40}$/i.test(String(sha || ''))
     && rows.every(r => !('tested_sha' in r) || r.tested_sha === sha.toLowerCase());
   return {

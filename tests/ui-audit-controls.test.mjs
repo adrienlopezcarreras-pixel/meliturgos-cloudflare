@@ -76,14 +76,14 @@ test('the recipe checks keyboard, focus, disabled states and restoration on desk
     'UI_DISABLED_CONTROL_STILL_FOCUSABLE', 'UI_FOCUS_NOT_RESTORED', 'UI_HORIZONTAL_SCROLL']);
   assert.match(broken[0].detail, /mobile/);
   const sha = 'a'.repeat(40);
-  const full = releaseAuditReport([clean, { ...clean, viewport: 'mobile' }], { sha, baseUrl: 'https://mel.example' });
-  assert.equal(full.tested_sha, sha);
-  assert.equal(full.viewports_complete, true);
-  assert.equal(full.conclusive, true);
-  const unpinned = releaseAuditReport([clean, { ...clean, viewport: 'mobile' }], { sha: 'main' });
-  assert.equal(unpinned.tested_sha, null, 'a branch name is not a tested revision');
-  assert.equal(unpinned.conclusive, false);
-  assert.equal(releaseAuditReport([clean], { sha }).conclusive, false, 'desktop alone never concludes');
+  const full = releaseAuditReport([clean,{...clean,viewport:'mobile'}],{sha,baseUrl:'https://mel.example'});
+  assert.equal(full.tested_sha,sha);
+  assert.equal(full.viewports_complete,false, 'paired partial observations are not a complete audit');
+  assert.equal(full.conclusive,false);
+  const unpinned = releaseAuditReport([clean,{...clean,viewport:'mobile'}],{sha:'main'});
+  assert.equal(unpinned.tested_sha,null);
+  assert.equal(unpinned.conclusive,false);
+  assert.equal(releaseAuditReport([clean],{sha}).conclusive,false);
   assert.equal(releaseAuditReport([], { sha }).conclusive, false);
 });
 
