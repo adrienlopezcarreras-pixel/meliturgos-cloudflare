@@ -150,6 +150,41 @@ test('bridge rejects missing authorization when token is configured', async () =
   assert.equal((await r.json()).code, 'BRIDGE_AUTH_REQUIRED');
 });
 
+test('retired MAX2 jobs cannot be explicitly claimed while ordinary Companion jobs remain eligible', async () => {
+  const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+  const makePrepared=async(id,requested_by)=>{
+    const job=await repository.create({id,requested_by,goal:'fixture'});
+    const requestId='teacher-'+id;
+    await repository.update(id,{
+      status:'TEACHER_APPROVED',
+      files_json:[{path:'src/fixture.js',content:'export const fixture = true;'}],
+      tests_json:[{command:'node --test'}],
+      result_json:{
+        teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},
+          review:{request_id:requestId,verdict:'APPROVE_PLAN',development_allowed:true}},
+        bridge_preparation:{status:'READY',teacher_request_id:requestId,
+          candidate_branch:'candidate/fixture',candidate_sha:'a'.repeat(40)},
+      },
+    });
+    return job;
+  };
+  const retired=await makePrepared('retired-max2-job','mel-autonomy');
+  await makePrepared('ordinary-companion-job','professor');
+  const retiredEnv={...env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true'};
+  for(const mode of [retiredEnv,{...retiredEnv,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'false'}]){
+    const explicit=await devRuntime(new Request('http://x/api/dev-bridge/claim',{
+      method:'POST',headers:auth,body:JSON.stringify({job_id:retired.id}),
+    }),mode,{repository});
+    assert.equal(explicit.status,409);
+    assert.equal((await explicit.json()).code,'MAX2_RETIRED');
+    assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+  }
+
+  const claimed=await repository.claim({excludeAutonomy:true});
+  assert.equal(claimed.id,'ordinary-companion-job');
+  assert.equal((await repository.get(retired.id)).status,'TEACHER_APPROVED');
+});
+
 
 test('runtime without D1 fails closed instead of simulating persistent jobs', async () => {
   const response = await devRuntime(
@@ -222,4 +257,21 @@ test('bridge autonomy tick still requires bridge authentication', async () => {
   assert.equal(response.status, 401);
   assert.equal(calls, 0);
   assert.equal((await response.json()).code, 'BRIDGE_AUTH_REQUIRED');
+});
+
+test('MAX3 manual tick delegates to MAX3 runtime without legacy cloud bridge dispatch',async()=>{
+  const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+  let ticks=0,dispatches=0;
+  const response=await devRuntime(new Request('http://x/api/dev-bridge/autonomy/tick',{
+    method:'POST',headers:auth,body:'{}',
+  }),{...env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}, {
+    repository,runAutonomyTick:async()=>{ticks++;return {ok:true,status:'MAX3_ASSIGNED',advanced:true};},
+    dispatchCloudBridge:async()=>{dispatches++;throw Error('legacy dispatch forbidden');},
+  });
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.tick.status,'MAX3_ASSIGNED');
+  assert.deepEqual(body.cloud_dispatch,{status:'SKIPPED',code:'MAX2_RETIRED'});
+  assert.equal(ticks,1);
+  assert.equal(dispatches,0);
 });

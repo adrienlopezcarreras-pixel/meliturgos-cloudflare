@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { getAutonomyControl, setAutonomyControl, rememberedReleaseMax, shouldResumeAfterRollback, shouldRestoreOwnerMax } from '../src/evolution/autonomy-control.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
@@ -26,6 +29,47 @@ async function restore(db,{sha=SHA,prepare=async()=>ready(sha),tick=async()=>({o
 }
 async function usingDb(fn){const db=sqliteD1();try{await fn(db);}finally{db.close();}}
 
+test('retirement release requires the owner manual approval, including for push and autonomous dispatch',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const step=workflow.split('      - name: Require owner approval for retirement release\n')[1]?.split('\n      - name:')[0];
+ assert.ok(step);
+ const script=step.split('        run: |\n')[1].split('\n').map(line=>line.slice(10)).join('\n');
+ const run=values=>spawnSync('bash',['-c',script],{env:{...process.env,
+   GITHUB_EVENT_NAME:'workflow_dispatch',AUTONOMOUS_DISPATCH:'false',
+   APPROVAL:'DEPLOY_APPROVED',GITHUB_ACTOR:'owner',GITHUB_TRIGGERING_ACTOR:'owner',
+   GITHUB_REPOSITORY_OWNER:'owner',...values}});
+ assert.equal(run({}).status,0);
+ for(const values of [
+   {GITHUB_EVENT_NAME:'push'},
+   {AUTONOMOUS_DISPATCH:'true'},
+   {APPROVAL:'AUTONOMOUS_POLICY'},
+   {GITHUB_ACTOR:'other'},
+   {GITHUB_TRIGGERING_ACTOR:'other'},
+ ]) assert.notEqual(run(values).status,0,JSON.stringify(values));
+});
+
+test('retirement blocks automatic Worker rollback before D1 or Cloudflare mutation',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const rollback=workflow.split('      - name: Automatic rollback on failed production verification')[1];
+ const guard=rollback.indexOf('if [ -f src/evolution/max2-retirement.js ]; then');
+ const stopped=rollback.indexOf('exit 57',guard);
+ assert.ok(guard>=0 && stopped>guard);
+ for(const mutation of ['release-rollback-restore','npx wrangler rollback']) {
+   assert.ok(rollback.indexOf(mutation)>stopped, mutation);
+ }
+ const prefix=rollback.split('        run: |\n')[1].split('          test -n "${PREVIOUS_CLOUDFLARE_VERSION_ID:-}"')[0]
+   .split('\n').map(line=>line.slice(10)).join('\n');
+ const dir=mkdtempSync(join(tmpdir(),'mel-retirement-rollback-'));
+ try {
+   mkdirSync(join(dir,'src/evolution'),{recursive:true});
+   writeFileSync(join(dir,'src/evolution/max2-retirement.js'),'');
+   writeFileSync(join(dir,'production-deploy-started.marker'),'');
+   const result=spawnSync('bash',['-c',prefix],{cwd:dir,encoding:'utf8'});
+   assert.equal(result.status,57,result.stderr);
+   assert.match(result.stdout,/Automatic rollback blocked/);
+ } finally { rmSync(dir,{recursive:true}); }
+});
+
 test('release workflow retains predeploy MAX intent only through a technical pause',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/const predeployChoice=process\.env\.PREVIOUS_MAX_AUTONOMY==='true'/);
@@ -37,6 +81,10 @@ test('release workflow retains predeploy MAX intent only through a technical pau
 test('MAX2 rollback resumes only after stable version proof and then requests a runtime tick',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  const rollback=workflow.slice(workflow.indexOf('      - name: Automatic rollback on failed production verification'));
+ assert.match(workflow,/name: Detect MAX2 retirement release/);
+ assert.match(workflow,/process\.env\.MAX2_RETIREMENT_RELEASE==='true'/);
+ assert.match(workflow,/config\?\.vars\?\.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'/);
+ assert.match(workflow,/RELEASE_SHA_PREDATES_MAX2_RETIREMENT/);
  const positions=[
   'npx wrangler rollback "${PREVIOUS_CLOUDFLARE_VERSION_ID}"',
   'node scripts/read-production-provenance.mjs > rollback-production-provenance.json',

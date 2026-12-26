@@ -1,6 +1,6 @@
 import { recoverVerificationEvidence } from './verification-evidence-repair.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
-import {max2OnlyRuntime,max2OnlyDisabledReason} from './max2-runtime-handoff.js';
+import {max2OnlyRuntime,max2OnlyDisabledReason,max2ProductionRetired,MAX2_RETIRED} from './max2-runtime-handoff.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { beginAutomaticRepair, repairLane, scopeRepairRepository } from './autonomy-repair.js';
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
@@ -1018,6 +1018,12 @@ export async function releaseExhaustedRepairFocus(db, control, job, memoryState 
 }
 
 export async function runAutonomyRuntimeTick(env, options = {}) {
+  if (max2ProductionRetired(env)) return {
+    ok: true, status: MAX2_RETIRED, advanced: false,
+    progress: { advanced: false, events: [], work_remaining: true,
+      waiting_external: true, block_reason: MAX2_RETIRED },
+    max2: { kind: 'WAIT', code: MAX2_RETIRED, releaseAuthorized: false, cloudFallbackAllowed: false },
+  };
   setRuntimeRoadmapRegressions(await activeRoadmapRegressions(env?.DB).catch(() => []));
   let control = await getAutonomyControl(env?.DB, { memoryState: options.autonomyControlState || null });
   if (isLegacyOwnerMaxStop(control)) {

@@ -50,6 +50,8 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
  assert.equal(f.dispatches(),5);
  const before=(await read()).result_json.max2_local_journal;
  const [first,failed]=before;
+ const failedRow=await f.db.prepare('SELECT finished_at FROM computer_commands WHERE id=?').bind(failed.commandId).first();
+ assert.ok(Number.isSafeInteger(failedRow?.finished_at));
  const real=Date.now;
  try{
   if(expiry){
@@ -60,14 +62,14 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
    assert.equal(f.dispatches(),5);
    assert.deepEqual((await read()).result_json.max2_local_journal,before);
    await releaseAutonomyRuntimeLease({db:f.db,owner:f.lease});
-   Date.now=()=>failed.deadlineAt+500;
+   Date.now=()=>failedRow.finished_at+1;
    f.lease='new-expiry-lease';
    assert.equal((await tryAcquireAutonomyRuntimeLease({db:f.db,owner:f.lease,now:Date.now()})).acquired,true);
   }
   const refused=await tick();
   assert.equal(refused.max2.code,cooldown,JSON.stringify(refused.max2));
   assert.equal(f.dispatches(),5);
-  Date.now=()=>expiry?failed.deadlineAt+62000:real()+62000;
+  Date.now=()=>failedRow.finished_at+62000;
   const sample=async cpu=>{
    const m=JSON.parse((await f.db.prepare("SELECT metadata FROM computer_devices WHERE id='pc-1'").first()).metadata);
    m.engine_heartbeat_at=Date.now();
@@ -99,7 +101,7 @@ export async function checkCpuPlanRecovery({f,tick,read,stage}){
     // Advance only the polling deadline after a failed compare-and-swap.
     // The transport must still observe the absent, never-dispatched ID.
     if(raced&&sql.startsWith('SELECT status,result_json,error_code')&&sql.includes('computer_commands'))
-     Date.now=()=>real()+(expiry?400000:200000);
+      Date.now=()=>failedRow.finished_at+(expiry?400000:200000);
     return prepare(sql);
    };
    await tick();

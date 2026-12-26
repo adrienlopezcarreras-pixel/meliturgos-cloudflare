@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 
 export const RELEASE_BRANCH = 'release/mel-hardware-v0.1.0';
 export const REPO = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
@@ -183,15 +183,19 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  requestAutonomousRelease({
-    token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
-    requireProtectedRefs: process.env.MEL_REQUIRE_PROTECTED_REFS === 'true',
-    completedReleaseSha: process.env.MEL_CATCHUP_COMPLETED_SHA || '',
-    completedReleaseRunId: process.env.MEL_CATCHUP_COMPLETED_RUN_ID || '',
-    skipPreviouslyCompletedSha: process.env.MEL_SKIP_ALREADY_ATTEMPTED_SHA === 'true',
-    batchWindowMs: Number(process.env.MEL_RELEASE_BATCH_WINDOW_MS || 0),
-    fullR2Backup: process.env.MEL_FULL_R2_BACKUP === 'true',
-  })
+  const retirementPolicy = existsSync(new URL('../src/evolution/max2-retirement.js', import.meta.url));
+  const decision = retirementPolicy
+    ? Promise.resolve({ accepted: false, reason: 'OWNER_DEPLOY_APPROVAL_REQUIRED' })
+    : requestAutonomousRelease({
+      token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
+      requireProtectedRefs: process.env.MEL_REQUIRE_PROTECTED_REFS === 'true',
+      completedReleaseSha: process.env.MEL_CATCHUP_COMPLETED_SHA || '',
+      completedReleaseRunId: process.env.MEL_CATCHUP_COMPLETED_RUN_ID || '',
+      skipPreviouslyCompletedSha: process.env.MEL_SKIP_ALREADY_ATTEMPTED_SHA === 'true',
+      batchWindowMs: Number(process.env.MEL_RELEASE_BATCH_WINDOW_MS || 0),
+      fullR2Backup: process.env.MEL_FULL_R2_BACKUP === 'true',
+    });
+  decision
     .then(result => {
       console.log(JSON.stringify(result));
       const outcome = result.accepted ? 'DISPATCHED' : 'DEFERRED';

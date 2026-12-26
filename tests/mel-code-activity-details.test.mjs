@@ -71,23 +71,24 @@ async function historyPanel(t,data){
 }
 const meta=node=>node.querySelector('.mel-code-live-meta').textContent;
 
-test('MAX2 history distinguishes blocked, waiting and unknown without manufacturing a live run',async t=>{
- const job={id:'fixture',updated_at:1700000000000,status:'WAITING_TEACHER',queue_state:'ACTIVE',
-  max2_stage:'BLOCKED',status_text:'Teacher attend le PC autorisé.',token:'fixture-value'};
+test('activity history distinguishes blocked, waiting and unknown without manufacturing a live run',async t=>{
+ const job={id:'fixture',updated_at:1700000000000,status:'BLOCKED',queue_state:'ACTIVE',
+  status_text:'Teacher attend le PC autorisé.',token:'fixture-value'};
  const panel=await historyPanel(t,{jobs:[job]});
  const row=panel.entries()[0];
  assert.match(meta(row),/bloqué$/);
- assert.match(row.firstChild.textContent,/Teacher attend le PC/);
+ assert.match(row.firstChild.textContent,/Tâche fixture · BLOCKED/);
+ assert.match(row.textContent,/Teacher attend le PC/);
  assert.doesNotMatch(row.firstChild.textContent,/WAITING_TEACHER/);
  assert.doesNotMatch(row.textContent,/fixture-value/);
  row.querySelector('details').open=true;
- job.max2_stage='RECEIPT';job.status_text='Commande enregistrée.';
+ job.status='WAITING';job.status_text='Commande enregistrée.';
  await panel.refresh();
  assert.equal(panel.entries().length,1);
  assert.ok(row.querySelector('details').open);
  assert.match(meta(row),/en attente$/);
- assert.match(row.firstChild.textContent,/Commande enregistrée/);
- job.max2_stage='REFRESH';
+ assert.match(row.textContent,/Commande enregistrée/);
+ job.status='UNKNOWN';
  await panel.refresh();
  assert.match(meta(row),/à confirmer$/);
 });
@@ -123,14 +124,14 @@ test('neither a substring nor a missing step receipt proves success or current e
  expect('exec-step-','à confirmer');expect('exec-test-','échec');
 });
 
-test('the code history distinguishes a finished planning-only mandate from an inference still awaited',async t=>{
+test('the code history keeps a Teacher-approved plan distinct from runtime execution',async t=>{
  const job={id:'sample',updated_at:1700000000000,status:'TEACHER_APPROVED',queue_state:'ACTIVE',
-  max2_stage:'EVIDENCE',max2_blocked:true,status_text:'Planification terminée. Aucun code préparé.'};
+  status_text:'Planification terminée. Aucun code préparé.'};
  const panel=await historyPanel(t,{jobs:[job]});
  const row=panel.entries()[0];
- assert.match(meta(row),/bloqué$/);
- assert.match(row.firstChild.textContent,/Aucun code préparé/);
- job.max2_blocked=false;job.status_text='Planification locale · 1/2 réponses enregistrées.';
+ assert.match(meta(row),/en attente$/);
+ assert.match(row.textContent,/Aucun code préparé/);
+ job.status_text='Planification locale · 1/2 réponses enregistrées.';
  await panel.refresh();
  assert.match(meta(row),/en attente$/);
 });

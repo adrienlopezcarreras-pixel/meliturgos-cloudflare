@@ -310,8 +310,6 @@ on:
       - 'src/memory/unified-memory-proof.js'
       - 'src/pages/chat-rich-renderer.js'
       - 'src/pages/full-interface-v2.js'
-      - 'src/pages/max2-owner-mandate-ui.js'
-      - 'tests/max2-owner-mandate-ui.test.mjs'
       - 'scripts/read-max2-ollama-inventory.mjs'
       - 'tests/max2-ollama-inventory.test.mjs'
       - 'src/pages/full-mode-control-enhancer.js'

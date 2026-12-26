@@ -103,18 +103,19 @@ test('Professor Work routes remain usable with owner auth while privileged bridg
   assert.ok(index.includes('requireAuth(request, env)'), 'owner Work route must retain owner authentication');
 });
 
-test('manual autonomy control is canonical in Professor and uses real authenticated endpoints', async () => {
+test('MEL cycle and pause controls are canonical in Professor and use authenticated endpoints', async () => {
   const [page, index, autonomy] = await Promise.all([
     read('src/pages/full-interface-v2.js'),
     read('src/index.js'),
     read('src/evolution/autonomy-api.js'),
   ]);
-  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/max','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) {
+  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) {
     assert.ok(page.includes(path), `canonical Professor missing ${path}`);
   }
-  for (const id of ['melFullMax','melFullCycle','melFullStop','melFullActivity']) {
+  for (const id of ['melFullCycle','melFullStop','melFullActivity']) {
     assert.ok(sourceHasHtmlId(page,id), `canonical top control missing ${id}`);
   }
+  assert.doesNotMatch(page,/melFullMax|\/api\/gen2\/autonomy\/max/);
   assert.ok(!index.includes('mvp-behavior-enhancer'), 'hot path must not inject a second Professor controller');
   for (const path of ['/api/gen2/autonomy/state', '/api/gen2/autonomy/tick']) {
     assert.ok(autonomy.includes(path), `autonomy backend missing ${path}`);

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { OBJECTIVE_PANEL_SOURCE } from '../src/pages/objective-panel-runtime.js';
 import { CHAT_CHANNEL_SOURCE } from '../src/pages/chat-channel-filter.js';
-import { MAX2_MANDATE_SOURCE } from '../src/pages/max2-owner-mandate-ui.js';
 import { onRequestGet as renderNormal } from '../src/pages/mvp-interface-v3.js';
 import { NORMAL_RUNTIME_SOURCE } from '../src/pages/mvp-runtime.js';
 import { onRequestGet as renderFull } from '../src/pages/full-interface-v2.js';
@@ -36,7 +35,7 @@ function assertIdButtonsWired(html, source, label) {
   const ids = idButtonIds(html);
   // Floating objective controls live in the dedicated Professor runtime.
   // Audit that runtime together with the canonical page, not markup alone.
-  if (label === 'full interface') source += '\n' + OBJECTIVE_PANEL_SOURCE + '\n' + MAX2_MANDATE_SOURCE;
+  if (label === 'full interface') source += '\n' + OBJECTIVE_PANEL_SOURCE;
   const aliases = new Map();
   // Both q('#id') aliases and document.getElementById('id') aliases
   // are real listener bindings. Keep checking the alias for an actual
@@ -113,7 +112,7 @@ test('full-mode canonical controls and navigation all have a click path', async 
     'chatCapRefresh','chatSend','resumeLatestChat','refreshSkills','multiRun','workCreate','workRefresh',
     'memoryRefresh','chatgptStatusRefresh','chatgptImport','freeLoraRefresh',
     'codeSelfCheck','diagCaps','diagRoadmap','diagAug',
-    'melFullMax','melFullCycle','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
+    'melFullCycle','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
     'melRunBenchmark','melPrepareLora','mobileMoreNav',
   ];
   for (const id of ids) {
@@ -233,11 +232,4 @@ test('capabilities view never promotes healthy registration to verified executio
   assert.ok(!source.includes('100 % OPÉRATIONNEL · '));
   assert.ok(source.includes('Les XP témoignent de la progression'));
   assert.ok(source.includes('Santé OK, non exécutées'));
-});
-
-test('MAX2 mandate buttons have explicit wired handlers, not mere DOM lookups',()=>{
-  const ids=['melFullMax2Mandate','mobileMax2Mandate','max2MandateRefresh','max2MandateRead','max2MandateSend','max2MandateClose'];
-  const html=ids.map(id=>'<button id="'+id+'" type="button">Action</button>').join('');
-  assert.deepEqual(assertIdButtonsWired(html,MAX2_MANDATE_SOURCE,'MAX2 runtime'),ids);
-  assert.throws(()=>assertIdButtonsWired('<button id="max2MandateSend">Action</button>',"document.getElementById('max2MandateSend');",'MAX2 runtime'),/missing handler/);
 });

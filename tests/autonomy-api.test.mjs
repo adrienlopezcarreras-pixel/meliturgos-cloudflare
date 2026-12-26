@@ -414,6 +414,19 @@ test('owner can persist and replace a pending MAX2 plan stop without claiming it
   assert.equal(f.aiCalls.length,0);
 });
 
+test('MAX2 launch projection reports retirement without exposing an enabled runtime',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/state?view=launch',
+  {headers:{authorization:authHeader()}}),env,{repository:f.repository,autonomyControlState:{control:null}});
+ assert.equal(response.status,200);
+ const body=await response.json();
+ assert.equal(body.runtime_configuration.engine,'MAX2_RETIRED');
+ assert.equal(body.runtime_configuration.disabled_reason,'MAX2_RETIRED');
+ assert.equal(body.runtime_configuration.runtime_enabled,false);
+ assert.equal(body.runtime_configuration.local_runtime_enabled,false);
+});
+
 test('a busy runtime lease does not lose a pending owner stop request in D1', async t => {
   const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
   const {tryAcquireAutonomyRuntimeLease}=await import('../src/evolution/autonomy-runtime-lease.js');
@@ -729,6 +742,26 @@ test('MAX2_ONLY rejects disabled MAX and resume before preparation, but permits 
   assert.equal(calls,0);
  }
 });
+
+test('retired production rejects MAX2 restart and mission admission but preserves owner STOP',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RETIRED:'true',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ let preparations=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:null},
+  prepareLaunch:async()=>{preparations++;throw Error('retired MAX2 must not prepare a launch');}};
+ const request=(path,body)=>new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',
+  headers:{authorization:authHeader(),'content-type':'application/json'},body:JSON.stringify(body)});
+ const launch=await maybeHandleAutonomyApi(request('max',{enabled:true}),env,options);
+ assert.equal(launch.status,409);
+ assert.equal((await launch.json()).code,'MAX2_RETIRED');
+ const next=await maybeHandleAutonomyApi(request('next-mission',{}),env,options);
+ assert.equal(next.status,409);
+ assert.equal((await next.json()).code,'MAX2_RETIRED');
+ assert.equal(preparations,0);
+ const stop=await maybeHandleAutonomyApi(request('max',{enabled:false}),env,options);
+ assert.equal(stop.status,200);
+ assert.equal((await stop.json()).control.paused,true);
+});
 test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled',async()=>{
  const f=fixture();let calls=0;
  const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
@@ -789,7 +822,7 @@ test('authenticated state observes MAX2 configuration without starting a cycle',
   }
 });
 
-test('MAX2 status presentation preserves observed veto when control is repainted',async()=>{
+test('generic MAX status preserves a disabled-runtime veto without exposing retired controls',async()=>{
   const {readFileSync}=await import('node:fs');
   const {runInNewContext}=await import('node:vm');
   const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
@@ -804,15 +837,20 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.match(qs('#melFullMax').textContent,/MAX2 bloqué/);
+  assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog/);
+  assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
   const note=paint.runtimeConfigurationText(runtime);
   assert.match(note,/SHA distincts/);
-  assert.match(note,/MAX2_RUNTIME_DISABLED/);
+  assert.match(note,/moteur indisponible/);
   assert.match(note,/sans preuve de travail local/);
+  assert.doesNotMatch(note,/MAX2|MAX3/);
   paint.renderAutonomy({control});
   assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
+  paint.renderAutonomy({control,runtime_configuration:{engine:'MAX2_RETIRED',disabled_reason:'MAX2_RETIRED'}});
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
 });
 
 test('authenticated MAX2 initial cutover draft uses only exact local evidence and never writes or invokes',async()=>{
@@ -893,35 +931,11 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  assert.equal(f.aiCalls.length,0);
 });
 
-test('MAX2 current admission status explains CPU without confusing metadata with execution',async()=>{
+test('retired MAX2 admission details are absent from the generic owner interface',async()=>{
  const {readFileSync}=await import('node:fs');
- const {runInNewContext}=await import('node:vm');
  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
- const start=src.indexOf('function max2LocalAdmissionText('),end=src.indexOf('let autonomyRefreshFlight=null;',start);
- assert.ok(start>=0&&end>start);
- const format=runInNewContext(src.slice(start,end)+'\nmax2LocalAdmissionText');
- const base={schema:'mel.max2.local-release-preflight/v1',production_readiness:false,provider_invocation_attempted:false,
-  activation_authorized:false,cloud_invocation_allowed:false,local_readiness:'WAIT',reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'};
- assert.match(format({...base,reason_detail:'CPU_AT_OR_ABOVE_TARGET'}),/CPU à 15 % ou plus.*aucun repli distant/);
- assert.match(format({...base,reason_detail:'IDLE_SLOT_NOT_CONFIRMED'}),/créneau inactif non confirmé/);
- assert.match(format({...base,local_readiness:'READY',reason:'LOCAL_ADMISSION_METADATA_READY'}),/aucune exécution Ollama démontrée/);
- assert.match(format({...base,production_readiness:true}),/preuve non vérifiable/);
- assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
- assert.match(format({...base,reason:'toString'}),/motif non classifié/);
- for(const threshold_percent of [70,80])assert.match(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent}}),new RegExp('seuil de '+threshold_percent+' %'));
- assert.doesNotMatch(format({...base,reason:'PC_CPU_BUSY',reason_detail:{threshold_percent:99}}),/99/);
- for(const [reason,expected] of [
-  ['MAX2_REVIEW_DEVICE_CHANGED',/PC connecté ne correspond pas au PC autorisé/],
-  ['MAX2_ONE_CLICK_POLICY_UNAVAILABLE',/vérifier le PC et les modèles locaux/],
-  ['PC_CPU_BUSY',/charge CPU trop élevée/],['COMPUTE_BUSY',/créneau de calcul occupé/],
-  ['MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED',/journal COMPANION à réconcilier/],
-  ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],
-  ['INSUFFICIENT_FREE_RAM',/mémoire disponible insuffisante/],['PC_PRIORITY',/priorité au PC/],
-  ['COMPANION_OFFLINE_OR_NOT_AUTHORIZED',/hors ligne ou non autorisé/],
-  ['COMPUTE_PROFILE_DISABLED',/profil de calcul désactivé/],['COMPANION_UNAVAILABLE',/Companion indisponible/],
-  ['LOCAL_DB_UNAVAILABLE',/base locale indisponible/]])
-   assert.match(format({...base,reason}),expected);
- assert.match(format(null),/non vérifiée/);
+ assert.doesNotMatch(src,/function max2LocalAdmissionText\(/);
+ assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
 });
 
 test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{
@@ -962,27 +976,29 @@ test('one-click MAX2 rejects a stale or missing observed control before launch p
 });
 
 
-test('isolated preview explicitly runs the MAX2-only supervised lane without changing production flags', async () => {
+test('isolated preview and production keep MAX2 disabled despite legacy enable flags', async () => {
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const preview = config.env.preview.vars;
   const production = config.vars;
   assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
   assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
   assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RETIRED, 'true');
   assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
-  assert.equal(max2OnlyDisabledReason(preview), null);
+  assert.equal(max2OnlyDisabledReason(preview), 'MAX2_RETIRED');
   assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RETIRED, 'true');
   assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
   for (const engine of [undefined, null, 'MAX1', '', 'max2_only', 'MAX2_ONLY ']) {
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_AUTONOMY_ENGINE: engine }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_AUTONOMY_ENGINE: engine }),
       'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED', `unexpected preview engine: ${JSON.stringify(engine)}`);
   }
   for (const value of [undefined, 'false', 'TRUE', ' true ']) {
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RUNTIME_ENABLED: value }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_MAX2_RUNTIME_ENABLED: value }),
       'MAX2_RUNTIME_DISABLED');
-    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
+    assert.equal(max2OnlyDisabledReason({ ...preview, MEL_MAX2_RETIRED: undefined, MEL_MAX2_LOCAL_RUNTIME_ENABLED: value }),
       'MAX2_LOCAL_RUNTIME_DISABLED');
   }
 });
@@ -1018,4 +1034,17 @@ test('preview owner MAX grants only exact launch authority and never dispatches 
    assert.equal(detached,0);assert.equal(dispatch,0);assert.equal(f.aiCalls.length,0);
   }finally{DB.close();}
  }
+});
+
+test('MAX3 selection does not reopen legacy MAX2 repair or signed owner launch routes',async()=>{
+  const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'false',
+    MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+  const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:null},
+    prepareLaunch:async()=>{throw Error('legacy launch forbidden');}};
+  for(const path of ['max2-repair','owner-local-launch']){
+    const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',
+      headers:{authorization:authHeader(),'content-type':'application/json'},body:'{}'}),env,options);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'MAX2_RETIRED');
+  }
 });

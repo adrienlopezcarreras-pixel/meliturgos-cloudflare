@@ -835,7 +835,7 @@ jobs:
           const status=Number(process.env.HTTP_CODE||0);
           if(status!==200){
             const code=payload?.code||payload?.status||'PREVIEW_AUTONOMY_RESUME_HTTP_'+status;
-            if(status===409&&code==='MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'){
+            if(status===409&&['MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED','MAX2_RETIRED'].includes(code)){
               const initial=JSON.parse(fs.readFileSync('preview-autonomy-initial.json','utf8'));
               const initialControl=initial?.control||initial;
               if(initialControl?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_AFTER_MAX2_DISABLED_REFUSAL');

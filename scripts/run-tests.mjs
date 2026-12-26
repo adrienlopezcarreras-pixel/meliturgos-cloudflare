@@ -6,6 +6,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { mkdtempSync, openSync, closeSync, writeSync, createReadStream, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
+import { testFileDeadlineMs } from "./test-file-deadline.mjs";
 
 // Opt-in, hosted Linux only. Each reviewed fixture has process-private mock
 // state and in-memory DBs. A source change drops that file back to serial.
@@ -133,18 +134,20 @@ async function runFile(file, writeLog = null) {
   });
 
   // A file that never produces a complete TAP summary must fail, not hang the
-  // production release indefinitely. Slower integration tests get 3 minutes.
+  // production release indefinitely. Only the exact long recovery regression
+  // receives its separately bounded budget; every other file gets 3 minutes.
+  const deadlineMs = testFileDeadlineMs(file);
   fileDeadlineTimer = setTimeout(() => {
     if (cp.exitCode === null && cp.signalCode === null) {
       deadlineExceeded = true;
-      console.error(`::error title=Test file timed out::${file} exceeded 180 seconds`);
+      console.error(`::error title=Test file timed out::${file} exceeded ${deadlineMs / 1000} seconds`);
       cp.kill("SIGTERM");
       forceKillTimer = setTimeout(() => {
         if (cp.exitCode === null && cp.signalCode === null) cp.kill("SIGKILL");
       }, 3000);
       forceKillTimer.unref?.();
     }
-  }, 180000);
+  }, deadlineMs);
   fileDeadlineTimer.unref?.();
 
   const closed = await new Promise((resolve, reject) => {
