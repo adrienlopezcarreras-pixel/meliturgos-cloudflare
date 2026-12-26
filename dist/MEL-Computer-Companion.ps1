@@ -595,6 +595,20 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
   }
 }
 
+function Convert-CompanionLabResponse([string]$Path, [string]$Content) {
+  # PowerShell function output can enumerate a one-element JSON array into
+  # its sole object. Check the authority envelope before parsing or returning it.
+  if ($Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
+    if ([string]::IsNullOrWhiteSpace($Content) -or
+        -not $Content.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) {
+      throw "MAX3_LAB_WORKER_JSON_INVALID"
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($Content)) { return $null }
+  try { return ($Content | ConvertFrom-Json -ErrorAction Stop) }
+  catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
+}
+
 function Send-CompanionLabHttp([string]$Path, [string]$Method, $Body, [int]$TimeoutSec) {
   Assert-CompanionLabRequest $Path $Method $Body
   if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 20) { throw "MAX3_LAB_WORKER_TIMEOUT_INVALID" }
@@ -629,9 +643,7 @@ function Send-CompanionLabHttp([string]$Path, [string]$Method, $Body, [int]$Time
     } catch { throw "MAX3_LAB_WORKER_TRANSPORT_FAILED" }
     if (-not $response.IsSuccessStatusCode) { throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID" }
     $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-    if ([string]::IsNullOrWhiteSpace($content)) { return $null }
-    try { return ($content | ConvertFrom-Json -ErrorAction Stop) }
-    catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
+    return (Convert-CompanionLabResponse $Path $content)
   } finally {
     if ($null -ne $response) { $response.Dispose() }
     if ($null -ne $request) { $request.Dispose() }

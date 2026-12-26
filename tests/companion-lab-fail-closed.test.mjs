@@ -91,6 +91,18 @@ test('laboratory transport pins the peer, methods, identity and disables ambient
   assert.match(production,/Invoke-RestMethod -Uri \$uri -Method \$Method -Headers \$h/);
 });
 
+test('laboratory authority requires a JSON object before PowerShell can enumerate the response', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const parser=assets.slice(assets.indexOf('function Convert-CompanionLabResponse('),assets.indexOf('function Send-CompanionLabHttp('));
+  const send=assets.slice(assets.indexOf('function Send-CompanionLabHttp('),assets.indexOf('function Invoke-MelJson {'));
+  assert.match(parser,/control-state/);
+  assert.match(parser,/\$Content\.TrimStart\(\)\.StartsWith\('\{', \[StringComparison\]::Ordinal\)/);
+  assert.match(parser,/MAX3_LAB_WORKER_JSON_INVALID/);
+  assert.ok(parser.indexOf('StartsWith') < parser.indexOf('ConvertFrom-Json'));
+  assert.match(send,/return \(Convert-CompanionLabResponse \$Path \$content\)/);
+  assert.doesNotMatch(send,/ConvertFrom-Json/);
+});
+
 test('lab child lifetime primitive assigns a suspended process to a bounded job before any execution', async () => {
   const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));

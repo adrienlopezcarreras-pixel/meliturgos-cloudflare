@@ -3,7 +3,7 @@ $engine = (Resolve-Path (Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Comp
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($engine, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'LAB_TRANSPORT_PARSE_FAILED' }
-foreach ($name in @('Assert-CompanionLabRequest','Invoke-MelJson', 'Assert-ActiveRemoteCommand')) {
+foreach ($name in @('Assert-CompanionLabRequest','Invoke-MelJson', 'Assert-ActiveRemoteCommand', 'Convert-CompanionLabResponse')) {
   $function = $ast.Find({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -104,4 +104,15 @@ try {
   $script:MelExitRequested = $false
   if (Test-Path -LiteralPath $ConfigPath) { Remove-Item -LiteralPath $ConfigPath -Force }
 }
+# Reject non-object authority envelopes before PowerShell can enumerate them.
+$authorityPath = '/api/computer/v1/control-state?command_id=test-command'
+$parsed = Convert-CompanionLabResponse $authorityPath ' {"ok":true,"permitted":true}'
+Assert-Test ($parsed.ok -is [bool] -and $parsed.ok -and $parsed.permitted) 'object authority envelope'
+foreach ($invalid in @('[{"ok":true,"permitted":true}]', '[]', 'null', 'true', '"true"', '', '{')) {
+  Reject-Test { Convert-CompanionLabResponse $authorityPath $invalid } 'MAX3_LAB_WORKER_JSON_INVALID'
+}
+# Do not change the response behavior of other laboratory endpoints.
+$parsed = Convert-CompanionLabResponse '/api/computer/v1/commands' '{"commands":[]}'
+Assert-Test ($null -ne $parsed.PSObject.Properties['commands']) 'commands response unchanged'
+Write-Output 'COMPANION_LAB_AUTHORITY_ENVELOPE_OK'
 Write-Output 'COMPANION_LAB_TRANSPORT_OK'
