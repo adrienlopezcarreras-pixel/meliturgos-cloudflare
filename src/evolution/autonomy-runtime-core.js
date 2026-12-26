@@ -23,7 +23,7 @@ import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
 import {isResumableMax2Round} from './max2-retry-round.js';
-import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
+import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest, isRetiredLocalReviewPreflight } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectOwnerPreflightResume, matchesOwnerPreflight, inspectMax2PreTeacherAdmission, isDeferredCoreTeacher, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview, max2RetirementPurpose } from './max2-preteacher-admission.js';
 import {hasUsableMax2TeacherInspection,localTeacherEnabled,runMax2LocalTeacherReview,retireStaleMax2LocalTeacherApproval} from './max2-local-teacher-review.js';
@@ -838,7 +838,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     && preflight?.cloud_fallback_allowed === false
     // A partial legacy preflight cannot be consumed by createTeacherReviewRequest.
     // Preserve it as history and regenerate only the non-generative local checks.
-    && degradedCouncilForTeacher(preflight?.council);
+    && (isRetiredLocalReviewPreflight(preflight) || degradedCouncilForTeacher(preflight?.council));
   if (!preflight || (localOnly && !localPreflight)) {
     const historicalPreflight = preflight;
     globalThis.__melTickStage = localOnly ? 'local-teacher-preflight' : 'council-models';
@@ -878,7 +878,9 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
     }
     plan.preflight = preflight;
     if (fenced) await admitLocal(current);
-    current = await repository.update(current.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' }, { expected: current });
+    // Keep the legacy local scheduling checkpoint until MAX2 is retired;
+    // a non-local negative preflight is not a completed Council stage.
+    current = await repository.update(current.id, { plan_json: plan, status: localOnly ? 'COUNCIL_COMPLETE' : current.status }, { expected: current });
     if (fenced) await admitLocal(current);
   }
 

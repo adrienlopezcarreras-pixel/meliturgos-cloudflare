@@ -1,3 +1,4 @@
+import { isRetiredLocalReviewPreflight } from './development-preflight.js';
 import {proofStrategyCouncilProposal} from './max2-incident-learning.js';
 import { deriveDevelopmentJobId } from './development-request-identity.js';
 import {isBoundedIncidentPlan,isMax2ProofPlan} from './max2-local-plan-json.js';
@@ -38,6 +39,19 @@ async function controlSnapshot(db, sha) {
 }
 export function isMax2LocalTeacherRequest(job) {
   const b = job?.result_json?.teacher_bridge, p = job?.plan_json?.preflight;
+  const retiredReceipt = b?.request?.council?.status === 'REMOVED' &&
+    b.request.council.removed === true &&
+    b.request.council.code === 'COUNCIL_REMOVED' &&
+    (Object.keys(b.request.council).length === 3 ||
+     Object.keys(b.request.council).length === 4 && b.request.council.development_allowed === false);
+  const historicalPreflight = p?.removed !== true && p?.code !== 'COUNCIL_REMOVED' &&
+    p?.council?.degraded === true && p.council.development_allowed === false;
+  const historical = b?.request?.council?.status === 'DEGRADED' &&
+    b.request.council.removed !== true && b.request.council.development_allowed === false &&
+    historicalPreflight;
+  // Existing local preparations may receive a new retired receipt. Their
+  // negative historical preflight remains unchanged, not an authorization.
+  const retired = retiredReceipt && (isRetiredLocalReviewPreflight(p) || historicalPreflight);
   return Boolean(b?.request?.type === 'MEL_TEACHER_REVIEW_REQUEST' &&
     typeof b.request.request_id === 'string' && b.request.request_id.length &&
     SHA.test(b.request.target_sha || '') &&
@@ -47,12 +61,10 @@ export function isMax2LocalTeacherRequest(job) {
     b.request.spec?.code_generation_allowed === false &&
     b.evidence?.execution_policy === 'LOCAL_ONLY' &&
     b.evidence?.candidate_sha === b.request.target_sha &&
-    b.request.council?.status === 'DEGRADED' &&
-    b.request.council?.development_allowed === false &&
     job.plan_json?.max2_execution_policy === 'LOCAL_ONLY' &&
     p?.execution_policy === 'LOCAL_ONLY' &&
     p.provider_invocation_attempted === false && p.cloud_fallback_allowed === false &&
-    p.council?.degraded === true && p.council?.development_allowed === false);
+    (retired || historical));
 }
 // A production initial grant must bind the actual local review and its
 // matching SHA. A repair grant uses its separately signed repair protocol.
@@ -275,7 +287,8 @@ export function pendingOwnerPreflight(job) {
       job.plan_json.preflight.execution_policy==='LOCAL_ONLY' &&
       job.plan_json.preflight.provider_invocation_attempted===false &&
       job.plan_json.preflight.cloud_fallback_allowed===false &&
-      job.plan_json.preflight.council?.degraded===true && job.plan_json.preflight.council.development_allowed===false);
+      (isRetiredLocalReviewPreflight(job.plan_json.preflight) ||
+       job.plan_json.preflight.council?.degraded===true && job.plan_json.preflight.council.development_allowed===false));
 }
 export async function matchesOwnerPreflight(job) {
   const c=job?.optional_context;

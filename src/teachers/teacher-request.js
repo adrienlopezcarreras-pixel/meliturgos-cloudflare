@@ -55,7 +55,7 @@ export function degradedCouncilForTeacher(council) {
 }
 
 function validateCouncilForTeacher() {
-  return { status:'REMOVED', removed:true, code:'COUNCIL_REMOVED' };
+  return { status:'REMOVED', removed:true, code:'COUNCIL_REMOVED', development_allowed:false };
 }
 
 function resolveTargetSha({ council, candidate, provenance }) {

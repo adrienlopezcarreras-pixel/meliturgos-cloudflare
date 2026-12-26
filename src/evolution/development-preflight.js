@@ -25,6 +25,24 @@ function independentPreflight(goal, localOnly = false) {
   };
 }
 
+// A retired preflight is affirmative only about the absence of Council and
+// the permission to inspect. It carries no authority to implement or release.
+export function isRetiredLocalReviewPreflight(preflight) {
+  return preflight?.stage === 'INDEPENDENT_AUTHORIZATION_REQUIRED' &&
+    preflight.ok === false && preflight.removed === true &&
+    preflight.code === 'COUNCIL_REMOVED' &&
+    preflight.execution_policy === 'LOCAL_ONLY' &&
+    preflight.provider_invocation_attempted === false &&
+    preflight.cloud_fallback_allowed === false &&
+    preflight.development_allowed === false &&
+    preflight.code_inspection_allowed === true &&
+    preflight.code_generation_allowed === false &&
+    preflight.council?.ok === false &&
+    preflight.council?.removed === true &&
+    preflight.council?.code === 'COUNCIL_REMOVED' &&
+    Object.keys(preflight.council).length === 3;
+}
+
 export async function prepareDevelopmentRequest({ goal, signal } = {}) {
   signal?.throwIfAborted();
   return independentPreflight(boundedGoal(goal));
