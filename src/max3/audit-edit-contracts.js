@@ -7,7 +7,7 @@ const definitions=[
     roadmapId:'MEL-AUDIT-03',
     before:'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);',
     expected:'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
-    instruction:'Corrige uniquement cette ligne de auditChat pour exclure les événements futurs.',
+    instruction:'Corrige uniquement cette ligne de auditChat : conserve impérativement le filtre actuel qui exclut les événements plus anciens que now - WEEK_MS, et ajoute avec && un second critère qui exclut les événements futurs. Les deux bornes sont inclusives. Ne supprime ni ne remplace la condition existante.',
     regression:`const now=Date.parse('2026-10-24T10:00:00Z');
 assert.deepEqual(auditChat([{id:'future',created_at:now+1,response_excerpt:'{"name":"d1.query","arguments":{}}'}],{now}),[]);`,
     regressionName:'max3-audit-regression',
