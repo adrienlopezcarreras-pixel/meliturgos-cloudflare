@@ -7,10 +7,15 @@ import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click
 import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
 import {readMax2OwnerActionRequest} from './max2-owner-action-request.js';
 import {isMax2RetryRound} from './max2-retry-round.js';
+import { MAX2_RETIRED, max2LegacyExecutionRetired } from './max2-retirement.js';
 
 // Projection for CORE only. The executor rechecks the lease, job, revision,
 // consent and PC independently. No raw device, credential or launch digest.
 export function max2Access(env,control,now=Date.now()) {
+  // Retired generation is observation-only, regardless of old flags or mandates.
+  // Never inspect the historical cutover to derive a new permission.
+  if(max2LegacyExecutionRetired(env))return {scope:'OBSERVE',code:MAX2_RETIRED,
+    message:'MAX2 est retiré. Je peux consulter les reçus historiques ; aucun mandat MAX2 ne peut être utilisé.'};
   const deployed=String(env?.MEL_DEPLOYED_GIT_SHA || (typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   const observation='Je peux lire les incidents et surveiller les cycles.';
   const wait=message=>({message:observation+' '+message,scope:'OBSERVE'});

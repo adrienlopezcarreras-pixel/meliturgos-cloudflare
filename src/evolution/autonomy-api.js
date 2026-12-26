@@ -135,7 +135,7 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
     getAutonomyControl(env.DB, { memoryState: autonomyControlState }),
     readAutonomyProgressWatchdog(env.DB),
   ]);
-  const access=max2OnlyRuntime(env)?max2Access(env,control):null;
+  const access=!max2LegacyExecutionRetired(env)&&max2OnlyRuntime(env)?max2Access(env,control):null;
   const autonomyJobs = state.jobs.filter(isSupervisedAutonomyJob);
   const pendingJobs = autonomyJobs.filter(job => !TERMINAL.has(String(job.status || '').toUpperCase()));
   const slot = control.paused ? null : activeAutonomyMission(pendingJobs);
