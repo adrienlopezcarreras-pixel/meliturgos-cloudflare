@@ -150,3 +150,26 @@ previous Cloudflare version may not contain the guard. A blocked rollback is not
 successful recovery. Inspect the deployed identity and owner pause, then obtain
 explicit approval for a separately qualified recovery release that retains the
 retirement guard and shared protections.
+
+## Contrôle d'intégration Council / retrait MAX2 (26 décembre)
+
+Sur les SHA de branches `f21079cb8f03db8ac4d9a17ad94d1d4df5a05bc3`
+(#4410) et `36f60e60d13cd8e41487ee851517cef47357e51f` (#4406), les
+14 fichiers modifiés en commun ont été fusionnés à trois voies localement
+depuis leur base commune `d97e2ba0`. Chaque blob lu a été vérifié avec son
+identité Git. Un seul conflit textuel, sur les imports de
+`src/dev/runtime-api.js`, a été résolu sans changer le comportement :
+l'import du garde de retrait est rapproché de l'import MAX2 existant,
+la modification indépendante du contrôle propriétaire reste intacte.
+Les 14 fichiers se fusionnent alors sans marqueur de conflit. Dans le
+routeur assemblé, le refus MAX2, le statut Council retiré 410 et
+la lecture exacte du contrôle propriétaire coexistent.
+
+Arbre local partiel assemblé des fichiers concernés et dépendances
+récupérées : 14/14 tests ciblés Teacher, compatibilité Council retiré,
+retrait MAX2 et 24/24 contrats de récupération de release réussis.
+La suite de récupération vérifie notamment la conservation de la pause
+et le refus du redémarrage générique ; ce sont des tests locaux, pas une
+récupération Cloudflare réelle. Aucun commit de fusion, branche release,
+D1, activation ou déploiement n'a été exécuté. Répéter la fusion et la
+validation CI complète avec les SHA finaux réellement sélectionnés.

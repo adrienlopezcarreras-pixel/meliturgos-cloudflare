@@ -1,4 +1,5 @@
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
+import { max2ProductionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
 import { isCouncilRejectedPackage } from '../evolution/council-rejected-package.js';
 import { requireValue } from '../core/contracts.js';
 import { authorizeDevBridge, isOidcBridgeCall } from '../core/dev-bridge-auth.js';
@@ -8,7 +9,6 @@ import { D1DevJobRepository, isDedicatedMelWorkJob } from './d1-dev-job-reposito
 import { D1BridgeRepository } from './d1-bridge-repository.js';
 import { AutonomySupervisor } from '../evolution/autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
-import { max2ProductionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
 import { getAutonomyControl, setAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
 import { beginAutomaticRepair, repairLane } from '../evolution/autonomy-repair.js';
 import { readActivityListEpoch } from '../evolution/autonomy-activity.js';
