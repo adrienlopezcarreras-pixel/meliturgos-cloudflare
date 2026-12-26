@@ -434,18 +434,19 @@ test('private service aborts a pending adapter when ledger control becomes unrea
   assert.equal(claim.candidate_digest,null);
 });
 
-async function pendingTransport(f,signal){
-  let started,release,transportSignal;
+async function pendingTransport(f,signal,env=f.env){
+  let started,release,transportSignal,transportRequest;
   const running=new Promise(resolve=>{started=resolve;});
   const transport={generateCandidate:async (request,options)=>{
     transportSignal=options?.signal;
+    transportRequest=request;
     started();
     return new Promise(resolve=>{release=resolve;});
   }};
-  const result=f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:transport},signal});
+  const result=f.generate({env:{...env,MODULE_LAB_ISOLATED_GENERATOR:transport},signal});
   const settled=result.then(value=>({value}),error=>({error}));
   await running;
-  return {settled,signal:()=>transportSignal,release:()=>release({status:'GENERATED',files:[{path,content:'late output'}]})};
+  return {settled,signal:()=>transportSignal,request:()=>transportRequest,release:()=>release({status:'GENERATED',files:[{path,content:'late output'}]})};
 }
 async function boundedSettlement(settled,ms){
   let timer;
@@ -465,6 +466,13 @@ test('coordinator aborts an unresponsive service transport on caller cancellatio
     const [claim]=await f.claims();
     assert.equal(claim.state,'CLAIMED_NON_REPLAYABLE');
     assert.equal(claim.candidate_digest,null);
+    const revoked=await f.ledgerDb.prepare('SELECT * FROM module_lab_generation_revocations').first();
+    assert.equal(revoked.grant_id,claim.grant_id);
+    assert.equal(revoked.proof_sha256,claim.proof_sha256);
+    // Simulate a delayed transport which lost the AbortSignal entirely.
+    await assert.rejects(f.service.generateCandidate(pending.request()),{code:'MODULE_LAB_ISOLATED_SERVICE_DISPATCH_REFUSED'});
+    assert.equal(f.providerCalls.length,0);
+    assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
     await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
   }finally{pending.release();await pending.settled;}
 });
@@ -481,6 +489,7 @@ test('coordinator independently vetoes an unresponsive transport on owner or led
       assert.equal(pending.signal()?.aborted,true);
       assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
       assert.equal((await f.claims())[0].candidate_digest,null);
+      assert.equal((await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations').first()).grant_id,grantId);
     }finally{pending.release();await pending.settled;}
   }
 });
@@ -494,5 +503,26 @@ test('coordinator deadline bounds a hung transport without accepting late bytes'
     assert.equal(pending.signal()?.aborted,true);
     assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
     assert.equal((await f.claims())[0].candidate_digest,null);
+      assert.equal((await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations').first()).grant_id,grantId);
+  }finally{pending.release();await pending.settled;}
+});
+
+test('unavailable cancellation ledger is reported as unconfirmed, never as durable revocation', {timeout:5000}, async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let attempts=0;
+  const db={prepare(sql){
+    if(sql.includes('INSERT INTO module_lab_generation_revocations')){attempts++;throw Error('write unavailable');}
+    return f.ledgerDb.prepare(sql);
+  }};
+  const controller=new AbortController();
+  const pending=await pendingTransport(f,controller.signal,{...f.env,MODULE_LAB_ADMISSION_DB:db});
+  try{
+    controller.abort();
+    const r=await boundedSettlement(pending.settled,2000);
+    assert.equal(r.error?.code,'MODULE_LAB_GENERATION_REVOCATION_UNCONFIRMED_DO_NOT_RETRY');
+    assert.equal(attempts,1);
+    assert.equal(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations').first(),null);
+    assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+    await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
   }finally{pending.release();await pending.settled;}
 });

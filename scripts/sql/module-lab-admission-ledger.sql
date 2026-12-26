@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS module_lab_generation_claims (
   FOREIGN KEY(grant_id) REFERENCES module_lab_admission_reservations(grant_id)
 );
 
+-- Durable veto for a consumed attempt whose coordinator could not confirm
+-- the result. It never grants dispatch, changes a receipt or permits replay.
+CREATE TABLE IF NOT EXISTS module_lab_generation_revocations (
+  grant_id TEXT PRIMARY KEY NOT NULL,
+  proof_sha256 TEXT NOT NULL CHECK(length(proof_sha256)=64),
+  revoked_at INTEGER NOT NULL,
+  FOREIGN KEY(grant_id) REFERENCES module_lab_generation_claims(grant_id)
+);
+
 -- Registry admission is an inert receipt in the same isolated ledger.
 -- The post-release control is separate from the source generation control.
 -- No seed row, active capability, mutable activation bit or production binding.

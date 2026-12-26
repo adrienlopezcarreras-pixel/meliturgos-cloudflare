@@ -91,6 +91,27 @@ async function localGenerationWithDeadline(generateLocal,request,requireCurrent,
   }
 }
 
+// Persist cancellation independently of the transport signal. A lost
+// acknowledgement is not proof of revocation, and must never trigger replay.
+async function revokeUnconfirmedAttempt(db,proof){
+  let timer;
+  try{
+    await Promise.race([Promise.resolve().then(async()=>{
+      const result=await db.prepare(`INSERT INTO module_lab_generation_revocations (grant_id,proof_sha256,revoked_at)
+        SELECT grant_id,proof_sha256,? FROM module_lab_generation_claims
+        WHERE grant_id=? AND proof_sha256=? AND state IN ('CLAIMED_NON_REPLAYABLE','DISPATCHED_NON_REPLAYABLE')
+        ON CONFLICT DO NOTHING`).bind(Date.now(),proof.grant_id,proof.proof_sha256).run();
+      if(result?.success!==true||![0,1].includes(result?.meta?.changes))throw Error('revocation write uncertain');
+      if(result.meta.changes===0){
+        const row=await db.prepare('SELECT proof_sha256 FROM module_lab_generation_revocations WHERE grant_id=?')
+          .bind(proof.grant_id).first();
+        if(row?.proof_sha256!==proof.proof_sha256)throw Error('revocation absent');
+      }
+    }),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('revocation deadline')),1000);})]);
+  }catch{fail('MODULE_LAB_GENERATION_REVOCATION_UNCONFIRMED_DO_NOT_RETRY');}
+  finally{clearTimeout(timer);}
+}
+
 // Trusted runtime composition only. No public route, arbitrary shell, fallback
 // provider, Git write, test execution, activation or release. The companion service defined below independently checks the authorization,
 // source bytes, exact owner control, expiry and durable one-shot dispatch claim.
@@ -137,6 +158,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
         AND c.owner=r.owner AND c.source_sha=r.source_sha
         AND c.owner_control_version=r.owner_control_version AND c.owner_control_sha256=r.owner_control_sha256
         AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0
+        AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=r.grant_id)
         AND r.expires_at > CAST((julianday('now') - 2440587.5)*86400000 AS INTEGER)
       ON CONFLICT DO NOTHING`).bind(Date.now(),proof.grant_id,actor,deployedSha,proof.module_id,
         proof.proof_sha256,proof.test_plan_sha256,proof.key_sha256,current.version,current.sha256,proof.expires_at).run();
@@ -154,14 +176,17 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
     const ledger=await db.prepare(`SELECT grant_id FROM module_lab_generation_claims g
       JOIN module_lab_admission_control c ON c.id=1
       WHERE g.grant_id=? AND g.proof_sha256=? AND g.plan_sha256=?
-        AND g.state IN (?,?) AND c.owner=? AND c.source_sha=?
+        AND g.state IN (?,?)
+        AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)
+        AND c.owner=? AND c.source_sha=?
         AND c.owner_control_version=? AND c.owner_control_sha256=?
         AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0`)
       .bind(proof.grant_id,proof.proof_sha256,proof.test_plan_sha256,expectedState,alternateState,actor,deployedSha,current.version,current.sha256).first();
     if(ledger?.grant_id!==proof.grant_id)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
     checkTime(proof,signal);
   };
-  await requireCurrent('CLAIMED_NON_REPLAYABLE');
+  try{await requireCurrent('CLAIMED_NON_REPLAYABLE');}
+  catch(error){await revokeUnconfirmedAttempt(db,proof);throw error;}
 
   let output;
   try{
@@ -176,8 +201,9 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
       expires_at:proof.expires_at,goal:preflight.goal,inspection_paths:[...paths],plan,sources,
       execution_policy:preflight.execution_policy||'DEFAULT',cloud_fallback_allowed:false,
     },()=>requireCurrent('CLAIMED_NON_REPLAYABLE','DISPATCHED_NON_REPLAYABLE'),signal);
-  }catch{signal?.throwIfAborted();fail('MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');}
-  await requireCurrent('DISPATCHED_NON_REPLAYABLE');
+  }catch{await revokeUnconfirmedAttempt(db,proof);signal?.throwIfAborted();fail('MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');}
+  try{await requireCurrent('DISPATCHED_NON_REPLAYABLE');}
+  catch(error){await revokeUnconfirmedAttempt(db,proof);throw error;}
 
   // Nothing the model says is a test or release proof. Accept exactly the
   // reviewed change paths as bounded, inert UTF-8 bytes; no edits to tests.
@@ -210,6 +236,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
     saved=await db.prepare(`UPDATE module_lab_generation_claims
       SET state='GENERATED_UNVERIFIED',candidate_digest=?
       WHERE grant_id=? AND proof_sha256=? AND state='DISPATCHED_NON_REPLAYABLE'
+        AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=module_lab_generation_claims.grant_id)
         AND EXISTS(SELECT 1 FROM module_lab_admission_control c WHERE c.id=1
           AND c.owner=? AND c.source_sha=? AND c.owner_control_version=? AND c.owner_control_sha256=?
           AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0)
@@ -265,6 +292,7 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
     try{
       result=await db.prepare(`UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE'
         WHERE grant_id=? AND proof_sha256=? AND plan_sha256=? AND owner_control_sha256=? AND state='CLAIMED_NON_REPLAYABLE'
+          AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=module_lab_generation_claims.grant_id)
           AND EXISTS(SELECT 1 FROM module_lab_admission_reservations r
             JOIN module_lab_admission_control c ON c.id=1
             WHERE r.grant_id=module_lab_generation_claims.grant_id AND r.proof_sha256=module_lab_generation_claims.proof_sha256
@@ -288,7 +316,8 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
         WHERE c.id=1 AND c.owner=? AND c.source_sha=? AND c.owner_control_version=? AND c.owner_control_sha256=?
           AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0
           AND g.proof_sha256=? AND g.plan_sha256=? AND g.owner_control_sha256=?
-          AND g.state='DISPATCHED_NON_REPLAYABLE'`)
+          AND g.state='DISPATCHED_NON_REPLAYABLE'
+          AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)`)
         .bind(proof.grant_id,request.owner,request.source_sha,current.version,current.sha256,
           proof.proof_sha256,proof.test_plan_sha256,current.sha256).first();
       if(control?.id!==1)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
