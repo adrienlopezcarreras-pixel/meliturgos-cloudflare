@@ -211,3 +211,35 @@ test('explicit STOP closes an incomplete real HTTP request without consuming a n
   assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM max3_lab_command_nonces').first()).count,0);
  }finally{socket?.destroy();await listener.stop();}
 }));
+
+test('non-responsive native approval times out and permanently refuses startup',()=>fixture(async({db})=>{
+ const listener=createAuthorizedLabCommandListener({binding,secret:'e5'.repeat(32),db,configuration,supervisorAdmitted:()=>new Promise(()=>{})});
+ try{await assert.rejects(listener.start(),/NOT_ADMITTED/);await assert.rejects(listener.start(),/ONE_SHOT/);}finally{await listener.stop();}
+}));
+test('idle listener closes on native loss without an HTTP request',{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>fixture(async({db})=>{
+ const {createConnection}=await import('node:net');
+ const {setTimeout:delay}=await import('node:timers/promises');
+ let admitted=true,calls=0;
+ const listener=createAuthorizedLabCommandListener({binding,secret:'e5'.repeat(32),db,configuration,supervisorAdmitted:async()=>{calls++;return admitted;}});
+ function canConnect(){return new Promise(resolve=>{
+  const socket=createConnection({host:'127.0.0.1',port:17693});
+  socket.once('connect',()=>{socket.destroy();resolve(true);});
+  socket.once('error',()=>{socket.destroy();resolve(false);});
+  socket.setTimeout(500,()=>{socket.destroy();resolve(false);});
+ });}
+ try{
+  await listener.start();
+  assert.equal(await canConnect(),true);
+  admitted=false;
+  const previousCalls=calls;
+  const until=Date.now()+3000;
+  let closed=false;
+  do{await delay(60);closed=!await canConnect();}while(!closed&&Date.now()<until);
+  assert.equal(closed,true,'idle port must close without HTTP authentication');
+  assert.ok(calls>previousCalls,'watchdog must independently query native admission');
+  assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM max3_lab_command_nonces').first()).count,0);
+  admitted=true;
+  await assert.rejects(listener.start(),/ONE_SHOT/);
+ }finally{await listener.stop();}
+}));

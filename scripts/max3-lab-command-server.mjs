@@ -19,15 +19,35 @@ function compose({binding,secret,db,configuration,supervisorAdmitted}={}){
 export function createAuthorizedLabCommandListener(options={}){
   const nativeAdmission=options.supervisorAdmitted;
   if(typeof nativeAdmission!=='function')throw new Error('MAX3_LAB_SUPERVISOR_REQUIRED');
-  let state='NEW', binding=null, closing=null;
+  let state='NEW', binding=null, closing=null, watchdog=null;
   const live=()=>state==='STARTING'||state==='LISTENING';
-  const {server,isAdmitted}=compose({...options,supervisorAdmitted:async()=>{
+  // A non-responsive cross-account admission channel cannot indefinitely
+  // authorize the listener or prevent fail-closed startup. Late results
+  // are ignored, including after an explicit STOP.
+  async function checkNative(){
     if(!live())return false;
-    let admitted=false;
-    try{admitted=await nativeAdmission()===true;}catch{}
+    let timer,admitted=false;
+    try{
+      admitted=await Promise.race([
+        Promise.resolve().then(()=>nativeAdmission()),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve(false),1000);})
+      ])===true;
+    }catch{}finally{clearTimeout(timer);}
     if(!admitted){void stop().catch(()=>{});return false;}
     return live();
-  }});
+  }
+  const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative});
+  // Requests already recheck admission independently. Also monitor the
+  // idle listener, so loss of the exact native process closes the port even
+  // when no client is polling. One watchdog call at a time; no automatic
+  // rearm, and no secret/identity is inferred from a live TCP connection.
+  function scheduleWatchdog(){
+    if(state!=='LISTENING')return;
+    watchdog=setTimeout(async()=>{
+      watchdog=null;
+      if(await checkNative()===true)scheduleWatchdog();
+    },250);
+  }
   // Transport errors must not revive or silently restart a listener.
   server.on('error',()=>{void stop().catch(()=>{});});
   async function start(){
@@ -45,11 +65,13 @@ export function createAuthorizedLabCommandListener(options={}){
       await binding;
       if(state!=='STARTING'||await isAdmitted()!==true||state!=='STARTING')throw new Error('MAX3_LAB_LISTENER_NOT_ADMITTED');
       state='LISTENING';
+      scheduleWatchdog();
     }catch(error){await stop();throw error;}
   }
   function stop(){
     if(closing)return closing;
     state='STOPPED'; // before any async close: no new admission or signatures
+    if(watchdog!==null){clearTimeout(watchdog);watchdog=null;}
     closing=(async()=>{
       if(binding){try{await binding;}catch{}}
       if(!server.listening)return;
