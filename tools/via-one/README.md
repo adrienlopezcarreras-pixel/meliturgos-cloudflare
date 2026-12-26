@@ -1,6 +1,6 @@
 # VIA ONE — reprise fonctionnelle, lot MiMo (6.0.13, revue privée)
 
-**Pas de publication, de signature ou d'installation.** Baseline hôte signé et exécuté : 6.0.12, SHA-256 `e39726c8a597846044adab3c40b6b8444c7821b1512f29169b74f0952edaca66`. Le code préparé précédemment provient d'une reconstruction revue : ne pas le présenter comme le code source original exact.
+**Pas de publication ni de release approuvée.** Historique du premier lot (les preuves actuelles sont en bas de ce document). Baseline hôte signé et exécuté : 6.0.12, SHA-256 `e39726c8a597846044adab3c40b6b8444c7821b1512f29169b74f0952edaca66`. Le code préparé précédemment provient d'une reconstruction revue : ne pas le présenter comme le code source original exact.
 
 ## Preuves du poste (26 décembre 2026)
 
@@ -69,3 +69,26 @@ python3 test_via_firefox_package.py /path/to/final-engine-review-inputs-r1 /new/
 - Mozilla a uniquement réencodé le manifeste en JSON ASCII (échappements Unicode, sans LF final) et ajouté les cinq métadonnées JAR/COSE. La reconstruction de l'archive initiale après ce seul retour à l'encodage d'origine reproduit exactement le SHA-256 testé `c5e8a45f749a1c05f5546ef75a97e46bd81f1b37df65fe4992c27f78e94d17b5`. Aucun script, permission, identifiant ni autre ressource modifié. 13/13 tests du contrôleur de payload réussis.
 - Pour préparer les entrées de revue avec le moteur signé existant, `python3 stage_mozilla_firefox.py REVIEW XPI EXPECTED_SHA OUTPUT`. La recette cryptographique Firefox standard et après redémarrage reste une preuve distincte. Ne pas déclarer la seule présence de fichiers de signature comme preuve de l'acceptation par Firefox.
 - La reconstruction finale `rebind_final_companion.py` exige maintenant également `--mozilla-xpi /path/to/33e2695e0ad4408ab103-4.2.3.xpi` ; elle vérifie le digest exact approuvé et le payload, puis recalcule la référence hôte avec les octets signés. Les contrôles de qualification du moteur final restent obligatoires. Aucun XPI signé, secret ni binaire d'hôte n'est publié dans ce dépôt.
+
+
+## État actuel — 6.0.13 vert / Firefox 4.2.5 / moteur final NON autorisé
+
+**Paquet de revue local uniquement.** Les sections précédentes décrivent des étapes historiques ; ne pas les réutiliser comme instructions du paquet final. Le candidat vert exact est issu de la CI Windows privée `51966533752` : 9 contrôles statiques, 33 ressources vérifiées, Defender actif et propre ; signé localement (Authenticode valide), SHA-256 `202dad3bd939bb61d3173f659db553088ca381740c3a1d0143c528f768dae70c`. XPI Mozilla 4.2.5 `fc7c4a6b5b1172dda19c8c6be7377e2f5affc9f4bbe8327966658ddcce2acfca`, accepté dans Firefox normal, persistant après redémarrage en profil isolé ; installé et actif dans le profil habituel avec sauvegarde 4.2.4. Redémarrage du profil habituel et lancement Main du nouveau candidat non confirmés.
+
+### Vérifications reproductibles
+- Sur le candidat signé : 9/9 tests ClassicTabs natifs (six onglets synthétiques), MiMo réel via WebView2 (« CINQ », 13,4 s), 8/8 contrôles UI WebView2 avec état et passerelle synthétiques. Aucun effet réel ChatGPT pour ces tests.
+- 18 tests du XPI exact (reconnexion et session/STOP), plus deux refus d'entrées modifiées. `python tools/via-one/test_signed_firefox_425.py /path/to/33e2695e0ad4408ab103-4.2.5.xpi`. Ne pas confondre navigateur simulé et recette physique.
+- `powershell -NoProfile -STA -File tools/via-one/test_real_green_webview_classic_ui.ps1 -CandidatePath <candidat-signé> -OutputDirectory <nouveau-dossier>` : WebView2 isolé, sans exécuter Main ni dispatcher à Firefox.
+- Preuves : [CI et MiMo](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4413#issuecomment-8096389782), [4.2.5 installé](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4413#issuecomment-8096538294), [suite XPI](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4413#issuecomment-8096845980), [UI WebView2](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4413#issuecomment-8096967899).
+
+### Reconstruction finale sans régression de l'interface
+Le commit `5d63837c` corrige le chemin de reconstruction qui repartait du candidat historique 4.2.4. Le seul input final accepté par `rebind_final_companion.py --review` est maintenant le dossier privé issu de `stage_via_green_425_direct_mimo.py` (manifest canonique `0af7b6695767f064b0615a06087b63d8fe2467ec411a86ed830e7f741809756b`, source `4e13874a9631b99391560655c8b1e3ebbfc4fabd1c1ac57a5912252598d25788`). `--mozilla-xpi` exige les octets signés 4.2.5 identiques aux ressources ; 4.2.4 est refusé. Le préflight du moteur final intégré reste **obligatoire**. Seuls le moteur signé qualifié, ses références C# et l'identité de composant sont remplacés ; les 32 autres ressources, dont le HTML vert et le XPI, restent inchangées. Aucun indicateur de release/qualification du nouveau host n'est promu. 12 tests unitaires existants et 8 vérifications du chemin pur sur les véritables entrées privées avec un moteur synthétique passent ; pas de compilation ni de signature du moteur final.
+
+### Recette physique restante
+1. Préserver les travaux en cours de Firefox (notamment Kaggle) et convenir d'une fenêtre de bascule sans autre pilote concurrent.
+2. Quitter proprement l'ancien VIA ONE par la zone de notification : le mutex et le moteur Companion actif empêchent une seconde instance d'obtenir le pilotage. Ne pas tuer le moteur ni modifier manuellement le registre. Exécuter le fichier signé de revue déjà vérifié sur le bureau, après fermeture effective de l'ancien.
+3. Depuis la nouvelle VIA, utiliser Relance automatique → Connexion Firefox ; vérifier la passerelle, l'inventaire exact, le manifeste natif et la liaison au bon XPI 4.2.5. Si un autre mécanisme de relance indépendant est actif, le suspendre sur la seule conversation de test dédiée avant de tester VIA pour éviter deux envois.
+4. Sur une conversation de test dédiée, valider une relance limitée, suggestion visuelle, protection d'un vrai brouillon et des pièces jointes, génération, STOP et non-duplication. Redémarrer normalement Firefox (pas en mode sans échec), vérifier la signature/activation et refaire la recette ; conserver les traces factuelles.
+5. Intégrer les huit PR dépendantes dans l'ordre autorisé, qualifier et signer le moteur final (1.5.51 ou version intégrée approuvée), vérifier sa distribution, reconstruire avec le nouvel input exact, requalifier le paquet et tous les modules utiles. Aucune diffusion avant preuve de recette et approbation indépendante.
+
+Toutes les validations notées comme isolées ou synthétiques restent de portée limitée. VIA n'est pas déclarée définitivement réparée.
