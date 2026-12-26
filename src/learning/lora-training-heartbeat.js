@@ -397,16 +397,8 @@ export const LORA_TRAINING_HEARTBEAT_DEFAULTS = Object.freeze({
 
 // Manual and scheduled launches share the same atomic short lease. Retain it
 // after dispatch until the new GitHub run becomes visible in the run listing.
-export async function runLoraTrainingHeartbeat(env = {}, options = {}) {
-  // The scheduled training toggle must not disable the authenticated owner's
-  // explicit one-cycle button. The manual path still enforces GitHub auth,
-  // D1 single-flight deduplication, free GPU, and all benchmark/activation gates.
-  if (options.manualSingleCycle !== true && String(env?.MEL_LORA_CONTINUOUS_TRAINING ?? 'true').toLowerCase() === 'false') {
-    return { status: 'DISABLED', dispatched: false };
-  }
-  if (String(env?.MEL_RUNTIME_ENV || '').toLowerCase() === 'preview') {
-    return { status: 'SKIPPED_PREVIEW', dispatched: false };
-  }
+// One admission policy for all legacy training dispatch paths.
+export function legacyLoraTrainingProfileRefusal(env = {}) {
   // The legacy Kaggle workflow has a different base model and checkpoint
   // lineage. MiMo cannot resume it; select the existing trainer's local
   // profile explicitly and never dispatch a legacy training cycle for it.
@@ -419,6 +411,21 @@ export async function runLoraTrainingHeartbeat(env = {}, options = {}) {
   if (profile !== 'legacy-kaggle') {
     return { status: 'LORA_TRAINING_PROFILE_UNSUPPORTED', dispatched: false };
   }
+  return null;
+}
+
+export async function runLoraTrainingHeartbeat(env = {}, options = {}) {
+  // The scheduled training toggle must not disable the authenticated owner's
+  // explicit one-cycle button. The manual path still enforces GitHub auth,
+  // D1 single-flight deduplication, free GPU, and all benchmark/activation gates.
+  if (options.manualSingleCycle !== true && String(env?.MEL_LORA_CONTINUOUS_TRAINING ?? 'true').toLowerCase() === 'false') {
+    return { status: 'DISABLED', dispatched: false };
+  }
+  if (String(env?.MEL_RUNTIME_ENV || '').toLowerCase() === 'preview') {
+    return { status: 'SKIPPED_PREVIEW', dispatched: false };
+  }
+  const profileRefusal = legacyLoraTrainingProfileRefusal(env);
+  if (profileRefusal) return profileRefusal;
   if (!env.DB?.prepare || !env.MEL_GITHUB_TOKEN) return runLoraTrainingHeartbeatUnlocked(env, options);
   const lease = await acquireD1WorkRunLease(env.DB, 'lora-training-launch', { ttlMs: 60_000 });
   if (!lease) return { status: 'TRAINING_LAUNCH_PENDING', dispatched: false };
