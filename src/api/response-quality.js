@@ -308,7 +308,7 @@ function guardClaimedD1Execution(text, toolResults) {
   return [
     "Je ne peux pas confirmer l'action D1 annoncée dans cette réponse : elle n'est pas étayée par un résultat d'outil authentifié de cette requête, ou son effet sur les autorisations MAX n'est pas vérifié.",
     executed.length ? 'Résultats D1 réellement observés : ' + executed.join(' ; ') + '.' : 'Aucun reçu d’exécution D1 correspondant n’est disponible.',
-    "La clé max_auto_approval, même présente dans D1, ne constitue pas une autorisation technique de fusionner des PR ou de déployer. Les contrôles CI, Council et la validation du SHA restent obligatoires."
+    "La clé max_auto_approval, même présente dans D1, ne constitue pas une autorisation technique de fusionner des PR ou de déployer. Les contrôles CI du SHA exact, la revue indépendante et les preuves de sécurité restent obligatoires, ainsi que l’autorisation du propriétaire avant toute fusion ou mise en production."
   ].join(' ');
 }
 

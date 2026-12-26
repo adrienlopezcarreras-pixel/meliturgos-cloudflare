@@ -304,3 +304,25 @@ test('unified mode tabs expose bidirectional accessible names and controlled pan
     for(const id of [tabId,panelId])assert.equal(html.split('id="'+id+'"').length-1,1,id);
   }
 });
+
+test('LoRA historical summary never infers success, activation, automatic restart or zero cost from missing proof',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+ const html=await (await onRequestGet()).text();
+ const start=html.indexOf('function renderLoraPlainSummary('),end=html.indexOf('let loraStatusRefreshing=',start);
+ assert.ok(start>=0&&end>start);
+ const plain={textContent:''};
+ const render=runInNewContext(html.slice(start,end)+';renderLoraPlainSummary',{qs:id=>id==='#freeLoraPlain'?plain:null});
+ render({trainStatus:'UNKNOWN',loraState:'UNKNOWN'});
+ assert.match(plain.textContent,/indisponible/);assert.match(plain.textContent,/Aucun entraînement vérifié/);assert.match(plain.textContent,/Benchmark du checkpoint non prouvé/);
+ assert.doesNotMatch(plain.textContent,/s’est bien terminé|peut être activé|gratuit|automatique/i);
+ render({trainStatus:'COMPLETED',trainConclusion:'SUCCESS',verifiedTraining:false,benchmarkVerified:false});
+ assert.match(plain.textContent,/Workflow GitHub terminé avec succès/);assert.match(plain.textContent,/Aucun entraînement vérifié/);
+ render({trainStatus:'COMPLETED',trainConclusion:'FAILURE',verifiedTraining:true,benchmarkVerified:false});
+ assert.match(plain.textContent,/non réussi/);assert.match(plain.textContent,/trace antérieure/);assert.match(plain.textContent,/aucun redémarrage présumé/);
+ render({trainStatus:'QUEUED',verifiedTraining:false,benchmarkVerified:true,loraState:'ACTIVE'});
+ assert.match(plain.textContent,/exécution GPU non prouvée/);assert.match(plain.textContent,/aucune activation n’est autorisée/);assert.match(plain.textContent,/identité doit être rapprochée/);
+ render();assert.match(plain.textContent,/indisponible/);assert.doesNotMatch(plain.textContent,/Le runtime signale/);
+ assert.match(source,/renderLoraPlainSummary\(\{trainStatus,trainConclusion,verifiedTraining,traceRunning,benchmarkVerified,loraState\}\)/);
+ assert.match(source,/catch\(e\)\{\s*renderLoraPlainSummary\(\)/);
+});

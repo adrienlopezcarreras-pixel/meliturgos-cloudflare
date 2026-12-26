@@ -2265,6 +2265,20 @@ qs('#workCreate').onclick=async()=>{const goal=qs('#workGoal').value.trim(),epoc
 }catch(e){if(epoch===workComputerContextEpoch)qs('#workOut').textContent='Erreur : '+e.message}finally{qs('#workCreate').disabled=false;if(epoch===workComputerContextEpoch)qs('#workComputerInterpretConsent').checked=false}};
 
 function setLoraTag(id,text,kind){const el=qs(id);if(!el)return;el.textContent=text;el.className='tag '+kind}
+function renderLoraPlainSummary({trainStatus,trainConclusion,verifiedTraining,traceRunning,benchmarkVerified,loraState}={}){
+ const plain=qs('#freeLoraPlain');if(!plain)return;
+ let observation='État de l’entraînement indisponible.';
+ if(traceRunning===true)observation='Une trace signale un entraînement en cours ; son résultat reste à vérifier.';
+ else if(trainStatus==='IN_PROGRESS'||trainStatus==='QUEUED'||trainStatus==='PENDING'||trainStatus==='WAITING')observation='Workflow GitHub en cours ou en attente ; exécution GPU non prouvée.';
+ else if(trainStatus==='COMPLETED'&&trainConclusion==='SUCCESS')observation='Workflow GitHub terminé avec succès ; résultat GPU à rapprocher des preuves.';
+ else if(trainStatus==='COMPLETED'&&['FAILURE','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STALE','SKIPPED'].includes(trainConclusion))observation='Dernier workflow GitHub non réussi ; aucun redémarrage présumé.';
+ else if(trainStatus==='NEVER_RUN')observation='Aucun workflow retrouvé.';
+ const training=verifiedTraining===true?'Une trace antérieure atteste un entraînement.':'Aucun entraînement vérifié par la trace disponible.';
+ const validation=benchmarkVerified===true?'Les gates du checkpoint correspondent aux preuves disponibles ; aucune activation n’est autorisée par cet affichage.':'Benchmark du checkpoint non prouvé ; aucune activation autorisée par cet affichage.';
+ const runtime=loraState==='ACTIVE'?'Le runtime signale un LoRA actif ; son identité doit être rapprochée du checkpoint.':'Activation du checkpoint non prouvée.';
+ plain.textContent=['Historique Kaggle — distinct du profil MiMo local.',observation,training,validation,runtime].join(' ');
+}
+
 let loraStatusRefreshing=false;
 async function loadFreeLoraStatus(){
   if(loraStatusRefreshing)return;
@@ -2367,7 +2381,7 @@ async function loadFreeLoraStatus(){
     qs('#freeLoraTraceReport').textContent=dailyTrace?.summary_fr
       ?String(dailyTrace.summary_fr)
       :(dailyStatus?.report_fr?String(dailyStatus.report_fr):'Aucune trace LoRA durable disponible.');
-    qs('#freeImpactStage').textContent=!benchmarkVerified&&verifiedTrace?.results?.progression?.local_next_stage?String(verifiedTrace.results.progression.local_next_stage):(impact.next_stage||'—');(()=>{const t=id=>String(qs(id)?.textContent||'').trim();const plain=qs('#freeLoraPlain');if(!plain)return;const cycle=t('#freeKaggleCycle'),gpu=t('#freeKaggleState'),bench=t('#freeBenchmarkState'),stage=String(impact.next_stage||'');const ready=/AGENTIC|READY|PASSED/.test(stage)&&!/WAITING/.test(stage);const lines=[(cycle&&cycle!=='—'?'MEL en est au cycle d’entraînement '+cycle+'. ':'Aucun cycle d’entraînement encore terminé. ')+(/FAIL/i.test(gpu)?'Le dernier passage sur Kaggle a échoué ; il est relancé automatiquement dans l’heure.':/RUN|PROGRESS|QUEUED/i.test(gpu)?'Un entraînement tourne en ce moment sur Kaggle (gratuit).':'Le dernier passage sur Kaggle s’est bien terminé.'),ready?'Le modèle a passé son examen : il peut être activé.':'Le modèle n’a pas encore réussi son examen'+(bench&&bench!=='—'?' (dernier score : '+bench.replace(/\s*·\s*GATES.*$/i,'')+')':'')+' : il reste désactivé, MEL continue de l’entraîner.','Rien à faire de votre côté : tout est gratuit et automatique.'];plain.innerHTML='<strong>En clair</strong><br>'+lines.map(x=>x.replace(/[<>&]/g,'')).join('<br>')})();
+    qs('#freeImpactStage').textContent=!benchmarkVerified&&verifiedTrace?.results?.progression?.local_next_stage?String(verifiedTrace.results.progression.local_next_stage):(impact.next_stage||'—');renderLoraPlainSummary({trainStatus,trainConclusion,verifiedTraining,traceRunning,benchmarkVerified,loraState});
     const agenticKnown=impact.next_stage!=null&&String(impact.next_stage).trim()!=='';
     const agenticReady=benchmarkVerified&&agenticKnown&&String(impact.next_stage)==='AGENTIC_READY';
     setLoraTag('#freeAgenticState',!agenticKnown?'Indisponible':(agenticReady?'AGENTIC_READY':'VERROUILLÉ'),agenticReady?'good':'warn');
@@ -2455,6 +2469,7 @@ async function loadFreeLoraStatus(){
               :trainingDone&&checkpointDone?'Entraînement et checkpoint vérifiés · benchmark canonique non prouvé'
               :'Pipeline en attente de la prochaine preuve réelle'+(lora.reason?' · '+String(lora.reason):'');
   }catch(e){
+    renderLoraPlainSummary();
     // Treat a failed refresh as a failure, not a new successful 30-second
     // cache entry. Clear all live-proof fields before permitting a retry.
     setLoraTag('#freeLoraLaunchState','État GitHub indisponible','bad');
