@@ -260,6 +260,11 @@ async function deliveredRoadmapEvidence(db, since) {
 
 export function classifyRoadmapItem(itemId, evidence) {
   if (isRemovedCouncilRoadmapId(itemId)) return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'COUNCIL_RETIRED', last_proof_at: null, proofs: [] };
+  // Module Lab's live write/release capabilities currently refuse all
+  // caller-supplied proofs. An old successful audit or delivery cannot
+  // certify the replacement authorization pipeline. Keep stored history
+  // intact; reopen this gate only alongside a qualified server proof loader.
+  if (itemId === 'GEN2-16') return { truth: ROADMAP_TRUTH.UNPROVEN, reason: 'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED', last_proof_at: null, proofs: [] };
   const source = ROADMAP_PROOF_SOURCES[itemId];
   const delivery = evidence.delivered?.get(itemId);
   // A merged code receipt proves an objective only when nothing else can.
