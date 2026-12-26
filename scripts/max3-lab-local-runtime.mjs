@@ -118,7 +118,7 @@ function assertAssociation(sqlite,config,pairing,complete){
 
 // The file and marker must already exist and have independently qualified
 // permissions. The listener never provisions a DB or copies production data.
-function openDatabase(path,config,pairing){
+function openDatabase(path,config,pairing,isStopping){
   const canonical=canonicalExistingFile(path);
   const original=lstatSync(canonical,{bigint:true});
   const sqlite=new DatabaseSync(canonical,{readOnly:!pairing,allowExtension:false});
@@ -137,6 +137,10 @@ function openDatabase(path,config,pairing){
     // Guard reads/writes within their own transaction: an external schema
     // change after startup cannot interleave with a guarded SQL operation.
     function transaction(write,operation){
+      // Once close is requested, no asynchronous protocol continuation may
+      // enter SQLite, even if its socket was already disconnected. A sync
+      // transaction that committed before close remains durable.
+      if(isStopping())refuse('MAX3_LAB_LOCAL_LISTENER_STOPPING');
       if(write&&!pairing)refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
       guardFile();
       sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
@@ -180,12 +184,14 @@ function openDatabase(path,config,pairing){
 
 export async function startLabPairingListener({databasePath,config}={}){
   const validated=validatedConfig(config);
-  const local=openDatabase(databasePath,validated.config,validated.pairing);
+  let stopping=false;
+  const local=openDatabase(databasePath,validated.config,validated.pairing,()=>stopping);
   const env=Object.freeze({...validated.config,LAB_DB:local.db});
   const send=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','connection':'close'});res.end(JSON.stringify(value));};
   const error=(res,status)=>send(res,status,{ok:false,code:'MAX3_LAB_LOCAL_HTTP_REFUSED'});
   const server=createServer({requestTimeout:10000,headersTimeout:5000,connectionsCheckingInterval:1000,maxHeaderSize:8192},async(req,res)=>{
     try{
+      if(stopping){req.destroy();return;}
       if(req.socket.remoteAddress!==HOST||req.socket.localAddress!==HOST||
         req.headers.host!==HOST+':'+PORT||req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==='host').length!==1||
         req.method!=='POST'||!ROUTES.has(req.url)||
@@ -199,9 +205,12 @@ export async function startLabPairingListener({databasePath,config}={}){
         if(total>2048){req.destroy();return;}
         chunks.push(chunk);
       }
+      if(stopping){req.destroy();return;}
       const response=await worker.fetch(new Request(ORIGIN+req.url,{method:'POST',
         headers:{'content-type':req.headers['content-type']||''},body:Buffer.concat(chunks)}),env);
-      send(res,response.status,await response.json());
+      const value=await response.json();
+      if(stopping||res.destroyed){res.destroy();return;}
+      send(res,response.status,value);
     }catch{if(!res.headersSent&&!res.destroyed)error(res,503);else res.destroy();}
   });
   server.maxConnections=16;
@@ -210,9 +219,15 @@ export async function startLabPairingListener({databasePath,config}={}){
   }catch(error){local.close();throw error;}
   let closed;
   return {address:server.address(),close(){
-    if(!closed)closed=new Promise((ok,fail)=>{server.close(error=>{
-      try{local.close();}catch(e){fail(e);return;}error?fail(error):ok();
-    });server.closeIdleConnections();});
+    if(!closed){
+      stopping=true;
+      closed=new Promise((ok,fail)=>{server.close(error=>{
+        try{local.close();}catch(e){fail(e);return;}error?fail(error):ok();
+      });
+      // Stop accepting first, then terminate even active HTTP connections
+      // that could otherwise delay cleanup while withholding their body.
+      server.closeAllConnections();});
+    }
     return closed;
   }};
 }

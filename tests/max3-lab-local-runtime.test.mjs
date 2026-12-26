@@ -333,3 +333,43 @@ test('listener CLI rejects undeclared ambient environment before opening the dat
   try{assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name),
     ['max3_lab_database_identity']);}finally{db.close();}
 });
+
+// A connection that has supplied headers but withheld its request body must
+// not keep the HALTED listener alive indefinitely during shutdown.
+test('listener shutdown closes incomplete enrollment without creating a receipt and permits a fresh start',{timeout:15000},async t=>{
+  const f=fixture(t);f.provision();
+  let listener=await startLabPairingListener(f),req;
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const body=JSON.stringify({...f.ticket,confirmation:local.confirmation});
+    req=request({host:'127.0.0.1',port:17693,path:'/api/max3/lab/pairing/confirm',method:'POST',
+      headers:{'content-type':'application/json','content-length':Buffer.byteLength(body),expect:'100-continue'}});
+    req.on('error',()=>{});
+    req.on('response',res=>res.resume());
+    const continued=once(req,'continue');
+    req.flushHeaders();
+    await continued;
+    // The listener has accepted the headers; never deliver the full write.
+    req.write(body.slice(0,10));
+    const stopping=listener.close();
+    assert.equal(listener.close(),stopping);
+    let timer;
+    try{
+      await Promise.race([stopping,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('listener did not close incomplete enrollment')),4000);})]);
+    }finally{clearTimeout(timer);}
+    listener=null;
+    const db=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{
+      assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name),
+        ['max3_lab_database_identity']);
+    }finally{db.close();}
+    listener=await startLabPairingListener(f);
+    const fresh={...f.ticket,nonce:'99'.repeat(32)};
+    const next=await post('pairing/proof',fresh);
+    const accepted=await acceptLabPairingProof({secret,ticket:fresh,proof:next.body.proof});
+    const result=await post('pairing/confirm',{...fresh,confirmation:accepted.confirmation});
+    assert.equal(result.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket:fresh,receipt:result.body}),true);
+  }finally{req?.destroy();if(listener)await listener.close();}
+});

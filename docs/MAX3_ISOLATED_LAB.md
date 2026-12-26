@@ -873,3 +873,19 @@ Une ligne étrangère ajoutée après démarrage bloque également la lecture
 authentifiée ; le listener ne supprime et ne répare aucune donnée. Ce contrôle
 complète, sans remplacer, la protection des droits/identités et des secrets
 sur le poste isolé. Il ne rend pas les commandes ou l'activation disponibles.
+
+### Arrêt borné du listener HALTED
+
+La fermeture rend immédiatement le listener indisponible pour toute
+nouvelle transaction SQLite, y compris les continuations asynchrones
+d'une demande déjà reçue. Après arrêt de l'écoute, les connexions HTTP
+actives sont fermées ; une connexion qui retient son corps ne peut
+plus bloquer la fermeture du listener. Une opération déjà validée avant
+l'arrêt reste persistée et doit être réconciliée, jamais rejouée à
+l'aveugle. Le contrôle n'est pas le STOP du moteur de commandes MAX3 :
+le listener ne fournit toujours aucune route de commandes ou d'activation.
+
+Une régression réelle HTTP/SQLite jetable envoie une confirmation
+incomplète avec Expect: 100-continue, constate la fermeture bornée sans
+reçu ni table d'inscription, puis redémarre avec un nonce frais. Aucun
+poste physique ni service de production n'est utilisé.
