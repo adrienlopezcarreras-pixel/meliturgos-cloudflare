@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync, readFileSync, readdirSync, mkdirSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -511,4 +511,101 @@ test('WAL-format laboratory DB is refused before a listener can create or use SQ
     assert.deepEqual(readdirSync(f.dir).sort(),files);
     assert.deepEqual(readFileSync(f.databasePath),before);
   }
+});
+
+test('explicit offline provisioning creates one new dedicated database, never overwrites it, and permits real pairing', async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const provision=extra=>spawnSync(process.execPath,[cli,'--provision-db'],{
+    env:{...env,...extra},encoding:'utf8',timeout:10000});
+  const result=provision();
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/^MAX3_LAB_LOCAL_DATABASE_PROVISIONED_UNPAIRED$/m);
+  assert.deepEqual(readdirSync(worker),['max3-lab-pairing.sqlite']);
+  const before=readFileSync(databasePath);
+  const db=new DatabaseSync(databasePath,{readOnly:true});
+  try {
+    assert.deepEqual({...db.prepare('SELECT * FROM max3_lab_database_identity').get()},
+      {singleton:1,lab_id:labId,scope:'MAX3_LAB_PAIRING_ONLY',source_sha:f.ticket.source_sha});
+    for(const table of ['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys'])
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0);
+  }finally{db.close();}
+  assert.equal(provision().status,1);
+  assert.deepEqual(readFileSync(databasePath),before);
+  // No listener or activation was started by provisioning: the actual
+  // pairing-only listener can now exclusively bind its normal port.
+  const listener=await startLabPairingListener({...f,databasePath});
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(result.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket:f.ticket,receipt:result.body}),true);
+    assert.equal((await post('commands/next',{})).status,403);
+  }finally{await listener.close();}
+  assert.equal(provision().status,1);
+});
+
+test('offline provisioning refuses ordinary paths, ambient credentials, invalid identifiers and orphaned sidecars', async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const ordinary=join(f.dir,'MEL','worker');
+  mkdirSync(ordinary,{recursive:true});
+  const ordinaryPath=join(ordinary,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const attempt=extra=>spawnSync(process.execPath,[cli,'--provision-db'],{env:{...env,...extra},encoding:'utf8',timeout:10000});
+  for(const extra of [{MAX3_LAB_DB_FILE:ordinaryPath},{GITHUB_TOKEN:'fixture-not-a-secret'},
+    {MAX3_LAB_DB_ID:'00'.repeat(32)},{MAX3_LAB_PAIRING_SOURCE_SHA:'not-a-sha'},
+    {MAX3_LAB_LOCAL_LISTENER_ENABLED:'true'},{MAX3_LAB_LOCAL_PROVISION_ENABLED:'false'}]){
+    assert.equal(attempt(extra).status,1);
+    assert.equal(existsSync(databasePath),false);
+    assert.equal(existsSync(ordinaryPath),false);
+  }
+  const orphan=databasePath+'-wal';
+  const empty=new DatabaseSync(orphan);empty.close();
+  const before=readFileSync(orphan);
+  assert.equal(attempt({}).status,1);
+  assert.equal(existsSync(databasePath),false);
+  assert.deepEqual(readFileSync(orphan),before);
+});
+
+test('two independent provisioning processes cannot overwrite an identical dedicated database',async t=>{
+  const f=fixture(t);
+  const worker=join(f.dir,'MEL-Max3-Lab','worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  const env={...systemEnv(f.dir),MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha};
+  const attempts=await Promise.all([0,1].map(async()=>{
+    const child=spawn(process.execPath,[cli,'--provision-db'],{env,stdio:'ignore',windowsHide:true});
+    const [code]=await once(child,'exit');return code;
+  }));
+  assert.deepEqual(attempts.sort(),[0,1]);
+  assert.deepEqual(readdirSync(worker),['max3-lab-pairing.sqlite']);
+  const db=new DatabaseSync(databasePath,{readOnly:true});
+  try{
+    assert.equal(db.prepare('SELECT lab_id FROM max3_lab_database_identity').get().lab_id,labId);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM computer_devices').get().n,0);
+  }finally{db.close();}
+});
+
+test('provisioning refuses an aliased laboratory root without writing into its target',async t=>{
+  const f=fixture(t);
+  const target=join(f.dir,'other-tree');
+  mkdirSync(join(target,'worker'),{recursive:true});
+  const alias=join(f.dir,'MEL-Max3-Lab');
+  symlinkSync(target,alias,process.platform==='win32'?'junction':'dir');
+  const result=spawnSync(process.execPath,[cli,'--provision-db'],{env:{...systemEnv(f.dir),
+    MAX3_LAB_LOCAL_PROVISION_ENABLED:'true',MAX3_LAB_DB_FILE:join(alias,'worker','max3-lab-pairing.sqlite'),
+    MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha},encoding:'utf8',timeout:10000});
+  assert.equal(result.status,1);
+  assert.deepEqual(readdirSync(join(target,'worker')),[]);
 });

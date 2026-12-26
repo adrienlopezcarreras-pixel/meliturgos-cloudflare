@@ -974,3 +974,31 @@ vérifie que les deux modes refusent son ouverture sans modifier ses
 octets ni créer de fichiers. Ce contrôle ne remplace ni les ACL NTFS,
 ni le provisionnement indépendant, ni une protection atomique contre
 un changement de fichier ou de mode imposé par un autre processus.
+
+### Provisionnement hors ligne de la base d'appairage
+
+Le CLI distinct `node scripts/max3-lab-local-runtime.mjs --provision-db`
+prépare uniquement une base vide, sans écoute HTTP, sans appairage,
+sans grant, sans clé et sans démarrage Companion. Il exige un compte
+worker et un répertoire déjà provisionnés et qualifiés indépendamment,
+avec chemin canonique absolu se terminant exactement par
+`MEL-Max3-Lab/worker/max3-lab-pairing.sqlite` (séparateurs Windows sur
+Windows). Le répertoire n'est jamais créé par le CLI. L'environnement
+doit être construit de façon indépendante avant Node, avec les seuls
+paramètres non secrets `MAX3_LAB_LOCAL_PROVISION_ENABLED=true`,
+`MAX3_LAB_DB_FILE`, `MAX3_LAB_DB_ID` et
+`MAX3_LAB_PAIRING_SOURCE_SHA`, plus les variables système minimales
+précisées pour le listener. Aucune variable d'appairage, de démarrage
+listener ou de production n'est admise.
+
+La création exclusive refuse tout fichier existant, les alias de
+répertoires et les auxiliaires orphelins. Une transaction SQLite crée
+le marqueur et les trois tables du protocole vides ; le marqueur
+`MAX3_LAB_LOCAL_DATABASE_PROVISIONED_UNPAIRED` n'atteste que ce
+provisionnement, pas l'identité indépendante de la machine ou du SHA.
+Un échec peut laisser un fichier incomplet ; il n'est jamais supprimé
+ni écrasé automatiquement. Les contrôles ponctuels des identités de
+fichier et de répertoires ne constituent pas une garantie contre les
+courses malveillantes : les ACL NTFS du compte worker restent une
+condition externe. Le mode listener reste distinct et ne démarre pas
+MAX3. Aucun usage sur le Companion de production n'est autorisé.
