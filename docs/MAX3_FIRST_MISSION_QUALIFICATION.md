@@ -228,3 +228,38 @@ avec retour MiMo de fixture doit encore passer en CI exacte.
 Six contrats préparés ne prouvent pas six missions réelles ; la
 qualification des dix missions physiques et la généralisation des
 autres contrats restent à réaliser.
+
+### Environnement des tests et dernière frontière d'autorité Git
+
+Le runner ne transmet plus l'environnement complet du worker aux tests
+du dépôt candidat, que ce soit à l'exécution initiale ou à la
+réconciliation. Chaque sous-processus de régression et de test reçoit
+une liste fermée de variables système nécessaires, des indicateurs de
+CI bornés, un profil temporaire distinct pour HOME/USERPROFILE,
+APPDATA/LOCALAPPDATA, XDG et TEMP/TMP, et une configuration Git globale
+indépendante. Le profil temporaire est supprimé après le sous-processus.
+Le Git du signataire conserve son environnement séparé. Ce contrôle
+empêche la transmission accidentelle des variables de credentials,
+mais **ne constitue pas** une sandbox de droits, chemins, fichiers,
+processus ou réseau : l'identité et les ACL du compte physique restent
+à qualifier. Les enfants de tests peuvent encore lire ce que le compte
+a réellement le droit de lire.
+
+Après le dernier contrôle distant du HEAD, le runner contrôle de nouveau
+l'autorité avant l'update-ref. Après l'écriture du ref et après le
+nettoyage du worktree, il vérifie encore avant de retourner une réussite.
+La réconciliation vérifie également après la signature et son nettoyage.
+Une révocation avant update-ref laisse le worktree non enregistré
+(reprise automatique interdite). Une révocation constatée après
+update-ref laisse le ref signé intact mais ne publie pas de résultat ;
+seule une nouvelle autorité réelle autorise sa réconciliation, sans
+nouveau commit. Les contrôles ne sont pas un verrou atomique avec le
+STOP distant : un effet déjà exécuté doit être réconcilié. Le
+superviseur Companion continue de vérifier l'autorité pendant les
+sous-processus ; le test physique du STOP demeure obligatoire.
+
+Les quatre régressions nouvelles échouent sur l'ancien exécuteur et
+réussissent sur le nouveau : non hériter des secrets de fixture, STOP
+avant/après publication locale et au dernier contrôle de signature.
+Tests de fixture Git réels, pas de commande physique ni de signature
+propriétaire.

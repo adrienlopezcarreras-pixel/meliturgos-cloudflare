@@ -551,3 +551,59 @@ for(const roadmapId of ['MEL-AUDIT-02','MEL-AUDIT-06']) test(`MAX3 ${roadmapId} 
   assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
   assert.deepEqual(await executeMax3AuditEdit(input),result);
 });
+
+test('candidate suites receive no ambient worker/signing secrets and use a disposable profile on execution and reconciliation',async t=>{
+  const f=await fixture(t);
+  const names=['MEL_GITHUB_TOKEN','MAX3_LAB_PAIRING_SECRET','GITHUB_TOKEN','OPENAI_API_KEY','AWS_ACCESS_KEY_ID','MELITURGOS_PASSWORD'];
+  const old=Object.fromEntries(names.map(name=>[name,process.env[name]]));
+  for(const name of names)process.env[name]='fixture-only-not-a-real-secret';
+  t.after(()=>{for(const name of names)if(old[name]===undefined)delete process.env[name];else process.env[name]=old[name];});
+  const file=path.join(f.repo,'tests/domain-audit.test.mjs');
+  await writeFile(file,(await readFile(file,'utf8'))+ `
+import path from 'node:path'; import os from 'node:os';
+test('candidate environment is isolated',()=>{
+  for(const name of ${JSON.stringify(names)}) assert.equal(process.env[name],undefined,name);
+  assert.match(path.basename(os.homedir()),/^max3-test-profile-/);
+  assert.equal(process.env.HOME,process.env.USERPROFILE);
+  assert.equal(process.env.TMPDIR,process.env.HOME);
+  assert.equal(process.env.GIT_CONFIG_NOSYSTEM,'1');
+  assert.equal(path.dirname(process.env.GIT_CONFIG_GLOBAL),process.env.HOME);
+  writeFileSync(path.join(process.env.HOME,'fixture-profile-marker'),'disposable');
+});\n`);
+  run(f.repo,'add','tests/domain-audit.test.mjs');run(f.repo,'commit','-m','candidate env contract');
+  f.baseSha=run(f.repo,'rev-parse','HEAD');run(f.repo,'push','fixture','candidate/test');
+  const result=await executeMax3AuditEdit(options(f));
+  assert.deepEqual(await executeMax3AuditEdit(options(f)),result);
+  for(const name of names)assert.equal(process.env[name],'fixture-only-not-a-real-secret');
+});
+
+test('owner revocation at final publication gate leaves an unrecorded committed worktree without result ref',async t=>{
+  const f=await fixture(t);
+  let checks=0;
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==8)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)','refs/max3/'+commandId),'');
+  const worktree=path.join(f.repo,'.git','max3-worktrees',commandId);
+  assert.equal(run(worktree,'rev-parse','HEAD^'),f.baseSha);
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_WORKTREE_RECONCILIATION_REQUIRED'});
+});
+
+test('revocation after local ref creation cannot return success; exact receipt can be reconciled without a duplicate commit',async t=>{
+  const f=await fixture(t);
+  let checks=0;
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==9)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  const ref='refs/max3/'+commandId;
+  const sha=run(f.repo,'rev-parse',ref);
+  assert.equal(run(f.repo,'rev-parse',ref+'^'),f.baseSha);
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>false)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  assert.equal((await executeMax3AuditEdit(options(f))).commit_sha,sha);
+  assert.equal(run(f.repo,'rev-parse',ref),sha);
+});
+
+test('reconciliation rechecks owner authority after final signature verification and preserves the exact ref',async t=>{
+  const f=await fixture(t);
+  const result=await executeMax3AuditEdit(options(f));
+  let checks=0;
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==6)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  assert.equal(run(f.repo,'rev-parse',result.result_ref),result.commit_sha);
+  assert.deepEqual(await executeMax3AuditEdit(options(f)),result);
+});

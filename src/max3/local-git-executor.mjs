@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { devNull } from 'node:os';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditEditContract, validAuditReplacement } from './audit-edit-contracts.js';
@@ -12,15 +12,31 @@ const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/
 const referenceTest = fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs', import.meta.url));
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 
-async function command(program, args, cwd, { trim = true } = {}) {
+// Candidate tests are executable repository code. They do not need the
+// worker's credentials, signing-agent environment or user configuration.
+// This is environment separation, not a filesystem/network sandbox.
+const TEST_ENV_KEYS=new Set(['PATH','PATHEXT','SYSTEMROOT','WINDIR','COMSPEC','LANG','LC_ALL','LC_CTYPE','TZ']);
+async function command(program, args, cwd, { trim = true, testProcess = false } = {}) {
+  let profile;
   try {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-    delete env.NODE_TEST_CONTEXT;
-    delete env.NODE_OPTIONS;
-    delete env.NODE_PATH;
-    delete env.GIT_DIR;
-    delete env.GIT_WORK_TREE;
-    delete env.GIT_INDEX_FILE;
+    let env;
+    if(testProcess){
+      profile=await mkdtemp(path.join(tmpdir(),'max3-test-profile-'));
+      env=Object.fromEntries(Object.entries(process.env).filter(([key])=>TEST_ENV_KEYS.has(process.platform==='win32'?key.toUpperCase():key)));
+      for(const key of ['CI','GITHUB_ACTIONS'])if(['true','1'].includes(process.env[key]))env[key]=process.env[key];
+      Object.assign(env,{ HOME:profile, USERPROFILE:profile, APPDATA:profile, LOCALAPPDATA:profile,
+        XDG_CONFIG_HOME:profile, XDG_CACHE_HOME:profile, XDG_DATA_HOME:profile,
+        TMP:profile,TEMP:profile,TMPDIR:profile,GIT_CONFIG_NOSYSTEM:'1',
+        GIT_CONFIG_GLOBAL:path.join(profile,'gitconfig'),GIT_TERMINAL_PROMPT:'0' });
+    }else{
+      env={...process.env,GIT_TERMINAL_PROMPT:'0'};
+      delete env.NODE_TEST_CONTEXT;
+      delete env.NODE_OPTIONS;
+      delete env.NODE_PATH;
+      delete env.GIT_DIR;
+      delete env.GIT_WORK_TREE;
+      delete env.GIT_INDEX_FILE;
+    }
     const result = await execFileAsync(program, args, {
       cwd, timeout: 110_000, maxBuffer: 1024 * 1024,
       env,
@@ -32,6 +48,8 @@ async function command(program, args, cwd, { trim = true } = {}) {
       code: 'MAX3_LOCAL_COMMAND_FAILED', exit_code: error.code,
       stderr: String(error.stderr || '').slice(0, 4000),
     });
+  } finally {
+    if(profile)await rm(profile,{recursive:true,force:true});
   }
 }
 
@@ -159,10 +177,10 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
           !checkoutMatches(await readFile(verifiedFile, 'utf8')))
         fail('MAX3_GIT_PATH_INVALID');
       await authorize();
-      await command(process.execPath, [referenceTest,contract.roadmapId], verification);
+      await command(process.execPath, [referenceTest,contract.roadmapId], verification, {testProcess:true});
       for(const testPath of testPaths){
         await authorize();
-        await command(process.execPath, ['--test', testPath], verification);
+        await command(process.execPath, ['--test', testPath], verification, {testProcess:true});
       }
       if (!checkoutMatches(await readFile(verifiedFile, 'utf8')) ||
           await git(['status', '--porcelain=v1', '--untracked-files=all'], verification) ||
@@ -173,6 +191,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       if (await git(['rev-parse', '--verify', `${resultRef}^{commit}`]) !== commitSha)
         fail('MAX3_GIT_RECORDED_COMMIT_CHANGED');
       await verifySignature(commitSha,configuredSigner);
+      await authorize();
       return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
         path: target, tests, result_ref: resultRef, roadmap_id:contract.roadmapId,
         signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
@@ -189,6 +208,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
           cleanup_code: error?.code || 'MAX3_GIT_CLEANUP_FAILED',
         });
       }
+      if(!verificationError)await authorize();
     }
   }
   const worktree = path.join(root, commandId);
@@ -211,10 +231,10 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await checkHead();
   await writeFile(file, changed, 'utf8');
   await authorize();
-  await command(process.execPath, [referenceTest,contract.roadmapId], worktree);
+  await command(process.execPath, [referenceTest,contract.roadmapId], worktree, {testProcess:true});
   for(const testPath of testPaths){
     await authorize();
-    await command(process.execPath, ['--test', testPath], worktree);
+    await command(process.execPath, ['--test', testPath], worktree, {testProcess:true});
   }
   if (await readFile(file, 'utf8') !== changed) fail('MAX3_GIT_TEST_MODIFIED_SOURCE');
   const status = await git(['status', '--porcelain=v1', '--untracked-files=all'], worktree);
@@ -241,8 +261,13 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   // A candidate can change while the local commit is being created. Preserve
   // the detached worktree for reconciliation rather than expose a stale result.
   await checkHead();
+  await authorize();
   await git(['update-ref', '--create-reflog', resultRef, commitSha, '0'.repeat(40)]);
+  // If authority disappears after creating the ref, keep the exact local
+  // receipt for reconciliation and never return success under revoked authority.
+  await authorize();
   await git(['worktree', 'remove', '--', worktree]);
+  await authorize();
   return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
     path: target, tests, result_ref: resultRef, roadmap_id:contract.roadmapId,
     signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
