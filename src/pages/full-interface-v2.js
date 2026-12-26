@@ -10,7 +10,7 @@ import { MEL_PAGE_NAME_SHIM } from './page-name-shim.js';
 import { MEL_CHAT_TRACE_SOURCE } from './mel-chat-trace.js';
 import { LOCAL_PHOTO_PREVIEW_SOURCE } from './local-photo-preview.js';
 import { PROFESSOR_ACTIVITY_SOURCE } from './professor-activity-runtime.js';
-import { OBJECTIVE_PANEL_SOURCE } from './objective-panel-runtime.js';
+import { OBJECTIVE_TRACKING_SOURCE } from './objective-tracking-runtime.js';
 import { maxLaunchPresentation } from './max-launch-presentation.js';
 import { MEL_DUAL_LORA_TRAINING_MARKUP } from './dual-lora-training-plan.js';
 
@@ -3162,7 +3162,7 @@ ${MEL_CHAT_STREAM_SOURCE}
 ${CHAT_COMPUTE_SOURCE}
 ${MEL_CHAT_TRACE_SOURCE}
 ${MEL_AUTO_RELAUNCH_SOURCE}
-${OBJECTIVE_PANEL_SOURCE}
+${OBJECTIVE_TRACKING_SOURCE}
 melPaintActivity();
 void melCodeRefreshActivity();
 </script></body></html>`;
