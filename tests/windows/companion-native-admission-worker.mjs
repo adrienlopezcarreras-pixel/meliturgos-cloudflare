@@ -1,6 +1,7 @@
 // Hosted fixture only: actual Node client, native CNG key remains with supervisor.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {Socket} from 'node:net';
 import {createPublicKey, createHash} from 'node:crypto';
 import {nativeAdmissionScope,createNativeSupervisorAdmission} from '../../scripts/max3-native-supervisor-admission.mjs';
 assert.equal(process.platform,'win32');
@@ -14,6 +15,23 @@ const publicKeyPem=key.export({type:'spki',format:'pem'});
 const publicKeySha256=createHash('sha256').update(key.export({type:'spki',format:'der'})).digest('hex');
 const admit=createNativeSupervisorAdmission({binding:record.binding,publicKeyPem,publicKeySha256});
 const expected=decision==='admitted';
-assert.equal(await admit(),expected);
-assert.equal(await admit(),expected);
+// Observe the actual sockets used by the unmodified admission client.
+// No injected connector, forged response, secret, or altered result.
+const proto=Socket.prototype, descriptor=Object.getOwnPropertyDescriptor(proto,'emit'), emit=proto.emit;
+const trace=[];
+proto.emit=function(event,...args){
+  if(trace.length<32&&['connect','data','end','error','close'].includes(event)){
+    const info=event==='data'?String(args[0]?.length):event==='error'?String(args[0]?.code||'UNKNOWN').replace(/[^A-Z0-9_]/g,''):'';
+    trace.push(event+(info?':'+info:''));
+  }
+  return Reflect.apply(emit,this,[event,...args]);
+};
+let first,second;
+try{first=await admit();second=await admit();}
+finally{if(descriptor)Object.defineProperty(proto,'emit',descriptor);else delete proto.emit;}
+if(first!==expected||second!==expected){
+  console.error('MAX3_NATIVE_ADMISSION_SOCKET_TRACE '+trace.join(','));
+}
+assert.equal(first,expected);
+assert.equal(second,expected);
 console.log(expected?'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK':'MAX3_NATIVE_ADMISSION_PEER_REFUSED');

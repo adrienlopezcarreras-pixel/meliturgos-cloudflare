@@ -77,8 +77,18 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       if (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json'))) { throw 'MAX3_NATIVE_ADMISSION_READY_MISSING' }
       $peerClock=[Diagnostics.Stopwatch]::StartNew()
       Invoke-AdmissionProbe $foreign $foreignPassword 'refused'
-      if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_WORKER' }
-      Invoke-AdmissionProbe $worker $workerPassword 'admitted'
+      if ($process.HasExited) {
+        $nativeError=$errTask.GetAwaiter().GetResult()
+        Write-Output ('MAX3_NATIVE_ADMISSION_SUPERVISOR_ERROR '+$nativeError.Substring(0,[Math]::Min(1500,$nativeError.Length)))
+        throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_WORKER'
+      }
+      try { Invoke-AdmissionProbe $worker $workerPassword 'admitted' } catch {
+        if ($process.WaitForExit(1000)) {
+          $nativeError=$errTask.GetAwaiter().GetResult()
+          Write-Output ('MAX3_NATIVE_ADMISSION_SUPERVISOR_ERROR '+$nativeError.Substring(0,[Math]::Min(1500,$nativeError.Length)))
+        }
+        throw
+      }
       Write-Output ('MAX3_NATIVE_ADMISSION_PEERS_ELAPSED_MS '+$peerClock.ElapsedMilliseconds)
       if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_RECEIPT' }
       [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
