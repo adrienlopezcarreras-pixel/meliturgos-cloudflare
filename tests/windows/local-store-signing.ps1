@@ -9,6 +9,24 @@ $root = Join-Path $env:RUNNER_TEMP ('local-sign-fixture-' + [Guid]::NewGuid().To
 $stage = Join-Path $root 'stage'
 $proofPath = Join-Path $root 'external-signing-stage.json'
 $signer = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'scripts/sign-windows-release.ps1'
+# Disposable fixture approvals: the signer refuses local key use without one single-use approval.
+$approvalRoot = Join-Path $env:RUNNER_TEMP ('local-sign-approval-' + [Guid]::NewGuid().ToString('N'))
+function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$EngineHash='', [string]$SourceSha=('c'*40)) {
+  $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+  New-Item -ItemType Directory -Path $approvalRoot -Force | Out-Null
+  $id = [Guid]::NewGuid().ToString('N')
+  $keyFile = Join-Path $approvalRoot "$id.public.pem"; $approvalFile = Join-Path $approvalRoot "$id.json"
+  $mod = ([Uri](Join-Path $repo 'scripts/ci/windows-signing-approval.mjs')).AbsoluteUri
+  # The disposable approver's private key exists only in this short-lived Node
+  # process. Neither the key file nor the returned JSON contains it.
+  $code = "import {generateKeyPairSync} from 'node:crypto';import {issueOwnerApproval,publicKeyFingerprint} from '$mod';const {privateKey,publicKey}=generateKeyPairSync('ed25519');console.log(JSON.stringify({approval:issueOwnerApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$SourceSha',nonce:'$id',operation:'$Mode',signedEngineSha256:'$EngineHash'},privateKey),publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}))"
+  $json = & node --input-type=module -e $code
+  if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_APPROVAL_FAILED' }
+  $issued = $json | ConvertFrom-Json
+  Set-Content -LiteralPath $keyFile -Value $issued.publicKey -Encoding ASCII
+  $issued.approval | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $approvalFile -Encoding ASCII
+  return @{ OperationApprovalFile = $approvalFile; OperationApprovalKeyFile = $keyFile; OperationApprovalOwnerPublicKeySha256 = $issued.pin; OperationApprovalLedgerDir = (Join-Path $approvalRoot 'ledger'); OperationSourceSha = $SourceSha }
+}
 $cert = $null
 $trust = @()
 try {
@@ -24,12 +42,14 @@ try {
   $inventory = @(Get-ChildItem -LiteralPath $stage -File | ForEach-Object {
     @{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
   })
-  @{ files = $inventory } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+  @{ files = $inventory; source_sha = ('c'*40) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
   $proofHash = (Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $dataHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash
-  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL isolated CI fixture ' + [Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
+  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL isolated CI fixture ' + [Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -Provider 'Microsoft Software Key Storage Provider' -KeyAlgorithm RSA -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
   $pin = $cert.Thumbprint.ToUpperInvariant()
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_CERT_CREATED'
+  . (Join-Path $PSScriptRoot 'local-signing-key-isolation.ps1')
+  Test-HostedSigningKeyIsolation $cert
   # The CurrentUser Root store may ask for interactive confirmation when adding
   # a self-signed root. Hosted Windows runners are disposable and elevated.
   # Use their machine root store, not the interactive current-user root store.
@@ -62,7 +82,27 @@ try {
   }
   Write-Host 'WINDOWS_LOCAL_SIGN_PRESERVE_WRONG_PIN_REFUSED=PASS'
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_PACKAGE_SIGNING'
-  & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash
+  $wrongOperation = New-FixtureApproval $proofHash $pin 'ENGINE_ONLY'
+  $beforeWrongOperation = @($engine,$updater,$exe,$data,$proofPath | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  $wrongSource = $wrongOperation.Clone()
+  $wrongSource.OperationSourceSha = ('b'*40)
+  $caught = $null
+  try { & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @wrongSource } catch { $caught=$_.Exception.Message }
+  if ($caught -cne 'WINDOWS_SIGN_OPERATION_APPROVAL_SOURCE_MISMATCH') { throw 'WINDOWS_LOCAL_SIGN_OWNER_SOURCE_NOT_REFUSED' }
+  $caught = $null
+  try { & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @wrongOperation } catch { $caught=$_.Exception.Message }
+  $afterWrongOperation = @($engine,$updater,$exe,$data,$proofPath | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  if ($caught -cne 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' -or $beforeWrongOperation -cne $afterWrongOperation -or
+      (Test-Path -LiteralPath $wrongOperation.OperationApprovalLedgerDir)) {
+    throw 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_NOT_REFUSED'
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_REFUSED=PASS'
+  $approval = New-FixtureApproval $proofHash $pin 'PRESERVE_SIGNED_ENGINE' $engineHash
+  & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @approval
   foreach ($target in @($engine,$updater,$exe)) {
     $sig = Get-AuthenticodeSignature -LiteralPath $target
     if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -cne $pin) {
@@ -251,7 +291,8 @@ try {
       throw "WINDOWS_LOCAL_SIGN_ENGINE_FIRST_NEGATIVE_FAILED:$caught"
     }
   }
-  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash
+  $approval = New-FixtureApproval $chainProofHash $pin 'ENGINE_ONLY' '' $releaseSha
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -EngineOnly -InstalledExe $exe -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash @approval
   $sig = Get-AuthenticodeSignature -LiteralPath $chainEngine
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -cne $pin) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
   foreach ($record in @($releaseProof.files)) {
@@ -280,7 +321,8 @@ try {
     }
   } finally { $sha256.Dispose() }
   $chainEngineHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
-  & $signer -StageDir $chainStage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash -ExpectedSignedEngineSha256 $chainEngineHash
+  $approval = New-FixtureApproval $chainProofHash $pin 'PRESERVE_SIGNED_ENGINE' $chainEngineHash $releaseSha
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash -ExpectedSignedEngineSha256 $chainEngineHash @approval
   $chainOutput = Join-Path $chainRoot 'artifacts/windows'
   if (Test-Path -LiteralPath $chainOutput) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_OUTPUT_ALREADY_EXISTS' }
   & (Join-Path $chainScripts 'build-windows-release.ps1') -Version $releaseVersion -SourceSha $releaseSha -FinalizeExternalSigning -ExpectedSignerThumbprint $pin
@@ -314,4 +356,5 @@ try {
     Remove-Item -LiteralPath "Cert:\CurrentUser\My\$pin" -DeleteKey -ErrorAction Stop
   }
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+  if (Test-Path -LiteralPath $approvalRoot) { Remove-Item -LiteralPath $approvalRoot -Recurse -Force }
 }

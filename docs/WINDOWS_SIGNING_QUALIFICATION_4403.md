@@ -1,0 +1,197 @@
+# Qualification de la chaîne de signature Windows (#4403)
+
+Statut : **implémenté et testé (Node)** ; **non qualifié physiquement** pour l'approbation locale par opération et l'isolation du compte ; **non déployé**.
+
+Signataire unique : `scripts/sign-windows-release.ps1` (Authenticode PowerShell, SignTool non requis). Aucun second signeur.
+
+- `scripts/windows-signing-qualify.ps1` : lecture seule du certificat existant (aucune signature, export, création ni modification). Produit un reçu `mel.windows-signing-qualification.v1` lié au SHA source.
+- `scripts/ci/windows-signing-receipt.mjs` : valide le reçu et classe l'artefact. Un certificat autosigné n'est jamais « distribuable comme signé » (`SIGNED_LOCAL_TRUST_ONLY` au mieux).
+- `tests/windows-signing-receipt.test.mjs` : tests.
+
+## Faits qualifiés physiquement (par ChatGPT/Companion)
+
+`CN=VIA Local Code Signing`, autosigné, expire 09/12/2027, RSA CNG, Microsoft Software Key Storage Provider, ExportPolicy None, chaîne locale valide sans contrôle de révocation, PowerShell 5.1 FullLanguage sous Adrien, non élevé. SignTool absent.
+
+## Non qualifié
+
+- Approbation locale effective par opération (à coordonner avec #4409).
+- Isolation : le même compte détient le certificat ; la clé non exportable empêche le vol, pas l'usage. Un PowerShell général sous ce compte pourrait signer. Exigence #4409 : identité Windows dédiée sans accès à la clé de signature.
+
+## Commande de qualification physique (lecture seule)
+
+Prérequis : dépôt extrait au HEAD courant de #4403, GitHub CLI authentifié en
+lecture et empreinte vérifiée localement du certificat autorisé. Ne pas utiliser
+un autre certificat si l'identité est ambiguë. La commande ne signe rien.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$sha = (gh pr view 4403 --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --json headRefOid --jq .headRefOid).Trim()
+if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '\A[0-9a-f]{40}\z') { throw 'HEAD_PR_NON_VERIFIE' }
+$localSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $localSha -cne $sha) { throw 'CHECKOUT_NON_CONFORME' }
+$status = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $status) { throw 'CHECKOUT_NON_CONFORME' }
+$thumbprint = '<EMPREINTE_MAJUSCULES_VERIFIEE_LOCALEMENT>'
+$receipt = Join-Path $env:TEMP ("mel-signing-receipt-{0}.json" -f [Guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $receipt) { throw 'RECU_EXISTANT' }
+.\scripts\windows-signing-qualify.ps1 -ExpectedSignerThumbprint $thumbprint -SourceSha $sha -OutFile $receipt
+@'
+import { readFileSync } from 'node:fs';
+import { validateSigningReceipt } from './scripts/ci/windows-signing-receipt.mjs';
+const [file, sourceSha, signerThumbprint] = process.argv.slice(2);
+const receipt = JSON.parse(readFileSync(file, 'utf8'));
+console.log(JSON.stringify(validateSigningReceipt(receipt, { sourceSha, signerThumbprint })));
+'@ | node --input-type=module - $receipt $sha $thumbprint
+if ($LASTEXITCODE -ne 0) { throw 'RECU_INVALIDE' }
+$headAfter = (gh pr view 4403 --repo adrienlopezcarreras-pixel/meliturgos-cloudflare --json headRefOid --jq .headRefOid).Trim()
+if ($LASTEXITCODE -ne 0 -or $headAfter -cne $sha) { throw 'SHA_MODIFIE_PENDANT_QUALIFICATION' }
+$localSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $localSha -cne $sha) { throw 'SHA_MODIFIE_PENDANT_QUALIFICATION' }
+$status = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $status) { throw 'CHECKOUT_NON_CONFORME' }
+Write-Output "SHA_QUALIFIE=$sha"
+```
+
+Résultat attendu : `export_policy = None`, `provider = Microsoft Software Key Storage Provider`, `chain_valid_local = true`, `elevated = false`, `code_signing_eku = true`, `local_operation_approval/account_isolation = NOT_QUALIFIED`.
+Succès : reçu accepté par `validateSigningReceipt`, `trust_level =
+LOCAL_SELF_SIGNED` pour ce certificat, deux qualifications à `false` et SHA
+inchangé. Le reçu contient notamment le nom du compte : conserver l'original
+dans un support protégé et expurger les données personnelles avant partage.
+Ces vérifications ne prouvent ni signature, ni approbation par opération, ni
+isolation du compte, ni confiance publique. L'écriture du reçu est locale ;
+aucune clé n'est utilisée et aucune signature n'est autorisée par cet essai.
+
+## Preuve physique intégrée (signature réelle)
+
+Via ChatGPT/Companion, reçu `676c3207-06b2-4b12-aca4-790ec05b5745` (déclaré par l'appareil, non attesté indépendamment) : un script PowerShell temporaire signé avec `CN=VIA Local Code Signing`, `Set-AuthenticodeSignature` SHA256, relecture `Get-AuthenticodeSignature` : Valid / Valid, signataire conforme, sans horodatage, fichier supprimé. SHA-256 avant `7CCF00D6…E049AF`, après `81100AC5…46C675`.
+Cela ne qualifie ni un EXE, ni la chaîne release exacte, ni l'approbation locale, ni l'isolation. Le compte Companion actuel peut signer : PowerShell Copilot général reste fermé (#4409) jusqu'à isolation qualifiée.
+
+## Approbation par opération
+
+`scripts/ci/windows-signing-approval.mjs` : approbation HMAC liée au SHA-256 de l'artefact, à l'empreinte du signataire et au SHA source, durée ≤ 10 min, usage unique (nonce). La clé HMAC doit résider hors du compte de signature (canal d'approbation propriétaire, à fournir avec #4409). Tant que ce canal n'est pas qualifié physiquement, `local_operation_approval` reste `NOT_QUALIFIED`.
+
+## Prochaine qualification via ChatGPT
+
+Exécuter `windows-signing-qualify.ps1` (commande ci-dessus) au SHA exact du commit de la branche ; joindre le reçu JSON à la PR. Vérifier ensuite sous une identité Windows dédiée non administratrice que la clé CNG exacte ne peut pas être ouverte, avec contrôle positif sur une clé jetable appartenant à cette identité. Ne jamais tenter une signature avec la clé physique pour démontrer un refus : un accès inattendu pourrait réellement produire une signature.
+
+## Registre persistant des approbations (`windows-signing-ledger.mjs`)
+
+Implémenté et testé (Node uniquement) : consommation atomique par fichier créé en exclusivité (`wx`), persistante après redémarrage, révocation (`revokeApproval`), rejet de l'expiration, du rejeu et de toute discordance artefact/signataire/SHA source ; une validation en échec ne consomme pas le nonce ; une consommation interrompue (fichier vide) reste consommée (échec fermé) ; `verifyLedger` rapporte les enregistrements interrompus ou corrompus sans les libérer. Tests entre processus (redémarrage et course de 8 processus : un seul gagnant). Le dossier du registre et la clé HMAC doivent être inaccessibles au compte de signature (à qualifier avec #4409).
+
+## Raccordement au signataire : implémenté, non qualifié physiquement
+
+Autorisé par le propriétaire (uniquement pour renforcer le contrôle d'approbation). `scripts/sign-windows-release.ps1`, en mode `-UseCurrentUserCertificate`, exige `-OperationApprovalFile`, `-OperationApprovalKeyFile`, `-OperationApprovalLedgerDir` et `-OperationSourceSha`, puis appelle `scripts/ci/windows-signing-gate.mjs` (`consumeApprovalPersistent`) **avant** toute utilisation de la clé ; absence → `WINDOWS_SIGN_OPERATION_APPROVAL_REQUIRED`, refus → `WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED`. Aucun mode, interrupteur ni variable d'environnement ne contourne ce contrôle (`tests/windows-signing-signer-contract.test.mjs`). L'approbation est liée à `ExpectedStageProofSha256`, à l'empreinte du signataire et au SHA source. Le mode PFX n'utilise pas la clé locale et n'est pas concerné.
+
+Testé : contrat textuel Node (ordre gate → signature, un seul site de signature). **Non exécuté** : la fixture Windows hébergée (`tests/windows/local-store-signing.ps1`, mise à jour avec des approbations jetables sur ses 3 appels positifs) et le workflow `windows-release-build` n'ont pas encore tourné sur ce SHA ; aucune signature réelle n'a été faite par l'agent.
+
+**Inventaire des appelants à adapter (mode clé locale)**
+- `tests/windows/local-store-signing.ps1` : 10 appels ; les 3 appels qui doivent réussir (paquet fixture, moteur seul, moteur préservé de la chaîne) devront fournir une approbation fixture jetable ; les autres échouent avant l'usage de la clé. Les scripts copiés dans la chaîne (`build`/`verify`) ne signent pas.
+- `.github/workflows/windows-release-build.yml` (≈l.861–871) : cas de rejet via `$params` (aucune signature attendue), à vérifier après le changement ; les appels des l.941 et 950 utilisent le mode PFX, hors périmètre.
+- `.github/workflows/max3-qualification-signing.yml` : compare seulement les scripts au SHA, n'appelle pas le signataire.
+- `tests/windows/test_via_initial_signing_contract.py` : contrat textuel du signataire, à mettre à jour avec le nouveau paramétrage.
+
+**Qualification restante** : signature d'un EXE de test avec approbation réelle (via ChatGPT/Companion, après autorisation), isolation du compte (#4409), chaîne release complète. Rien de cela n'est fait.
+
+
+## Qualification d'isolation CNG en CI hébergée (26 décembre)
+
+La fixture Windows crée un certificat RSA Software KSP non exportable dans
+CurrentUser/My. Avant la première signature de la fixture, un compte Windows
+non administrateur distinct, créé uniquement sur le runner GitHub hébergé,
+vérifie son SID effectif, la présence du certificat public seul, l'absence du
+certificat dans son magasin personnel et sa capacité à ouvrir sa propre clé
+CNG jetable. Il essaie ensuite d'ouvrir le nom exact de la clé CNG de la fixture
+dans le même fournisseur et le même scope utilisateur ; une exception
+cryptographique est obligatoire. Le compte principal retrouve la même clé
+avant les tests Authenticode existants. Un délai borné et un nettoyage du compte
+et des fichiers sont imposés. Aucun export de clé privée, aucune signature
+sous le compte secondaire, aucun certificat physique et aucune release.
+Marqueur attendu : `WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS`.
+La preuve réelle reste conditionnée au succès du job Windows sur ce commit ;
+elle ne constitue pas une qualification du PC de production ou du canal
+d'approbation propriétaire.
+
+
+## Arbitrage de consommation/révocation
+
+Les deux opérations réservent le même fichier `decisions/<nonce>` via
+création exclusive. Une décision existante, y compris interrompue, ne peut
+être récupérée ni effacée automatiquement. Les anciens fichiers
+`consumed/<nonce>` et `revoked/<nonce>` restent pris en compte et sont
+conservés pour l’audit. Si la consommation gagne, la révocation ultérieure
+renvoie explicitement `SIGNING_APPROVAL_REVOCATION_TOO_LATE` (elle ne peut
+pas annuler une utilisation déjà autorisée) ; si la révocation gagne, aucune
+consommation n’aboutit. Les processus des deux opérations testent la même
+nouvelle version, sans mélange avec d’anciens writers. La CI teste la course
+avec des processus distincts sur Linux et Windows, sans certificat physique.
+
+La primitive couvre l’arbitrage entre processus coopérants et l’interruption
+processus ; elle ne qualifie pas les ACL réelles, un compte privilégié,
+la persistance après coupure de courant, ni le canal propriétaire. Le
+signataire ne doit pas être exécuté avec un registre non protégé ou une
+ancienne version du writer. Aucune signature physique n’est autorisée.
+
+## Validation stricte du canal d'approbation local
+
+Le vérificateur exige désormais, comme l'émetteur, une clé binaire d'au
+moins 32 octets et un MAC hexadécimal canonique de 64 caractères. Le CLI
+refuse les clés hexadécimales tronquées ou malformées avant toute
+consommation et rejette les arguments dupliqués, inconnus ou incomplets.
+Les tests exécutent réellement le CLI : aucune décision n'est créée en
+cas de refus, puis une approbation correcte est consommée exactement une
+fois. Aucune signature n'est effectuée par ces tests.
+
+Limite à conserver dans la qualification physique : le gate HMAC actuel
+lit le fichier de clé dans le contexte du signataire. Un processus qui
+peut lire cette même clé peut également produire un HMAC. Ce mécanisme
+prouve donc la liaison et l'anti-rejeu, mais ne prouve pas une autorité
+propriétaire indépendante du compte de signature. La séparation effective
+du canal d'approbation et du signataire, ainsi que les ACL du registre,
+doivent encore être qualifiées. Aucune modification du certificat
+propriétaire, du signataire ni du poste physique dans ce lot.
+
+## Approbation propriétaire asymétrique v2 (remplace le gate HMAC)
+
+Le gate du signataire local n'accepte plus les approbations HMAC v1 ni
+les fichiers de secret symétrique. Cette compatibilité est conservée
+uniquement dans les primitives de registre historiques et leurs tests.
+Le nouveau gate exige une signature Ed25519, une clé **publique** SPKI
+PEM et son empreinte SHA-256 DER SPKI, épinglée indépendamment. Le
+signataire ne reçoit jamais la clé privée d'approbation. L'émetteur
+isolé utilise `issueOwnerApproval` ; le vérificateur utilise
+`consumeOwnerApproval` et le registre durable existant, sans repli v1.
+
+Le transcript signé lie le hash du manifeste, l'empreinte Authenticode,
+le SHA source, le nonce, la fenêtre d'au plus dix minutes et le mode
+exact : ENGINE_ONLY, PRESERVE_SIGNED_ENGINE ou VIA_INITIAL_ENGINE.
+Le mode de préservation lie aussi le hash exact du moteur déjà signé ;
+le mode VIA initial lie le hash de l'approbation d'examen indépendante
+existante. Les contrôles spécifiques de VIA sont conservés. En mode
+release normal, le SHA source fourni doit également correspondre à
+celui du manifeste déjà vérifié. Il n'existe aucun contournement par
+variable d'environnement, ni pour un ancien reçu HMAC, ni pour la CI.
+
+Migration des appelants locaux, **avant tout usage** :
+- `OperationApprovalFile` : JSON v2 signé par l'autorité propriétaire.
+- `OperationApprovalKeyFile` : fichier PEM **public uniquement**.
+- `OperationApprovalOwnerPublicKeySha256` : nouvelle empreinte SHA-256
+  de la clé publique, issue d'une configuration propriétaire protégée,
+  non sélectionnée librement par le processus qui demande la signature.
+- `OperationApprovalLedgerDir` et `OperationSourceSha` : registre durable
+  et SHA exact comme auparavant. Ne pas effacer l'ancien registre.
+
+La fixture GitHub hébergée génère une clé Ed25519 éphémère dans le seul
+processus émetteur ; aucun fichier de clé privée n'est créé. Elle
+exécute le garde réel, un refus d'opération et de provenance, puis les
+signatures Authenticode et la relecture du paquet avec le certificat
+CNG jetable. Les tests Node exécutent le CLI et des processus séparés
+pour les rejets, la consommation concurrente, la révocation et le rejeu.
+
+Limite : une empreinte transmise librement par un appelant non fiable
+ne prouve pas l'autorité propriétaire. L'identité de cette empreinte,
+son stockage indépendant, l'isolation du compte signataire, le registre,
+la clé CNG physique et les appelants externes doivent être provisionnés
+et qualifiés avec le coordinateur/#4409. Aucun changement de cette PR,
+aucune clé physique, signature propriétaire, fusion ni déploiement.
+Les anciens appelants non migrés échouent volontairement avant usage
+de la clé ; ne pas réactiver le chemin HMAC pour les débloquer.
