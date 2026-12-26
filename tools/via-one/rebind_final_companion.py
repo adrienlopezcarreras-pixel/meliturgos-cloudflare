@@ -192,7 +192,7 @@ def rebind_green(manifest, cs, resources, signed, mozilla_xpi):
     return new_source, component, new_resources
 
 
-def prepare(target, release, root, output, mozilla_xpi):
+def prepare(target, release, root, output, mozilla_xpi, mozilla_unsigned=None, mozilla_receipt=None):
     # No externally supplied proof or pin can replace the existing gate.
     sys.dont_write_bytecode = True
     import preflight_final_companion as gate
@@ -203,14 +203,25 @@ def prepare(target, release, root, output, mozilla_xpi):
     signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
     require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
     import stage_mozilla_firefox as mozilla
-    moz_raw = gate.read_plain(mozilla_xpi, mozilla.MAX_XPI)
-    changed, component, resources = rebind_green(manifest, cs, resources, signed, moz_raw)
-    # The same independently signed XPI is retained, but all host/runtime
-    # qualifications must be repeated after changing the engine.
+    import stage_via_green_427_host as firefox
+    # 4.2.5 demonstrably fails after SPA navigation. It may remain a rollback
+    # review, but cannot be used for final production source preparation.
+    require(firefox.pins_ready(), "VIA_REBIND_427_MOZILLA_QUALIFICATION_NOT_PINNED")
+    require(mozilla_unsigned is not None and mozilla_receipt is not None,
+            "VIA_REBIND_427_QUALIFICATION_INPUT_MISSING")
+    manifest, cs, resources = firefox.bind_verified(manifest, cs, resources,
+        gate.read_plain(mozilla_unsigned, mozilla.MAX_XPI),
+        gate.read_plain(mozilla_xpi, mozilla.MAX_XPI),
+        gate.read_plain(mozilla_receipt, 1024*1024))
+    firefox_bound_source = digest(cs)
+    changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
+                                          manifest["component_id"].encode())
+    resources["via."+ENGINE] = signed
+    # Both component changes require all host/runtime qualifications again.
     manifest = dict(manifest, source_sha256=digest(changed), engine_sha256=digest(signed),
                     component_id=component, resources={k:digest(v) for k,v in resources.items()},
                     prior_review_run=GREEN_REVIEW_RUN, prior_review_source_sha256=GREEN_REVIEW_SOURCE,
-                    prior_review_manifest_sha256=GREEN_REVIEW_MANIFEST, companion_release=proof,
+                    prior_review_manifest_sha256=GREEN_REVIEW_MANIFEST, firefox_bound_source_sha256=firefox_bound_source, companion_release=proof,
                     firefox_release=dict(manifest["firefox_release"], engine_unchanged=False,
                                          live_via_qualified=False),
                     green_ui_review=dict(manifest["green_ui_review"], engine_unchanged=False,
@@ -392,6 +403,55 @@ class RebindTests(unittest.TestCase):
                 rebind.assert_not_called()
             self.assertFalse(out.exists())
 
+    def test_prepare_blocks_known_broken_425_until_pinned_427(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        gate = SimpleNamespace(preflight=Mock(return_value={"status": "VIA_FINAL_ENGINE_INPUT_VERIFIED",
+                             "target_sha": "a"*40, "signed_engine_sha256": digest(self.new)}),
+                             read_plain=Mock(return_value=self.new))
+        firefox = SimpleNamespace(pins_ready=Mock(return_value=False), bind_verified=Mock())
+        with TemporaryDirectory() as root:
+            out = Path(root) / "not-created"
+            with patch.dict(sys.modules, {"preflight_final_companion": gate,
+                            "stage_via_green_427_host": firefox}), \
+                 patch.object(sys.modules[__name__], "verify_green_review", return_value=({}, b"", {})):
+                with self.assertRaisesRegex(ValueError, "427_MOZILLA_QUALIFICATION_NOT_PINNED"):
+                    prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
+                firefox.bind_verified.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_prepare_427_qualified_path_keeps_flags_false_fixture_only(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as td:
+            d=Path(td)
+            review,release,repo,out=[d/x for x in ("review","release","repo","out")]
+            for folder in (review,release,repo):folder.mkdir()
+            (release/"engine").mkdir()
+            (release/"engine"/ENGINE).write_bytes(self.new)
+            unsigned,candidate,receipt=[d/x for x in ("unsigned","candidate","receipt")]
+            for path,raw in ((unsigned,b"synthetic unsigned"),(candidate,b"synthetic signed"),(receipt,b"synthetic receipt")):path.write_bytes(raw)
+            flags={k:False for k in ("host_compiled","host_signed","release_approved","installed")}
+            manifest=dict(flags,component_id=self.ident.decode(),firefox_release={"version":"4.2.7"},green_ui_review={},
+                classic_native_receipts_review={},direct_mimo_prompt_review={})
+            resources={"via."+ENGINE:self.old,XPI_RESOURCE:candidate.read_bytes(),HTML_RESOURCE:b"green fixture"}
+            gate=SimpleNamespace(preflight=Mock(return_value={"status":"VIA_FINAL_ENGINE_INPUT_VERIFIED","target_sha":"a"*40,
+                "signed_engine_sha256":digest(self.new)}),read_plain=lambda p,n:p.read_bytes(),REPO=repo)
+            firefox=SimpleNamespace(pins_ready=Mock(return_value=True),bind_verified=Mock(return_value=(manifest,self.cs,resources)))
+            old_manifest={"fixture":"old"}
+            with patch.dict(sys.modules,{"preflight_final_companion":gate,"stage_via_green_427_host":firefox}), \
+                 patch.object(sys.modules[__name__],"verify_green_review",return_value=(old_manifest,b"old source",{})):
+                result=prepare("a"*40,release,review,out,candidate,unsigned,receipt)
+            firefox.bind_verified.assert_called_once_with(old_manifest,b"old source",{},unsigned.read_bytes(),candidate.read_bytes(),receipt.read_bytes())
+            self.assertEqual((out/"resources"/XPI_RESOURCE[4:]).read_bytes(),candidate.read_bytes())
+            self.assertEqual((out/"resources"/HTML_RESOURCE[4:]).read_bytes(),b"green fixture")
+            self.assertEqual((out/"resources"/ENGINE).read_bytes(),self.new)
+            self.assertTrue(all(result[k] is False for k in flags))
+            self.assertFalse(result["firefox_release"]["live_via_qualified"])
+            self.assertFalse(result["green_ui_review"]["native_webview_qualified"])
+
     def test_duplicate_json(self):
         with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON"):
             json.loads('{"a":1,"a":2}',object_pairs_hook=unique)
@@ -404,14 +464,17 @@ if __name__ == "__main__":
     parser.add_argument("--review", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--mozilla-xpi", type=Path)
+    parser.add_argument("--mozilla-unsigned", type=Path)
+    parser.add_argument("--mozilla-receipt", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
-    values = (args.target,args.release,args.review,args.output,args.mozilla_xpi)
+    values = (args.target,args.release,args.review,args.output,args.mozilla_xpi,args.mozilla_unsigned,args.mozilla_receipt)
     if args.self_test:
         if any(values):
             parser.error("--self-test is isolated")
         unittest.main(argv=[__file__],verbosity=2)
     else:
         if not all(values):
-            parser.error("--target, --release, --review, --output and --mozilla-xpi are required")
+            parser.error("--target, --release, --review, --output, --mozilla-xpi, --mozilla-unsigned and --mozilla-receipt are required")
         print(json.dumps(prepare(*values),indent=2))
+
