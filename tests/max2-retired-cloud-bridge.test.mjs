@@ -60,3 +60,30 @@ test('legacy backlog cannot consume the SQL dispatch candidate limit',async t=>{
   const ready=await readyJobsFromD1(DB,{env:{DB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}});
   assert.deepEqual(ready.map(x=>x.id),[independent.id]);
 });
+
+test('receipt-bound backlog with alternate owner label cannot starve independent claims or relay',async t=>{
+  const DB=sqliteD1();t.after(()=>DB.close());const repo=new D1DevJobRepository(DB);
+  const old=await prepared(repo,'receipt-template','professor',{max2_repair_revision:{fixture:true}});
+  const row=await DB.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(old.id).first();
+  const columns=Object.keys(row);
+  const statement='INSERT INTO dev_jobs('+columns.join(',')+') VALUES('+columns.map(()=>'?').join(',')+')';
+  for(let i=0;i<101;i++) await DB.prepare(statement).bind(...columns.map(c=>c==='id'?'receipt-clone-'+i:c==='updated_at'?1:row[c])).run();
+  await DB.prepare(statement).bind(...columns.map(c=>c==='id'?'malformed-historical-row':c==='result_json'?'{':c==='updated_at'?1:row[c])).run();
+  const independent=await prepared(repo,'independent-after-receipts','professor');
+  assert.deepEqual((await readyJobsFromD1(DB,{env:{DB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}})).map(x=>x.id),[independent.id]);
+  assert.equal(await repo.claimPrepared(old.id,{excludeAutonomy:true}),null);
+  assert.equal((await repo.claim({excludeAutonomy:true}))?.id,independent.id);
+  assert.equal((await repo.get(old.id)).status,'TEACHER_APPROVED');
+});
+
+test('queued historical receipt never enters the legacy manual claim lane',async t=>{
+  for(const db of [null,sqliteD1()]){
+    if(db)t.after(()=>db.close());
+    const repo=new D1DevJobRepository(db,{memoryStore:new Map()});
+    const old=await repo.create({id:'old-queued',requested_by:'professor',goal:'historical'});
+    await repo.update(old.id,{result_json:{max2_local_journal:[{}]}});
+    const ordinary=await repo.create({id:'independent-queued',requested_by:'professor',goal:'independent'});
+    assert.equal((await repo.claim({excludeAutonomy:true}))?.id,ordinary.id);
+    assert.equal((await repo.get(old.id)).status,'QUEUED');
+  }
+});
