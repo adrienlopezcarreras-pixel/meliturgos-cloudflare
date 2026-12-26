@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,createHash,randomBytes,sign} from 'node:crypto';
+import {createServer} from 'node:net';
+import {nativeAdmissionScope,nativeAdmissionTranscript,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
+import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
+const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-native-proof',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072,publicExponent:65537});
+const publicKeyPem=publicKey.export({type:'spki',format:'pem'});
+const publicKeySha256=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+const options={binding,publicKeyPem,publicKeySha256};
+test('proof binds exact source, pairing, key generation and one nonce to the pinned RSA public key',()=>{
+ const nonce=randomBytes(32),scope=nativeAdmissionScope(binding);
+ const transcript=nativeAdmissionTranscript(scope,nonce);
+ assert.deepEqual(transcript,Buffer.concat([Buffer.from('MEL-MAX3-NATIVE-ADMISSION-V1\0','ascii'),scope,nonce]));
+ const signature=sign('sha256',transcript,privateKey);
+ assert.equal(verifyNativeAdmissionProof({...options,nonce,signature}),true);
+ for(const [key,value] of Object.entries({lab_id:'f1'.repeat(32),pairing_id:'f2'.repeat(16),device_id:'max3-lab-other',source_sha:'f3'.repeat(20),key_id:'f4'.repeat(16)}))
+  assert.equal(verifyNativeAdmissionProof({...options,binding:{...binding,[key]:value},nonce,signature}),false,key);
+ assert.equal(verifyNativeAdmissionProof({...options,nonce:randomBytes(32),signature}),false);
+ assert.equal(verifyNativeAdmissionProof({...options,nonce,signature:signature.subarray(1)}),false);
+ assert.equal(verifyNativeAdmissionProof({...options,nonce,signature,publicKeySha256:'f'.repeat(64)}),false);
+ assert.throws(()=>createNativeSupervisorAdmission({...options,publicKeySha256:'f'.repeat(64)}),/PIN_MISMATCH/);
+ assert.throws(()=>createNativeSupervisorAdmission({...options,binding:{...binding,key_id:'0'.repeat(32)}}),/SCOPE_INVALID/);
+ assert.throws(()=>createAuthenticatedNativeLabCommandListener({...options,supervisorAdmitted:()=>true}),/ARGUMENT_INVALID/);
+});
+test('native verifier refuses off Windows and has no fallback', {skip:process.platform==='win32'},async()=>{
+ const check=createNativeSupervisorAdmission(options);
+ assert.equal(await check(),false);
+});
+test('real Windows pipe protocol accepts fresh proofs then permanently refuses replay', {skip:process.platform!=='win32'},async()=>{
+ const scopeBinding={...binding,lab_id:randomBytes(32).toString('hex')};
+ const scope=nativeAdmissionScope(scopeBinding);
+ const pipe='\\\\.\\pipe\\MEL-Max3-Admission-v1-'+scope.toString('hex');
+ let previous,seen=[],replay=false;
+ const server=createServer(socket=>{
+  let bytes=Buffer.alloc(0),replied=false;
+  socket.on('error',()=>{});
+  socket.on('data',chunk=>{
+   bytes=Buffer.concat([bytes,chunk]);
+   if(!replied&&bytes.length===64){
+    replied=true;assert.deepEqual(bytes.subarray(0,32),scope);
+    const nonce=bytes.subarray(32);seen.push(nonce.toString('hex'));
+    const proof=sign('sha256',nativeAdmissionTranscript(scope,nonce),privateKey);
+    socket.write(replay?previous:proof);previous=proof;
+   }else if(replied&&bytes.length===65){assert.equal(bytes[64],6);socket.end();}
+   else if(bytes.length>65)socket.destroy();
+  });
+ });
+ await new Promise((ok,fail)=>{server.once('error',fail);server.listen(pipe,ok);});
+ const check=createNativeSupervisorAdmission({...options,binding:scopeBinding});
+ try{
+  assert.equal(await check(),true);
+  assert.equal(await check(),true);
+  assert.notEqual(seen[0],seen[1]);
+  replay=true;assert.equal(await check(),false);
+  replay=false;assert.equal(await check(),false);
+  assert.equal(seen.length,3);
+ }finally{await new Promise(ok=>server.close(ok));}
+});

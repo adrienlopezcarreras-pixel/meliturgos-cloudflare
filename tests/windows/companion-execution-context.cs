@@ -160,7 +160,81 @@ public static class CompanionExecutionContextSmoke
         }
     }
 
-    static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other)
+    // Inert hosted fixture: separate admission key, no release certificate,
+    // no worker HTTP listener and no mission. First prove native bytes, then
+    // hold the real pipe open for the separately authenticated worker.
+    static void CheckNativeAdmissionPipe(CompanionLabChildJob job, System.Security.Principal.SecurityIdentifier current, string parent, string worker)
+    {
+        var labBytes=new byte[32];var nonce=new byte[32];
+        using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create()){rng.GetBytes(labBytes);rng.GetBytes(nonce);}
+        string labId=BitConverter.ToString(labBytes).Replace("-","").ToLowerInvariant();
+        string pairingId=new string('b',32), deviceId="max3-lab-hosted-native-worker",
+            sourceSha=new string('c',40), keyId=new string('d',32);
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        byte[] scope;
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            scope=sha.ComputeHash(System.Text.Encoding.ASCII.GetBytes(json.Serialize(new[]{
+                "mel.max3.native-admission/v1",labId,pairingId,deviceId,sourceSha,keyId})));
+        string hex=BitConverter.ToString(scope).Replace("-","").ToLowerInvariant();
+        string keyName="MEL-MAX3-LAB-ADMISSION-"+hex;
+        var parameters=new System.Security.Cryptography.CngKeyCreationParameters{
+            Provider=System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=System.Security.Cryptography.CngExportPolicies.None,
+            KeyUsage=System.Security.Cryptography.CngKeyUsages.Signing};
+        parameters.Parameters.Add(new System.Security.Cryptography.CngProperty("Length",BitConverter.GetBytes(3072),
+            System.Security.Cryptography.CngPropertyOptions.None));
+
+        using(var key=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,keyName,parameters)){
+            try{
+                using(var signer=new System.Security.Cryptography.RSACng(key))
+                using(var listener=new CompanionLabNativeAdmissionPipe(job,hex,worker)){
+                    listener.Start();
+                    using(var client=new System.IO.Pipes.NamedPipeClientStream(".","MEL-Max3-Admission-v1-"+hex,
+                        System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.Asynchronous)){
+                        client.Connect(2500);
+                        byte[] challenge=new byte[64];Buffer.BlockCopy(scope,0,challenge,0,32);Buffer.BlockCopy(nonce,0,challenge,32,32);
+                        client.Write(challenge,0,challenge.Length);
+                        byte[] signature=new byte[384];int offset=0;
+                        var clock=System.Diagnostics.Stopwatch.StartNew();
+                        while(offset<signature.Length){
+                            var ar=client.BeginRead(signature,offset,signature.Length-offset,null,null);
+                            int left=2500-(int)Math.Min(2500,clock.ElapsedMilliseconds);
+                            Check(left>0&&ar.AsyncWaitHandle.WaitOne(left),"native pipe response deadline");
+                            int count=client.EndRead(ar);Check(count>0,"native pipe incomplete response");offset+=count;
+                        }
+                        byte[] domain=System.Text.Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
+                        byte[] transcript=new byte[domain.Length+64];Buffer.BlockCopy(domain,0,transcript,0,domain.Length);
+                        Buffer.BlockCopy(challenge,0,transcript,domain.Length,64);
+                        Check(signer.VerifyData(transcript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe signature matches exact scope/nonce");
+                        transcript[transcript.Length-1]^=1;
+                        Check(!signer.VerifyData(transcript,signature,System.Security.Cryptography.HashAlgorithmName.SHA256,
+                            System.Security.Cryptography.RSASignaturePadding.Pkcs1),"native pipe proof refuses altered nonce");
+                        client.WriteByte(6);
+                    }
+                    System.Threading.Thread.Sleep(100); // allow the first fixture client to disconnect
+                    // Public-only test record in the shared fixture directory.
+                    // The worker has read access but not write access here.
+                    var pub=signer.ExportParameters(false);
+                    var record=new {
+                        binding=new {lab_id=labId,pairing_id=pairingId,device_id=deviceId,source_sha=sourceSha,key_id=keyId},
+                        modulus=Convert.ToBase64String(pub.Modulus), exponent=Convert.ToBase64String(pub.Exponent), scope=hex
+                    };
+                    string ready=Path.Combine(parent,"native-admission-public.json");
+                    File.WriteAllText(ready+".tmp",json.Serialize(record));
+                    File.Move(ready+".tmp",ready);
+                    var waitClock=System.Diagnostics.Stopwatch.StartNew();
+                    while(!File.Exists(Path.Combine(parent,"native-admission-worker-done.txt"))&&waitClock.ElapsedMilliseconds<25000)
+                        System.Threading.Thread.Sleep(50);
+                    Check(File.Exists(Path.Combine(parent,"native-admission-worker-done.txt")),"cross-account worker probe timeout");
+                    Check(job.IsExactEngineAdmissionLive(),"engine stopped during cross-account probe");
+                }
+            }finally{key.Delete();}
+        }
+        Console.WriteLine("MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK");
+    }
+
+    static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other, string worker)
     {
         var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
         System.Security.Principal.SecurityIdentifier current;
@@ -297,7 +371,7 @@ public static class CompanionExecutionContextSmoke
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');" +
                     "$clock=[Diagnostics.Stopwatch]::StartNew();$release=[IO.Path]::Combine($env:TEMP,'ps51.release');" +
-                    "while(-not [IO.File]::Exists($release)){if($clock.ElapsedMilliseconds -gt 30000){exit 16};Start-Sleep -Milliseconds 50};exit 0";
+                    "while(-not [IO.File]::Exists($release)){if($clock.ElapsedMilliseconds -gt 65000){exit 16};Start-Sleep -Milliseconds 50};exit 0";
                 // A cold Windows PowerShell/.NET startup on a fresh profile can
                 // exceed the inert child budget. Still fail closed at a bounded
                 // deadline; the enclosing job kills every descendant on failure.
@@ -318,6 +392,7 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
                     Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
+                    CheckNativeAdmissionPipe(job,current,parent,worker);
                     File.WriteAllText(Path.Combine(temp,"ps51.release"), "release");
                     Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
                     uint exitCode = shell.ExitCode();
@@ -446,7 +521,7 @@ public static class CompanionExecutionContextSmoke
     // the supervisor, PowerShell engine or an installed Companion.
     static void NativeStorageAccountFixture(string[] args)
     {
-        Check(args.Length == 5 && Environment.OSVersion.Platform == PlatformID.Win32NT, "native storage fixture arguments");
+        Check((args.Length == 5 || args.Length == 6 && args[1]=="child-job") && Environment.OSVersion.Platform == PlatformID.Win32NT, "native storage fixture arguments");
         string phase = args[1], parent = Path.GetFullPath(args[2]);
         Check(Path.GetFileName(parent) == "work" &&
             Path.GetFileName(Path.GetDirectoryName(parent)).StartsWith("max3-native-storage-fixture-", StringComparison.Ordinal),
@@ -465,7 +540,8 @@ public static class CompanionExecutionContextSmoke
         string root = Path.Combine(parent, "MEL-Max3-Lab");
         if (phase == "child-job") {
             Check(!Directory.Exists(root), "child fixture root already exists");
-            InspectChildJobFixture(parent, foreign);
+            Check(args.Length==6,"worker fixture identity required");
+            InspectChildJobFixture(parent, foreign, args[5]);
             Console.WriteLine("MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK");
             return;
         }

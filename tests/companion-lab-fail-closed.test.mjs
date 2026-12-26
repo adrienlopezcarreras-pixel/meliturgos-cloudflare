@@ -389,3 +389,20 @@ test('native transport liveness requires the exact pinned engine handle and curr
   assert.match(fixture,/closed job must not admit transport/);
   assert.match(harness,/'MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK'/);
 });
+
+test('native admission pipe has a dedicated key, protected local peer ACL and exact engine liveness',async()=>{
+ const code=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+ const pipe=code.slice(code.indexOf('internal sealed class CompanionLabNativeAdmissionPipe'),code.indexOf('static class MelApp'));
+ assert.match(pipe,/CngKey\.Open\("MEL-MAX3-LAB-ADMISSION-"\+scopeSha256/);
+ assert.doesNotMatch(pipe,/CngKey\.Create|Certificate|Process\.Start/);
+ assert.match(pipe,/key\.IsMachineKey \|\| key\.ExportPolicy!=CngExportPolicies\.None/);
+ assert.match(pipe,/D:P\(A;;GA;;;/);
+ assert.match(pipe,/0x40080003U,0x8U,1,4096,4096/);
+ assert.match(pipe,/job\.AssertAdmissionPeer\(approvedWorkerSid\)/);
+ assert.match(pipe,/job\.IsExactEngineAdmissionLive\(\)/);
+ assert.match(pipe,/signer\.SignData\(transcript,HashAlgorithmName\.SHA256,RSASignaturePadding\.Pkcs1\)/);
+ assert.match(pipe,/if\(sig\.Length!=384\|\|stopped\|\|!job\.IsExactEngineAdmissionLive\(\)\)return/);
+ assert.match(pipe,/running\.Join\(5000\)/);
+ const main=code.slice(code.indexOf('static void Main(string[] args)'));
+ assert.doesNotMatch(main,/new CompanionLabNativeAdmissionPipe/);
+});

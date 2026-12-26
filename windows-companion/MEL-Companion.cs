@@ -773,6 +773,16 @@ internal sealed class CompanionLabChildJob : IDisposable
     // never a PID, environment variable or an arbitrary member of the job.
     // This is a necessary native liveness check, not owner authorization.
     // No new child, listener, or mission is started by this method.
+    internal string AssertAdmissionPeer(string workerSid)
+    {
+        AssertLaunchIdentity(labSid, productionSid);
+        var worker = new System.Security.Principal.SecurityIdentifier(workerSid);
+        if (!worker.IsAccountSid() || worker.Equals(new System.Security.Principal.SecurityIdentifier(labSid)) ||
+            worker.Equals(new System.Security.Principal.SecurityIdentifier(productionSid)))
+            throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_PEER_NOT_DISTINCT");
+        return labSid;
+    }
+
     internal bool IsExactEngineAdmissionLive()
     {
         lock (gate) {
@@ -872,6 +882,144 @@ internal sealed class CompanionLabChildJob : IDisposable
             return result;
         }
         public void Dispose() { process.Dispose(); }
+    }
+}
+
+// Read-only challenge service for the separate worker. The key must already
+// exist under the isolated supervisor account; this class never provisions
+// credentials or starts a process, server or mission without explicit Start.
+internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
+{
+    readonly CompanionLabChildJob job;
+    readonly byte[] scope;
+    readonly string name, supervisorSid, workerSid;
+    readonly CngKey key;
+    readonly RSACng signer;
+    readonly object gate = new object();
+    System.IO.Pipes.NamedPipeServerStream pipe;
+    Thread thread;
+    volatile bool stopped;
+    bool started, disposed;
+    static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { internal int length; internal IntPtr descriptor; internal int inherit; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string path,uint access,uint mode,uint max,
+        uint outSize,uint inSize,uint timeout,ref SecurityAttributes security);
+
+    internal CompanionLabNativeAdmissionPipe(CompanionLabChildJob admittedJob, string scopeSha256, string approvedWorkerSid)
+    {
+        if(admittedJob==null || scopeSha256==null || scopeSha256.Length!=64 ||
+            !scopeSha256.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')) || scopeSha256.All(c=>c=='0'))
+            throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_SCOPE_INVALID");
+        job=admittedJob;
+        supervisorSid=job.AssertAdmissionPeer(approvedWorkerSid);
+        workerSid=new System.Security.Principal.SecurityIdentifier(approvedWorkerSid).Value;
+        scope=new byte[32];
+        for(int i=0;i<scope.Length;i++)scope[i]=Convert.ToByte(scopeSha256.Substring(i*2,2),16);
+        name="MEL-Max3-Admission-v1-"+scopeSha256;
+        // A dedicated CNG key name, distinct from every Authenticode or
+        // transport credential. A missing key refuses, never creates one.
+        key=CngKey.Open("MEL-MAX3-LAB-ADMISSION-"+scopeSha256,CngProvider.MicrosoftSoftwareKeyStorageProvider);
+        try {
+            if(key.IsMachineKey || key.ExportPolicy!=CngExportPolicies.None || key.KeySize!=3072 ||
+                key.AlgorithmGroup!=CngAlgorithmGroup.Rsa || key.KeyUsage!=CngKeyUsages.Signing)
+                throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_KEY_INVALID");
+            signer=new RSACng(key);
+            var pub=signer.ExportParameters(false);
+            if(pub.Exponent==null||!pub.Exponent.SequenceEqual(new byte[]{1,0,1})) {
+                signer.Dispose();throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_KEY_INVALID");
+            }
+        } catch {key.Dispose();throw;}
+    }
+
+    System.IO.Pipes.NamedPipeServerStream OpenPipe()
+    {
+        // Protected DACL, local supervisor and the exact separate worker
+        // only; kernel rejects remote clients. First instance + one instance.
+        var d=new System.Security.AccessControl.RawSecurityDescriptor("D:P(A;;GA;;;"+supervisorSid+")(A;;GRGW;;;"+workerSid+")");
+        var bytes=new byte[d.BinaryLength];d.GetBinaryForm(bytes,0);
+        IntPtr ptr=Marshal.AllocHGlobal(bytes.Length);
+        try{
+            Marshal.Copy(bytes,0,ptr,bytes.Length);
+            var sa=new SecurityAttributes{length=Marshal.SizeOf(typeof(SecurityAttributes)),descriptor=ptr,inherit=0};
+            var handle=CreateNamedPipe(@"\\.\pipe\"+name,0x40080003U,0x8U,1,4096,4096,0,ref sa);
+            if(handle.IsInvalid){handle.Dispose();throw new IOException("MAX3_NATIVE_ADMISSION_PIPE_CREATE_FAILED");}
+            try{return new System.IO.Pipes.NamedPipeServerStream(System.IO.Pipes.PipeDirection.InOut,true,false,handle);}
+            catch{handle.Dispose();throw;}
+        }finally{Marshal.FreeHGlobal(ptr);}
+    }
+
+    internal void Start()
+    {
+        lock(gate){
+            if(started||disposed||stopped||!job.IsExactEngineAdmissionLive())
+                throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_NOT_LIVE");
+            started=true;
+            pipe=OpenPipe();
+            thread=new Thread(Loop){IsBackground=true,Name="MAX3 native admission (lab only)"};
+            try{thread.Start();}catch{pipe.Dispose();stopped=true;throw;}
+        }
+    }
+
+    bool WaitBound(IAsyncResult ar, Stopwatch clock)
+    {
+        int left=2000-(int)Math.Min(2000,clock.ElapsedMilliseconds);
+        if(stopped||left<=0)return false;
+        // EndRead/EndWrite owns the APM wait handle; disposing it here
+        // closes it before End* can complete on .NET Framework 4.8.
+        return ar.AsyncWaitHandle.WaitOne(left)&&!stopped;
+    }
+    bool ReadExact(byte[] bytes, Stopwatch clock)
+    {
+        int offset=0;
+        while(offset<bytes.Length){
+            var ar=pipe.BeginRead(bytes,offset,bytes.Length-offset,null,null);
+            if(!WaitBound(ar,clock))return false;
+            int n=pipe.EndRead(ar);if(n==0)return false;offset+=n;
+        }
+        return true;
+    }
+    void Serve()
+    {
+        var clock=Stopwatch.StartNew();
+        var request=new byte[64];
+        if(!ReadExact(request,clock)||!request.Take(32).SequenceEqual(scope)||!job.IsExactEngineAdmissionLive())return;
+        var transcript=new byte[Domain.Length+request.Length];
+        Buffer.BlockCopy(Domain,0,transcript,0,Domain.Length);
+        Buffer.BlockCopy(request,0,transcript,Domain.Length,request.Length);
+        byte[] sig=signer.SignData(transcript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        // No success response after the native job/engine has stopped.
+        if(sig.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
+        var write=pipe.BeginWrite(sig,0,sig.Length,null,null);
+        if(!WaitBound(write,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_WRITE_TIMEOUT");
+        pipe.EndWrite(write);
+        // Bounded receipt rather than unbounded WaitForPipeDrain.
+        var ack=new byte[1];
+        if(!ReadExact(ack,clock)||ack[0]!=6)throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
+    }
+    void Loop()
+    {
+        try{
+            while(!stopped&&job.IsExactEngineAdmissionLive()){
+                var ar=pipe.BeginWaitForConnection(null,null);
+                while(!ar.AsyncWaitHandle.WaitOne(100))if(stopped||!job.IsExactEngineAdmissionLive())return;
+                pipe.EndWaitForConnection(ar);
+                try{Serve();}finally{if(pipe.IsConnected)pipe.Disconnect();}
+            }
+        }catch{}finally{stopped=true;try{pipe.Dispose();}catch{}}
+    }
+    public void Dispose()
+    {
+        Thread running;
+        lock(gate){
+            if(disposed)return;disposed=true;stopped=true;
+            if(pipe!=null)pipe.Dispose();running=thread;
+        }
+        if(running!=null&&!running.Join(5000))
+            throw new IOException("MAX3_NATIVE_ADMISSION_STOP_UNCONFIRMED");
+        signer.Dispose();key.Dispose();
     }
 }
 

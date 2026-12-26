@@ -4,6 +4,7 @@
 // executable provenance, private transport key and STOP callback.
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createLabCommandHttpServer} from './max3-lab-command-http.mjs';
+import {createNativeSupervisorAdmission} from './max3-native-supervisor-admission.mjs';
 
 function compose({binding,secret,db,configuration,supervisorAdmitted}={}){
   const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted});
@@ -87,4 +88,13 @@ export function createAuthorizedLabCommandListener(options={}){
     return closing;
   }
   return Object.freeze({start,stop});
+}
+
+// Real Windows composition: the caller supplies the independently approved
+// public pin, not a boolean or arbitrary admission callback. Inert until
+// explicit start; the native pipe must already be qualified and live.
+export function createAuthenticatedNativeLabCommandListener({binding,secret,db,configuration,publicKeyPem,publicKeySha256,...unexpected}={}){
+  if(Object.keys(unexpected).length)throw new Error('MAX3_NATIVE_ADMISSION_ARGUMENT_INVALID');
+  return createAuthorizedLabCommandListener({binding,secret,db,configuration,
+    supervisorAdmitted:createNativeSupervisorAdmission({binding,publicKeyPem,publicKeySha256})});
 }
