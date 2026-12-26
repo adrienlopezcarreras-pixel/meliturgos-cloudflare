@@ -11,7 +11,7 @@ $proofPath = Join-Path $root 'external-signing-stage.json'
 $signer = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'scripts/sign-windows-release.ps1'
 # Disposable fixture approvals: the signer refuses local key use without one single-use approval.
 $approvalRoot = Join-Path $env:RUNNER_TEMP ('local-sign-approval-' + [Guid]::NewGuid().ToString('N'))
-function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$EngineHash='', [string]$SourceSha=('c'*40),[int]$TtlMs=600000) {
+function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$EngineHash='', [string]$SourceSha=('c'*40),[int]$TtlMs=600000,[string]$ReviewHash='') {
   $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
   New-Item -ItemType Directory -Path $approvalRoot -Force | Out-Null
   $id = [Guid]::NewGuid().ToString('N')
@@ -19,7 +19,7 @@ function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$
   $mod = ([Uri](Join-Path $repo 'scripts/ci/windows-signing-approval.mjs')).AbsoluteUri
   # The disposable approver's private key exists only in this short-lived Node
   # process. Neither the key file nor the returned JSON contains it.
-  $code = "import {generateKeyPairSync} from 'node:crypto';import {issueOwnerApproval,publicKeyFingerprint} from '$mod';const {privateKey,publicKey}=generateKeyPairSync('ed25519');console.log(JSON.stringify({approval:issueOwnerApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$SourceSha',nonce:'$id',operation:'$Mode',signedEngineSha256:'$EngineHash',ttlMs:$TtlMs},privateKey),publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}))"
+  $code = "import {generateKeyPairSync} from 'node:crypto';import {issueOwnerApproval,publicKeyFingerprint} from '$mod';const {privateKey,publicKey}=generateKeyPairSync('ed25519');console.log(JSON.stringify({approval:issueOwnerApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$SourceSha',nonce:'$id',operation:'$Mode',signedEngineSha256:'$EngineHash',reviewApprovalSha256:'$ReviewHash',ttlMs:$TtlMs},privateKey),publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}))"
   $json = & node --input-type=module -e $code
   if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_APPROVAL_FAILED' }
   $issued = $json | ConvertFrom-Json
@@ -28,6 +28,7 @@ function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$
   return @{ OperationApprovalFile = $approvalFile; OperationApprovalKeyFile = $keyFile; OperationApprovalOwnerPublicKeySha256 = $issued.pin; OperationApprovalLedgerDir = (Join-Path $approvalRoot 'ledger'); OperationSourceSha = $SourceSha }
 }
 $cert = $null
+$rotationCert = $null
 $trust = @()
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -389,10 +390,49 @@ try {
   }
   if ((Get-FileHash -LiteralPath $originalProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne $chainProofHash) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ORIGINAL_PROOF_CHANGED' }
   Write-Host 'WINDOWS_LOCAL_SIGN_FULL_CHAIN=PASS'
+  # Exercise the separate rotation mode on another disposable copy, using an
+  # old valid signed host and a distinct new fixture certificate.
+  $rotationRoot=Join-Path $root 'rotation'
+  $rotationStage=Join-Path $rotationRoot 'stage'
+  New-Item -ItemType Directory -Path $rotationStage -Force | Out-Null
+  foreach ($file in $originalFiles) { Copy-Item -LiteralPath $file.FullName -Destination $rotationStage }
+  Copy-Item -LiteralPath $originalProof -Destination (Join-Path $rotationRoot 'external-signing-stage.json')
+  $rotationEngine=Join-Path $rotationStage 'MEL-Computer-Companion.ps1'
+  $rotationBefore=(Get-FileHash -LiteralPath $rotationEngine).Hash
+  $rotationCert=New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL rotation fixture '+[Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -Provider 'Microsoft Software Key Storage Provider' -KeyAlgorithm RSA -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
+  foreach ($store in $trust) { $store.Add($rotationCert) }
+  $newPin=$rotationCert.Thumbprint.ToUpperInvariant()
+  $oldHash=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+  $mod=([Uri](Join-Path (Split-Path $signer -Parent) 'ci/windows-signing-approval.mjs')).AbsoluteUri
+  $reviewHash=& node --input-type=module -e "import {publisherRotationFingerprint} from '$mod';console.log(publisherRotationFingerprint({previousSignerThumbprint:'$pin',previousHostSha256:'$oldHash',signerThumbprint:'$newPin',artifactSha256:'$chainProofHash',sourceSha:'$releaseSha'}))"
+  if ($LASTEXITCODE -ne 0 -or $reviewHash -cnotmatch '\A[0-9a-f]{64}\z') { throw 'WINDOWS_SIGN_ROTATION_FIXTURE_DIGEST_FAILED' }
+  $rotArgs=@{StageDir=$rotationStage;UseCurrentUserCertificate=$true;EngineOnly=$true;RotatePublisher=$true;InstalledExe=$exe;ExpectedSignerThumbprint=$newPin;ExpectedStageProofSha256=$chainProofHash;PreviousSignerThumbprint=$pin;ExpectedPreviousHostSha256=$oldHash}
+  foreach ($case in @(
+    @{field='PreviousSignerThumbprint';value=('0'*40);error='WINDOWS_SIGN_ROTATION_PREVIOUS_PUBLISHER_MISMATCH'},
+    @{field='ExpectedPreviousHostSha256';value=('0'*64);error='WINDOWS_SIGN_ROTATION_PREVIOUS_HASH_MISMATCH'}
+  )) {
+    $bad=$rotArgs.Clone();$bad[$case.field]=$case.value
+    $caught=$null;try { & $signer @bad } catch { $caught=$_.Exception.Message }
+    if ($caught -cne $case.error -or (Get-FileHash -LiteralPath $rotationEngine).Hash -cne $rotationBefore) { throw "WINDOWS_SIGN_ROTATION_NEGATIVE_FAILED:$caught" }
+  }
+  $normalApproval=New-FixtureApproval $chainProofHash $newPin 'ENGINE_ONLY' '' $releaseSha
+  $caught=$null;try { & $signer @rotArgs @normalApproval } catch { $caught=$_.Exception.Message }
+  if ($caught -cne 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' -or (Get-FileHash -LiteralPath $rotationEngine).Hash -cne $rotationBefore) { throw "WINDOWS_SIGN_ROTATION_NORMAL_APPROVAL_ACCEPTED:$caught" }
+  $rotApproval=New-FixtureApproval $chainProofHash $newPin 'ROTATE_ENGINE_ONLY' '' $releaseSha 600000 $reviewHash
+  & $signer @rotArgs @rotApproval
+  $rotSig=Get-AuthenticodeSignature -LiteralPath $rotationEngine
+  if ($rotSig.Status -ne 'Valid' -or $rotSig.SignerCertificate.Thumbprint -cne $newPin -or (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne $oldHash) { throw 'WINDOWS_SIGN_ROTATION_ENGINE_INVALID' }
+  Write-Host 'WINDOWS_SIGN_ROTATION_ENGINE_ONLY=PASS'
+
 
 } finally {
   foreach ($store in $trust) {
-    try { if ($null -ne $cert) { $store.Remove($cert) } } finally { $store.Close() }
+    try { if ($null -ne $rotationCert) { $store.Remove($rotationCert) }; if ($null -ne $cert) { $store.Remove($cert) } } finally { $store.Close() }
+  }
+  if ($null -ne $rotationCert) {
+    $rotationPin=$rotationCert.Thumbprint
+    $rotationCert.Dispose()
+    Remove-Item -LiteralPath "Cert:\CurrentUser\My\$rotationPin" -DeleteKey -ErrorAction Stop
   }
   if ($null -ne $cert) {
     $pin = $cert.Thumbprint

@@ -10,6 +10,9 @@ param(
   [switch]$EngineOnly,
   [switch]$PreserveSignedEngine,
   [switch]$ViaInitialPackageEngine,
+  [switch]$RotatePublisher,
+  [string]$PreviousSignerThumbprint = "",
+  [string]$ExpectedPreviousHostSha256 = "",
   [string]$ViaSignedReviewHost = "",
   [string]$ViaIndependentApproval = "",
   [string]$ExpectedViaApprovalSha256 = "",
@@ -22,6 +25,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# Publisher rotation is an explicit, independently approved engine-only operation.
+# It cannot be combined with VIA initial, preserved-engine, or PFX modes.
+if ($RotatePublisher) {
+  if (-not $UseCurrentUserCertificate -or -not $EngineOnly -or $PreserveSignedEngine -or
+      $ViaInitialPackageEngine -or -not $InstalledExe -or $PfxBase64 -or $PfxPassword -or
+      $PreviousSignerThumbprint -cnotmatch '\A[0-9A-F]{40}\z' -or
+      $ExpectedPreviousHostSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+      $PreviousSignerThumbprint -ceq $ExpectedSignerThumbprint) { throw 'WINDOWS_SIGN_ROTATION_SCOPE_INVALID' }
+} elseif ($PreviousSignerThumbprint -or $ExpectedPreviousHostSha256) { throw 'WINDOWS_SIGN_ROTATION_SCOPE_INVALID' }
 
 # Initial VIA package is a separate, local-key-only contract. Do not treat
 # a reviewed candidate as an already installed executable in EngineOnly.
@@ -201,6 +214,26 @@ if ($UseCurrentUserCertificate -and $EngineOnly) {
       } finally { $hostLock.Dispose() }
     }
     Assert-ViaInitialReviewHost
+  } elseif ($RotatePublisher) {
+    function Assert-RotationPreviousHost {
+      Assert-LocalSigningTarget $InstalledExe
+      $oldHost = Get-Item -LiteralPath $InstalledExe -Force
+      if ($oldHost.Extension -ine '.exe' -or $oldHost.Directory.FullName -ieq $stage.FullName) {
+        throw 'WINDOWS_SIGN_ROTATION_PREVIOUS_HOST_INVALID'
+      }
+      $oldLock = [IO.File]::Open($oldHost.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      try {
+        if ((Get-FileHash -InputStream $oldLock -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedPreviousHostSha256) {
+          throw 'WINDOWS_SIGN_ROTATION_PREVIOUS_HASH_MISMATCH'
+        }
+        $oldSignature = Get-AuthenticodeSignature -LiteralPath $oldHost.FullName
+        if ($oldSignature.Status -ne 'Valid' -or $null -eq $oldSignature.SignerCertificate -or
+            $oldSignature.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $PreviousSignerThumbprint) {
+          throw 'WINDOWS_SIGN_ROTATION_PREVIOUS_PUBLISHER_MISMATCH'
+        }
+      } finally { $oldLock.Dispose() }
+    }
+    Assert-RotationPreviousHost
   } else {
   # Explicit pin supplied independently by the owner; an observed signer
   # alone is never authorization. The current installed publisher must match.
@@ -294,10 +327,13 @@ try {
       throw 'WINDOWS_SIGN_OPERATION_APPROVAL_SOURCE_MISMATCH'
     }
     $gate = Join-Path $PSScriptRoot 'ci\windows-signing-gate.mjs'
-    $operation = if ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
+    $operation = if ($RotatePublisher) { 'ROTATE_ENGINE_ONLY' } elseif ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
     $gateScope = @('--owner-public-key-sha256', $OperationApprovalOwnerPublicKeySha256, '--operation', $operation, '--receipt-format', 'validity-v1')
     if ($PreserveSignedEngine) { $gateScope += @('--signed-engine-sha256', $ExpectedSignedEngineSha256) }
     if ($ViaInitialPackageEngine) { $gateScope += @('--review-approval-sha256', $ExpectedViaApprovalSha256) }
+    if ($RotatePublisher) {
+      $gateScope += @('--previous-signer-thumbprint', $PreviousSignerThumbprint, '--previous-host-sha256', $ExpectedPreviousHostSha256)
+    }
     try {
       $gateReceipt = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
         --artifact-sha256 $ExpectedStageProofSha256 --thumbprint $ExpectedSignerThumbprint --source-sha $OperationSourceSha @gateScope
@@ -343,6 +379,7 @@ try {
         throw 'WINDOWS_SIGN_VIA_APPROVAL_CHANGED'
       }
     }
+    if ($RotatePublisher) { Assert-RotationPreviousHost }
     if ($UseCurrentUserCertificate) {
       # The gate burns the nonce, but does not extend the owner's deadline.
       # Check at every signature boundary, including after hashing/review.

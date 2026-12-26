@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { issueApproval, consumeApproval, issueOwnerApproval, publicKeyFingerprint } from '../scripts/ci/windows-signing-approval.mjs';
+import { issueApproval, consumeApproval, issueOwnerApproval, publicKeyFingerprint, publisherRotationFingerprint } from '../scripts/ci/windows-signing-approval.mjs';
 
 const key = Buffer.alloc(32, 7);
 const base = { artifactSha256: 'a'.repeat(64), signerThumbprint: 'C'.repeat(40), sourceSha: 'b'.repeat(40), nonce: 'f'.repeat(32), now: 1_000_000 };
@@ -144,4 +144,34 @@ test('signing gate returns the authenticated validity window with the single-use
   assert.match(digest,/^[0-9a-f]{64}$/);assert.equal(extra.length,0);
   assert.equal(Number(issued),Date.parse(approval.issued_at));assert.equal(Number(expires),Date.parse(approval.expires_at));
   assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
+});
+
+test('publisher rotation is scoped to the exact previous signer and host and cannot be replayed as a normal operation', t=>{
+  const dir=mkdtempSync(join(tmpdir(),'owner-publisher-rotation-')); t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const rotation={previousSignerThumbprint:'D'.repeat(40),previousHostSha256:'e'.repeat(64),
+    signerThumbprint:base.signerThumbprint,artifactSha256:base.artifactSha256,sourceSha:base.sourceSha};
+  const hash=publisherRotationFingerprint(rotation);
+  assert.throws(()=>publisherRotationFingerprint({...rotation,previousSignerThumbprint:rotation.signerThumbprint}),/ROTATION_SCOPE_INVALID/);
+  assert.throws(()=>publisherRotationFingerprint({...rotation,previousHostSha256:'bad'}),/ROTATION_SCOPE_INVALID/);
+  for(const field of Object.keys(rotation)){
+    const value=rotation[field],replacement=(field.includes('Thumbprint')?'F':'f').repeat(value.length);
+    assert.notEqual(publisherRotationFingerprint({...rotation,[field]:replacement}),hash);
+  }
+  assert.throws(()=>issueOwnerApproval({...base,operation:'ROTATE_ENGINE_ONLY'},ownerKeys.privateKey),/OWNER_OPERATION_INVALID/);
+  const approval=issueOwnerApproval({...base,now:Date.now(),operation:'ROTATE_ENGINE_ONLY',reviewApprovalSha256:hash},ownerKeys.privateKey);
+  const approvalFile=join(dir,'approval.json'),keyFile=join(dir,'public.pem'),ledger=join(dir,'ledger');
+  writeFileSync(approvalFile,JSON.stringify(approval));writeFileSync(keyFile,ownerKeys.publicKey.export({format:'pem',type:'spki'}));
+  const common=['--approval',approvalFile,'--key-file',keyFile,'--ledger-dir',ledger,
+    '--artifact-sha256',base.artifactSha256,'--thumbprint',base.signerThumbprint,'--source-sha',base.sourceSha,'--owner-public-key-sha256',ownerPin];
+  const rotationArgs=['--operation','ROTATE_ENGINE_ONLY','--previous-signer-thumbprint',rotation.previousSignerThumbprint,
+    '--previous-host-sha256',rotation.previousHostSha256];
+  const run=args=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url)),...common,...args],{encoding:'utf8'});
+  for(const args of [
+    rotationArgs.slice(0,4),rotationArgs.map(v=>v===rotation.previousSignerThumbprint?'F'.repeat(40):v),
+    rotationArgs.map(v=>v===rotation.previousHostSha256?'0'.repeat(64):v),
+    [...rotationArgs,'--review-approval-sha256',hash],['--operation','ENGINE_ONLY',...rotationArgs.slice(2)],
+    ['--operation','ENGINE_ONLY'],['--operation','VIA_INITIAL_ENGINE','--review-approval-sha256',hash],
+  ]){const denied=run(args);assert.equal(denied.status,1,denied.stdout);assert.equal(existsSync(ledger),false);}
+  const ok=run(rotationArgs);assert.equal(ok.status,0,ok.stderr);assert.match(ok.stdout.trim(),/^[0-9a-f]{64}$/);
+  assert.match(run(rotationArgs).stderr,/SIGNING_APPROVAL_REPLAYED/);
 });
