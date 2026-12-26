@@ -14,6 +14,21 @@ export function fitsCoderPrompt(content, { scoped = false } = {}) {
   return typeof content === 'string' && bytes(content) <= (scoped ? MAX3_CONTEXT_BYTES : 1200);
 }
 
+// Match the exact admitted user message before any command reservation or
+// observation. This is a byte/hash binding, not a native token-count proof.
+export function admittedPromptSha(checkpoint, messages, { requirePending = false } = {}) {
+  const attempt = Array.isArray(checkpoint?.attempts) ? checkpoint.attempts.at(-1) : null;
+  const proof = attempt?.context;
+  if (!proof || (requirePending && attempt.result !== 'PENDING') ||
+      !Array.isArray(messages) || messages.length !== 1 || messages[0]?.role !== 'user' ||
+      !fitsCoderPrompt(messages[0]?.content, { scoped: true }) ||
+      !messages[0].content.trim() || !Array.isArray(proof.manifest) ||
+      typeof proof.complete !== 'boolean' || proof.bytes !== bytes(messages[0].content) ||
+      !/^[a-f0-9]{64}$/.test(proof.prompt_sha256 || '')) return null;
+  const digest = sha(messages[0].content);
+  return digest === proof.prompt_sha256 ? digest : null;
+}
+
 
 /**
  * `files` is ordered by priority (most useful first). Files that do not fit are

@@ -435,9 +435,9 @@ for (const stage of ['checkpoint UPDATE','GitHub HEAD','first GitHub file','GitH
 // scoped proposal fixture, never from a physical or substituted model run.
 for (const kind of ['coder','git']) for (const denial of [
   'revocation','owner STOP','device binding revoked','maintenance paused lowercase',null,'before source','during HEAD',
-  ...(kind==='coder'?['during file','during file fallback']:[])
+  ...(kind==='coder'?['during file','during file fallback','context proof exact','context proof wrong hash','context proof wrong bytes','context proof missing','context proof after reservation','context proof flag disabled']:[])
 ]) test(
-  'MAX3 '+kind+' adapter '+(denial?'refuses '+denial:'admits a valid owner and dispatches exactly once'), async t => {
+  'MAX3 '+kind+' adapter '+(denial==='context proof exact'?'admits exact context proof and rejects subsequent changes':denial?'refuses '+denial:'admits a valid owner and dispatches exactly once'), async t => {
   const {runMax3RuntimeTick,setMax3Authorization,revokeMax3Authorization}=await import('../../src/max3/runtime.js');
   const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
   const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
@@ -476,6 +476,22 @@ for (const kind of ['coder','git']) for (const denial of [
       await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder_result',json(?)) WHERE id=?")
         .bind(JSON.stringify({command_id:'fixture-coder',proposal}),job.id).run();
     }
+    const contextCase=denial?.startsWith('context proof');
+    const source=await readFile(new URL('../../src/diagnostics/domain-audit.js',import.meta.url),'utf8');
+    let override={};
+    if(contextCase){
+      const {admitContext}=await import('../../src/max3/context-budget.js');
+      const {sha256Hex}=await import('../../src/max3/sha256.js');
+      const admitted=admitContext({instruction:'Scoped audit',files:[{path:'src/diagnostics/domain-audit.js',content:source}]});
+      const proof={bytes:admitted.total_bytes,complete:admitted.complete,prompt_sha256:sha256Hex(admitted.content),manifest:admitted.manifest};
+      if(['context proof wrong hash','context proof flag disabled'].includes(denial))proof.prompt_sha256='0'.repeat(64);
+      if(denial==='context proof wrong bytes')proof.bytes++;
+      env.MAX3_ORCHESTRATOR_ENABLED=denial==='context proof flag disabled'?'false':'true';
+      if(denial!=='context proof missing')
+        await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint',json(?)) WHERE id=?")
+          .bind(JSON.stringify({attempts:[{strategy:'MINIMAL_EDIT',result:'PENDING',context:proof}]}),job.id).run();
+      override={promptOverride:admitted.content,contextBaseSha:base};
+    }
     const current=await repository.get(job.id),before=current.result_json;
     env.MAX3_CODER_ENABLED='true';env.MAX3_MIMO_MODEL_DIGEST='a'.repeat(64);
     const prepare=db.prepare.bind(db);
@@ -495,9 +511,16 @@ for (const kind of ['coder','git']) for (const denial of [
           if(denial==='maintenance paused lowercase')await prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'paused','{}')").run();
           if(denial==='device binding revoked')await prepare("UPDATE permission_device_bindings SET revoked_at=1 WHERE device_id='pc-1'").run();
           const result=await run();
-          if(denial && Number(result.meta.changes)===1)advance=true;
+          if(denial==='context proof after reservation' && Number(result.meta.changes)===1)
+            await prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint.attempts[0].context.prompt_sha256',?) WHERE id=?")
+              .bind('0'.repeat(64),job.id).run();
+          if(denial && !contextCase && Number(result.meta.changes)===1)advance=true;
           return result;
         };
+      }
+      if(denial==='context proof after reservation' && sql.includes('SELECT status,result_json,error_code') && sql.includes('FROM computer_commands')){
+        const first=statement.first.bind(statement);
+        statement.first=async()=>{const row=await first();advance=true;return row;};
       }
       if(sql.includes('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)')){
         const run=statement.run.bind(statement);
@@ -513,7 +536,6 @@ for (const kind of ['coder','git']) for (const denial of [
       }
       return statement;
     };
-    const source=await readFile(new URL('../../src/diagnostics/domain-audit.js',import.meta.url),'utf8');
     const readDenial=denial==='before source'||denial?.startsWith('during ');
     let reads=0;
     const revokeRead=async()=>assert.equal((await revokeMax3Authorization({env,owner:'owner',actor:'owner'})).changed,true);
@@ -529,8 +551,43 @@ for (const kind of ['coder','git']) for (const denial of [
         : Response.json({type:'file',content:Buffer.from(source).toString('base64'),encoding:'base64',size:Buffer.byteLength(source)});
     };
     const result=kind==='coder'
-      ? await runMax3Coder(env,current,current.result_json.max3_assignment.task,{workerSha:worker,fetchImpl})
+      ? await runMax3Coder(env,current,current.result_json.max3_assignment.task,{workerSha:worker,fetchImpl,...override})
       : await runMax3Git(env,current,{workerSha:worker,fetchImpl});
+    if(contextCase){
+      const after=(await repository.get(job.id)).result_json;
+      const commands=await db.prepare('SELECT * FROM computer_commands').all();
+      if(denial==='context proof exact'){
+        assert.equal(result.status,'MAX3_CODER_FAILED');
+        assert.equal(atReservation,1);assert.equal(dispatches,1);assert.equal(commands.results.length,1);
+        const row=commands.results[0],plan=JSON.parse(row.plan_json);
+        assert.equal(plan.steps[0].payload.messages[0].content,override.promptOverride);
+        assert.equal(plan.steps[0].payload.max3_context_sha256,after.max3_checkpoint.attempts[0].context.prompt_sha256);
+        const {readMax3CommandFence}=await import('../../src/max3/command-authority.js');
+        assert.equal((await readMax3CommandFence({env,row,plan})).ok,true);
+        const succeeded={...row,status:'SUCCEEDED',finished_at:Date.now()};
+        assert.equal((await readMax3CommandFence({env,row:succeeded,plan,mode:'result'})).ok,true);
+        await prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint.attempts[0].context.prompt_sha256',?) WHERE id=?").bind('0'.repeat(64),job.id).run();
+        for(const [mode,command] of [['running',row],['result',succeeded]]){
+          const fence=await readMax3CommandFence({env,row:command,plan,mode});
+          assert.equal(fence.ok,false);
+          assert.equal(fence.code,'MAX3_CODER_CONTEXT_PROOF_INVALID');
+        }
+        // Removing the checkpoint and disabling orchestration cannot downgrade
+        // a plan-bound command into the older unbound route.
+        await prepare("UPDATE dev_jobs SET result_json=json_remove(result_json,'$.max3_checkpoint') WHERE id=?").bind(job.id).run();
+        env.MAX3_ORCHESTRATOR_ENABLED='false';
+        assert.equal((await readMax3CommandFence({env,row,plan})).code,'MAX3_CODER_CONTEXT_PROOF_INVALID');
+      } else if(denial==='context proof after reservation'){
+        assert.equal(result.status,'MAX3_CODER_RECONCILIATION_REQUIRED');
+        assert.equal(atReservation,1);assert.equal(dispatches,0);assert.equal(commands.results.length,0);
+        assert.ok(after.max3_coder,'preserve uncertain receipt without replay');
+      }else{
+        assert.equal(result.status,'MAX3_CODER_CONTEXT_PROOF_INVALID');
+        assert.equal(reads,0);assert.equal(atReservation,0);assert.equal(dispatches,0);
+        assert.equal(commands.results.length,0);assert.deepEqual(after,before);
+      }
+      return;
+    }
     if(readDenial) {
       const expected=denial==='before source'?0:denial==='during HEAD'?1:2;
       assert.equal(reads,expected,'no new network request after denial');
