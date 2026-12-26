@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stage exact Mozilla-qualified 4.2.7 in the pinned green VIA 6.0.13 review.
 This is source preparation only; cannot sign, install, run, or approve a host.
-The approved XPI and receipt are intentionally unpinned until Mozilla returns
-the signed bytes and trusted normal Firefox qualification actually succeeds.
+The approved XPI and receipt bind the exact Mozilla-approved payload and
+the real isolated Firefox installation/restart qualification.
 """
 import argparse, json, re, shutil
 from pathlib import Path
@@ -18,8 +18,8 @@ ENGINE="c307b4bf00b20fb6f016c22f7357c8f47305666edc45a3fd4f49db6d64dbc3d7"
 GREEN="4b1453616a25f5f223ebf2b48ee0b2b5cc43389e19b5accdaa8de21ba7700808"
 XPI="via.VIA-Firefox.xpi"
 # These are release-specific independently observed identities, NOT CLI inputs.
-APPROVED_SIGNED_SHA=None
-APPROVED_RECEIPT_SHA=None
+APPROVED_SIGNED_SHA="919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6"
+APPROVED_RECEIPT_SHA="20918b50bc6d1d0e6b63c04948713a53433a59eb93afd62931e28d6d32580874"
 
 def valid_digest(s):return isinstance(s,str) and re.fullmatch(r"[0-9a-f]{64}",s) is not None
 def unique(pairs):
