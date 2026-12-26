@@ -140,12 +140,18 @@ def prepare(target, release, root, output):
     signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
     require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
     cs = harden_classic_receipts(cs)
+    # Bundle the exact qualified suggestion contract in both host and Firefox resource.
+    import integrate_via_firefox as firefox
+    cs, resources = firefox.integrate(cs, resources)
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
                                           REVIEW_COMPONENT.encode())
     resources["via."+ENGINE] = signed
     manifest = dict(manifest, source_sha256=digest(changed), engine_sha256=digest(signed),
                     component_id=component, resources={k:digest(v) for k,v in resources.items()},
-                    prior_review_run=REVIEW_RUN, companion_release=proof)
+                    prior_review_run=REVIEW_RUN, companion_release=proof,
+                    firefox_release={"version": firefox.NEW_VERSION,
+                                     "xpi_sha256": digest(resources[firefox.XPI]),
+                                     "signed": False, "live_via_qualified": False})
     # A generated input proof is never an authorization to build/release.
     require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
                 "release_approved", "installed")), "VIA_REBIND_APPROVAL_FLAGS")
