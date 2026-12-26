@@ -5,6 +5,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {verifyModuleLabCandidateEvidence} from '../src/modules/module-lab-candidate-evidence.js';
 import {verifyModuleLabReleaseEvidence} from '../src/modules/module-lab-release-evidence.js';
+import {registerModuleLabInertReceipt} from '../src/modules/module-lab-registry-admission.js';
+import {ownerControlIdentity} from '../src/modules/module-lab-admission-reservation.js';
+import {sqliteD1} from './helpers/sqlite-d1.mjs';
 
 const h=(s,a='sha256')=>createHash(a).update(s).digest('hex');
 const json=v=>JSON.stringify(v);
@@ -22,7 +25,7 @@ function keypair(){
 function fixture(t){
   const admissionKey=keypair(),qualificationKey=keypair();
   const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());sql.exec(schema);
-  const db={prepare(q){return {bind(...args){return {first:async()=>sql.prepare(q).get(...args)}}}}};
+  const db={prepare(q){return {bind(...args){return {first:async()=>sql.prepare(q).get(...args),run:async()=>({success:true,meta:{changes:Number(sql.prepare(q).run(...args).changes)}})}}}}};
   const storeMap=new Map(),admissionMap=new Map();
   const store=map=>({get:async k=>{
     const value=map.get(k);return value===undefined?null:{size:Buffer.byteLength(value),body:new Response(value).body};
@@ -283,4 +286,101 @@ test('rejects redirects, malformed/oversize API bodies, abort, and evidence chan
     if(url.includes('/jobs?'))r.f.sql.prepare('UPDATE module_lab_generation_claims SET candidate_digest=?').run('c'.repeat(64));
     return response;};
   await assert.rejects(r.verify({fetchImpl:fetchChanged}),{code:'MODULE_LAB_QUALIFICATION_SCOPE_MISMATCH'});
+});
+
+async function registryFixture(t){
+  const r=await releaseFixture(t),ownerDb=sqliteD1({maintenanceFence:true});
+  t.after(()=>ownerDb.close());
+  const metadata={source:'runtime',paused:false,owner_stopped:false,owner_control_version:42,updated_at:42};
+  await ownerDb.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind('mel-autonomy-control',42,'RUNNING',json(metadata)).run();
+  const control=await ownerControlIdentity(ownerDb);
+  r.f.sql.prepare('INSERT INTO module_lab_registry_control VALUES(1,?,?,?,?,?,?,?)')
+    .run(owner,sha,control.version,control.sha256,1,0,0);
+  const env={...r.env,DB:ownerDb,MODULE_LAB_REGISTRY_ADMISSION_ENABLED:'true'};
+  const register=(overrides={})=>registerModuleLabInertReceipt({env,actor:owner,grantId:id,reader:r.f.reader,fetchImpl:r.fetchImpl,...overrides});
+  const rows=()=>r.f.sql.prepare('SELECT * FROM module_lab_registry_receipts').all();
+  return {...r,env,ownerDb,metadata,control,register,rows};
+}
+test('one inert registry receipt is committed under concurrent valid requests; no activation, no generation mutations',async t=>{
+  const r=await registryFixture(t),before=r.f.snapshot();
+  const results=await Promise.allSettled([r.register(),r.register()]);
+  const ok=results.filter(x=>x.status==='fulfilled'),bad=results.filter(x=>x.status==='rejected');
+  assert.equal(ok.length,1);assert.equal(bad.length,1);
+  assert.equal(bad[0].reason.code,'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED');
+  assert.equal(ok[0].value.status,'REGISTERED_INERT');assert.equal(ok[0].value.activation_allowed,false);
+  assert.equal(ok[0].value.production_registry_written,false);assert.equal(ok[0].value.registry_write_allowed,false);
+  const [row]=r.rows();assert.equal(r.rows().length,1);assert.equal(row.candidate_sha,sha);
+  assert.equal(row.release_proof_sha256,ok[0].value.release_proof_sha256);assert.equal(row.owner_control_version,42);
+  assert.equal(r.f.snapshot(),before);
+});
+test('registry has no default authority without explicit isolated ledger, owner and valid independent release',async t=>{
+  const r=await registryFixture(t);
+  for(const env of [{...r.env,MODULE_LAB_REGISTRY_ADMISSION_ENABLED:undefined},{...r.env,MODULE_LAB_ADMISSION_DB:r.ownerDb}])
+    await assert.rejects(r.register({env}),{code:'MODULE_LAB_REGISTRY_LEDGER_NOT_CONFIGURED'});
+  await assert.rejects(r.register({actor:'other'}),{code:'MODULE_LAB_REGISTRY_OWNER_REQUIRED'});
+  assert.equal(r.calls.length,0);
+  r.put({registry_intent:'ACTIVATE'});await assert.rejects(r.register(),{code:'MODULE_LAB_RELEASE_SCOPE_MISMATCH'});
+  assert.equal(r.rows().length,0);
+});
+test('registry STOP and exact control fences reject the SQL insert even after remote proof succeeds',async t=>{
+  const r=await registryFixture(t);
+  const patches=['owner_stopped=1','owner_stopped=0,paused=1','paused=0,enabled=0',
+    'enabled=1,owner_control_version=43',"owner_control_version=42,owner_control_sha256='"+'f'.repeat(64)+"'",
+    "owner_control_sha256='"+r.control.sha256+"',candidate_sha='"+source+"'", "candidate_sha='"+sha+"',owner='other'"];
+  for(const patch of patches){
+    r.f.sql.exec('UPDATE module_lab_registry_control SET '+patch);
+    await assert.rejects(r.register(),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  }
+  r.f.sql.exec('DELETE FROM module_lab_registry_control');
+  await assert.rejects(r.register(),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  assert.equal(r.rows().length,0);
+});
+test('production owner change during release evidence loading blocks before any insert',async t=>{
+  const r=await registryFixture(t);
+  const fetchImpl=async(url,init)=>{
+    const response=await r.fetchImpl(url,init);
+    if(url.includes('/jobs?'))await r.ownerDb.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?')
+      .bind(json({...r.metadata,reason:'changed without version advance'}),'mel-autonomy-control').run();
+    return response;
+  };
+  await assert.rejects(r.register({fetchImpl}),{code:'MODULE_LAB_REGISTRY_OWNER_CONTROL_CHANGED'});
+  assert.equal(r.rows().length,0);
+  await r.ownerDb.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id=?").bind('mel-autonomy-control').run();
+  await assert.rejects(r.register(),{code:'MODULE_LAB_ADMISSION_OWNER_CONTROL_BLOCKED'});
+});
+test('generation receipt mutation at actual SQL boundary is refused atomically',async t=>{
+  const r=await registryFixture(t),base=r.env.MODULE_LAB_ADMISSION_DB;
+  const db={prepare(q){
+    const statement=base.prepare(q);
+    if(!q.startsWith('INSERT INTO module_lab_registry_receipts'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);
+      return {run:async()=>{r.f.sql.prepare("UPDATE module_lab_generation_claims SET candidate_digest=?").run('f'.repeat(64));
+        return bound.run();}};}};
+  }};
+  await assert.rejects(r.register({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  assert.equal(r.rows().length,0);
+});
+test('lost registry commit acknowledgement consumes receipt and cannot be replayed',async t=>{
+  const r=await registryFixture(t),base=r.env.MODULE_LAB_ADMISSION_DB;
+  let attempts=0;
+  const db={prepare(q){const statement=base.prepare(q);
+    if(!q.startsWith('INSERT INTO module_lab_registry_receipts'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);
+      return {run:async()=>{attempts++;await bound.run();throw Error('response lost');}};}};
+  }};
+  await assert.rejects(r.register({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_REGISTRY_INSERT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(attempts,1);assert.equal(r.rows().length,1);
+  await assert.rejects(r.register(),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  assert.equal(r.rows().length,1);
+});
+test('expired qualification at commit boundary is blocked even with unexpired release',async t=>{
+  const r=await registryFixture(t),base=r.env.MODULE_LAB_ADMISSION_DB;
+  // Simulate database clock crossing eligibility horizon without sleeping.
+  // Change only the SQL clock expression in the fixture, not the bound expiry.
+  const db={prepare(q){return base.prepare(q.startsWith('INSERT INTO module_lab_registry_receipts')?
+    q.replace("CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)",String(r.f.proof.expires_at+1)):q);}};
+  r.put({expires_at:r.f.proof.expires_at+30000});
+  await assert.rejects(r.register({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  assert.equal(r.rows().length,0);
 });

@@ -170,17 +170,22 @@ export async function verifyModuleLabReleaseEvidence({env,grantId,actor,reader,s
     if(![q.admission_key_sha256,q.qualification_key_sha256].every(x=>typeof x==='string'&&HEX.test(x))||
       [q.admission_key_sha256,q.qualification_key_sha256].includes(keySha))fail('KEY_NOT_INDEPENDENT');
   };
-  match(await qualify());
+  const first=await qualify();match(first);
   // Also exclude the current admission key if it rotated after generation.
   if(keySha===await hash(base64(env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI,512)))fail('KEY_NOT_INDEPENDENT');
   checkTime(p);
   const evidence=await verifyRun(env,p,signal,fetchImpl);
-  match(await qualify());
+  const q=await qualify();match(q);
+  if(q.admission_proof_sha256!==first.admission_proof_sha256||q.generation_control_sha256!==first.generation_control_sha256||
+    q.admission_key_sha256!==first.admission_key_sha256)fail('EVIDENCE_CHANGED');
   const latest=await loadGrant(store,grantId,signal);
   if(!equalBytes(bytes,latest.bytes)||env.MEL_DEPLOYED_GIT_SHA!==deployed)fail('EVIDENCE_CHANGED');
   signal?.throwIfAborted();checkTime(p);
   return {status:'RELEASE_EVIDENCE_VERIFIED_AWAITING_ATOMIC_REGISTRY_GATE',grant_id:grantId,module_id:p.module_id,
     candidate_sha:p.candidate_sha,candidate_digest:p.candidate_digest,qualification_sha256:p.qualification_sha256,
-    release_proof_sha256:await hash(bytes),expires_at:p.expires_at,registry_intent:p.registry_intent,...evidence,
+    release_proof_sha256:await hash(bytes),expires_at:Math.min(p.expires_at,q.expires_at),registry_intent:p.registry_intent,...evidence,
+    owner:p.owner,source_sha:p.source_sha,repository:p.repository,plan_sha256:p.plan_sha256,
+    admission_proof_sha256:q.admission_proof_sha256,admission_key_sha256:q.admission_key_sha256,
+    generation_control_sha256:q.generation_control_sha256,
     activation_allowed:false,release_allowed:false,registry_write_allowed:false};
 }

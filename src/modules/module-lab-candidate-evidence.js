@@ -221,5 +221,7 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
     plan_sha256:p.plan_sha256,proof_sha256:await hash(bytes),reports,
     owner:p.owner,repository:p.repository,branch:p.branch,
     admission_key_sha256:row.key_sha256,qualification_key_sha256:keySha,
+    admission_proof_sha256:row.proof_sha256,generation_control_sha256:row.owner_control_sha256,
+    expires_at:p.expires_at,
     activation_allowed:false,release_allowed:false,registry_write_allowed:false};
 }

@@ -39,3 +39,39 @@ CREATE TABLE IF NOT EXISTS module_lab_generation_claims (
         (state='GENERATED_UNVERIFIED' AND candidate_digest IS NOT NULL)),
   FOREIGN KEY(grant_id) REFERENCES module_lab_admission_reservations(grant_id)
 );
+
+-- Registry admission is an inert receipt in the same isolated ledger.
+-- The post-release control is separate from the source generation control.
+-- No seed row, active capability, mutable activation bit or production binding.
+CREATE TABLE IF NOT EXISTS module_lab_registry_control (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  owner TEXT NOT NULL,
+  candidate_sha TEXT NOT NULL CHECK(length(candidate_sha)=40),
+  owner_control_version INTEGER NOT NULL CHECK(owner_control_version>0),
+  owner_control_sha256 TEXT NOT NULL CHECK(length(owner_control_sha256)=64),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+  paused INTEGER NOT NULL DEFAULT 1 CHECK(paused IN (0,1)),
+  owner_stopped INTEGER NOT NULL DEFAULT 1 CHECK(owner_stopped IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS module_lab_registry_receipts (
+  grant_id TEXT PRIMARY KEY NOT NULL,
+  module_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  repository TEXT NOT NULL,
+  source_sha TEXT NOT NULL CHECK(length(source_sha)=40),
+  candidate_sha TEXT NOT NULL CHECK(length(candidate_sha)=40),
+  candidate_digest TEXT NOT NULL CHECK(length(candidate_digest)=64),
+  plan_sha256 TEXT NOT NULL CHECK(length(plan_sha256)=64),
+  admission_proof_sha256 TEXT NOT NULL CHECK(length(admission_proof_sha256)=64),
+  qualification_sha256 TEXT NOT NULL CHECK(length(qualification_sha256)=64),
+  release_proof_sha256 TEXT UNIQUE NOT NULL CHECK(length(release_proof_sha256)=64),
+  run_id INTEGER NOT NULL CHECK(run_id>0),
+  run_attempt INTEGER NOT NULL CHECK(run_attempt>0),
+  owner_control_version INTEGER NOT NULL CHECK(owner_control_version>0),
+  owner_control_sha256 TEXT NOT NULL CHECK(length(owner_control_sha256)=64),
+  registered_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL CHECK(expires_at>registered_at),
+  status TEXT NOT NULL CHECK(status='REGISTERED_INERT'),
+  UNIQUE(repository,module_id,candidate_sha),
+  FOREIGN KEY(grant_id) REFERENCES module_lab_generation_claims(grant_id)
+);

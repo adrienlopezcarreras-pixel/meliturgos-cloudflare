@@ -38,3 +38,6 @@ export { verifyModuleLabCandidateEvidence } from './module-lab-candidate-evidenc
 
 // Verification of completed exact owner releases; no registry mutation.
 export { verifyModuleLabReleaseEvidence } from './module-lab-release-evidence.js';
+
+// Inert isolated receipt; never the production skill registry.
+export { registerModuleLabInertReceipt } from './module-lab-registry-admission.js';

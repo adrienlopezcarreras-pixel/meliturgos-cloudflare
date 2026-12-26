@@ -254,3 +254,35 @@ release and registry writes false. Real signer custody, CI execution against
 the live service, production pin attestation and atomic registry enforcement
 remain necessary. Fixture tests use signed local records and simulated
 GitHub responses; they do not prove a live deployment.
+
+## Atomic inert registry admission
+
+The isolated ledger SQL additionally defines module_lab_registry_control and
+module_lab_registry_receipts. Apply this only to the independently
+provisioned MODULE_LAB_ADMISSION_DB. No control row is seeded. The post-release
+control has the candidate SHA (not its parent source SHA) and exact current
+owner-control version and digest. A private operator-controlled composition
+requires MODULE_LAB_REGISTRY_ADMISSION_ENABLED=true and a distinct production
+owner DB for read-only owner control checks. No flag or binding is provisioned
+by this change.
+
+registerModuleLabInertReceipt takes the grant ID and trusted server reader,
+not a caller-generated receipt. It recomputes the signed release/qualification
+evidence, checks the live owner control before and after the network reads,
+and inserts a REGISTERED_INERT row with exact source/candidate/plan, proof
+digests, run attempt and current owner-control identity. One SQL statement
+requires the matching durable generation claim and admission receipt, the
+enabled/unpaused isolated registry control and nonexpired release AND
+qualification evidence at database time. Unique constraints on grant, release
+proof and repository/module/candidate prevent replay. A lost acknowledgement
+must not trigger an automatic retry. No state transition makes this row active.
+
+The transaction is atomic within the isolated ledger only: production STOP,
+remote proof revocation or a release changing after the check cannot be made
+atomic across independent databases, object storage and GitHub. The receipt is
+therefore inert and never authorizes production registration, verification,
+activation or rollout. The production Skill Registry remains fail-closed.
+Qualified control synchronization, independent custody/revocation, actual
+production registry integration and later independently authorized activation
+are still open. SQLite recipes demonstrate the isolated transaction and
+concurrent refusal, not physical provisioning or a live deployment.
