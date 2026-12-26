@@ -38,6 +38,12 @@ on:
       - 'scripts/max3-lab-command-auth.ps1'
       - 'tests/max3-lab-command-auth.test.mjs'
       - 'tests/windows/companion-lab-command-auth-smoke.mjs'
+      - 'scripts/max3-lab-command-http.mjs'
+      - 'scripts/max3-lab-command-http.ps1'
+      - 'tests/windows/companion-lab-command-http-smoke.mjs'
+      - 'src/max3/lab-command-dispatch.js'
+      - 'scripts/max3-lab-command-server.mjs'
+      - 'tests/max3-lab-command-dispatch.test.mjs'
       - 'src/max3/lab-device-identity.js'
       - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
@@ -105,6 +111,14 @@ jobs:
       - name: Verify laboratory command proofs on Windows PowerShell 5.1
         shell: powershell
         run: node .\tests\windows\companion-lab-command-auth-smoke.mjs powershell.exe
+      - name: Test authenticated laboratory HTTP exchange and PowerShell 5.1 client
+        shell: powershell
+        run: node .\tests\windows\companion-lab-command-http-smoke.mjs powershell.exe
+      - name: Qualify canonical MAX3 lab authority through the HTTP transport
+        shell: powershell
+        env:
+          MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'
+        run: node --test tests/max3-lab-command-dispatch.test.mjs
       - name: Test persistent isolated pairing listener and restart on Windows
         shell: powershell
         run: node --test tests/max3-lab-local-runtime.test.mjs

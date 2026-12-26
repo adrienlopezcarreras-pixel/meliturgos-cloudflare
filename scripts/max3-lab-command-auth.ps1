@@ -87,7 +87,7 @@ function New-Max3LabCommandRequestProof($Binding,[byte[]]$Key,[string]$Nonce,[st
   $request.proof=Get-Max3LabCommandMac $Key (Get-Max3LabCommandTranscript $Binding $request 'request')
   return $request
 }
-function Assert-Max3LabCommandResponseProof($Binding,[byte[]]$Key,$Request,[byte[]]$RequestBody,$Response,[byte[]]$Body,[long]$Now) {
+function Assert-Max3LabCommandResponseProof($Binding,[byte[]]$Key,$Request,[byte[]]$RequestBody,$Response,[byte[]]$Body,[long]$Now,[int]$HttpStatus) {
   Assert-Max3LabCommandRequest $Request $RequestBody $Now
   $expectedRequest=Get-Max3LabCommandMac $Key (Get-Max3LabCommandTranscript $Binding $Request 'request')
   if (-not (Test-Max3LabCommandMac $expectedRequest $Request.proof)) { throw 'MAX3_LAB_COMMAND_REQUEST_PROOF_INVALID' }
@@ -98,6 +98,7 @@ function Assert-Max3LabCommandResponseProof($Binding,[byte[]]$Key,$Request,[byte
       $Response.proof -isnot [string] -or $Response.proof -cnotmatch '\A[a-f0-9]{64}\z') {
     throw 'MAX3_LAB_COMMAND_RESPONSE_INVALID'
   }
+  if ($HttpStatus -ne $Response.status) { throw 'MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH' }
   if ((Get-Max3LabCommandBodySha $Body) -cne $Response.body_sha256) { throw 'MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID' }
   $expected=Get-Max3LabCommandMac $Key (Get-Max3LabCommandTranscript $Binding $Request 'response' $Response)
   if (-not (Test-Max3LabCommandMac $expected $Response.proof)) { throw 'MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID' }

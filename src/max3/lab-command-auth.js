@@ -20,7 +20,9 @@ const nonzero = (v, pattern) => matches(v,pattern) && !/^0+$/.test(v);
 function refuse(code) { throw Object.assign(new Error(code),{code}); }
 function exact(value, keys) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    Reflect.ownKeys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k));
+    [Object.prototype,null].includes(Object.getPrototypeOf(value)) &&
+    Reflect.ownKeys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k) &&
+      Object.hasOwn(Object.getOwnPropertyDescriptor(value,k),'value'));
 }
 function scope(binding) {
   if (!exact(binding,fields) || !nonzero(binding.lab_id,HEX64) || !nonzero(binding.pairing_id,HEX32) ||
@@ -74,8 +76,9 @@ export async function makeLabCommandRequest({binding,secret,nonce,method,path,bo
   return {...req,proof:await sign(secret,requestTranscript(pinned,req))};
 }
 async function validateRequest({binding,secret,request,body,now}) {
-  const b=payload(body), req={...request};
+  const b=payload(body);
   requestShape(request,now,b);
+  const req={...request};
   requestShape(req,now,b);
   if (await digest(b)!==req.body_sha256 || !await verify(secret,requestTranscript(binding,req),req.proof))
     refuse('MAX3_LAB_COMMAND_REQUEST_PROOF_INVALID');
@@ -85,13 +88,17 @@ async function validateRequest({binding,secret,request,body,now}) {
 // persistent store MUST claim the nonce once, atomically, before dispatch.
 // Its claim is scoped to the key-generation and must survive process restart.
 // Never roll the claim back after uncertain execution; reconcile the command.
-export async function authenticateLabCommandRequest({binding,secret,request,body,claimNonce,now=Date.now()}={}) {
+export async function authenticateLabCommandRequest({binding,secret,request,body,method,path,claimNonce,now,clock=now===undefined?Date.now:()=>now}={}) {
   const pinned=pinScope(binding);
-  const checked=await validateRequest({binding:pinned,secret,request,body,now});
+  const checked=await validateRequest({binding:pinned,secret,request,body,now:clock()});
+  if(method!==checked.request.method||path!==checked.request.path)
+    refuse('MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH');
+  requestShape(checked.request,clock(),checked.body);
   const nonce=Object.freeze({...pinned,nonce:checked.request.nonce,issued_at:checked.request.issued_at});
   if (typeof claimNonce!=='function' || await claimNonce(nonce)!==true)
     refuse('MAX3_LAB_COMMAND_NONCE_REFUSED');
-  return {request:Object.freeze(checked.request),body:checked.body};
+  requestShape(checked.request,clock(),checked.body);
+  return {request:Object.freeze(checked.request),body:checked.body,owner_authorized:false};
 }
 function responseShape(response) {
   if (!exact(response,['status','body_sha256','proof']) ||
@@ -112,9 +119,10 @@ export async function makeLabCommandResponse({binding,secret,request,requestBody
   responseShape(res);
   return {...res,proof:await sign(secret,responseTranscript(pinned,verified.request,res))};
 }
-export async function verifyLabCommandResponse({binding,secret,request,requestBody,response,body,now=Date.now()}={}) {
-  const pinned=pinScope(binding), b=payload(body),res={...response};
-  responseShape(response); responseShape(res);
+export async function verifyLabCommandResponse({binding,secret,request,requestBody,response,status,body,now=Date.now()}={}) {
+  const pinned=pinScope(binding), b=payload(body);
+  responseShape(response); const res={...response}; responseShape(res);
+  if(status!==res.status)refuse('MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH');
   const verified=await validateRequest({binding:pinned,secret,request,body:requestBody,now});
   if (await digest(b)!==res.body_sha256 || !await verify(secret,responseTranscript(pinned,verified.request,res),res.proof))
     refuse('MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID');

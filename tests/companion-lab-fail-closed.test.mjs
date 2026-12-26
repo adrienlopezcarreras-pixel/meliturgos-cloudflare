@@ -80,13 +80,18 @@ test('laboratory transport pins the peer, methods, identity and disables ambient
   assert.equal(assets,dist);
   const transport=assets.slice(assets.indexOf('function Assert-CompanionLabRequest'),assets.indexOf('# Signed proposals:'));
   for(const marker of ["$Server -cne 'http://127.0.0.1:17693'",'MAX3_LAB_WORKER_METHOD_INVALID',
-    'MAX3_LAB_WORKER_IDENTITY_INVALID','$handler.UseProxy = $false','$handler.AllowAutoRedirect = $false',
-    '$handler.UseCookies = $false','$handler.UseDefaultCredentials = $false','$handler.Credentials = $null',
-    '$client.MaxResponseContentBufferSize = 2097152','[TimeSpan]::FromSeconds($TimeoutSec)',
-    '[System.Net.Http.HttpCompletionOption]::ResponseContentRead','MAX3_LAB_WORKER_TRANSPORT_FAILED'])
+    'MAX3_LAB_WORKER_IDENTITY_INVALID','MAX3_LAB_WORKER_TRANSPORT_UNAVAILABLE',
+    'Assert-Max3LabCommandBinding','CommandBinding.device_id -cne $ComputerId',
+    'CommandKey -isnot [byte[]]','Invoke-Max3LabAuthenticatedHttp','MAX3_LAB_WORKER_TRANSPORT_FAILED'])
     assert.ok(transport.includes(marker),marker);
   const lab=transport.slice(0,transport.indexOf('function Invoke-MelJson'));
-  assert.doesNotMatch(lab,/Invoke-RestMethod|Invoke-WebRequest @/);
+  assert.doesNotMatch(lab,/Invoke-RestMethod|Invoke-WebRequest @|AuthorizationHeaderValue|\$Token\b/);
+  const client=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  for(const marker of ['UseProxy=$false','AllowAutoRedirect=$false','UseCookies=$false','UseDefaultCredentials=$false',
+    'Credentials=$null','MaxResponseContentBufferSize=2097152','[TimeSpan]::FromSeconds($TimeoutSec)',
+    'ResponseContentRead','Assert-Max3LabCommandResponseProof'])
+    assert.ok(client.includes(marker),marker);
+  assert.doesNotMatch(client,/AuthorizationHeaderValue|\$Token\b/);
   const production=transport.slice(transport.indexOf('  $h = Headers'));
   assert.match(production,/Invoke-RestMethod -Uri \$uri -Method \$Method -Headers \$h/);
 });

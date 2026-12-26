@@ -1,0 +1,165 @@
+// Laboratory command authority adapter. No provisioning, no listener startup,
+// no production bearer, no fallback. Only a qualified supervisor may supply
+// an independently admitted database, lab-only configuration and live check.
+import { readMax3CommandFence } from './command-authority.js';
+import { evaluateQueuedOptionalComputeClaim, evaluateOptionalAiResultDeadline,
+  evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
+import { historicalFenceClaimGuard } from '../devices/companion-historical-fence-registry.js';
+import { LAB_DEVICE_ID } from './lab-device-identity.js';
+
+export const LAB_COMMAND_ADMISSION_SQL = `CREATE TABLE max3_lab_command_admission(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), lab_id TEXT NOT NULL, pairing_id TEXT NOT NULL,
+ device_id TEXT NOT NULL, source_sha TEXT NOT NULL, key_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), expires_at INTEGER NOT NULL
+) STRICT`;
+const nowSql="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const idPattern=/^[A-Za-z0-9._~-]{1,128}$/;
+const hex=(s,n)=>typeof s==='string'&&s.length===n&&!/[^a-f0-9]/.test(s)&&!/^0+$/.test(s);
+const fail=()=>new Error('MAX3_LAB_COMMAND_ADMISSION_REQUIRED');
+const reply=(status,value)=>({status,body:new TextEncoder().encode(JSON.stringify(value))});
+const deny=()=>reply(409,{ok:false,code:'MAX3_LAB_COMMAND_AUTHORITY_REFUSED'});
+const validPlan=p=>p?.origin_engine==='MAX3'&&p.schema==='mel.sovereignty.local-command/v1'&&
+  p.internal_executor===true&&p.owner_authorized===true&&Array.isArray(p.steps)&&p.steps.length===1&&
+  p.steps[0]?.action==='sovereignty.ai.invoke';
+const parse=s=>JSON.parse(s);
+const changes=r=>r?.success!==false&&r?.meta?.changes===1;
+
+export function createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted}={}){
+  if(!db||typeof db.prepare!=='function'||typeof supervisorAdmitted!=='function'||!binding||
+    !hex(binding.lab_id,64)||!hex(binding.pairing_id,32)||
+    typeof binding.device_id!=='string'||LAB_DEVICE_ID.exec(binding.device_id)?.[0]!==binding.device_id||
+    !hex(binding.source_sha,40)||!hex(binding.key_id,32)||!configuration)throw fail();
+  const scope=Object.freeze({...binding});
+  const owner=configuration.MEL_PERMISSION_OWNER_ID;
+  if(typeof owner!=='string'||!/^max3-lab-[a-z0-9-]{1,60}$/.test(owner)||
+     owner!==configuration.MELITURGOS_USER||typeof configuration.MELITURGOS_PASSWORD!=='string'||
+     configuration.MELITURGOS_PASSWORD.length<32||configuration.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'||
+     configuration.MAX3_ASSIGNMENT_ENABLED!=='true'||configuration.MAX3_CODER_ENABLED!=='true')throw fail();
+  // Do not forward arbitrary environment bindings or production service objects.
+  const allowed=['MEL_PERMISSION_OWNER_ID','MELITURGOS_USER','MELITURGOS_PASSWORD','MEL_AUTONOMY_ENGINE',
+    'MAX3_ASSIGNMENT_ENABLED','MAX3_CODER_ENABLED','MAX3_MIMO_MODEL_DIGEST','MAX3_ORCHESTRATOR_ENABLED',
+    'MEL_GITHUB_REPOSITORY','MEL_GITHUB_BRANCH','MAX3_GIT_SIGNER_FINGERPRINT'];
+  if(Object.keys(configuration).some(k=>!allowed.includes(k)))throw fail();
+  const env=Object.freeze({...configuration,DB:db});
+  const values=[scope.lab_id,scope.source_sha,scope.lab_id,scope.pairing_id,scope.device_id,scope.source_sha,scope.key_id,owner,owner,scope.device_id];
+  const gate=` AND EXISTS (SELECT 1 FROM max3_lab_database_identity WHERE singleton=1
+    AND lab_id=? AND source_sha=? AND scope='MAX3_LAB_COMMAND_ONLY')
+    AND EXISTS (SELECT 1 FROM max3_lab_command_admission WHERE singleton=1 AND lab_id=? AND pairing_id=?
+    AND device_id=? AND source_sha=? AND key_id=? AND owner_id=? AND enabled=1 AND expires_at>${nowSql})
+    AND EXISTS (SELECT 1 FROM max3_authorizations a
+      JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+      JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+      WHERE a.owner_id=? AND a.device_id=? AND a.status='ACTIVE' AND b.revoked_at IS NULL
+      AND d.halted=0 AND json_valid(d.metadata) AND json_extract(d.metadata,'$.remote_access_enabled')=1)
+    AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+      AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
+      AND json_extract(c.metadata_json,'$.max_autonomy')=1
+      AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+      AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+      AND json_extract(c.metadata_json,'$.repair') IS NULL
+      AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)`;
+  const deviceSql=" AND EXISTS (SELECT 1 FROM computer_devices d WHERE d.id=? AND d.halted=0 AND d.metadata=? AND json_valid(d.metadata) AND json_extract(d.metadata,'$.remote_access_enabled')=1)";
+  const noHistorical=" AND NOT EXISTS (SELECT 1 FROM computer_historical_replay_fences hf WHERE hf.command_id=computer_commands.id COLLATE NOCASE)";
+  const select=async(sql,v=[])=>db.prepare(sql).bind(...v).first();
+  const write=async(sql,v=[])=>db.prepare(sql).bind(...v).run();
+  async function isAdmitted(){
+    try{return await supervisorAdmitted()===true&&
+      (await select('SELECT 1 AS allowed WHERE 1=1'+gate,values))?.allowed===1;}catch{return false;}
+  }
+  async function historicalAllowed(id){
+    // No production registry is read in the lab. Its own independently
+    // provisioned tombstone table is mandatory, including after restore.
+    const exists=await select("SELECT name FROM sqlite_schema WHERE name='computer_historical_replay_fences' AND type='table'");
+    return exists?.name==='computer_historical_replay_fences'&&
+      !(await select('SELECT command_id FROM computer_historical_replay_fences WHERE command_id=? COLLATE NOCASE',[id]))&&
+      (await historicalFenceClaimGuard(env,id)).ok===true;
+  }
+  async function readRow(id,status,mode='running'){
+    const row=await select('SELECT * FROM computer_commands WHERE id=? AND device_id=? AND status=?'+gate,[id,scope.device_id,status,...values]);
+    if(!row||!await historicalAllowed(row.id))return null;
+    const plan=parse(row.plan_json);
+    // Initial qualification is only the MiMo inference command; the Git
+    // command is not exposed until the signed Git engine is qualified.
+    if(!validPlan(plan)||plan.steps[0].payload?.max3_worker_sha!==scope.source_sha)return null;
+    const fence=await readMax3CommandFence({env,row,plan,mode});
+    if(!fence.ok||fence.required!==true||typeof fence.sql!=='string'||!fence.sql.startsWith(' AND ')||!Array.isArray(fence.bindings))return null;
+    const device=await select('SELECT id,halted,metadata FROM computer_devices WHERE id=?',[scope.device_id]);
+    if(!device||device.halted!==0||parse(device.metadata)?.remote_access_enabled!==true)return null;
+    return {row,plan,fence,device};
+  }
+  function precise(c){return [c.row.id,scope.device_id,c.row.session_id,c.row.plan_json,...values,...c.fence.bindings,scope.device_id,c.device.metadata];}
+  const fenced=c=>" WHERE id=? AND device_id=? AND session_id=? AND plan_json=?"+gate+c.fence.sql+deviceSql+noHistorical;
+  async function claim(){
+    const next=await select("SELECT id FROM computer_commands WHERE device_id=? AND status='PENDING'"+gate+" ORDER BY created_at,id LIMIT 1",[scope.device_id,...values]);
+    if(!next)return reply(200,{ok:true,halted:false,command:null});
+    const c=await readRow(next.id,'PENDING');
+    if(!c||!evaluateQueuedOptionalComputeClaim({plan:c.plan,device:c.device}).ok||!await isAdmitted())return deny();
+    const update=await write("UPDATE computer_commands SET status='RUNNING',claimed_at="+nowSql+fenced(c)+
+      " AND status='PENDING' AND NOT EXISTS (SELECT 1 FROM computer_commands running WHERE running.device_id=? AND running.status='RUNNING')",
+      [...precise(c),scope.device_id]);
+    if(!changes(update)||!await isAdmitted())return deny();
+    const live=await select('SELECT id FROM computer_commands'+fenced(c)+" AND status='RUNNING'",precise(c));
+    if(!live||!await isAdmitted())return deny();
+    return reply(200,{ok:true,halted:false,command:{id:c.row.id,session_id:c.row.session_id,plan:c.plan}});
+  }
+  async function control(id){
+    const c=await readRow(id,'RUNNING');
+    const permitted=!!c&&!!await select('SELECT id FROM computer_commands'+fenced(c)+" AND status='RUNNING'",precise(c))&&await isAdmitted();
+    return reply(200,{ok:true,permitted,code:permitted?'AUTHORIZED':'MAX3_LAB_COMMAND_AUTHORITY_REFUSED'});
+  }
+  async function result(body){
+    if(!body||typeof body.command_id!=='string'||idPattern.exec(body.command_id)?.[0]!==body.command_id||
+      typeof body.ok!=='boolean'||Object.keys(body).some(k=>!['command_id','ok','result','error_code','receipt_recovery'].includes(k))||
+      (body.receipt_recovery!==undefined&&body.receipt_recovery!=='quarantine-v1')||
+      (body.error_code!=null&&(typeof body.error_code!=='string'||!/^[A-Z0-9_]{1,128}$/.test(body.error_code))))return deny();
+    const c=await readRow(body.command_id,'RUNNING');
+    if(!c){
+      // A lost verified success response can be acknowledged once again,
+      // but never redispatch or rewrite a terminal receipt.
+      if(body.ok!==true||body.error_code!=null)return deny();
+      const saved=await readRow(body.command_id,'SUCCEEDED','result');
+      if(!saved||saved.row.result_json!==JSON.stringify(body.result??null)||saved.row.error_code!==null||
+        !evaluateOptionalAiResultProof({plan:saved.plan,result:body.result}).ok||!await isAdmitted())return deny();
+      const exact=await select('SELECT id FROM computer_commands'+fenced(saved)+
+        " AND status='SUCCEEDED' AND result_json=? AND finished_at=? AND error_code IS NULL",
+        [...precise(saved),saved.row.result_json,saved.row.finished_at]);
+      return exact?reply(200,{ok:true,already_recorded:true}):deny();
+    }
+    if(!await isAdmitted())return deny();
+    if(body.ok&&(!evaluateOptionalAiResultDeadline({plan:c.plan}).ok||!evaluateOptionalAiResultProof({plan:c.plan,result:body.result}).ok||body.error_code!=null))return deny();
+    const out=await write("UPDATE computer_commands SET status=?,finished_at="+nowSql+",result_json=?,error_code=?"+fenced(c)+" AND status='RUNNING'",
+      [body.ok?'SUCCEEDED':'FAILED',JSON.stringify(body.result??null),body.error_code??null,...precise(c)]);
+    return changes(out)?reply(200,{ok:true}):deny();
+  }
+  async function heartbeat(body){
+    if(typeof body.remote_access_enabled!=='boolean'||typeof body.local_compute_enabled!=='boolean')return deny();
+    if(!body.remote_access_enabled||!body.local_compute_enabled){
+      // A negative local report may only revoke the current admission; a
+      // subsequent positive heartbeat cannot re-enable it.
+      await write('UPDATE max3_lab_command_admission SET enabled=0 WHERE singleton=1'+gate,values);
+      return deny();
+    }
+    // Presence only, never accept client claims of permission, profile,
+    // telemetry, key identity or owner consent. Native admission owns them.
+    const out=await write("UPDATE computer_devices SET last_seen_at="+nowSql+",metadata=json_set(metadata,'$.engine_heartbeat_at',"+nowSql+") WHERE id=? AND halted=0 AND json_valid(metadata) AND json_extract(metadata,'$.remote_access_enabled')=1"+gate,[scope.device_id,...values]);
+    return changes(out)?reply(200,{ok:true,server_time:Date.now()}):deny();
+  }
+  async function dispatchAuthorized({method,path,body}={}){
+    try{
+      if(!await isAdmitted()||!(body instanceof Uint8Array)||body.byteLength>2097152)return deny();
+      if(method==='GET'&&body.byteLength===0){
+        if(path==='/api/computer/v1/commands')return await claim();
+        const match=/^\/api\/computer\/v1\/control-state\?command_id=([A-Za-z0-9._~-]{1,128})$/.exec(path);
+        if(match&&match[0]===path)return await control(match[1]);
+      }
+      if(method==='POST'&&body.byteLength>0){
+        const decoded=parse(new TextDecoder('utf-8',{fatal:true}).decode(body));
+        if(!decoded||typeof decoded!=='object'||Array.isArray(decoded))return deny();
+        if(path==='/api/computer/v1/heartbeat')return await heartbeat(decoded);
+        if(path==='/api/computer/v1/result')return await result(decoded);
+      }
+    }catch{}
+    return deny();
+  }
+  return Object.freeze({isAdmitted,dispatchAuthorized});
+}

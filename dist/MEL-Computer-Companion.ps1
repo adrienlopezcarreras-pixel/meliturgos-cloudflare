@@ -589,9 +589,19 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
       (-not $write -and ($Method -cne 'GET' -or $null -ne $Body))) {
     throw "MAX3_LAB_WORKER_METHOD_INVALID"
   }
-  if ($ComputerId -isnot [string] -or $ComputerId -cnotmatch '\Amax3-lab-[a-z0-9-]+\z' -or $ComputerId.Length -gt 80 -or
-      $Token -isnot [string] -or $Token -cnotmatch '\A[A-Za-z0-9_-]{43}\z') {
+  if ($ComputerId -isnot [string] -or $ComputerId -cnotmatch '\Amax3-lab-[a-z0-9-]{1,71}\z' -or
+      $script:CompanionContext.CommandBinding -isnot [System.Collections.IDictionary] -or
+      $script:CompanionContext.CommandBinding.device_id -cne $ComputerId -or
+      $script:CompanionContext.CommandKey -isnot [byte[]] -or $script:CompanionContext.CommandKey.Length -ne 32) {
     throw "MAX3_LAB_WORKER_IDENTITY_INVALID"
+  }
+  # The qualified supervisor must independently pin/load the authentication
+  # modules and supply this in-memory key. Missing modules never fall back to
+  # the production token, disk configuration or an unauthenticated listener.
+  try { Assert-Max3LabCommandBinding $script:CompanionContext.CommandBinding }
+  catch { throw "MAX3_LAB_WORKER_IDENTITY_INVALID" }
+  if (-not (Get-Command Invoke-Max3LabAuthenticatedHttp -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MAX3_LAB_WORKER_TRANSPORT_UNAVAILABLE"
   }
 }
 
@@ -612,44 +622,19 @@ function Convert-CompanionLabResponse([string]$Path, [string]$Content) {
 function Send-CompanionLabHttp([string]$Path, [string]$Method, $Body, [int]$TimeoutSec) {
   Assert-CompanionLabRequest $Path $Method $Body
   if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 20) { throw "MAX3_LAB_WORKER_TIMEOUT_INVALID" }
-  # HttpClientHandler exists on Windows PowerShell 5.1. Unlike the default
-  # Invoke-WebRequest path, explicitly disable all proxy, redirect, cookie
-  # and ambient Windows credential handling. Only the lab bearer is sent.
-  $handler = $null; $client = $null; $request = $null; $response = $null
+  [byte[]]$payload = @()
   try {
-    $handler = New-Object System.Net.Http.HttpClientHandler
-    $handler.UseProxy = $false
-    $handler.Proxy = $null
-    $handler.AllowAutoRedirect = $false
-    $handler.UseCookies = $false
-    $handler.UseDefaultCredentials = $false
-    $handler.Credentials = $null
-    $handler.PreAuthenticate = $false
-    $client = [System.Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
-    $client.MaxResponseContentBufferSize = 2097152
-    $httpMethod = if ($Method -ceq 'POST') { [System.Net.Http.HttpMethod]::Post } else { [System.Net.Http.HttpMethod]::Get }
-    $request = [System.Net.Http.HttpRequestMessage]::new($httpMethod, [uri]('http://127.0.0.1:17693' + $Path))
-    $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', [string]$Token)
-    $request.Headers.Add('X-MEL-Computer-ID', [string]$ComputerId)
-    if ($null -ne $Body) {
-      $payload = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress))
-      $request.Content = [System.Net.Http.ByteArrayContent]::new($payload)
-      $request.Content.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
-      $request.Content.Headers.ContentType.CharSet = 'utf-8'
-    }
+    if ($null -ne $Body) { $payload = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress)) }
     try {
-      $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseContentRead).GetAwaiter().GetResult()
+      $reply = Invoke-Max3LabAuthenticatedHttp $script:CompanionContext.CommandBinding $script:CompanionContext.CommandKey $Method $Path $payload $TimeoutSec
     } catch { throw "MAX3_LAB_WORKER_TRANSPORT_FAILED" }
-    if (-not $response.IsSuccessStatusCode) { throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID" }
-    $content = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if ($null -eq $reply -or $reply.Status -isnot [int] -or $reply.Status -lt 200 -or $reply.Status -ge 300 -or $reply.Body -isnot [byte[]]) {
+      throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID"
+    }
+    try { $content = [Text.UTF8Encoding]::new($false,$true).GetString($reply.Body) }
+    catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
     return (Convert-CompanionLabResponse $Path $content)
-  } finally {
-    if ($null -ne $response) { $response.Dispose() }
-    if ($null -ne $request) { $request.Dispose() }
-    if ($null -ne $client) { $client.Dispose() }
-    elseif ($null -ne $handler) { $handler.Dispose() }
-  }
+  } finally { [Array]::Clear($payload,0,$payload.Length) }
 }
 
 function Invoke-MelJson {

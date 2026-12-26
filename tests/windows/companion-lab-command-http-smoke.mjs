@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {randomBytes} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {resolve} from 'node:path';
+import {createLabCommandHttpServer} from '../../scripts/max3-lab-command-http.mjs';
+import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../../src/max3/lab-command-auth.js';
+const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-fixture',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
+const secret='e5'.repeat(32),origin='http://127.0.0.1:17693';
+const body=Buffer.from('{"text":"été 🌱"}'),responseBody=Buffer.from('{"ok":true}');
+test('real loopback HTTP: authenticated bytes, durable nonce, live admission and unsigned refusals',async()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY,lab_id TEXT,scope TEXT,source_sha TEXT)');
+ db.prepare('INSERT INTO max3_lab_database_identity VALUES(1,?,?,?)').run(binding.lab_id,'MAX3_LAB_COMMAND_ONLY',binding.source_sha);
+ db.exec(LAB_COMMAND_NONCE_TABLE_SQL);
+ const adapter={prepare(sql){return {bind(...args){return {async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}};}};}};
+ let admitted=true, dispatches=0, stopOnDispatch=false;
+ const server=createLabCommandHttpServer({binding,secret,db:adapter,isAdmitted:async()=>admitted,
+  dispatchAuthorized:async r=>{
+    if(r.method==='GET'){assert.equal(r.path,'/api/computer/v1/commands');assert.equal(r.body.length,0);}
+    else{assert.equal(r.method,'POST');assert.equal(r.path,'/api/computer/v1/result');assert.deepEqual(Buffer.from(r.body),body);}
+    dispatches++;if(stopOnDispatch)admitted=false;
+    return {status:200,body:responseBody};
+  }});
+ try{
+  await new Promise((ok,fail)=>{server.once('error',fail);server.listen({host:'127.0.0.1',port:17693,exclusive:true},ok);});
+  const make=()=>makeLabCommandRequest({binding,secret,nonce:randomBytes(32).toString('hex'),method:'POST',path:'/api/computer/v1/result',body});
+  const send=(r,extra={},path=r.path,bytes=body)=>fetch(origin+path,{method:'POST',headers:{
+    'content-type':'application/json; charset=utf-8','x-max3-lab-nonce':r.nonce,'x-max3-lab-issued-at':String(r.issued_at),
+    'x-max3-lab-body-sha256':r.body_sha256,'x-max3-lab-proof':r.proof,...extra},body:bytes,redirect:'manual',signal:AbortSignal.timeout(5000)});
+  const request=await make(),result=await send(request);
+  assert.equal(result.status,200);
+  const bytes=new Uint8Array(await result.arrayBuffer()),response={status:result.status,body_sha256:result.headers.get('x-max3-lab-body-sha256'),proof:result.headers.get('x-max3-lab-proof')};
+  assert.deepEqual(Buffer.from((await verifyLabCommandResponse({binding,secret,request,requestBody:body,response,status:result.status,body:bytes})).body),responseBody);
+  const bad=async result=>{assert.equal(result.status,403);assert.equal(result.headers.get('x-max3-lab-proof'),null);await result.arrayBuffer();};
+  await bad(await send(request)); // replay
+  await bad(await send(await make(),{authorization:'Bearer synthetic'}));
+  await bad(await send(await make(),{},'/api/computer/v1/heartbeat'));
+  await bad(await send(await make(),{},'/api/computer/v1/result',Buffer.from('{}')));
+  await bad(await send(await make(),{'x-max3-lab-proof':'0'.repeat(64)}));
+  await bad(await send(await make(),{'x-forwarded-for':'127.0.0.1'}));
+  assert.equal(dispatches,1);
+  admitted=false;await bad(await send(await make()));assert.equal(dispatches,1);
+  admitted=true;stopOnDispatch=true;await bad(await send(await make()));assert.equal(dispatches,2);
+  assert.equal(db.prepare('SELECT count(*) n FROM max3_lab_command_nonces').get().n,2);
+  // The actual PowerShell client sends two authenticated requests to the
+  // same HTTP server; only synthetic credentials are used.
+  if(process.argv[2]){
+    admitted=true;stopOnDispatch=false;
+    const table='@{'+Object.entries(binding).map(([k,v])=>k+"='"+v+"'").join(';')+'}';
+    const script=`
+$ErrorActionPreference='Stop'
+. $env:MAX3_LAB_AUTH_FIXTURE
+. $env:MAX3_LAB_HTTP_FIXTURE
+$binding=${table}
+$key=[byte[]]@(1..32 | ForEach-Object { 229 })
+$body=[Convert]::FromBase64String('${body.toString('base64')}')
+$expected='${responseBody.toString('base64')}'
+$r=Invoke-Max3LabAuthenticatedHttp $binding $key 'POST' '/api/computer/v1/result' $body 10
+if ($r.Status -ne 200 -or [Convert]::ToBase64String($r.Body) -cne $expected) {throw 'MAX3_HTTP_POST_FIXTURE_FAILED'}
+$r=Invoke-Max3LabAuthenticatedHttp $binding $key 'GET' '/api/computer/v1/commands' ([byte[]]@()) 10
+if ($r.Status -ne 200 -or [Convert]::ToBase64String($r.Body) -cne $expected) {throw 'MAX3_HTTP_GET_FIXTURE_FAILED'}
+Write-Output 'MAX3_LAB_COMMAND_HTTP_WINDOWS_OK'
+`;
+    const result=await promisify(execFile)(process.argv[2],['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
+      env:{...process.env,MAX3_LAB_AUTH_FIXTURE:resolve('scripts/max3-lab-command-auth.ps1'),MAX3_LAB_HTTP_FIXTURE:resolve('scripts/max3-lab-command-http.ps1')},timeout:25000});
+    assert.match(result.stdout,/MAX3_LAB_COMMAND_HTTP_WINDOWS_OK/);
+    assert.equal(dispatches,4);
+  }
+
+ }finally{server.closeAllConnections();await new Promise(ok=>server.close(ok));db.close();}
+});
+test('server cannot be constructed without both independent admission and authority transaction',()=>{
+ assert.throws(()=>createLabCommandHttpServer({binding,secret}),/REFUSED/);
+});
