@@ -6,7 +6,6 @@ const context = { owner: 'test-owner', permissions: [], requestId: 'provider-fai
 
 for (const capability of [
   ['augmentio.fanout', { input: 'inspect safely' }],
-  ['evolution.preflight', { goal: 'inspect safely' }],
 ]) {
   test(`${capability[0]} is truthfully DEGRADED and fails closed without AI binding`, async () => {
     const bus = createDefaultCapabilityBus({ env: {} });
@@ -23,6 +22,26 @@ for (const capability of [
     );
   });
 }
+
+test('deterministic evolution preflight works with or without AI but refuses generation', async () => {
+  let calls = 0;
+  for (const env of [{}, { AI: { run: async () => { calls++; throw new Error('unexpected model call'); } } }]) {
+    const bus = createDefaultCapabilityBus({ env });
+    const record = bus.describe('evolution.preflight');
+    assert.equal(record.enabled, true);
+    assert.equal(record.risk, 'LOW');
+    assert.deepEqual(record.permissions, []);
+    assert.equal(record.health, 'HEALTHY');
+    const preflight = await bus.execute('evolution.preflight', { goal: 'inspect safely' }, context);
+    assert.equal(preflight.stage, 'INDEPENDENT_AUTHORIZATION_REQUIRED');
+    assert.equal(preflight.ok, false);
+    assert.equal(preflight.provider_invocation_attempted, false);
+    assert.equal(preflight.development_allowed, false);
+    assert.equal(preflight.code_generation_allowed, false);
+    assert.equal(preflight.code_inspection_allowed, true);
+  }
+  assert.equal(calls, 0);
+});
 
 test('retired Council state-of-play is absent rather than degraded or callable', async () => {
   const bus = createDefaultCapabilityBus({ env: {} });

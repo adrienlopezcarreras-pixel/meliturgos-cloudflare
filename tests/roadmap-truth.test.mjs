@@ -72,7 +72,8 @@ test('roadmap.read returns the real truth next to the declared roadmap', async (
   assert.ok(payload.summary.percent_complete < 100, 'founder, manifesto, weekly audits and chat acceptance goals remain open');
   const founder = payload.phases.find(phase => phase.id === 'P16');
   const manifesto = payload.phases.find(phase => phase.id === 'P17');
-  assert.equal(founder.items.length, 8);
+  assert.equal(founder.items.length, 7);
+  assert.equal(founder.items.some(item => item.id === 'MEL-FOUNDER-04'), false, 'retired Council objective is not an active founder goal');
   assert.equal(founder.items.some(item => item.status === 'DONE_VERIFIED'), false);
   assert.equal(manifesto.items.length, 6);
   assert.equal(manifesto.items.some(item => item.status === 'DONE_VERIFIED'), false);
