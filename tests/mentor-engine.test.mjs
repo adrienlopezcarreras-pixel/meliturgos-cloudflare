@@ -1095,18 +1095,31 @@ test('an empty SEARCH on an existing inspected test file appends the new test at
 
 // 30/10: FOUNDER-02 failed three repairs on qwen2.5-coder; a repair passes the
 // failing tests as previousAttempts (one test) so the large coder never came.
-test('two lost rounds escalate to the large coder even with a single failing test', async () => {
-  const seen = [];
+test('one or two lost repair rounds use one eligible legacy coder without Council escalation', async () => {
+  const seen = [], calls = [];
+  const edit = { summary: 'Correction', edits: [{ path: 'src/math.js', find: 'x = 1', replace: 'x = 2' }], tests: ['test:smoke'] };
   class Spy extends MentorEngine {
-    async _providers(env, options) { seen.push(options); return [provider('spy', 'SUMMARY x')]; }
+    async _providers(env, options) {
+      seen.push(options);
+      return [
+        { ...sequenceProvider('pc', [edit], calls), providerId: 'local-pc-coder' },
+        sequenceProvider('first-cloud', [edit], calls),
+        sequenceProvider('second-cloud', [edit], calls),
+      ];
+    }
   }
   const engine = new Spy({});
   const inspectedFiles = [{ path: 'src/math.js', content: 'export const x = 1;\n' }];
   const oneFailingTest = [{ name: 'test', passed: false, error: 'not ok 23' }];
-  await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds: 1 }).catch(() => null);
-  await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds: 2 }).catch(() => null);
-  assert.equal(seen[0].escalate, false);
-  assert.equal(seen[1].escalate, true);
+  for (const failedRounds of [1, 2]) {
+    const result = await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds });
+    assert.equal(result.code_council.triggered, false);
+    assert.equal(result.code_council.removed, true);
+    assert.deepEqual(result.code_council.attempted, ['first-cloud']);
+    assert.match(result.proposal.changes[0].content, /x = 2/);
+  }
+  assert.deepEqual(seen, [{ cloudRepairOnly: true }, { cloudRepairOnly: true }]);
+  assert.deepEqual(calls.map(call => call.id), ['first-cloud', 'first-cloud']);
 });
 
 // 31/10: MANIFEST-05's coder edited files outside its roadmap contract; the
