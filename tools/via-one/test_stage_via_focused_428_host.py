@@ -19,8 +19,10 @@ class Stage428Tests(unittest.TestCase):
             normal_install=row.copy(),after_restart_live_index=row.copy(),after_restart=row.copy(),**{"pass":True})
     def verify(self,r):
         raw=json.dumps(r).encode();return s.verify_receipt(raw,s.sha(raw),self.digest,self.meta)
-    def test_current_release_pins_are_explicitly_unset(self):
-        self.assertFalse(s.pins_ready())
+    def test_current_release_pins_are_qualified(self):
+        self.assertTrue(s.pins_ready())
+        self.assertEqual(s.APPROVED_SIGNED_SHA,"b24dcf1c2cdd7f20053d7b4f76d0e096fd94c29d0047ec516c8e2ee69e49f37e")
+        self.assertEqual(s.APPROVED_RECEIPT_SHA,"473ce806fd38f94b352050530a9f2df399ee18063bbafa07fd396f4ee7adb875")
     def test_layout_digest_must_be_new(self):
         for digest in (s.GREEN,'invalid'):
             with self.subTest(digest=digest),self.assertRaises(ValueError):s.bind_anchors(self.cs,self.digest,digest)
