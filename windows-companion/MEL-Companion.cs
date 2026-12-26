@@ -420,6 +420,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly Mutex supervisorLease;
     readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
     CompanionExecutionContext.LabImageLease engineLease;
+    Child engineChild;
     readonly object gate = new object();
     bool stopConfirmed;
 
@@ -681,6 +682,7 @@ internal sealed class CompanionLabChildJob : IDisposable
                 var child = StartCore(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
                     "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256, true);
                 engineLease = lease;
+                engineChild = child;
                 return child;
             } catch { lease.Dispose(); throw; }
         }
@@ -767,6 +769,22 @@ internal sealed class CompanionLabChildJob : IDisposable
         }
     }
 
+    // The transport admission must use the exact retained engine handle,
+    // never a PID, environment variable or an arbitrary member of the job.
+    // This is a necessary native liveness check, not owner authorization.
+    // No new child, listener, or mission is started by this method.
+    internal bool IsExactEngineAdmissionLive()
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid || stopConfirmed ||
+                engineLease == null || engineChild == null) return false;
+            try {
+                AssertLaunchIdentity(labSid, productionSid);
+                return engineChild.IsLiveMember(job, labSid);
+            } catch { return false; }
+        }
+    }
+
     internal bool Contains(Process process)
     {
         lock (gate) {
@@ -831,6 +849,21 @@ internal sealed class CompanionLabChildJob : IDisposable
             if (result == WAIT_OBJECT_0) return true;
             if (result == WAIT_TIMEOUT) return false;
             throw NativeFailure("MAX3_LAB_CHILD_WAIT_FAILED");
+        }
+        internal bool IsLiveMember(Microsoft.Win32.SafeHandles.SafeFileHandle job, string expectedSid) {
+            // Keep the original process object alive during the membership
+            // and token checks. Disposal or an exited process fails closed.
+            bool retained = false;
+            try {
+                process.DangerousAddRef(ref retained);
+                if (process.IsClosed || process.IsInvalid || job.IsClosed || job.IsInvalid ||
+                    WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return false;
+                bool belongs;
+                if (!IsProcessInJob(process.DangerousGetHandle(), job, out belongs) || !belongs) return false;
+                AssertSuspendedChildIdentity(process, expectedSid);
+                return !process.IsClosed && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            } catch { return false; }
+            finally { if (retained) process.DangerousRelease(); }
         }
         internal uint ExitCode() {
             if (!WaitForExit(0)) throw new InvalidOperationException("MAX3_LAB_CHILD_STILL_RUNNING");

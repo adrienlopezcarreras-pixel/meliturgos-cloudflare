@@ -365,3 +365,27 @@ test('storage admission uses the same non-following handle for metadata and owne
   const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
   assert.match(harness,/MAX3_NATIVE_STORAGE_HANDLE_DACL_MISSING/);
 });
+
+test('native transport liveness requires the exact pinned engine handle and current job membership', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const check = job.slice(job.indexOf('internal bool IsExactEngineAdmissionLive()'), job.indexOf('internal bool Contains('));
+  assert.match(job,/engineLease = lease;\s*engineChild = child;/);
+  assert.match(check,/job\.IsClosed \|\| job\.IsInvalid \|\| stopConfirmed/);
+  assert.match(check,/engineLease == null \|\| engineChild == null/);
+  assert.match(check,/AssertLaunchIdentity\(labSid, productionSid\)/);
+  assert.match(check,/engineChild\.IsLiveMember\(job, labSid\)/);
+  assert.doesNotMatch(check,/GetProcessById|Environment\.GetEnvironmentVariable|StartCore/);
+  const member = job.slice(job.indexOf('internal bool IsLiveMember('), job.indexOf('internal uint ExitCode()'));
+  assert.match(member,/DangerousAddRef/);
+  assert.match(member,/IsProcessInJob\(process\.DangerousGetHandle\(\), job, out belongs\)/);
+  assert.match(member,/AssertSuspendedChildIdentity\(process, expectedSid\)/);
+  assert.match(member,/WaitForSingleObject\(process, 0\) == WAIT_TIMEOUT/);
+  assert.match(member,/DangerousRelease/);
+  assert.match(fixture,/unrelated live job members do not admit transport/);
+  assert.match(fixture,/exited engine must not admit transport/);
+  assert.match(fixture,/closed job must not admit transport/);
+  assert.match(harness,/'MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK'/);
+});
