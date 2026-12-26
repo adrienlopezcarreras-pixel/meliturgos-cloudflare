@@ -45,11 +45,12 @@ const CONTROL_POLL_MS = 1000;
 // A single in-flight read at a time; a failed/unknown control read is a veto.
 // The timer and monitor are cancelled on every exit. Abort is a best-effort
 // signal to the qualified adapter, never proof that its remote work stopped.
-async function localGenerationWithDeadline(generateLocal,request,requireCurrent){
+async function localGenerationWithDeadline(generateLocal,request,requireCurrent,signal){
+  signal?.throwIfAborted();
   const remaining=request.expires_at-Date.now();
   if(remaining<=0)fail('MODULE_LAB_GRANT_TIME_INVALID');
   const controller=new AbortController();
-  let deadlineTimer,pollTimer,finished=false;
+  let deadlineTimer,pollTimer,finished=false,onAbort;
   try{
     const veto=new Promise((_,reject)=>{
       const rejectAndAbort=error=>{
@@ -57,6 +58,9 @@ async function localGenerationWithDeadline(generateLocal,request,requireCurrent)
         reject(error);
         controller.abort(error);
       };
+      onAbort=()=>rejectAndAbort(signal.reason);
+      signal?.addEventListener('abort',onAbort,{once:true});
+      if(signal?.aborted)onAbort();
       deadlineTimer=setTimeout(()=>rejectAndAbort(Object.assign(
         new Error('MODULE_LAB_GENERATION_DEADLINE'),{code:'MODULE_LAB_GENERATION_DEADLINE'}
       )),remaining);
@@ -69,11 +73,21 @@ async function localGenerationWithDeadline(generateLocal,request,requireCurrent)
       };
       pollTimer=setTimeout(poll,CONTROL_POLL_MS);
     });
-    return await Promise.race([Promise.resolve().then(()=>generateLocal({...request,signal:controller.signal})),veto]);
+    const output=await Promise.race([Promise.resolve().then(()=>{
+      controller.signal.throwIfAborted();
+      return generateLocal({...request,signal:controller.signal});
+    }),veto]);
+    controller.signal.throwIfAborted();
+    if(Date.now()>=request.expires_at){
+      const error=Object.assign(new Error('MODULE_LAB_GENERATION_DEADLINE'),{code:'MODULE_LAB_GENERATION_DEADLINE'});
+      controller.abort(error);throw error;
+    }
+    return output;
   }finally{
     finished=true;
     clearTimeout(deadlineTimer);
     clearTimeout(pollTimer);
+    if(onAbort)signal?.removeEventListener('abort',onAbort);
   }
 }
 
@@ -134,16 +148,16 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
   // A separate DB cannot atomically fence a production STOP. Recheck both
   // controls after the claim and require the isolated service to recheck at
   // dispatch. No retry if STOP changes after claim, even before invocation.
-  const requireCurrent=async(expectedState)=>{
+  const requireCurrent=async(expectedState,alternateState=expectedState)=>{
     const now=await ownerControlIdentity(ownerDb);
     if(!same(current,now))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
     const ledger=await db.prepare(`SELECT grant_id FROM module_lab_generation_claims g
       JOIN module_lab_admission_control c ON c.id=1
       WHERE g.grant_id=? AND g.proof_sha256=? AND g.plan_sha256=?
-        AND g.state=? AND c.owner=? AND c.source_sha=?
+        AND g.state IN (?,?) AND c.owner=? AND c.source_sha=?
         AND c.owner_control_version=? AND c.owner_control_sha256=?
         AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0`)
-      .bind(proof.grant_id,proof.proof_sha256,proof.test_plan_sha256,expectedState,actor,deployedSha,current.version,current.sha256).first();
+      .bind(proof.grant_id,proof.proof_sha256,proof.test_plan_sha256,expectedState,alternateState,actor,deployedSha,current.version,current.sha256).first();
     if(ledger?.grant_id!==proof.grant_id)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
     checkTime(proof,signal);
   };
@@ -151,15 +165,18 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
 
   let output;
   try{
-    output=await generator.generateCandidate({
+    // Bound the caller even when the private transport never responds. Only
+    // CLAIMED/DISPATCHED are admissible while waiting; no replay on uncertainty.
+    output=await localGenerationWithDeadline(({signal:transportSignal,...request})=>
+      generator.generateCandidate(request,{signal:transportSignal}),{
       schema:'mel.module-lab.isolated-generation/v1',
       grant_id:proof.grant_id,proof_sha256:proof.proof_sha256,
       plan_sha256:proof.test_plan_sha256,source_sha:deployedSha,module_id:proof.module_id,
       owner:actor,owner_control_version:current.version,owner_control_sha256:current.sha256,
       expires_at:proof.expires_at,goal:preflight.goal,inspection_paths:[...paths],plan,sources,
       execution_policy:preflight.execution_policy||'DEFAULT',cloud_fallback_allowed:false,
-    });
-  }catch{fail('MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');}
+    },()=>requireCurrent('CLAIMED_NON_REPLAYABLE','DISPATCHED_NON_REPLAYABLE'),signal);
+  }catch{signal?.throwIfAborted();fail('MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');}
   await requireCurrent('DISPATCHED_NON_REPLAYABLE');
 
   // Nothing the model says is a test or release proof. Accept exactly the
@@ -214,7 +231,8 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
 // boundary cannot eliminate a STOP race with an already started inference.
 // The caller also checks control after return and discards results on change.
 export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
-  return Object.freeze({async generateCandidate(request){
+  return Object.freeze({async generateCandidate(request,{signal}={}){
+    signal?.throwIfAborted();
     const db=env?.MODULE_LAB_ADMISSION_DB,ownerDb=env?.DB;
     if(env?.MODULE_LAB_ISOLATED_SERVICE_ENABLED!=='true'||typeof generateLocal!=='function'||
       typeof db?.prepare!=='function'||typeof ownerDb?.prepare!=='function'||db===ownerDb)
@@ -229,7 +247,7 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
     const before=await ownerControlIdentity(ownerDb);
     const preflight=await inspectModuleLabSourcePreflight({env,goal:request.goal,
       paths:request.inspection_paths,reader,deployedSha:request.source_sha,
-      actor:request.owner,authorizationId:request.grant_id});
+      actor:request.owner,authorizationId:request.grant_id,signal});
     const proof=preflight.authorization_proof;
     if(proof?.status!=='VERIFIED_AWAITING_ATOMIC_ADMISSION'||proof.reviewed_plan_verified!==true||
       proof.proof_sha256!==request.proof_sha256||proof.test_plan_sha256!==request.plan_sha256||
@@ -237,12 +255,12 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
       request.execution_policy!==(preflight.execution_policy||'DEFAULT')||
       JSON.stringify(proof.reviewed_plan)!==JSON.stringify(request.plan))
       fail('MODULE_LAB_ISOLATED_SERVICE_PROOF_MISMATCH');
-    const sources=await loadReviewedSources(reader,proof.reviewed_plan,preflight.inspection);
+    const sources=await loadReviewedSources(reader,proof.reviewed_plan,preflight.inspection,signal);
     if(JSON.stringify(sources)!==JSON.stringify(request.sources))fail('MODULE_LAB_ISOLATED_SERVICE_SOURCE_MISMATCH');
     const current=await ownerControlIdentity(ownerDb);
     if(!same(before,current)||current.version!==request.owner_control_version||current.sha256!==request.owner_control_sha256)
       fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
-    checkTime(proof);
+    checkTime(proof,signal);
     let result;
     try{
       result=await db.prepare(`UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE'
@@ -274,13 +292,13 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
         .bind(proof.grant_id,request.owner,request.source_sha,current.version,current.sha256,
           proof.proof_sha256,proof.test_plan_sha256,current.sha256).first();
       if(control?.id!==1)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
-      checkTime(proof);
+      checkTime(proof,signal);
     };
     await requireDispatchCurrent();
     // Exact read content from this service, not caller-provided source bytes.
     // Adapter executes only generation; it must not apply code or run tests.
     return localGenerationWithDeadline(generateLocal,{goal:preflight.goal,plan:proof.reviewed_plan,sources,
       source_sha:proof.source_sha,grant_id:proof.grant_id,expires_at:proof.expires_at,
-      execution_policy:request.execution_policy,cloud_fallback_allowed:false},requireDispatchCurrent);
+      execution_policy:request.execution_policy,cloud_fallback_allowed:false},requireDispatchCurrent,signal);
   }});
 }

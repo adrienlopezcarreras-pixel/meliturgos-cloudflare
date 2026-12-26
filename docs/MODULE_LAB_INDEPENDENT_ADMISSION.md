@@ -415,3 +415,7 @@ or rollback. Real signer custody, runtime composition, handler qualification
 and end-to-end/physical validation remain open. Local tests use real SQLite,
 actual cryptographic signatures and fixture bus handlers that are never
 called, with simulated GitHub responses. No production service is touched.
+
+### Transport d'appel borné (qualification isolée)
+
+Le coordinateur borne également l'attente du service de génération par l'expiration signée, l'annulation de l'appelant et la relecture des contrôles propriétaire/ledger. Le signal est passé au service privé en second argument local, sans modifier l'enveloppe de preuve. Pendant l'attente seules les étapes CLAIMED_NON_REPLAYABLE ou DISPATCHED_NON_REPLAYABLE sont admises ; aucune réponse tardive n'est acceptée ni aucun claim réutilisé par un nouvel appel. Le signal est coopératif : un transport ou un service qui l'ignore peut continuer, et le claim déjà consommé peut rester CLAIMED ou DISPATCHED ; ce n'est pas une preuve d'arrêt physique ni une révocation atomique d'un dispatch distant. Ne pas configurer de binding réel avant qualification du transport et de la garde de contrôle. Trois régressions SQLite vérifient la sortie bornée même avec un transport muet, sans modèle ni déploiement.

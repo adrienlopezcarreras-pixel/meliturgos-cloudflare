@@ -138,7 +138,7 @@ const {readAutonomyControl,autonomyControlCasValues}=await import('../src/evolut
 const {readFile}=await import('node:fs/promises');
 const ledgerSql=await readFile(new URL('../scripts/sql/module-lab-admission-ledger.sql',import.meta.url),'utf8');
 
-async function reservationFixture(t,{paused=false,ledgerEnabled=1}={}) {
+async function reservationFixture(t,{paused=false,ledgerEnabled=1,grantLifetime=60_000}={}) {
   const ownerDb=sqliteD1({maintenanceFence:true}), ledgerDb=sqliteD1();
   t.after(()=>{ownerDb.close();ledgerDb.close()});
   const metadata={source:'runtime',paused,owner_stopped:paused,owner_control_version:42,updated_at:42};
@@ -148,7 +148,7 @@ async function reservationFixture(t,{paused=false,ledgerEnabled=1}={}) {
   for(const sql of ledgerSql.split(';').map(s=>s.trim()).filter(Boolean))await ledgerDb.prepare(sql).run();
   await ledgerDb.prepare('INSERT INTO module_lab_admission_control VALUES(1,?,?,?,?,?,?,?)')
     .bind(owner,sha,42,controlHash,ledgerEnabled,0,0).run();
-  const f=envWith(await sign(baseGrant()));
+  const f=envWith(await sign({...baseGrant(),expires_at:Date.now()+grantLifetime}));
   const env={...f.env,DB:ownerDb,MODULE_LAB_ADMISSION_DB:ledgerDb,
     MODULE_LAB_ADMISSION_RESERVATION_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha};
   const reserve=(overrides={})=>reserveModuleLabAdmission({...args,env,authorizationId:grantId,...overrides});
@@ -227,14 +227,14 @@ test('lost insert acknowledgement never retries or grants execution; durable uni
 });
 
 const {generateReservedModuleLabCandidate,createModuleLabIsolatedGenerator}=await import('../src/modules/module-lab-isolated-generation.js');
-async function generationFixture(t){
-  const f=await reservationFixture(t);
+async function generationFixture(t,options={}){
+  const f=await reservationFixture(t,options);
   const receipts=[],providerCalls=[];
   const generator={generateCandidate:async()=>({status:'GENERATED',files:[{path,content:'export const x = 2;\n'}]})};
   const service=createModuleLabIsolatedGenerator({env:{...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'},reader,
     generateLocal:async request=>{providerCalls.push(request);return generator.generateCandidate(request);}});
   const env={...f.env,MODULE_LAB_ISOLATED_GENERATION_ENABLED:'true',MODULE_LAB_ISOLATED_GENERATOR:{
-    generateCandidate:async request=>{receipts.push(request);return service.generateCandidate(request);}}};
+    generateCandidate:async (request,options)=>{receipts.push(request);return service.generateCandidate(request,options);}}};
   const generate=(overrides={})=>generateReservedModuleLabCandidate({...args,env,authorizationId:grantId,...overrides});
   const claims=async()=>(await f.ledgerDb.prepare('SELECT * FROM module_lab_generation_claims').all()).results;
   const stop=async()=>f.ownerDb.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id=?").bind('mel-autonomy-control').run();
@@ -432,4 +432,67 @@ test('private service aborts a pending adapter when ledger control becomes unrea
   const [claim]=await f.claims();
   assert.equal(claim.state,'DISPATCHED_NON_REPLAYABLE');
   assert.equal(claim.candidate_digest,null);
+});
+
+async function pendingTransport(f,signal){
+  let started,release,transportSignal;
+  const running=new Promise(resolve=>{started=resolve;});
+  const transport={generateCandidate:async (request,options)=>{
+    transportSignal=options?.signal;
+    started();
+    return new Promise(resolve=>{release=resolve;});
+  }};
+  const result=f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:transport},signal});
+  const settled=result.then(value=>({value}),error=>({error}));
+  await running;
+  return {settled,signal:()=>transportSignal,release:()=>release({status:'GENERATED',files:[{path,content:'late output'}]})};
+}
+async function boundedSettlement(settled,ms){
+  let timer;
+  try{return await Promise.race([settled,new Promise(resolve=>{timer=setTimeout(()=>resolve({timedOut:true}),ms);})]);}
+  finally{clearTimeout(timer);}
+}
+test('coordinator aborts an unresponsive service transport on caller cancellation without replay', {timeout:5000}, async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const controller=new AbortController();
+  const pending=await pendingTransport(f,controller.signal);
+  try{
+    controller.abort();
+    const r=await boundedSettlement(pending.settled,1000);
+    assert.equal(r.timedOut,undefined);
+    assert.equal(r.error?.name,'AbortError');
+    assert.equal(pending.signal()?.aborted,true);
+    const [claim]=await f.claims();
+    assert.equal(claim.state,'CLAIMED_NON_REPLAYABLE');
+    assert.equal(claim.candidate_digest,null);
+    await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  }finally{pending.release();await pending.settled;}
+});
+test('coordinator independently vetoes an unresponsive transport on owner or ledger STOP', {timeout:10000}, async t=>{
+  for(const kind of ['owner','ledger']){
+    const f=await generationFixture(t);await f.reserve();
+    const pending=await pendingTransport(f);
+    try{
+      if(kind==='owner')await f.stop();
+      else await f.ledgerDb.prepare('UPDATE module_lab_admission_control SET owner_stopped=1 WHERE id=1').run();
+      const r=await boundedSettlement(pending.settled,3000);
+      assert.equal(r.timedOut,undefined);
+      assert.equal(r.error?.code,'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');
+      assert.equal(pending.signal()?.aborted,true);
+      assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+      assert.equal((await f.claims())[0].candidate_digest,null);
+    }finally{pending.release();await pending.settled;}
+  }
+});
+test('coordinator deadline bounds a hung transport without accepting late bytes', {timeout:7000}, async t=>{
+  const f=await generationFixture(t,{grantLifetime:2000});await f.reserve();
+  const pending=await pendingTransport(f);
+  try{
+    const r=await boundedSettlement(pending.settled,4500);
+    assert.equal(r.timedOut,undefined);
+    assert.equal(r.error?.code,'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY');
+    assert.equal(pending.signal()?.aborted,true);
+    assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+    assert.equal((await f.claims())[0].candidate_digest,null);
+  }finally{pending.release();await pending.settled;}
 });
