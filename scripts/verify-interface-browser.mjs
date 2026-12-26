@@ -103,6 +103,29 @@ try{
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
   };
 
+  // Public information links are safe to exercise in the isolated local browser.
+  // Leave all API/download, command, and live-dependent inventory rows untouched.
+  if(path==='/about'||path==='/privacy'){
+   const allowedTarget=path==='/about'?'/privacy':'/about';
+   for(const c of snapshot.controls.filter(c=>c.tag==='A'&&c.visible&&!c.disabled&&c.href===allowedTarget)){
+    const prepared=await evaluate(`(()=>{const e=[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')][${c.index}];if(!e||e.tagName!=='A'||e.getAttribute('href')!==${JSON.stringify(allowedTarget)}||e.getAttribute('target')&&e.getAttribute('target')!=='_self')return false;e.setAttribute('data-audit-public-link','true');return true;})()`);
+    const start=navigationTraffic.length;
+    const clicked=prepared&&await pointerClick('[data-audit-public-link="true"]');
+    let destination=false;
+    if(clicked)for(let attempt=0;attempt<100;attempt++){
+     try{if(await evaluate(`location.pathname===${JSON.stringify(allowedTarget)}&&document.readyState==='complete'`)){destination=true;break;}}catch{}
+     await pause(50);
+    }
+    await pause(100);
+    const commandRisk=navigationTraffic.slice(start).filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r.operation_class)).length;
+    const passed=clicked&&destination&&commandRisk===0;
+    const evidence=JSON.stringify({clicked,destination,commandRisk});
+    record(path,'public-link:'+c.index,'visible browser pointer click','Public destination rendered with no command-risk request',evidence,passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(c,passed,'Local public navigation only; no command-risk request observed',evidence);
+    await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+   }
+  }
+
   if(path==='/'||path==='/professor'){
    const attachmentSelector=path==='/'?'#attachments':'#chatAttachments';
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
