@@ -222,6 +222,28 @@ internal sealed class CompanionExecutionContext
             return (info.FileAttributes & (uint)attribute) != 0;
         }
 
+        // Shared by the image and the working-directory lease. Open every
+        // directory root-to-leaf, refuse reparse handles, omit delete share.
+        internal static void PinDirectoryChain(string path,
+            List<Microsoft.Win32.SafeHandles.SafeFileHandle> handles, string errorPrefix)
+        {
+            var ancestry = new Stack<string>();
+            for (DirectoryInfo d = new DirectoryInfo(path); d != null; d = d.Parent) {
+                if (ancestry.Count >= 64) throw new IOException(errorPrefix + "_ANCESTRY_LIMIT");
+                ancestry.Push(d.FullName);
+            }
+            while (ancestry.Count != 0) {
+                var handle = CreateFile(ancestry.Pop(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                handles.Add(handle);
+                LabFileInformation info;
+                if (handle == null || handle.IsInvalid || !GetFileInformationByHandle(handle, out info))
+                    throw new IOException(errorPrefix + "_HANDLE_UNAVAILABLE");
+                if (!HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint))
+                    throw new IOException(errorPrefix + "_ANCESTRY_INVALID");
+            }
+        }
+
         internal LabImageLease(string image, string expectedSha256, bool requireSingleLink)
         {
             if (Environment.OSVersion.Platform != PlatformID.Win32NT)
@@ -237,19 +259,7 @@ internal sealed class CompanionExecutionContext
                 throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
 
             try {
-                var ancestry = new Stack<string>();
-                for (DirectoryInfo d = new DirectoryInfo(Path.GetDirectoryName(image)); d != null; d = d.Parent) {
-                    if (ancestry.Count >= 64) throw new IOException("MAX3_LAB_IMAGE_ANCESTRY_LIMIT");
-                    ancestry.Push(d.FullName);
-                }
-                while (ancestry.Count != 0) {
-                    var handle = CreateFile(ancestry.Pop(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-                    directories.Add(handle);
-                    var info = Information(handle);
-                    if (!HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint))
-                        throw new IOException("MAX3_LAB_IMAGE_ANCESTRY_INVALID");
-                }
+                PinDirectoryChain(Path.GetDirectoryName(image), directories, "MAX3_LAB_IMAGE");
                 var file = CreateFile(image, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
                 try {
@@ -285,6 +295,34 @@ internal sealed class CompanionExecutionContext
                     if (directories[i] != null) directories[i].Dispose();
                 directories.Clear();
             }
+        }
+    }
+
+    // Launch-scoped rename protection for environment and working-directory
+    // paths, including when powershell.exe lives outside the lab tree.
+    // Shares ordinary reads/writes; this is not a filesystem sandbox or a
+    // lifetime guarantee after launch, and does not pin arbitrary descendants.
+    internal sealed class LabWorkingDirectoryLease : IDisposable
+    {
+        readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> handles =
+            new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        internal LabWorkingDirectoryLease(CompanionExecutionContext context)
+        {
+            if (context == null || !context.IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new InvalidOperationException("MAX3_LAB_DIRECTORY_WINDOWS_ONLY");
+            string root = context.DataDirectory;
+            string profile = Path.Combine(root, "profile");
+            try {
+                foreach (string path in new[] { Path.Combine(root,"tmp"),
+                    Path.Combine(profile,"Roaming"), Path.Combine(profile,"Local") })
+                    LabImageLease.PinDirectoryChain(path, handles, "MAX3_LAB_DIRECTORY");
+            } catch { Dispose(); throw; }
+        }
+        public void Dispose()
+        {
+            for (int i = handles.Count - 1; i >= 0; i--)
+                if (handles[i] != null) handles[i].Dispose();
+            handles.Clear();
         }
     }
 
@@ -540,6 +578,7 @@ internal sealed class CompanionLabChildJob : IDisposable
             // lease pins and hashes the executable during suspended creation.
             // Real launch still requires independently approved provenance.
             AssertLaunchIdentity(labSid, productionSid);
+            using (var workingLease = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {
             context.InspectIsolatedStorage(labSid, productionSid);
             string image = Path.GetFullPath(executable);
             string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -600,6 +639,7 @@ internal sealed class CompanionLabChildJob : IDisposable
                 }
             }
             } // keep image and ancestor handles through assignment and resume
+            } // keep environment directory handles through assignment and resume
         }
     }
 

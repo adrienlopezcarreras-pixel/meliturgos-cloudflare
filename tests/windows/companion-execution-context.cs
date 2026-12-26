@@ -197,6 +197,36 @@ public static class CompanionExecutionContextSmoke
                 !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
             var production = CompanionExecutionContext.FromArguments(new string[0], parent);
             Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+            // Use the actual launch-scoped directory lease. A local
+            // executable and system PowerShell must have the same protection.
+            using (var working = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {
+                foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                    string moved = path + ".moved";
+                    bool blocked = false;
+                    try { Directory.Move(path,moved); }
+                    catch(IOException) { blocked = true; }
+                    catch(UnauthorizedAccessException) { blocked = true; }
+                    finally { if (Directory.Exists(moved)) Directory.Move(moved,path); }
+                    Check(blocked,"working directory rename denied while leased: "+Path.GetFileName(path));
+                }
+            }
+            // Positive control for every path after all handles are released.
+            foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
+                Directory.Move(path,path+".moved");
+                Directory.Move(path+".moved",path);
+            }
+            // A reparse point on the last branch must fail after the previous
+            // directories were opened, with all prior leases then released.
+            Directory.Move(local,local+".original");
+            try {
+                CreateLink("/J",local,temp);
+                try { Reject(() => { using (var invalid = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {} },
+                    "MAX3_LAB_DIRECTORY_ANCESTRY_INVALID"); }
+                finally { Directory.Delete(local); }
+            } finally { Directory.Move(local+".original",local); }
+            Directory.Move(temp,temp+".moved");
+            Directory.Move(temp+".moved",temp);
+            Console.WriteLine("MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK");
             // Exercise the same lease used by suspended creation, using only
             // this fixture image; no real engine/production path is involved.
             using (var lease = new CompanionExecutionContext.LabImageLease(image, expectedImageSha, true)) {
