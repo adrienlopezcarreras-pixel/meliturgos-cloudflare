@@ -967,7 +967,9 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
     {
         int left=2000-(int)Math.Min(2000,clock.ElapsedMilliseconds);
         if(stopped||left<=0)return false;
-        using(var wait=ar.AsyncWaitHandle)return wait.WaitOne(left)&&!stopped;
+        // EndRead/EndWrite owns the APM wait handle; disposing it here
+        // closes it before End* can complete on .NET Framework 4.8.
+        return ar.AsyncWaitHandle.WaitOne(left)&&!stopped;
     }
     bool ReadExact(byte[] bytes, Stopwatch clock)
     {
@@ -1002,9 +1004,7 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
         try{
             while(!stopped&&job.IsExactEngineAdmissionLive()){
                 var ar=pipe.BeginWaitForConnection(null,null);
-                using(var waiting=ar.AsyncWaitHandle){
-                    while(!waiting.WaitOne(100))if(stopped||!job.IsExactEngineAdmissionLive())return;
-                }
+                while(!ar.AsyncWaitHandle.WaitOne(100))if(stopped||!job.IsExactEngineAdmissionLive())return;
                 pipe.EndWaitForConnection(ar);
                 try{Serve();}finally{if(pipe.IsConnected)pipe.Disconnect();}
             }

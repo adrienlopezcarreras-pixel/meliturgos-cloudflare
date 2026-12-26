@@ -21,6 +21,7 @@ on:
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows/companion-execution-context.cs'
       - 'tests/windows/companion-native-storage-accounts.ps1'
+      - 'tests/windows/companion-native-admission-worker.mjs'
       - 'tests/windows/companion-context-smoke.ps1'
       - 'tests/windows/companion-lab-transport-smoke.ps1'
       - 'tests/windows/companion-lab-transport-redirect.mjs'

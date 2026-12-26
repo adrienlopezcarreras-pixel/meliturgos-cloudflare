@@ -8,9 +8,10 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
 $base=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ('max3-native-storage-fixture-'+[Guid]::NewGuid().ToString('N'))
 $work=Join-Path $base 'work'
 $exe=Join-Path $base 'StorageFixture.exe'
-$lab=$null;$foreign=$null
+$lab=$null;$foreign=$null;$worker=$null
 $labPassword=ConvertTo-SecureString ('Fx9!'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
 $foreignPassword=ConvertTo-SecureString ('Fx9!'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+$workerPassword=ConvertTo-SecureString ('Fx9!'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 try { $runner=$identity.User } finally { $identity.Dispose() }
 $system=[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::LocalSystemSid,$null)
@@ -18,7 +19,7 @@ $inherit=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Secur
 function New-StorageFixtureAcl([bool]$isWork) {
   $acl=[Security.AccessControl.DirectorySecurity]::new()
   $acl.SetOwner($runner);$acl.SetAccessRuleProtection($true,$false)
-  foreach ($sid in @($runner,$system,$lab.SID,$foreign.SID)) {
+  foreach ($sid in @($runner,$system,$lab.SID,$foreign.SID,$worker.SID)) {
     $rights=[Security.AccessControl.FileSystemRights]::ReadAndExecute
     if ($sid.Equals($runner) -or $sid.Equals($system) -or ($isWork -and $sid.Equals($lab.SID))) {
       $rights=[Security.AccessControl.FileSystemRights]::FullControl
@@ -28,10 +29,31 @@ function New-StorageFixtureAcl([bool]$isWork) {
   }
   return $acl
 }
+function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string]$decision) {
+  $psi=[Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName=(Join-Path $base 'node.exe')
+  $psi.Arguments=('"'+(Join-Path $base 'tests/windows/companion-native-admission-worker.mjs')+'" "'+(Join-Path $work 'native-admission-public.json')+'" '+$decision)
+  $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
+  $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+  $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+  $probe=$null
+  try {
+    $probe=[Diagnostics.Process]::Start($psi)
+    $outTask=$probe.StandardOutput.ReadToEndAsync();$errTask=$probe.StandardError.ReadToEndAsync()
+    if (-not $probe.WaitForExit(8000)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
+    $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
+    $marker=if ($decision -ceq 'admitted') {'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK'} else {'MAX3_NATIVE_ADMISSION_PEER_REFUSED'}
+    if ($probe.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+$marker+'\s*$')) {
+      throw ('MAX3_NATIVE_ADMISSION_PEER_FAILED '+$decision+' '+$stderr.Substring(0,[Math]::Min(1200,$stderr.Length)))
+    }
+    Write-Output $marker
+  } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }
+}
 function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$password,[string]$marker) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
   $psi.FileName=$exe
   $psi.Arguments=('--native-storage-account {0} "{1}" {2} {3}' -f $phase,$work,$lab.SID.Value,$foreign.SID.Value)
+  if ($phase -ceq 'child-job') {$psi.Arguments+=' '+$worker.SID.Value}
   if ($psi.Arguments.Length -gt 700) { throw 'MAX3_NATIVE_STORAGE_ARGUMENT_LENGTH' }
   $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
   $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
@@ -44,7 +66,17 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
     # as well as native descendant start/termination checks. Other phases
     # retain their original bounds.
     $timeout=30000
-    if ($phase -ceq 'child-job') { $timeout=120000 }
+    if ($phase -ceq 'child-job') {
+      $timeout=150000
+      $clock=[Diagnostics.Stopwatch]::StartNew()
+      while (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json')) -and -not $process.HasExited -and $clock.ElapsedMilliseconds -lt 100000) {
+        Start-Sleep -Milliseconds 100
+      }
+      if (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json'))) { throw 'MAX3_NATIVE_ADMISSION_READY_MISSING' }
+      Invoke-AdmissionProbe $foreign $foreignPassword 'refused'
+      Invoke-AdmissionProbe $worker $workerPassword 'admitted'
+      [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
+    }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+[Regex]::Escape($marker)+'\s*$')) {
@@ -66,6 +98,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       if ($stdout -notmatch '(?m)^MAX3_NATIVE_STORAGE_HANDLE_DACL_OK\s*$') { throw 'MAX3_NATIVE_STORAGE_HANDLE_DACL_MISSING' }
       Write-Output 'MAX3_NATIVE_STORAGE_HANDLE_DACL_OK'
     }
+    if ($phase -ceq 'child-job') { Invoke-AdmissionProbe $worker $workerPassword 'refused' }
     Write-Output $marker
   } finally {
     if ($null -ne $process) {
@@ -77,10 +110,18 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
 try {
   $lab=New-LocalUser -Name ('m3ls'+[Guid]::NewGuid().ToString('N').Substring(0,12)) -Password $labPassword -Description 'Disposable hosted MAX3 lab storage identity'
   $foreign=New-LocalUser -Name ('m3fs'+[Guid]::NewGuid().ToString('N').Substring(0,12)) -Password $foreignPassword -Description 'Disposable hosted MAX3 foreign storage identity'
-  if ($lab.SID.Equals($foreign.SID) -or $runner.Equals($lab.SID) -or $runner.Equals($foreign.SID)) { throw 'MAX3_NATIVE_STORAGE_IDENTITIES_NOT_DISTINCT' }
+  $worker=New-LocalUser -Name ('m3ws'+[Guid]::NewGuid().ToString('N').Substring(0,12)) -Password $workerPassword -Description 'Disposable hosted MAX3 admission worker identity'
+  if ($worker.SID.Equals($lab.SID) -or $worker.SID.Equals($foreign.SID) -or $worker.SID.Equals($runner) -or $lab.SID.Equals($foreign.SID) -or $runner.Equals($lab.SID) -or $runner.Equals($foreign.SID)) { throw 'MAX3_NATIVE_STORAGE_IDENTITIES_NOT_DISTINCT' }
   $null=[IO.Directory]::CreateDirectory($base,(New-StorageFixtureAcl $false))
   $null=[IO.Directory]::CreateDirectory($work,(New-StorageFixtureAcl $true))
   [IO.File]::Copy((Resolve-Path -LiteralPath $FixtureExecutable).Path,$exe,$false)
+  [IO.File]::Copy((Get-Command node.exe -CommandType Application).Source,(Join-Path $base 'node.exe'),$false)
+  foreach ($relative in @('tests/windows/companion-native-admission-worker.mjs','scripts/max3-native-supervisor-admission.mjs','src/max3/lab-device-identity.js')) {
+    $destination=Join-Path $base $relative
+    $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+    [IO.File]::Copy((Resolve-Path -LiteralPath $relative).Path,$destination,$false)
+  }
+  [IO.File]::WriteAllText((Join-Path $base 'package.json'),'{"type":"module"}')
   [IO.File]::WriteAllText((Join-Path $work 'positive-control.txt'),'native-storage-fixture')
   $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value $work
   if ($LASTEXITCODE -ne 0 -or ($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED\s*$') {
@@ -98,19 +139,23 @@ try {
 } finally {
   # Only the actual owner removes its private tree; no takeown or ACL bypass.
   try {
-    if ($null -ne $lab -and $null -ne $foreign -and [IO.File]::Exists($exe) -and [IO.Directory]::Exists($work)) {
+    if ($null -ne $lab -and $null -ne $foreign -and $null -ne $worker -and [IO.File]::Exists($exe) -and [IO.Directory]::Exists($work)) {
       Invoke-StorageFixture 'cleanup' $lab $labPassword 'MAX3_NATIVE_STORAGE_ACCOUNT_CLEANUP_OK'
     }
   } finally {
     try {
-      if ($null -ne $lab) { Remove-LocalUser -SID $lab.SID -ErrorAction Stop }
+      try {
+        if ($null -ne $worker) { Remove-LocalUser -SID $worker.SID -ErrorAction Stop }
+      } finally {
+        if ($null -ne $lab) { Remove-LocalUser -SID $lab.SID -ErrorAction Stop }
+      }
     } finally {
       try {
         if ($null -ne $foreign) { Remove-LocalUser -SID $foreign.SID -ErrorAction Stop }
       } finally {
         try {
           if ([IO.Directory]::Exists($base)) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Stop }
-        } finally { $labPassword.Dispose();$foreignPassword.Dispose() }
+        } finally { $labPassword.Dispose();$foreignPassword.Dispose();$workerPassword.Dispose() }
       }
     }
   }
