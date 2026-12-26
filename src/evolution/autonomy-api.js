@@ -13,7 +13,7 @@ import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from './autonomy-runtime-lease.js';
-import { max2OnlyDisabledReason, max2OnlyRuntime, max2ProductionRetired, MAX2_RETIRED } from './max2-runtime-handoff.js';
+import { max2OnlyDisabledReason, max2OnlyRuntime, max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from './max2-runtime-handoff.js';
 import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot, isMax2ReceiptMission, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { createMax2OwnerActionRequest, readMax2OwnerActionRequest } from './max2-owner-action-request.js';
@@ -266,7 +266,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   let signed=null;
   if(ownerDispatch){
-    if(max2ProductionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2LegacyExecutionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     signed=await signedLocalLaunch(request,env,readRuntimeConfiguration(env,null).deployed_sha);
     if(!signed)return Response.json({ok:false,code:'SIGNED_OWNER_DISPATCH_REQUIRED'},{status:403});
   }else{
@@ -326,7 +326,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isMax2Repair) {
-    if(max2ProductionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2LegacyExecutionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     // Separate owner-authenticated candidate operation. This route never
     // calls prepareLaunch or schedules a runtime tick.
     const {handleMax2RepairOwnerRequest}=await import('./max2-repair-revision.js');

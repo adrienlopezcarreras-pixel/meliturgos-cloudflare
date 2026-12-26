@@ -1,5 +1,5 @@
 import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
-import { max2ProductionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
+import { max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from '../evolution/max2-runtime-handoff.js';
 import { isCouncilRejectedPackage } from '../evolution/council-rejected-package.js';
 import { requireValue } from '../core/contracts.js';
 import { authorizeDevBridge, isOidcBridgeCall } from '../core/dev-bridge-auth.js';
@@ -216,7 +216,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/autonomy/next' && request.method === 'POST') {
-      if (max2ProductionRetired(env)) return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
+      if (max2LegacyExecutionRetired(env)) return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
       const result = await supervisor.ensureNextJob();
       return Response.json({ ok: true, ...result });
@@ -238,7 +238,9 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       // A dispatch receipt is not proof that any code was executed.
       let cloudDispatch;
       try {
-        cloudDispatch = await dispatchCloudBridge(env, tick);
+        cloudDispatch = max2LegacyExecutionRetired(env)
+          ? { status: 'SKIPPED', code: MAX2_RETIRED }
+          : await dispatchCloudBridge(env, tick);
       } catch (error) {
         const candidate = String(error?.code || '');
         cloudDispatch = {
@@ -257,7 +259,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
-      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+      if(max2LegacyExecutionRetired(env)&&job.requested_by==='mel-autonomy')
         return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
@@ -282,7 +284,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
-      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+      if(max2LegacyExecutionRetired(env)&&job.requested_by==='mel-autonomy')
         return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       // The canonical MAX2 scheduler owns autonomous preparation and its lease.
       requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
@@ -349,7 +351,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/claim' && request.method === 'POST') {
-      const retiredMax2=max2ProductionRetired(env);
+      const retiredMax2=max2LegacyExecutionRetired(env);
       const requireLocal=!retiredMax2&&env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       const requestedJobId = String(body?.job_id || '').trim();
       // A claimed cloud job can mutate the candidate after MAX was stopped.
@@ -431,7 +433,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (isDedicatedMelWorkJob(job)) return Response.json({ ok: false, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
       if (!job || job.status !== 'CLAIMED' || job?.result_json?.bridge_preparation?.status !== 'READY')
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
-      if(max2ProductionRetired(env)&&job.requested_by==='mel-autonomy')
+      if(max2LegacyExecutionRetired(env)&&job.requested_by==='mel-autonomy')
         return Response.json({ok:false,code:MAX2_RETIRED},{status:409});
       const requireLocal=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
       if(isMax2ReceiptMission(job)||(requireLocal&&job.requested_by==='mel-autonomy')){

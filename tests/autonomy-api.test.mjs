@@ -1035,3 +1035,16 @@ test('preview owner MAX grants only exact launch authority and never dispatches 
   }finally{DB.close();}
  }
 });
+
+test('MAX3 selection does not reopen legacy MAX2 repair or signed owner launch routes',async()=>{
+  const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'false',
+    MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+  const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:null},
+    prepareLaunch:async()=>{throw Error('legacy launch forbidden');}};
+  for(const path of ['max2-repair','owner-local-launch']){
+    const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',
+      headers:{authorization:authHeader(),'content-type':'application/json'},body:'{}'}),env,options);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'MAX2_RETIRED');
+  }
+});

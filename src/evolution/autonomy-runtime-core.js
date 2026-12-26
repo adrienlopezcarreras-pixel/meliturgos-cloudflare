@@ -2,7 +2,7 @@ import {resumeParkedTeacher,reinspectExhaustedCoreTeacher} from './max2-resume-p
 import {teacherProofTurn} from './max2-teacher-proof-turn.js';
 import {isolateDrainedInference} from './max2-inference-drain.js';
 import {collectIncidentLearningQuestions,collectProofLearningQuestions,preferLabelledProofPlan,rejectedLabelledProofPlan,rejectedProofPlanFormat,rejectedProofPlanFormats,selectProofRetryFormat,proofStrategyRecoveryProposal,proofStrategyCouncilProposal} from './max2-incident-learning.js';
-import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason, max2ProductionRetired, MAX2_RETIRED } from './max2-runtime-handoff.js';
+import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason, max2LegacyExecutionRetired, MAX2_RETIRED } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
@@ -1296,7 +1296,7 @@ export function autonomyQueueReadBlocker(state) {
 }
 
 export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null, runtimeLeaseOwner = null, previewTeacherRebase = false } = {}) {
-  if (max2ProductionRetired(env)) return {
+  if (max2LegacyExecutionRetired(env)) return {
     ok: true, status: MAX2_RETIRED, advanced: false,
     progress: { advanced: false, events: [], work_remaining: true, waiting_external: true, block_reason: MAX2_RETIRED },
     max2: { kind: 'WAIT', code: MAX2_RETIRED, releaseAuthorized: false, cloudFallbackAllowed: false },
