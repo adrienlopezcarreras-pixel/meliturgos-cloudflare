@@ -4,7 +4,8 @@
 param(
  [Parameter(Mandatory=$true)][string]$Candidate,
  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha,
- [Parameter(Mandatory=$true)][string]$WorkRoot
+ [Parameter(Mandatory=$true)][string]$WorkRoot,
+ [ValidateSet('4.2.2','4.2.8')][string]$ExpectedAddon='4.2.2'
 )
 $ErrorActionPreference='Stop'
 function Check($condition,[string]$message){if(!$condition){throw $message}}
@@ -15,6 +16,8 @@ Check (!(Test-Path -LiteralPath $WorkRoot)) 'Use a fresh private directory'
 $null=New-Item -ItemType Directory -Path $WorkRoot
 $asm=[Reflection.Assembly]::LoadFrom($Candidate)
 $t=$asm.GetType('MissionHub',$true)
+$versionField=$t.GetField('ExpectedAddon',[Reflection.BindingFlags]'Static,NonPublic')
+Check ($null -ne $versionField -and $versionField.GetRawConstantValue() -ceq $ExpectedAddon) 'Native mission protocol version mismatch'
 $flags=[Reflection.BindingFlags]'Instance,NonPublic,Public'
 $ctor=$t.GetConstructor($flags,$null,[type[]]@([Func[long]]),$null)
 $script:clock=1000000L
@@ -26,7 +29,7 @@ function Call($hub,[string]$name,[object[]]$args2){
  for($i=0;$i -lt $args2.Length;$i++){if($null -ne $args2[$i]){$args2[$i]=$args2[$i].PSObject.BaseObject}}
  $method.Invoke($hub,$args2)
 }
-function Exchange($hub,[hashtable]$request,[string]$addon='4.2.2'){
+function Exchange($hub,[hashtable]$request,[string]$addon=$ExpectedAddon){
  $request.addon=$addon
  $json=ConvertTo-Json -InputObject $request -Compress -Depth 6
  (Call $hub 'ExchangeNative' @([string]$json))|ConvertFrom-Json
@@ -51,6 +54,8 @@ $h=NewHub
 Check (!(Call $h 'ReadyForDisplay' @())) 'Cold hub unexpectedly ready'
 Refuse {Launch $h 1}
 Check (!(Exchange $h @{op='mission.status'} '0.0.0').ok) 'Unknown addon accepted'
+$otherAddon=if($ExpectedAddon -eq '4.2.8'){'4.2.2'}else{'4.2.8'}
+Check (!(Exchange $h @{op='mission.status'} $otherAddon).ok) 'Incompatible mission addon accepted'
 Check ((Status $h).canCollect) 'Current addon not recognized'
 $results.Add('cold-start-and-version-gate')
 $job=Launch $h 1
@@ -127,7 +132,7 @@ $job=Launch $h 3
 $null=Call $h 'Disconnect' @()
 Check ((Read $h 3).state -eq 'stopped' -and !(Call $h 'ReadyForDisplay' @())) 'Disconnect did not stop'
 $results.Add('stop-and-disconnect-invalidate-pending')
-$receipt=[pscustomobject]@{CandidateSha256=$ExpectedSha;IsolatedMissionHub=$true;LiveFirefoxActions=$false;Tests=$results.ToArray();Passed=$results.Count}
+$receipt=[pscustomobject]@{CandidateSha256=$ExpectedSha;ExpectedAddon=$ExpectedAddon;IsolatedMissionHub=$true;LiveFirefoxActions=$false;Tests=$results.ToArray();Passed=$results.Count}
 $receipt|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $WorkRoot 'receipt.json') -Encoding UTF8
 $receipt|ConvertTo-Json -Depth 4 -Compress
 if($results.Count -ne 9){throw 'Incomplete mission hub acceptance'}
