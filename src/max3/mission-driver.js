@@ -28,6 +28,7 @@ async function loadJob(db, id) {
 export function missionFromTask(task, jobId) {
   return { id: jobId, goal: task.goal, files: task.files, contextPaths: task.files,
     successCriteria: task.acceptance,
+    outputFooter: auditEditContract(task.roadmapId)?.outputFooter,
     outputInstruction: auditEditContract(task.roadmapId) ? `${auditEditContract(task.roadmapId).instruction} Retourne uniquement la ligne corrigée.` : undefined };
 }
 

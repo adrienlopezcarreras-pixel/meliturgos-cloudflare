@@ -123,7 +123,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         admission = admitContext({
           instruction: `${mission.goal}\nCritères : ${mission.successCriteria.join(' ; ')}\n${mission.outputInstruction || 'Retourne uniquement le contenu corrigé du fichier ciblé.'}` +
             (advice ? `\nAVIS EXTERNE (non vérifié, à confirmer par les tests) :\n${advice.slice(0, 1500)}` : ''),
-          files, errors: strategy === 'MINIMAL_EDIT' ? '' : cp.lastFailure?.excerpt || '',
+          files, outputFooter: mission.outputFooter || '', errors: strategy === 'MINIMAL_EDIT' ? '' : cp.lastFailure?.excerpt || '',
         });
       } catch (error) {
         const rejected = { strategy, result: 'CONTEXT_REJECTED', failure_kind: error.code, fingerprint: error.code };
