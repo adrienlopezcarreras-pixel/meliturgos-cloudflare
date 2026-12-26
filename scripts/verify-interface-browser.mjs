@@ -16,6 +16,9 @@ const env={MELITURGOS_USER:'local-audit',MELITURGOS_PASSWORD:'local-audit-fixtur
  if(!/^\/assets\/[a-zA-Z0-9/_\-.]+$/.test(path)||path.split('/').includes('..'))return new Response('NOT_FOUND',{status:404});
  try{const bytes=await readFile(new URL('../dist'+path,import.meta.url));return new Response(bytes,{headers:{'content-type':path.endsWith('.webp')?'image/webp':path.endsWith('.png')?'image/png':'application/octet-stream'}});}catch{return new Response('NOT_FOUND',{status:404});}
 }}};
+// The direct Worker test server does not include Cloudflare's static asset router.
+// Mirror only the public avatar files in dist; all other requests remain on the Worker.
+const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\/mel-[a-z0-9-]+\.webp$/.test(new URL(request.url).pathname);
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
@@ -30,7 +33,9 @@ try{
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
    traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
-   const result=await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
+   const result=isAuditAvatarRequest(request)
+    ? await env.ASSETS.fetch(request)
+    : await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
    requests.push({...traffic,status:result.status});
    res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
   }catch(error){requests.push({...traffic,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
@@ -75,6 +80,11 @@ try{
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
+  if(path==='/'||path==='/professor'){
+   const selector=path==='/'?'#melAvatarImage':'#melModeSwitcher img';
+   const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
+   record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
+  }
   const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
