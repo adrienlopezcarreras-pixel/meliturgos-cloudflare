@@ -62,3 +62,41 @@ test('capability refresh rejects malformed health data instead of caching an emp
   await assert.rejects(load(true),/network/);
   await assert.rejects(load(false),/network/);
 });
+
+test('supplemental reads follow visible panels and coalesce concurrent refreshes',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const begin=source.indexOf('const supplementalPending=new Map()');
+  const end=source.indexOf("qs('.advanced-controls')?.addEventListener('toggle'",begin);
+  assert.ok(begin>=0&&end>begin);
+  const document={hidden:false},details={open:false,getClientRects:()=>[{}]},neuronAdd={hidden:false,disabled:false};
+  const panel={dataset:{panel:'skills'}},calls=[];
+  let resolveOwner;
+  const ctx={document,neuronAdd,qs:key=>key==='.view.active'?panel:details,
+    loadOwnerRequests:()=>{calls.push('owner');return new Promise(resolve=>{resolveOwner=resolve})},
+    loadLearningProgress:async()=>{calls.push('learning')},
+    loadNeuronBudget:async()=>{calls.push('quota')}};
+  const {refreshSupplementalPanel:refreshPanel,refreshSupplementalQuota:refreshQuota}=runInNewContext(
+    source.slice(begin,end)+';({refreshSupplementalPanel,refreshSupplementalQuota})',ctx);
+  assert.equal(refreshPanel(),undefined);assert.equal(refreshQuota(),undefined);
+  panel.dataset.panel='chat';
+  const first=refreshPanel();const second=refreshPanel();
+  assert.equal(first,second);
+  await Promise.resolve();assert.deepEqual(calls,['owner']);
+  resolveOwner();await first;
+  panel.dataset.panel='overview';
+  await refreshPanel();assert.deepEqual(calls,['owner','learning']);
+  details.open=true;document.hidden=true;
+  assert.equal(refreshQuota(),undefined);assert.equal(refreshPanel(),undefined);
+  document.hidden=false;details.getClientRects=()=>[];
+  assert.equal(refreshQuota(),undefined);
+  details.getClientRects=()=>[{}];neuronAdd.disabled=true;
+  assert.equal(refreshQuota(),undefined);
+  neuronAdd.disabled=false;
+  await refreshQuota();assert.deepEqual(calls,['owner','learning','quota']);assert.equal(neuronAdd.hidden,true);
+  details.open=false;
+  assert.equal(refreshQuota(),undefined);
+  assert.doesNotMatch(source,/setInterval\(load(?:OwnerRequests|NeuronBudget),/);
+  assert.match(source,/loadPanel\(target\)\.catch\(\(\)=>\{\}\);\s*void refreshSupplementalPanel\(\)/);
+  assert.match(source,/advanced-controls'\)\?\.addEventListener\('toggle'/);
+  assert.match(source,/if\(document\.hidden\|\|!qs\('\.advanced-controls'\)\?\.open\)return;neuronAdd.disabled=true/);
+});

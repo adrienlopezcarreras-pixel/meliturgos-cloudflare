@@ -455,6 +455,7 @@ function show(name){
   if(menu)menu.hidden=true;if(more)more.setAttribute('aria-expanded','false');
   if(fromMore)more?.focus({preventScroll:true});
   loadPanel(target).catch(()=>{});
+  void refreshSupplementalPanel();
   if(alias?.mode)setUnifiedMode(alias.mode).catch(()=>{});
 }
 qsa('#nav button[data-view]').forEach(b=>b.onclick=()=>show(b.dataset.view));qsa('[data-jump]').forEach(b=>b.onclick=()=>show(b.dataset.openMode||b.dataset.jump));
@@ -3098,14 +3099,37 @@ if(learningChip){
   learningChip.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleLearningDetails();}});
 }
 
-loadLearningProgress();
 // MEL prepares everything and only asks the owner for an auth or a text.
 async function loadOwnerRequests(){const box=qs('#ownerRequests');if(!box)return;let rows=[];try{rows=(await jfetch('/api/mel/owner-requests'))?.requests||[]}catch{return}box.hidden=!rows.length;box.replaceChildren();if(!rows.length)return;const el=(tag,props={},kids=[])=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids);return n};box.append(el('strong',{textContent:'MEL attend de vous'}));for(const r of rows){const note=el('small');const field=r.kind==='TEXT'?el('textarea',{rows:2,placeholder:'Votre réponse (jamais de mot de passe ni de clé)',style:'width:100%'}):null;const send=el('button',{type:'button',className:'primary',id:'ownerRequestSend-'+r.id,textContent:r.kind==='TEXT'?'Envoyer à MEL':'C’est fait'});send.onclick=async()=>{send.disabled=true;try{const d=await jfetch('/api/mel/owner-requests',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:r.id,answer:field?.value||''})});if(d?.ok===false)throw new Error(d.error);note.textContent='Reçu : MEL reprend la mission.';setTimeout(loadOwnerRequests,1500)}catch(e){note.textContent=/SECRET/.test(String(e?.message))?'Refusé : cela ressemble à une clé secrète. Utilisez les Connecteurs.':'Échec : '+String(e?.message||e);send.disabled=false}};const link=r.link?el('a',{href:r.link,target:'_blank',rel:'noopener',textContent:'Ouvrir '}):null;box.append(el('div',{style:'margin-top:10px'},[el('b',{textContent:r.title}),el('p',{textContent:r.question,style:'margin:4px 0'}),...(link?[link]:[]),...(field?[field]:[]),send,' ',note]))}}
-loadOwnerRequests();setInterval(loadOwnerRequests,60000);
 // Budget banner: remaining neurons; when paused, a countdown to 00:00 UTC and "+1 jour".
 async function loadNeuronBudget(){const chip=qs('#neuronBudget'),add=qs('#neuronAddDay');if(!chip)return;if(add)add.hidden=true;try{const d=await jfetch('/api/mel/neuron-budget');if(typeof d?.paused!=='boolean'||!Number.isFinite(d.cap)||d.cap<=0||!Number.isFinite(d.remaining)||d.remaining<0||(d.paused&&!Number.isFinite(Date.parse(d.reset_at))))throw Error('NEURON_BUDGET_UNAVAILABLE');window.__melBudget=d;const bonus=d.bonus_remaining?' + bonus '+d.bonus_remaining:'';if(d.paused){const ms=Date.parse(d.reset_at)-Date.now();const h=Math.max(0,Math.floor(ms/3600000)),m=Math.max(0,Math.floor(ms%3600000/60000));chip.textContent='Quota IA cloud épuisé · reset dans '+h+' h '+String(m).padStart(2,'0');chip.className='tag bad'}else{chip.textContent='Neurones cloud : '+d.remaining+' / '+d.cap+bonus;chip.className=d.remaining<d.cap*0.2?'tag warn':'tag good'}if(add)add.hidden=!(d.paused||d.remaining<d.cap*0.2)}catch{window.__melBudget=null;chip.className='tag warn';chip.textContent='Quota IA cloud : inconnu';if(add)add.hidden=true}}
-const neuronAdd=qs('#neuronAddDay');if(neuronAdd)neuronAdd.onclick=async()=>{if(neuronAdd.hidden||neuronAdd.disabled)return;neuronAdd.disabled=true;try{await jfetch('/api/mel/neuron-budget',{method:'POST'});await loadNeuronBudget()}finally{neuronAdd.disabled=false}};
-loadNeuronBudget();setInterval(loadNeuronBudget,60000);
+const neuronAdd=qs('#neuronAddDay');if(neuronAdd)neuronAdd.onclick=async()=>{if(neuronAdd.hidden||neuronAdd.disabled)return;if(document.hidden||!qs('.advanced-controls')?.open)return;neuronAdd.disabled=true;try{await jfetch('/api/mel/neuron-budget',{method:'POST'});await loadNeuronBudget()}finally{neuronAdd.disabled=false}};
+// The owner requests belong to Chat, learning to Overview, and cloud quota
+// to the closed-by-default Advanced details. Read only as needed and avoid
+// overlapping interval/navigation/foreground requests for the same surface.
+const supplementalPending=new Map();
+function readSupplementalOnce(key,load){
+  if(supplementalPending.has(key))return supplementalPending.get(key);
+  const task=Promise.resolve().then(load).catch(()=>{}).finally(()=>supplementalPending.delete(key));
+  supplementalPending.set(key,task);
+  return task;
+}
+function refreshSupplementalPanel(){
+  if(document.hidden)return;
+  const panel=qs('.view.active')?.dataset?.panel;
+  if(panel==='chat')return readSupplementalOnce('owner',loadOwnerRequests);
+  if(panel==='overview')return readSupplementalOnce('learning',loadLearningProgress);
+}
+function refreshSupplementalQuota(){
+  const details=qs('.advanced-controls');
+  if(document.hidden||!details?.open||!details.getClientRects().length||neuronAdd?.disabled)return;
+  if(neuronAdd)neuronAdd.hidden=true;
+  return readSupplementalOnce('quota',loadNeuronBudget);
+}
+qs('.advanced-controls')?.addEventListener('toggle',()=>{
+  if(neuronAdd)neuronAdd.hidden=true;
+  void refreshSupplementalQuota();
+});
 // Golden rule: interface errors also become MAX repair tasks (deduplicated server-side; at most 5 reports per page load).
 (()=>{let sent=0;const report=(code,detail)=>{if(sent++>=5)return;fetch('/api/mel/client-error',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({page:location.pathname,code:String(code||'UI_ERROR').slice(0,120),detail:String(detail||'').slice(0,300)})}).catch(()=>{})};
 window.addEventListener('error',e=>report('UI_JS_ERROR',(e.message||'')+' @'+(e.filename||'').split('/').pop()+':'+(e.lineno||0)));
@@ -3115,6 +3139,7 @@ window.addEventListener('unhandledrejection',e=>report('UI_UNHANDLED_REJECTION',
 const initialView=new URLSearchParams(location.search).get('view');
 // MEL opens on the conversation; other panels stay one click away.
 show(initialView&&titles[initialView]?initialView:'chat');
+void refreshSupplementalQuota();
 boot();
 // Refresh only the visible LoRA panel; do not poll GitHub when inactive.
 const loraLiveRefreshTimer=setInterval(()=>{
@@ -3127,9 +3152,10 @@ let canonicalRefreshTimer=setInterval(()=>{
   const active=document.querySelector('.view.active')?.dataset?.panel||'';
   if(active==='roadmap'){roadmapCache=null;loadRoadmap(true).catch(()=>{})}
   const dev=qs('[data-mode-panel="development"]');if(active==='multi'&&dev&&!dev.hidden)loadWork().catch(()=>{});
-  if(active==='overview')loadLearningProgress().catch(()=>{});
+  void refreshSupplementalPanel();
+  void refreshSupplementalQuota();
 },60000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&document.querySelector('.view.active')?.dataset?.panel==='overview')loadLearningProgress().catch(()=>{})});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){void refreshSupplementalPanel();void refreshSupplementalQuota();}});
 window.addEventListener('beforeunload',()=>{if(canonicalRefreshTimer)clearInterval(canonicalRefreshTimer)},{once:true});
 ${LOCAL_PHOTO_PREVIEW_SOURCE}
 ${MEL_CHAT_STREAM_SOURCE}
