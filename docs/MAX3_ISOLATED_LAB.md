@@ -726,8 +726,13 @@ Le CLI refuse toute variable non déclarée : seuls les paramètres du
 protocole, les deux options de lancement/fichier et les variables système
 SYSTEMROOT, WINDIR, SYSTEMDRIVE, TEMP, TMP, TMPDIR sont admissibles.
 Le lanceur doit construire cet environnement **avant** de lancer Node par
-son chemin absolu ; aucune variable PATH, profil, proxy, Git, chargeur ou
-identifiant externe ne doit être héritée. Les chemins temporaires doivent
+son chemin absolu ; aucune valeur PATH, profil, proxy, Git, chargeur ou
+identifiant externe ne doit être héritée. Sous Windows, libuv réintroduit
+certaines variables absentes lors de spawn : les sept champs HOMEDRIVE,
+HOMEPATH, LOGONSERVER, PATH, USERDOMAIN, USERNAME et USERPROFILE doivent
+donc être explicitement vides. Le CLI les refuse non vides et ne les
+accepte pas sur les autres plateformes. La fixture native utilise ces
+valeurs vides et TEMP/TMP dans le répertoire worker jetable. Les chemins temporaires doivent
 appartenir au stockage isolé qualifié. Cette garde après démarrage ne
 neutralise pas un chargeur, un argument de préchargement ou un binaire
 déjà compromis ; l'identité, les chemins et la provenance du lanceur

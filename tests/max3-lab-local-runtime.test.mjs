@@ -8,7 +8,7 @@ import { request } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { startLabPairingListener } from '../scripts/max3-lab-local-runtime.mjs';
+import { startLabPairingListener, LAB_WINDOWS_UNUSED_ENV } from '../scripts/max3-lab-local-runtime.mjs';
 import { acceptLabPairingProof, verifyLabPairingReceipt, makeLabPairingReconciliation,
   makeLabHaltedStatusRequest, verifyLabHaltedStatus, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
 
@@ -34,23 +34,24 @@ function fixture(t){
   return {dir,databasePath,ticket,config,provision};
 }
 const cli=fileURLToPath(new URL('../scripts/max3-lab-local-runtime.mjs',import.meta.url));
-const systemEnv=()=>process.platform==='win32'?{SystemRoot:process.env.SystemRoot||process.env.WINDIR}:{};
+const systemEnv=(temp)=>process.platform==='win32'?{...LAB_WINDOWS_UNUSED_ENV,
+  SystemRoot:process.env.SystemRoot||process.env.WINDIR,...(temp?{TEMP:temp,TMP:temp}:{})}:{};
 async function startCli(f){
-  const child=spawn(process.execPath,[cli],{env:{...systemEnv(),...f.config,
+  const child=spawn(process.execPath,[cli],{env:{...systemEnv(f.dir),...f.config,
     MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:f.databasePath},
     stdio:['ignore','pipe','pipe'],windowsHide:true});
   const exited=once(child,'exit');
-  let output='';
+  let output='',refused=false;
   const ready=new Promise((ok,fail)=>{
     const timer=setTimeout(()=>fail(new Error('listener startup timeout')),10000);
     child.once('error',error=>{clearTimeout(timer);fail(error);});
-    child.once('exit',()=>{clearTimeout(timer);fail(new Error('listener exited before ready'));});
+    child.once('exit',()=>{clearTimeout(timer);fail(new Error('listener exited before ready'+(refused?' (CLI refused)':'')));});
     child.stdout.on('data',data=>{
       output+=data.toString();
       if(output.includes('MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY')){clearTimeout(timer);ok();}
       else if(output.length>4096){clearTimeout(timer);fail(new Error('listener output invalid'));}
     });
-    child.stderr.resume();
+    child.stderr.on('data',data=>{if(data.toString().includes('MAX3_LAB_LOCAL_LISTENER_REFUSED'))refused=true;});
   });
   async function close(){if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;}
   try{await ready;}catch(error){await close().catch(()=>{});throw error;}
@@ -317,9 +318,9 @@ test('foreign association injected after startup blocks authenticated status unt
 // identify every possible secret name. Provisioned fixture only.
 test('listener CLI rejects undeclared ambient environment before opening the database',async t=>{
   const f=fixture(t);f.provision();
-  const base={...systemEnv(),...f.config,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:f.databasePath};
+  const base={...systemEnv(f.dir),...f.config,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:f.databasePath};
   for(const key of ['GITHUB_PAT','SSH_AUTH_SOCK','GOOGLE_APPLICATION_CREDENTIALS','NODE_PATH',
-    'HTTP_PROXY','MAX3_UNDECLARED_SETTING','NODE_OPTIONS']){
+    'HTTP_PROXY','MAX3_UNDECLARED_SETTING','NODE_OPTIONS','PATH','USERPROFILE','LOGONSERVER','USERNAME']){
     const result=spawnSync(process.execPath,[cli],{env:{...base,[key]:key==='NODE_OPTIONS'?'--no-warnings':'fixture-only'},
       encoding:'utf8',timeout:10000});
     assert.equal(result.error,undefined,key);

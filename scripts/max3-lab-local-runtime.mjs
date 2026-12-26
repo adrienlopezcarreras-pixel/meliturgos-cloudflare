@@ -17,6 +17,11 @@ const TABLES=new Set(['max3_lab_database_identity','computer_devices','max3_lab_
 const CONFIG_KEYS=new Set(['MAX3_LAB_DB_ID','MAX3_LAB_PAIRING_ENABLED','MAX3_LAB_STATUS_ENABLED',
   'MAX3_LAB_PAIRING_ID','MAX3_LAB_PAIRING_DEVICE_ID','MAX3_LAB_PAIRING_SOURCE_SHA',
   'MAX3_LAB_PAIRING_EXPIRES_AT','MAX3_LAB_PAIRING_SECRET']);
+// On Windows libuv uv_spawn fills missing required variables from the
+// parent environment. A trusted launcher must explicitly blank the unused
+// ones, rather than let uv_spawn restore the parent's PATH/profile/identity.
+export const LAB_WINDOWS_UNUSED_ENV=Object.freeze(Object.fromEntries(
+  ['HOMEDRIVE','HOMEPATH','LOGONSERVER','PATH','USERDOMAIN','USERNAME','USERPROFILE'].map(key=>[key,''])));
 const nonzero=value=>typeof value==='string'&&HEX64.test(value)&&!/^0+$/.test(value);
 function refuse(code){throw new Error(code);}
 
@@ -227,7 +232,9 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
     const keys=Object.keys(process.env);
     if(new Set(keys.map(k=>k.toUpperCase())).size!==keys.length||
       keys.some(k=>!CONFIG_KEYS.has(k)&&!['MAX3_LAB_LOCAL_LISTENER_ENABLED','MAX3_LAB_DB_FILE'].includes(k)&&
-        !systemKeys.has(k.toUpperCase())))refuse('MAX3_LAB_LOCAL_ENV_REFUSED');
+        !systemKeys.has(k.toUpperCase())&&!(process.platform==='win32'&&
+          Object.hasOwn(LAB_WINDOWS_UNUSED_ENV,k.toUpperCase())&&process.env[k]==='')))
+      refuse('MAX3_LAB_LOCAL_ENV_REFUSED');
     const config=Object.fromEntries([...CONFIG_KEYS].filter(k=>Object.hasOwn(process.env,k)).map(k=>[k,process.env[k]]));
     const listener=await startLabPairingListener({databasePath:process.env.MAX3_LAB_DB_FILE,config});
     console.log('MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY');
