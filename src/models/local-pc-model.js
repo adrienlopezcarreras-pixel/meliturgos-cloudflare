@@ -256,7 +256,11 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
   } catch { return { ok: false, code: 'LOCAL_MODEL_ADMISSION_UNAVAILABLE' }; }
   while (now() < deadline) {
     await sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
+    // The timer and D1 read can both resume late. Never consume a result
+    // observed at or beyond this caller's deadline; preserve terminal receipts.
+    if (now() >= deadline) break;
     const row = await db.prepare('SELECT status,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
+    if (now() >= deadline) break;
     if (interactive && row?.status === 'PENDING' && now() >= issuedAt + CHAT_QUEUE_MS) {
       // A claim racing the timeout wins. Never cancel an already running job
       // merely because its previous observation still said PENDING.
