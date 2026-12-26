@@ -1,0 +1,230 @@
+// Standalone, loopback-only pairing/status listener. No production worker,
+// Wrangler config, model, command transport or activation is loaded here.
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { lstatSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import worker, { LAB_DATABASE_IDENTITY_SQL, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
+import { LAB_DEVICE_ID } from '../src/max3/lab-device-identity.js';
+
+const HOST='127.0.0.1', PORT=17693, ORIGIN='http://127.0.0.1:17693';
+const HEX64=/^[a-f0-9]{64}$/, HEX32=/^[a-f0-9]{32}$/, SHA=/^[a-f0-9]{40}$/;
+const DB_NAME='max3-lab-pairing.sqlite';
+const ROUTES=new Set(['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm',
+  '/api/max3/lab/pairing/reconcile','/api/max3/lab/status']);
+const TABLES=new Set(['max3_lab_database_identity','computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys']);
+const CONFIG_KEYS=new Set(['MAX3_LAB_DB_ID','MAX3_LAB_PAIRING_ENABLED','MAX3_LAB_STATUS_ENABLED',
+  'MAX3_LAB_PAIRING_ID','MAX3_LAB_PAIRING_DEVICE_ID','MAX3_LAB_PAIRING_SOURCE_SHA',
+  'MAX3_LAB_PAIRING_EXPIRES_AT','MAX3_LAB_PAIRING_SECRET']);
+const nonzero=value=>typeof value==='string'&&HEX64.test(value)&&!/^0+$/.test(value);
+function refuse(code){throw new Error(code);}
+
+function validatedConfig(config) {
+  if(!config || Reflect.ownKeys(config).some(k=>!CONFIG_KEYS.has(k)) ||
+      !nonzero(config.MAX3_LAB_DB_ID) || typeof config.MAX3_LAB_PAIRING_ID!=='string' ||
+      !HEX32.test(config.MAX3_LAB_PAIRING_ID) || typeof config.MAX3_LAB_PAIRING_DEVICE_ID!=='string' ||
+      !LAB_DEVICE_ID.test(config.MAX3_LAB_PAIRING_DEVICE_ID) || typeof config.MAX3_LAB_PAIRING_SOURCE_SHA!=='string' ||
+      !SHA.test(config.MAX3_LAB_PAIRING_SOURCE_SHA)) refuse('MAX3_LAB_LOCAL_CONFIG_INVALID');
+  const pairing=config.MAX3_LAB_PAIRING_ENABLED==='true' && config.MAX3_LAB_STATUS_ENABLED==='false';
+  const status=config.MAX3_LAB_PAIRING_ENABLED==='false' && config.MAX3_LAB_STATUS_ENABLED==='true';
+  if(!pairing&&!status) refuse('MAX3_LAB_LOCAL_MODE_INVALID');
+  if(pairing){
+    const expires=Number(config.MAX3_LAB_PAIRING_EXPIRES_AT), now=Date.now();
+    if(!nonzero(config.MAX3_LAB_PAIRING_SECRET)||!Number.isSafeInteger(expires)||expires<=now||expires-now>600000)
+      refuse('MAX3_LAB_LOCAL_PAIRING_TICKET_INVALID');
+  } else if(Object.hasOwn(config,'MAX3_LAB_PAIRING_SECRET')||Object.hasOwn(config,'MAX3_LAB_PAIRING_EXPIRES_AT')) {
+    refuse('MAX3_LAB_LOCAL_STATUS_SECRET_FORBIDDEN');
+  }
+  return {config:Object.freeze({...config}),pairing};
+}
+
+function canonicalExistingFile(path) {
+  if(typeof path!=='string'||!isAbsolute(path)||resolve(path)!==path||basename(path)!==DB_NAME||
+    (process.platform==='win32'&&!/^[A-Za-z]:\\/.test(path)))
+    refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+  const canonical=realpathSync.native(path);
+  // A path through a symlink/junction is not independently provisioned.
+  const comparable=value=>process.platform==='win32'?value.toLowerCase():value;
+  if(comparable(canonical)!==comparable(path)||(!lstatSync(path).isFile()||lstatSync(path).nlink!==1))
+    refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+  for(const suffix of ['-journal','-wal','-shm']){
+    const side=path+suffix;
+    try{
+      if(!lstatSync(side).isFile()||lstatSync(side).nlink!==1||comparable(realpathSync.native(side))!==comparable(side))
+        refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+    }catch(error){if(error?.code!=='ENOENT')throw error;}
+  }
+  return canonical;
+}
+
+// Compare complete stored DDL and index inventory, not merely table names.
+// A fresh SQLite reference uses the exact same DDL as the protocol. No
+// data from the candidate database is executed to construct the reference.
+function schemaObjects(sqlite){
+  return sqlite.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name").all();
+}
+function expectedSchema(){
+  const reference=new DatabaseSync(':memory:',{allowExtension:false});
+  try{
+    reference.exec(LAB_DATABASE_IDENTITY_SQL);
+    for(const sql of LAB_PAIRING_TABLE_SQL)reference.exec(sql);
+    return schemaObjects(reference);
+  }finally{reference.close();}
+}
+function assertSchema(sqlite,expected,pairing){
+  const objects=schemaObjects(sqlite);
+  const present=new Set(objects.filter(row=>row.type==='table').map(row=>row.name));
+  if(!present.has('max3_lab_database_identity')||[...present].some(name=>!TABLES.has(name))||
+      (!pairing&&present.size!==TABLES.size))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_SCHEMA');
+  const required=expected.filter(row=>present.has(row.tbl_name));
+  if(JSON.stringify(objects)!==JSON.stringify(required))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_SCHEMA');
+  // Interrupted schema initialization may be resumed only if every existing
+  // pairing table is empty. Never rebuild a partial persisted association.
+  if(present.size!==TABLES.size){
+    for(const name of present){
+      if(name!=='max3_lab_database_identity'&&sqlite.prepare('SELECT 1 FROM '+name+' LIMIT 1').get())
+        refuse('MAX3_LAB_LOCAL_DB_PARTIAL_ASSOCIATION');
+    }
+  }
+  return present.size===TABLES.size;
+}
+
+// A database is dedicated to exactly one configured pair, not just one
+// schema. This check is applied inside each transaction, including reads
+// and the post-write check of the atomic enrollment batch.
+function assertAssociation(sqlite,config,pairing,complete){
+  const marker=sqlite.prepare('SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1').get();
+  if(marker?.lab_id!==config.MAX3_LAB_DB_ID||marker.scope!=='MAX3_LAB_PAIRING_ONLY'||
+    marker.source_sha!==config.MAX3_LAB_PAIRING_SOURCE_SHA)
+    refuse('MAX3_LAB_LOCAL_DB_IDENTITY_INVALID');
+  if(!complete)return; // assertSchema already proved that partial tables are empty.
+  const counts=['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys']
+    .map(name=>sqlite.prepare('SELECT COUNT(*) AS n FROM '+name).get().n);
+  if(pairing&&counts.every(n=>n===0))return;
+  if(!counts.every(n=>n===1))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+  const association=sqlite.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
+    JOIN computer_devices d ON d.id=r.device_id AND d.token_hash=r.token_hash
+    JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id
+    WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND d.halted=1 AND d.last_seen_at=0`)
+    .get(config.MAX3_LAB_PAIRING_ID,config.MAX3_LAB_PAIRING_DEVICE_ID,config.MAX3_LAB_PAIRING_SOURCE_SHA);
+  if(!association)refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+}
+
+// The file and marker must already exist and have independently qualified
+// permissions. The listener never provisions a DB or copies production data.
+function openDatabase(path,config,pairing){
+  const canonical=canonicalExistingFile(path);
+  const original=lstatSync(canonical,{bigint:true});
+  const sqlite=new DatabaseSync(canonical,{readOnly:!pairing,allowExtension:false});
+  try{
+    // Reject a removed, substituted or newly linked database even after
+    // startup. This is a supplementary fence, not a substitute for NTFS ACLs.
+    function guardFile(){
+      const current=lstatSync(canonicalExistingFile(path),{bigint:true});
+      if(current.dev!==original.dev||current.ino!==original.ino||current.nlink!==1n)
+        refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+    }
+    guardFile();
+    sqlite.exec('PRAGMA trusted_schema=OFF');
+    const expected=expectedSchema();
+    const guard=()=>{guardFile();assertAssociation(sqlite,config,pairing,assertSchema(sqlite,expected,pairing));};
+    // Guard reads/writes within their own transaction: an external schema
+    // change after startup cannot interleave with a guarded SQL operation.
+    function transaction(write,operation){
+      if(write&&!pairing)refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
+      guardFile();
+      sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
+      try{
+        guard();
+        const result=operation();
+        // Recheck identity even on read-only status before returning data.
+        if(write)guard();else guardFile();
+        sqlite.exec('COMMIT');
+        return result;
+      }catch(error){sqlite.exec('ROLLBACK');throw error;}
+    }
+    transaction(false,()=>null); // Validate the marker and inventory before listening.
+    const execution=new WeakMap();
+    const db={
+      prepare(sql){
+        let bindings=[];
+        const statement={
+          bind(...args){bindings=args;return statement;},
+          async first(){return transaction(false,()=>sqlite.prepare(sql).get(...bindings)||null);},
+          async run(){return transaction(true,run);},
+        };
+        function run(){
+          const result=sqlite.prepare(sql).run(...bindings);
+          return {success:true,meta:{changes:Number(result.changes)}};
+        }
+        // The synchronous operation is internal to this DB, never exposed
+        // over HTTP; the transaction has no asynchronous gap.
+        execution.set(statement,run);
+        return statement;
+      },
+      async batch(statements){
+        if(!pairing||statements.some(statement=>!execution.has(statement)))
+          refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
+        return transaction(true,()=>statements.map(statement=>execution.get(statement)()));
+      },
+    };
+    return {db,close:()=>sqlite.close()};
+  }catch(error){sqlite.close();throw error;}
+}
+
+export async function startLabPairingListener({databasePath,config}={}){
+  const validated=validatedConfig(config);
+  const local=openDatabase(databasePath,validated.config,validated.pairing);
+  const env=Object.freeze({...validated.config,LAB_DB:local.db});
+  const send=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','connection':'close'});res.end(JSON.stringify(value));};
+  const error=(res,status)=>send(res,status,{ok:false,code:'MAX3_LAB_LOCAL_HTTP_REFUSED'});
+  const server=createServer({requestTimeout:10000,headersTimeout:5000,connectionsCheckingInterval:1000,maxHeaderSize:8192},async(req,res)=>{
+    try{
+      if(req.socket.remoteAddress!==HOST||req.socket.localAddress!==HOST||
+        req.headers.host!==HOST+':'+PORT||req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==='host').length!==1||
+        req.method!=='POST'||!ROUTES.has(req.url)||
+        ['authorization','cookie','forwarded','x-forwarded-host','x-forwarded-for','x-forwarded-proto'].some(k=>req.headers[k]!==undefined)){
+        req.resume();error(res,403);return;
+      }
+      if(Number(req.headers['content-length']||0)>2048){req.resume();error(res,413);return;}
+      const chunks=[];let total=0;
+      for await(const chunk of req){
+        total+=chunk.length;
+        if(total>2048){req.destroy();return;}
+        chunks.push(chunk);
+      }
+      const response=await worker.fetch(new Request(ORIGIN+req.url,{method:'POST',
+        headers:{'content-type':req.headers['content-type']||''},body:Buffer.concat(chunks)}),env);
+      send(res,response.status,await response.json());
+    }catch{if(!res.headersSent&&!res.destroyed)error(res,503);else res.destroy();}
+  });
+  server.maxConnections=16;
+  try{
+    await new Promise((ok,fail)=>{server.once('error',fail);server.listen({host:HOST,port:PORT,exclusive:true},ok);});
+  }catch(error){local.close();throw error;}
+  let closed;
+  return {address:server.address(),close(){
+    if(!closed)closed=new Promise((ok,fail)=>{server.close(error=>{
+      try{local.close();}catch(e){fail(e);return;}error?fail(error):ok();
+    });server.closeIdleConnections();});
+    return closed;
+  }};
+}
+
+// Explicit CLI only. Never read Wrangler, .env, production secrets or command
+// line credentials. An isolated administrator must provision the file/ACL and
+// set only the documented lab configuration in a dedicated process environment.
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+  try{
+    if(process.argv.length!==2||process.env.MAX3_LAB_LOCAL_LISTENER_ENABLED!=='true')
+      refuse('MAX3_LAB_LOCAL_EXPLICIT_START_REQUIRED');
+    if(Object.keys(process.env).some(k=>/^(MELITURGOS_|MEL_|CLOUDFLARE_|CF_|MAX3_LAB_|DB$|R2$)|(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY)$/i.test(k)&&
+      !CONFIG_KEYS.has(k)&&!['MAX3_LAB_LOCAL_LISTENER_ENABLED','MAX3_LAB_DB_FILE'].includes(k)))
+      refuse('MAX3_LAB_LOCAL_ENV_REFUSED');
+    const config=Object.fromEntries([...CONFIG_KEYS].filter(k=>Object.hasOwn(process.env,k)).map(k=>[k,process.env[k]]));
+    const listener=await startLabPairingListener({databasePath:process.env.MAX3_LAB_DB_FILE,config});
+    console.log('MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY');
+    for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>{listener.close().catch(()=>{process.exitCode=1;});});
+  }catch{console.error('MAX3_LAB_LOCAL_LISTENER_REFUSED');process.exitCode=1;}
+}

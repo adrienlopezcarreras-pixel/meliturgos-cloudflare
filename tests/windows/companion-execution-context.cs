@@ -8,8 +8,246 @@ public static class CompanionExecutionContextSmoke
         if (!condition) throw new Exception(message);
     }
 
-    public static void Main()
+    static void Reject(Action action, string expected)
     {
+        try { action(); }
+        catch (Exception error) { Check(error.Message == expected, "expected " + expected + ", got " + error.Message); return; }
+        throw new Exception("expected refusal: " + expected);
+    }
+
+    static System.Security.AccessControl.DirectorySecurity PrivateDirectoryAcl(
+        System.Security.Principal.SecurityIdentifier owner)
+    {
+        var acl = new System.Security.AccessControl.DirectorySecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(owner,
+            System.Security.AccessControl.FileSystemRights.FullControl,
+            System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+            System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        return acl;
+    }
+
+    static System.Security.AccessControl.FileSecurity PrivateFileAcl(
+        System.Security.Principal.SecurityIdentifier owner)
+    {
+        var acl = new System.Security.AccessControl.FileSecurity();
+        acl.SetOwner(owner);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(owner,
+            System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        return acl;
+    }
+
+    static void CreateLink(string mode, string link, string target)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/d /c mklink " + mode + " \"" + link + "\" \"" + target + "\"");
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        using (var proc = System.Diagnostics.Process.Start(psi)) {
+            proc.WaitForExit();
+            Check(proc.ExitCode == 0, "temporary link creation");
+        }
+    }
+
+    // One-account synthetic ACL/NTFS fixture; not a qualification of actual
+    // production-vs-lab Windows identities. Never touches an installed engine.
+    static void InspectStorageFixture(string parent)
+    {
+        var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+        System.Security.Principal.SecurityIdentifier current;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) current = identity.User;
+        // A non-existent fixture SID, not a claimed production user.
+        var other = new System.Security.Principal.SecurityIdentifier("S-1-5-21-555055501-555055502-555055503-55505");
+        if (current.Equals(other)) throw new Exception("synthetic SID collision");
+        Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(current));
+        File.WriteAllText(context.ConfigPath, "{}");
+        File.WriteAllText(context.EnginePath, "# fixture only");
+        File.SetAccessControl(context.ConfigPath, PrivateFileAcl(current));
+        File.SetAccessControl(context.EnginePath, PrivateFileAcl(current));
+        Func<int> inspect = () => context.InspectIsolatedStorage(current.Value, other.Value);
+        try {
+            Check(inspect() == 3, "private NTFS tree checked");
+            Reject(() => context.InspectIsolatedStorage(current.Value, current.Value), "MAX3_LAB_STORAGE_IDENTITIES_NOT_DISTINCT");
+            Reject(() => context.InspectIsolatedStorage(other.Value, current.Value), "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+            var broad = PrivateDirectoryAcl(current);
+            broad.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null),
+                System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Allow));
+            Directory.SetAccessControl(context.DataDirectory, broad);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE"); }
+            finally { Directory.SetAccessControl(context.DataDirectory, PrivateDirectoryAcl(current)); }
+            var unprotected = PrivateDirectoryAcl(current);
+            unprotected.SetAccessRuleProtection(false, true);
+            Directory.SetAccessControl(context.DataDirectory, unprotected);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNPROTECTED"); }
+            finally { Directory.SetAccessControl(context.DataDirectory, PrivateDirectoryAcl(current)); }
+            var foreignFile = PrivateFileAcl(current);
+            foreignFile.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(other,
+                System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Allow));
+            File.SetAccessControl(context.ConfigPath, foreignFile);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE"); }
+            finally { File.SetAccessControl(context.ConfigPath, PrivateFileAcl(current)); }
+            string externalFixture = Path.Combine(parent, "outside-lab.txt");
+            string alias = Path.Combine(context.DataDirectory, "alias.txt");
+            File.WriteAllText(externalFixture, "synthetic outside file");
+            File.SetAccessControl(externalFixture, PrivateFileAcl(current));
+            CreateLink("/H", alias, externalFixture);
+            try { Reject(() => inspect(), "MAX3_LAB_STORAGE_FILE_ALIAS"); }
+            finally { File.Delete(alias); }
+            Check(File.ReadAllText(externalFixture) == "synthetic outside file", "outside fixture unchanged");
+            string nestedTarget = Path.Combine(parent, "outside-lab-directory");
+            Directory.CreateDirectory(nestedTarget);
+            string nestedLink = Path.Combine(context.DataDirectory, "nested-link");
+            CreateLink("/J", nestedLink, nestedTarget);
+            try { Reject(() => inspect(), "MAX3_LAB_REPARSE_POINT"); }
+            finally { Directory.Delete(nestedLink); }
+            Check(inspect() == 3, "clean tree remains valid");
+            Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only",
+                "storage check never changes fixture bytes");
+            Console.WriteLine("COMPANION_LAB_STORAGE_NTFS_FIXTURE_OK");
+        } finally { Directory.Delete(context.DataDirectory, true); }
+    }
+
+    // An inert child of the compiled test fixture, never the Companion
+    // engine. The grandchild must inherit the same isolated environment.
+    static void CheckProbeEnvironment()
+    {
+        string temp = Environment.GetEnvironmentVariable("TEMP");
+        Check(!String.IsNullOrEmpty(temp) && temp == Environment.GetEnvironmentVariable("TMP"), "isolated temporary directory");
+        Check(Path.GetFileName(temp) == "tmp" && Path.GetFileName(Path.GetDirectoryName(temp)) == "MEL-Max3-Lab", "temporary scope");
+        Check(Environment.GetEnvironmentVariable("MEL_LAB_MODE") == "1", "lab context inherited");
+        Check(Environment.GetEnvironmentVariable("MEL_COMPANION_HEADLESS") == "1", "headless context inherited");
+        Check(Environment.GetEnvironmentVariable("GIT_CONFIG_NOSYSTEM") == "1" &&
+            Environment.GetEnvironmentVariable("GIT_TERMINAL_PROMPT") == "0", "inherited Git fence");
+        foreach (string key in new[] { "MEL_JOB_PROBE_SECRET", "GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT",
+            "HTTP_PROXY", "HTTPS_PROXY", "SSH_AUTH_SOCK", "MEL_VIA_OBSERVATION_ENGINE_PIPE" })
+            Check(Environment.GetEnvironmentVariable(key) == null, "ambient variable leaked: " + key);
+        Check(Environment.GetEnvironmentVariable("PATH") == Environment.SystemDirectory, "no inherited PATH");
+    }
+
+    static void RunProbeChild(string[] args)
+    {
+        CheckProbeEnvironment();
+        string temp = Environment.GetEnvironmentVariable("TEMP");
+        if (args[0] == "--job-grandchild") {
+            Check(args.Length == 1, "grandchild arguments");
+            File.WriteAllText(Path.Combine(temp, "grandchild.ready"), "ready");
+            System.Threading.Thread.Sleep(60000);
+            return;
+        }
+        Check(args.Length == 3 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
+        string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+        var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild");
+        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+        using (var grandchild = System.Diagnostics.Process.Start(psi)) {
+            File.WriteAllText(Path.Combine(temp, "child.ready"), grandchild.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // Bounded fallback if the test host aborts before the job closes.
+            System.Threading.Thread.Sleep(60000);
+        }
+    }
+
+    static void InspectChildJobFixture(string parent)
+    {
+        var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+        System.Security.Principal.SecurityIdentifier current;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) current = identity.User;
+        // Same synthetic distinct identity as the NTFS fixture, not evidence
+        // of a separate real production account.
+        var other = new System.Security.Principal.SecurityIdentifier("S-1-5-21-555055501-555055502-555055503-55505");
+        string previous = Environment.GetEnvironmentVariable("MEL_JOB_PROBE_SECRET");
+        Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", "fixture-only-never-inherit");
+        Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(current));
+        try {
+            File.WriteAllText(context.ConfigPath, "{}");
+            File.WriteAllText(context.EnginePath, "# fixture only");
+            string temp = Path.Combine(context.DataDirectory, "tmp");
+            string profile = Path.Combine(context.DataDirectory, "profile");
+            foreach(string path in new[]{temp, profile, Path.Combine(profile,"Roaming")})
+                Directory.CreateDirectory(path, PrivateDirectoryAcl(current));
+            string source = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+            string image = Path.Combine(context.DataDirectory, "job probe.exe");
+            string expectedImageSha;
+            using (var stream = File.OpenRead(source))
+            using (var digest = System.Security.Cryptography.SHA256.Create())
+                expectedImageSha = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            File.Copy(source, image);
+            foreach(string path in new[]{context.ConfigPath,context.EnginePath,image})
+                File.SetAccessControl(path, PrivateFileAcl(current));
+            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 7, "prelaunch fixture tree");
+            var env = CompanionLabChildJob.BuildEnvironment(context);
+            Check(env["TEMP"] == temp && env["HOME"] == profile && !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
+            var production = CompanionExecutionContext.FromArguments(new string[0], parent);
+            Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+            // Exercise the same lease used by suspended creation, using only
+            // this fixture image; no real engine/production path is involved.
+            using (var lease = new CompanionExecutionContext.LabImageLease(image, expectedImageSha, true)) {
+                bool blockedWrite = false;
+                try { using (var unexpected = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
+                catch (IOException) { blockedWrite = true; }
+                Check(blockedWrite, "image write denied while leased");
+                bool blockedRename = false;
+                string moved = image + ".moved";
+                try { File.Move(image, moved); }
+                catch (IOException) { blockedRename = true; }
+                finally { if (File.Exists(moved)) File.Move(moved, image); }
+                Check(blockedRename, "image rename denied while leased");
+                bool blockedParentRename = false;
+                string movedRoot = context.DataDirectory + ".moved";
+                try { Directory.Move(context.DataDirectory, movedRoot); }
+                catch (IOException) { blockedParentRename = true; }
+                catch (UnauthorizedAccessException) { blockedParentRename = true; }
+                finally { if (Directory.Exists(movedRoot)) Directory.Move(movedRoot, context.DataDirectory); }
+                Check(blockedParentRename, "parent directory rename denied while leased");
+            }
+            // The handles were released; the inert file is accessible again.
+            using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
+            Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
+            using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
+                Reject(() => job.Start(Path.Combine(Environment.SystemDirectory,"cmd.exe"), new string[0], expectedImageSha), "MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+                Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, ""), "MAX3_LAB_IMAGE_SHA_REQUIRED");
+                Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Check(!File.Exists(Path.Combine(temp, "child.ready")), "invalid digest started no child");
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\" }, expectedImageSha)) {
+                    string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    int grandchildId=0;
+                    while (clock.ElapsedMilliseconds < 10000) {
+                        if (File.Exists(ready) && File.Exists(second) &&
+                            Int32.TryParse(File.ReadAllText(ready), out grandchildId) && grandchildId > 0) break;
+                        if (child.WaitForExit(0)) throw new Exception("inert child exited before readiness");
+                        System.Threading.Thread.Sleep(100);
+                    }
+                    Check(grandchildId > 0 && File.Exists(second), "both probes ready");
+                    using (var direct = System.Diagnostics.Process.GetProcessById(child.Id))
+                    using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
+                        Check(job.Contains(direct) && job.Contains(grandchild), "both processes are in the same job");
+                        Check(!direct.HasExited && !grandchild.HasExited, "both children are active");
+                        job.Dispose();
+                        Check(child.WaitForExit(10000) && grandchild.WaitForExit(10000), "closing job terminates all descendants");
+                    }
+                    bool rejected = false;
+                    try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
+                    catch (ObjectDisposedException) { rejected=true; }
+                    Check(rejected, "closed job cannot create new child");
+                }
+            }
+            Check(!Directory.Exists(Path.Combine(parent, "MEL")), "production root untouched");
+            Console.WriteLine("COMPANION_LAB_CHILD_JOB_FIXTURE_OK");
+        } finally {
+            Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", previous);
+            Directory.Delete(context.DataDirectory, true);
+        }
+    }
+
+    public static void Main(string[] args)
+    {
+        if (args.Length != 0 && (args[0] == "--job-child" || args[0] == "--job-grandchild")) { RunProbeChild(args); return; }
+        Check(args.Length == 0, "unexpected fixture arguments");
+        string previousLabMode = Environment.GetEnvironmentVariable("MEL_LAB_MODE");
+        try {
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", null);
         string root = Path.GetFullPath(Path.GetTempPath());
         var production = CompanionExecutionContext.FromArguments(new string[0], root);
         var laboratory = CompanionExecutionContext.FromArguments(new[] { "--LAB" }, root);
@@ -39,6 +277,57 @@ public static class CompanionExecutionContextSmoke
         try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, ""); }
         catch (ArgumentException) { rejected = true; }
         Check(rejected, "invalid root");
+        string fixture = Path.Combine(root, "mel-lab-context-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try {
+            var clean = CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture);
+            Check(!Directory.Exists(clean.DataDirectory), "preflight must not create storage");
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, Path.Combine(fixture, "..")); }
+            catch (ArgumentException) { rejected = true; }
+            Check(rejected, "noncanonical lab root");
+            File.WriteAllText(clean.DataDirectory, "fixture");
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+            catch (IOException) { rejected = true; }
+            Check(rejected, "laboratory path must be directory");
+            File.Delete(clean.DataDirectory);
+            Directory.CreateDirectory(clean.DataDirectory);
+            Directory.CreateDirectory(clean.ConfigPath);
+            rejected = false;
+            try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+            catch (IOException) { rejected = true; }
+            Check(rejected, "configuration must be a regular file");
+            Directory.Delete(clean.ConfigPath);
+            Directory.Delete(clean.DataDirectory);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                string target = Path.Combine(fixture, "junction-target");
+                Directory.CreateDirectory(target);
+                var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                    "/d /c mklink /J \"" + clean.DataDirectory + "\" \"" + target + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (var proc = System.Diagnostics.Process.Start(psi)) {
+                    proc.WaitForExit();
+                    Check(proc.ExitCode == 0, "temporary junction creation");
+                }
+                try {
+                    rejected = false;
+                    try { CompanionExecutionContext.FromArguments(new[] { "--lab" }, fixture); }
+                    catch (IOException error) { rejected = error.Message == "MAX3_LAB_REPARSE_POINT"; }
+                    Check(rejected, "laboratory junction is rejected");
+                } finally { Directory.Delete(clean.DataDirectory); }
+                InspectStorageFixture(fixture);
+                InspectChildJobFixture(fixture);
+            }
+        } finally { Directory.Delete(fixture, true); }
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");
+        Check(CompanionExecutionContext.IsLaboratoryRequested(null), "environment laboratory gate");
+        var inherited = CompanionExecutionContext.FromArguments(new string[0], root);
+        Check(inherited.IsLaboratory && inherited.DataDirectory == laboratory.DataDirectory, "inherited laboratory context");
+        Environment.SetEnvironmentVariable("MEL_LAB_MODE", "0");
+        Check(!CompanionExecutionContext.IsLaboratoryRequested(new string[0]), "non-laboratory environment");
         Console.WriteLine("COMPANION_EXECUTION_CONTEXT_OK");
+        } finally { Environment.SetEnvironmentVariable("MEL_LAB_MODE", previousLabMode); }
     }
 }
