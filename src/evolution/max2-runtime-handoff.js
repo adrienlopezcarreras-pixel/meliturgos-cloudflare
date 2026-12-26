@@ -61,11 +61,9 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   }
  }
  if(!selection.allowed)return wait(localRequired&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':selection.code);
- if(job.status==='REPAIR_REQUIRED'&&job.result_json?.max2_delivery_result?.decision==='ASK_LOCAL_COUNCIL'){
-  const {consultValidationCouncil}=await import('./max2-validation-council.js');
-  const advice=await consultValidationCouncil({env,job,runtimeLeaseOwner,signal,selection});
-  if(advice)return advice;
- }
+ // A failed delivery, including a historical ASK_LOCAL_COUNCIL receipt,
+ // belongs to the independent repair evidence path below. Never dispatch
+ // a new validation Council or inherit the prior grant for a new revision.
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||
     (job.status==='FAILED'&&(job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle))))

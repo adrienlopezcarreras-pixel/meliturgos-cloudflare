@@ -167,7 +167,7 @@ export async function checkTestBridge({f,tick,read,heartbeat,legacy}){
   assert.equal(await deliveryResult({env,job:claimed,bridge:{...green,...patch},identity}),null);
  }
  const receipt=await deliveryResult({env,job:claimed,bridge,identity});
- assert.equal(receipt?.decision,'ASK_LOCAL_COUNCIL');
+ assert.equal(receipt?.decision,'REPAIR_REAUTHORIZATION_REQUIRED');
  assert.equal(await deliveryResult({env,job:claimed,bridge,identity:{...identity,run_id:28}}),null);
  await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
  assert.equal((await check(db,claimed,opts)).allowed,false);
@@ -181,6 +181,7 @@ export async function checkTestBridge({f,tick,read,heartbeat,legacy}){
   await db.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
    .bind('legacy-council',previous.deviceId,previous.sessionId,original.plan_json,'RUNNING',original.created_at).run();
   await f.canonical.update(job.id,{result_json:{...current.result_json,
+   max2_delivery_result:{...receipt,decision:'ASK_LOCAL_COUNCIL'},
    max2_council_journal:[{...previous,nodeId:'max2-council-1',commandId:'legacy-council'}]}},{expected:current});
   await tick();
   assert.equal(f.dispatches(),6);
@@ -193,28 +194,29 @@ export async function checkTestBridge({f,tick,read,heartbeat,legacy}){
   tick=heartbeat;
  }
  const log=[];
+ const before=await read();
  for(let i=0;i<3;i++){
   const result=await tick();
   const after=await read();
   log.push([result.status,result.max2?.code,result.progress?.block_reason,after.status,f.dispatches()]);
-  if(after.status==='PLANNING')break;
+  assert.equal(result.max2?.code||result.progress?.block_reason,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',JSON.stringify(log));
+  assert.equal(after.status,'REPAIR_REQUIRED');
+  assert.equal(f.dispatches(),6,'never dispatch a removed validation Council');
+  assert.deepEqual(after.files_json,before.files_json);
+  assert.deepEqual(after.result_json.max2_local_journal,before.result_json.max2_local_journal);
+  assert.deepEqual(after.result_json.max2_delivery_result,before.result_json.max2_delivery_result);
+  assert.deepEqual(after.result_json.max2_council_journal,before.result_json.max2_council_journal);
+  assert.equal(after.result_json.max2_validation,undefined);
+  assert.equal(await f.canonical.claimPrepared(job.id,opts),null);
+  const evidence=result.max2?.repairEvidence;
+  if(evidence?.kind==='MAX2_REPAIR_REVIEW_EVIDENCE_READY'){
+   assert.equal(evidence.newTeacherReviewRequired,true);
+   assert.equal(evidence.newOwnerGrantRequired,true);
+   assert.equal(evidence.authorizationGranted,false);
+  }
  }
- assert.equal(f.dispatches(),7,JSON.stringify(log));
- const fixed=await read();
- assert.equal(fixed.status,'PLANNING',JSON.stringify(log));
- assert.equal(fixed.result_json.max2_validation.feedback,'REGRESSION');
- assert.equal(fixed.result_json.max2_validation.replies.length,1);
- const a=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(fixed.result_json.max2_validation.archive).first();
- const archived=JSON.parse(a.metadata_json);
- assert.deepEqual(archived.job.files_json,claimed.files_json);
- const reviews=archived.job.result_json.max2_council_journal.filter(r=>r.nodeId==='max2-council-code-1');
- assert.equal(reviews.length,1);
- const review=reviews[0];
- assert.equal(review.nodeId,'max2-council-code-1');
- const command=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(review.commandId).first();
- const payload=JSON.parse(command.plan_json).steps[0].payload;
- assert.equal(payload.model,archived.grant.implementationSpec.model);
- assert.equal(payload.model_digest,archived.grant.implementationSpec.modelDigest);
- assert.equal((await tick()).max2.kind,'TEACHER_REQUEST_QUEUED');
- assert.equal((await read()).result_json.teacher_bridge.request.spec.local_coder_feedback,'REGRESSION');
+ if(legacy){
+  const terminal=await db.prepare("SELECT status FROM computer_commands WHERE id='legacy-council'").first();
+  assert.equal(terminal.status,'SUCCEEDED','historical receipt remains intact');
+ }
 }

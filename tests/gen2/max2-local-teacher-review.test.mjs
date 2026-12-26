@@ -1143,7 +1143,13 @@ for(const stage of ['approved','planned','resumed-expiry','control-history','con
  const {prepareLocalDevelopmentRequest}=await import('../../src/evolution/development-preflight.js');
  const {consumeMax2OneClickIntent}=await import('../../src/evolution/max2-one-click-consumer.js');
  const preflight=prepareLocalDevelopmentRequest({goal:f.job.goal,context:{job_id:f.job.id}});
- await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
+ // The test replaces the historical preflight with the retired protocol.
+ // Replace its paired receipt as well; mixing a new preflight with a legacy
+ // DEGRADED request correctly fails the actual admission predicate.
+ const bridge=f.job.result_json.teacher_bridge;
+ const retiredRequest={...bridge.request,council:{status:'REMOVED',removed:true,code:'COUNCIL_REMOVED',development_allowed:false}};
+ await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight},
+  result_json:{...f.job.result_json,teacher_bridge:{...bridge,request:retiredRequest}}},{expected:f.job});
  if(stage==='control-history-owner')await oldIsolatedReview(f);
  const revoke=({db})=>db.prepare("UPDATE computer_commands SET error_code='SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' WHERE id='planned-1'").run();
  const {out,job,next}=await rotatedApproval(f,{mutate:async(f,j)=>stage.startsWith('failed-')?failedPlan(f,j):completedPlans(f,j,stage.startsWith('mixed-')?revoke:null)});
@@ -2723,3 +2729,13 @@ registerExpiredPlanTests({fixture,rotatedApproval,failedPlan});
 
 import {registerTeacherInspectionRegressions} from '../helpers/max2-teacher-inspection-regressions.mjs';
 registerTeacherInspectionRegressions({fixture,waiting,sha,candidate});
+
+test('mixed retired preflight and historical request cannot prepare a local Teacher prompt',async()=>{
+ const {prepareLocalDevelopmentRequest}=await import('../../src/evolution/development-preflight.js');
+ const j=waiting();
+ assert.ok(buildLocalTeacherMessages(j));
+ j.plan_json.preflight=prepareLocalDevelopmentRequest({goal:j.goal});
+ assert.equal(buildLocalTeacherMessages(j),null);
+ j.result_json.teacher_bridge.request.council={status:'REMOVED',removed:true,code:'COUNCIL_REMOVED',development_allowed:false};
+ assert.ok(buildLocalTeacherMessages(j));
+});

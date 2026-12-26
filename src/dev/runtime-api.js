@@ -486,10 +486,10 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         error: body.error ? String(body.error).slice(0, 500) : null,
       };
       const updated = await repo.update(job.id, patch,validated?{expected:job}:undefined);
-      if(validated?.decision==='ASK_LOCAL_COUNCIL'){
+      if(validated?.decision==='REPAIR_REAUTHORIZATION_REQUIRED'){
         // REPAIR_REQUIRED retains the single mission slot. Its failed package
-        // is not claimable. Keep the approved local reviewers available.
-        return Response.json({...updated,validation:'ASK_LOCAL_COUNCIL'});
+        // is not claimable. A new independent review and owner grant are required.
+        return Response.json({...updated,validation:validated.decision});
       }
       // The owner wants ONE roadmap mission at a time. A failed autonomous
       // Bridge must pause the runtime before any further mission is admitted.
