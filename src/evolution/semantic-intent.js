@@ -1,8 +1,11 @@
+import { isNonExecutableTurn } from './turn-intent.js';
+
 const ALLOWED = new Set(['DEVELOPMENT_REQUEST', 'AUTONOMY_ADVANCE', 'AUTONOMY_STATUS', 'CAPABILITY_STATUS', 'SELF_STATE', 'WEB_RESEARCH', 'NONE']);
 
 // Classify the requested speech act, not action words inside its subject:
 // a plan "pour lancer" is a document, not authorization to launch anything.
 export function isReadOnlyAdviceRequest(text) {
+  if (isNonExecutableTurn(text)) return true;
   const value=String(text||'').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
     .replace(/^(?:(?:peux|pourrais)[- ]tu|tu\s+(?:peux|pourrais))\s+(?:me\s+|m['’])?/,'');
   const explanation=/^(?:explique(?:r)?|pourquoi|comment|compare(?:r)?|decris|decrire|apprends[- ]moi)\b/.test(value);

@@ -1,5 +1,6 @@
 // Interpret an utterance as a proposed operation without dispatching tools.
 import { extractCodePath, standaloneCodeExercise, suppliedProgrammingExample, isMelWorkReadinessQuestion } from './chat-routing-context.js';
+import { isConversationOnlyTurn } from '../evolution/turn-intent.js';
 import { inferKnowledgeCapability } from './knowledge-intent.js';
 import { isToolProtocolExampleRequest } from './agent-tools.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
@@ -342,6 +343,8 @@ export function inferNativeComputerCapability(text) {
 function inferDirectCurrentWebCapability(text, intentContext = {}) {
   const value = String(text || '').trim();
   if (!value || privateConnectedDataRequest(value)) return null;
+  // « comment vas-tu aujourd'hui ? » concerne MEL, pas une actualité à rechercher.
+  if (isConversationOnlyTurn(value)) return null;
   // A continuation has no current fact to look up.
   if (/^(?:et\s+)?maintenant[ ?.!,…]*$/i.test(value)) return null;
   if (/\b(?:mes\s+(?:mails?|emails?|fichiers?|documents?|photos?|messages?|contacts?|calendriers?|agendas?)|gmail|outlook|onedrive|google\s+drive|agenda|calendrier)\b/i.test(value)) return null;

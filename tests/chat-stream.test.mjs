@@ -395,7 +395,7 @@ test('Professor streaming keeps Code and Conversation on distinct primaries with
 test('native Professor streams Conversation and returns verified Code NDJSON without changing Normal', async () => {
   const DB = sqliteD1();
   const normalModel = '@cf/test/normal-configured';
-  const codeModel = 'pc:qwen2.5-coder:7b';
+  const codeModel = 'pc:mimo-v2.6:9b-q4_K_M';
   const chatModel = '@cf/openai/gpt-oss-120b';
   const called = [];
   const env = { DB, MEL_STREAM_MODEL: normalModel, AI: {
