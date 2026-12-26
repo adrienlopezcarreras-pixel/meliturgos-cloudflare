@@ -21,7 +21,7 @@ for(const path of ['../assets/MEL-Computer-Companion.ps1','../dist/MEL-Computer-
 
   assert.match(check,/Test-Path -LiteralPath \$ConfigPath -PathType Leaf/);
   assert.match(check,/Get-Content -Raw -Encoding UTF8 -LiteralPath \$ConfigPath/);
-  assert.match(check,/\$current\.remote_access_enabled -ne \$true/);
+  assert.match(check,/\$current\.remote_access_enabled -isnot \[bool\] -or -not \$current\.remote_access_enabled/);
   assert.match(check,/catch\s*\{\s*throw "REMOTE_ACCESS_DISABLED_LOCALLY"/);
   const pc=perform.slice(perform.indexOf('if ($planSchema -eq "mel.devices.pc-control.v1")'),perform.indexOf('if ($action.StartsWith("sovereignty.")'));
   assert.match(pc,/Assert-LocalRemoteAccess/);

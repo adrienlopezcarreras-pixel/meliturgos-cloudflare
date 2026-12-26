@@ -44,6 +44,6 @@ test('Windows engine keeps fail-closed fresh permission checks after the atomic 
   source.indexOf('function Assert-UnattendedCapturePermission {'));
  assert.match(check,/Test-Path -LiteralPath \$ConfigPath -PathType Leaf/);
  assert.match(check,/Get-Content -Raw -Encoding UTF8 -LiteralPath \$ConfigPath/);
- assert.match(check,/\$current\.remote_access_enabled -ne \$true/);
+ assert.match(check,/\$current\.remote_access_enabled -isnot \[bool\] -or -not \$current\.remote_access_enabled/);
  assert.match(check,/REMOTE_ACCESS_DISABLED_LOCALLY/);
 });
