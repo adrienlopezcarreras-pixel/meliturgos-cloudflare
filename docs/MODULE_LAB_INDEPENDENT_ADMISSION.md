@@ -286,3 +286,31 @@ Qualified control synchronization, independent custody/revocation, actual
 production registry integration and later independently authorized activation
 are still open. SQLite recipes demonstrate the isolated transaction and
 concurrent refusal, not physical provisioning or a live deployment.
+
+## Production Skill Registry prerequisites
+
+The legacy in-process SkillRegistryEvidenceBridge Module Lab entrypoints
+reject registerModuleCandidate and verifyModuleRelease before any write, even
+when every caller-supplied historical stage/approval flag is positive.
+inspectHistoricalModuleCandidate retains the historical consistency checks
+as a read-only diagnostic; it returns no stage summary as trusted proof.
+Existing snapshots remain readable; LearningEngine behavior is unchanged.
+
+D1SkillRegistryStore now uses an exact compare-and-swap on the previously
+loaded snapshot (schema, original JSON bytes, checksum and revision).
+A fresh store can create only an absent registry, not blindly replace one.
+One store belongs to one restored mutable registry; a second load, concurrent
+operation on that store, stale revision, or uncertain acknowledgement
+requires a new store and restore. There is deliberately no automatic retry
+or merge; the caller must reconcile its intended changes against the latest
+snapshot. Existing snapshot schema and historic entries are not migrated or
+deleted. The revision is monotonically advanced on confirmed writes.
+SQLite tests cover concurrent writers, initial creation races, tampering
+and lost acknowledgement.
+
+The isolated receipt still does not declare a signed capability list, skill
+display name or version. Do not synthesize these or accept them from caller
+metadata to create a production skill. A separately bound registry manifest,
+qualified live trust and a STOP-aware production registry write path are
+necessary before enabling either public Module Lab mutating capability.
+The CAS is an incremental prerequisite, not authorization or activation.

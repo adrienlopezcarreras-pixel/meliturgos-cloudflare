@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { createDefaultCapabilityBus } from '../../src/capabilities/default-bus.js';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import { restoreD1SkillRegistry } from '../../src/evolution/d1-skill-registry-store.js';
-import { SkillRegistryEvidenceBridge } from '../../src/evolution/skill-registry-evidence-bridge.js';
 
 const context = { owner:'owner', permissions:[], requestId:'skill-runtime-test' };
 
@@ -63,36 +62,27 @@ test('MEL-EVOL-05 exposes truthful Skill Registry health and contracts', () => {
 test('MEL-EVOL-05 restores historical candidate and verified version across CapabilityBus recreation without granting live authority', async () => {
   const db=sqliteD1();
   try{
-    // Historical records remain readable. Seed the old bridge in this disposable
-    // fixture only, outside the live CapabilityBus; this is not trusted proof
-    // of a new release. The bus must not allow callers to recreate it.
+    // Seed an existing historical snapshot via the low-level fixture only.
+    // The old Module Lab bridge is closed even when invoked directly.
     const registry=await restoreD1SkillRegistry(db);
-    const bridge=new SkillRegistryEvidenceBridge(registry);
-    const candidate=await bridge.registerModuleCandidate({
-      skillId:'skill.fixture',
-      name:'Fixture skill',
-      version:'1.0.0-candidate.1',
-      capabilities:['fixture.run'],
-      pipeline:candidatePipeline(),
-      metadata:{owner:'test'},
-      persist:true,
+    const candidate=registry.register({
+      skillId:'skill.fixture',name:'Fixture skill',version:'1.0.0-candidate.1',
+      capabilities:['fixture.run'],state:'candidate',metadata:{source:'module-lab',owner:'test'},
+      evidence:[{id:'module-lab:candidate',status:'pass'}],
     });
+    await registry.persist();
     assert.equal(candidate.state,'candidate');
 
     const first=createDefaultCapabilityBus({ env:{ DB:db, MELITURGOS_USER:'owner' } });
     const before=await first.execute('skill.list',{ active_only:true },context);
     assert.deepEqual(before,[]);
 
-    const verified=await bridge.verifyModuleRelease({
-      skillId:'skill.fixture',
-      candidateVersion:'1.0.0-candidate.1',
-      verifiedVersion:'1.0.0',
-      releaseEvidence,
-      activate:true,
-      persist:true,
-    });
-    assert.equal(verified.record.state,'verified');
-    assert.equal(verified.activation.active,'1.0.0');
+    const verified=registry.register({skillId:'skill.fixture',name:'Fixture skill',version:'1.0.0',
+      capabilities:['fixture.run'],state:'verified',metadata:{source:'module-release'},
+      evidence:[{id:'release-gate:approval',status:'verified'}]});
+    registry.activate('skill.fixture','1.0.0');
+    await registry.persist();
+    assert.equal(verified.state,'verified');
 
     const second=createDefaultCapabilityBus({ env:{ DB:db, MELITURGOS_USER:'owner' } });
     const resolved=await second.execute('skill.resolve',{ skill_id:'skill.fixture' },context);

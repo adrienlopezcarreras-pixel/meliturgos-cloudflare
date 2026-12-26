@@ -130,21 +130,16 @@ test('delivered evidence requires an explicit nonblocking security review',()=>{
 });
 
 test('registry cross-checks historical candidate reports and never activates an inspection',async()=>{
-  const {SkillRegistry}=await import('../src/evolution/skill-registry.js');
-  const {SkillRegistryEvidenceBridge}=await import('../src/evolution/skill-registry-evidence-bridge.js');
+  const {inspectHistoricalModuleCandidate}=await import('../src/evolution/skill-registry-evidence-bridge.js');
   const pipeline=historicalCandidate();
-  const register=async input=>{
-    const bridge=new SkillRegistryEvidenceBridge(new SkillRegistry());
-    return bridge.registerModuleCandidate({skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',
-      capabilities:['fixture.run'],pipeline:input});
-  };
-  const record=await register(pipeline);
-  assert.equal(record.state,'candidate');
-  assert.equal(record.metadata.release_gate_required,true);
-  assert.equal(record.metadata.pipeline_evidence,'checked');
-  assert.doesNotMatch(JSON.stringify(record),/historical synthetic fixture|Vérifier la cohérence du module/);
+  const result=inspectHistoricalModuleCandidate(pipeline);
+  assert.equal(result.status,'HISTORICAL_REPORT_SHAPE_ONLY');
+  assert.equal(result.registry_write_allowed,false);
+  assert.equal(result.activation_allowed,false);
+  assert.equal(result.pipeline_evidence,'checked');
+  assert.doesNotMatch(JSON.stringify(result),/historical synthetic fixture|Vérifier la cohérence du module/);
   const inspection=await inspectModuleLabRequest({goal,inspect});
-  await assert.rejects(register(inspection),/SKILL_BRIDGE_MODULE_CANDIDATE_REQUIRED/);
+  assert.throws(()=>inspectHistoricalModuleCandidate(inspection),/SKILL_BRIDGE_MODULE_CANDIDATE_REQUIRED/);
   for(const mutate of [
     p=>{p.evidence=null;},p=>{p.goal='other';},p=>{p.evidence.council.degraded=true;},
     p=>{p.evidence.council.providers_succeeded=['a','a'];},p=>{p.evidence.council.responses=[];},
@@ -154,6 +149,6 @@ test('registry cross-checks historical candidate reports and never activates an 
     p=>{p.evidence.sandbox.status='FAIL';},p=>{p.evidence.security.blocking_findings=true;}
   ]){
     const changed=structuredClone(pipeline); mutate(changed);
-    await assert.rejects(register(changed),/SKILL_BRIDGE_MODULE_EVIDENCE_INVALID/);
+    assert.throws(()=>inspectHistoricalModuleCandidate(changed),/SKILL_BRIDGE_MODULE_EVIDENCE_INVALID/);
   }
 });
