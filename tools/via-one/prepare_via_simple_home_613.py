@@ -38,6 +38,7 @@ function simpleHome613(i){
   #via613-home-more{border:1px solid #c8dcd7;border-radius:14px;background:#fff;margin-top:16px;padding:15px 20px}
   #via613-home-more>summary{cursor:pointer;font-weight:650;color:#23483f}
   #via613-home-more[open]>summary{margin-bottom:16px}
+  #via613-home-more:not([open])>:not(summary){display:none!important}
   @media(max-width:900px){#via613-home-actions{grid-template-columns:1fr}#via613-home-actions button{min-height:76px}}
   @media(prefers-color-scheme:dark){#via613-home-actions button,#via613-home-more{background:#1c2a36;color:#edf5f9;border-color:#455563}#via613-home-more>summary{color:#d7e8e8}#via613-home-actions button:first-child{background:#19564e;color:white}}
   `;document.head.append(style);
