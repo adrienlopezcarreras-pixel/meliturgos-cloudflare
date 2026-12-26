@@ -341,6 +341,17 @@ test('Professor audits use one merged Linux installation and regression with ori
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
 
+test('UI coverage and MAX3 launch binding are explicit targeted tests and trigger paths',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const expected=['tests/ui-release-coverage.test.mjs','tests/max3-browser-launch-binding.test.mjs'];
+ for(const path of ['src/evolution/autonomy-api.js', 'src/evolution/max3-browser-launch-binding.js', 'src/pages/max-launch-presentation.js', 'scripts/ui-browser-checks.mjs', 'scripts/ui-production-audit.mjs', 'tests/ui-release-coverage.test.mjs', 'tests/max3-browser-launch-binding.test.mjs']){
+  const p=select([path]);
+  assert.ok(p.families.includes('professor-ui-audit-ci'),path);
+  for(const name of expected)assert.ok(p.tests.includes(name),path+' -> '+name);
+  assert.equal((workflow.split('      - '+JSON.stringify(path).replace(/"/g,"'")).length-1),1,path);
+ }
+});
+
 test('Evolution and Linux share one automatic campaign but retain separate exact commits',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('evolution-inbox-ci'),entry=read('linux-contracts-ci');
