@@ -256,10 +256,10 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       const hash=credentials.hash;
       const at=now();
       validate(t,at);
-      // One consistent read, no table creation, INSERT, UPDATE, heartbeat or
-      // grant. Missing/changed device or absent schema can never prove a
-      // previous failure. No implicit new confirmation is allowed.
-      const current=await labDb.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
+      // Read the exact halted generation in one consistent SQL snapshot.
+      // Re-read after asynchronous signing before releasing the proof.
+      // No table creation, writes, heartbeat, grant or implicit confirmation.
+      const readHalted=()=>labDb.prepare(`SELECT r.pairing_id,r.confirmed_at,r.attempt_id FROM max3_lab_pairing_receipts r
         JOIN computer_devices d ON d.id=r.device_id
         JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id AND k.credential=?
         WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND r.nonce=?
@@ -269,9 +269,15 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
           AND d.name='MAX3 Lab' AND d.platform='windows'
           AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=? AND ${singleAssociationFence} AND ${identityFence}`)
         .bind(credentials.statusKey,t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t),databaseIdentity,t.source_sha).first();
+      const current=await readHalted();
       validate(t,now());
       if(!current) throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
-      return receipt(secret,t,challenge);
+      const recovered=await receipt(secret,t,challenge);
+      const latest=await readHalted();
+      validate(t,now());
+      if(!latest||JSON.stringify(latest)!==JSON.stringify(current))
+        throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
+      return recovered;
     },
     async status(body) {
       const fields=['pairing_id','device_id','source_sha','challenge','requested_at','proof'];

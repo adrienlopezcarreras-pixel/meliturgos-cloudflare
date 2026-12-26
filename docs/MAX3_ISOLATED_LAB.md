@@ -484,13 +484,20 @@ appel explicite séparé de `Resolve-Max3LabPairingClient` peut interroger
 `/api/max3/lab/pairing/reconcile` **dans la fenêtre du ticket initial**.
 Il génère un challenge aléatoire de 32 octets et signe le transcript
 d'appairage prolongé par ce challenge (domaine `device-reconcile`).
-Le worker vérifie le ticket et ce HMAC, puis effectue une seule lecture
-JOIN du reçu et du device correspondants. Il exige l'identité, le SHA,
+Le worker vérifie le ticket et ce HMAC, puis lit par JOIN le reçu, le
+device et la clé d'état correspondants dans un même instantané SQL. Il
+exige l'identité, le SHA,
 le nonce et le hash du token exacts, une inscription HALTED sans mutation
 ni heartbeat/capacité/grant, et le timestamp de confirmation valide.
 Il ne crée même pas de table. Le reçu de réconciliation signe le même
 challenge avec le domaine `worker-reconciled-halted` ; un ancien reçu
-de confirmation, ou celui d'un autre challenge, est refusé.
+de confirmation, ou celui d'un autre challenge, est refusé. Après le
+calcul HMAC asynchrone, il relit la même génération (dont attempt_id
+et confirmed_at) et revalide l'expiration avant de publier la preuve.
+Le test SQLite modifie l'état HALTED, l'identité ou la génération après
+la première lecture et exige un refus sans écriture de réconciliation.
+Un second test expire le ticket à la lecture finale. Cette preuve reste
+un instantané et ne garantit pas l'immuabilité après la dernière lecture.
 
 Un échec de lecture, un reçu introuvable, modifié ou expiré ne prouve
 pas un échec d'appairage ; **aucune réémission automatique n'est autorisée**.
