@@ -15,6 +15,7 @@ param(
   [string]$ExpectedViaApprovalSha256 = "",
   [string]$OperationApprovalFile = "",
   [string]$OperationApprovalKeyFile = "",
+  [string]$OperationApprovalOwnerPublicKeySha256 = "",
   [string]$OperationApprovalLedgerDir = "",
   [string]$OperationSourceSha = ""
 )
@@ -281,13 +282,27 @@ try {
   # There is no mode, switch or environment variable that skips this check.
   if ($UseCurrentUserCertificate) {
     if (-not $OperationApprovalFile -or -not $OperationApprovalKeyFile -or -not $OperationApprovalLedgerDir -or
-        $OperationSourceSha -cnotmatch '\A[0-9a-f]{40}\z') {
+        $OperationSourceSha -cnotmatch '\A[0-9a-f]{40}\z' -or
+        $OperationApprovalOwnerPublicKeySha256 -cnotmatch '\A[0-9a-f]{64}\z') {
       throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REQUIRED'
     }
+    # For normal release staging, bind the owner-authorized source to the
+    # already hashed manifest, not just another caller-supplied argument.
+    if (-not $ViaInitialPackageEngine -and
+        ($proof.PSObject.Properties.Name -cnotcontains 'source_sha' -or
+         $proof.source_sha -cne $OperationSourceSha)) {
+      throw 'WINDOWS_SIGN_OPERATION_APPROVAL_SOURCE_MISMATCH'
+    }
     $gate = Join-Path $PSScriptRoot 'ci\windows-signing-gate.mjs'
-    $null = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
-      --artifact-sha256 $ExpectedStageProofSha256 --thumbprint $ExpectedSignerThumbprint --source-sha $OperationSourceSha
-    if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
+    $operation = if ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
+    $gateScope = @('--owner-public-key-sha256', $OperationApprovalOwnerPublicKeySha256, '--operation', $operation)
+    if ($PreserveSignedEngine) { $gateScope += @('--signed-engine-sha256', $ExpectedSignedEngineSha256) }
+    if ($ViaInitialPackageEngine) { $gateScope += @('--review-approval-sha256', $ExpectedViaApprovalSha256) }
+    try {
+      $null = & node $gate --approval $OperationApprovalFile --key-file $OperationApprovalKeyFile --ledger-dir $OperationApprovalLedgerDir `
+        --artifact-sha256 $ExpectedStageProofSha256 --thumbprint $ExpectedSignerThumbprint --source-sha $OperationSourceSha @gateScope
+      if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
+    } catch { throw 'WINDOWS_SIGN_OPERATION_APPROVAL_REFUSED' }
   }
   foreach ($file in $targets) {
     if ($PreserveSignedEngine -and $file.Name -ceq $engineName) { continue }

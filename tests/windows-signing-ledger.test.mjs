@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { issueApproval } from '../scripts/ci/windows-signing-approval.mjs';
+import { issueApproval,issueOwnerApproval,publicKeyFingerprint } from '../scripts/ci/windows-signing-approval.mjs';
 import { consumeApprovalPersistent, revokeApproval, verifyLedger } from '../scripts/ci/windows-signing-ledger.mjs';
 
 const key = Buffer.alloc(32, 7);
@@ -104,4 +105,25 @@ test('interrupted shared decision refuses both operations and is reported withou
   assert.throws(()=>consumeApprovalPersistent(approval,expected(dir)),{message:'SIGNING_APPROVAL_DECISION_RESERVED'});
   assert.throws(()=>revokeApproval(approval.nonce,{ledgerDir:dir}),{message:'SIGNING_APPROVAL_DECISION_RESERVED'});
   assert.deepEqual(verifyLedger(dir),{consumed:0,revoked:0,interrupted:[approval.nonce],corrupt:[]});
+}));
+
+test('asymmetric owner approvals retain cross-process anti-replay and revocation without private key access',withDir(async dir=>{
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const pin=publicKeyFingerprint(publicKey);
+  const scope={...base,operation:'ENGINE_ONLY'};
+  const approval=issueOwnerApproval(scope,privateKey);
+  const mod=new URL('../scripts/ci/windows-signing-ledger.mjs',import.meta.url).href;
+  const pem=publicKey.export({format:'pem',type:'spki'});
+  const args={artifactSha256:base.artifactSha256,signerThumbprint:base.signerThumbprint,
+    sourceSha:base.sourceSha,operation:scope.operation,ownerPublicKeySha256:pin,ledgerDir:dir,now:base.now+1};
+  const run=a=>promisify(execFile)(process.execPath,['--input-type=module','-e',
+    `import {createPublicKey} from 'node:crypto';import {consumeApprovalPersistent as c} from ${JSON.stringify(mod)};
+      try{c(${JSON.stringify(a)},{...${JSON.stringify(args)},ownerPublicKey:createPublicKey(${JSON.stringify(pem)})});console.log('ok')}catch(e){console.log(e.message)}`]).then(r=>r.stdout.trim());
+  const results=await Promise.all(Array.from({length:6},()=>run(approval)));
+  assert.equal(results.filter(r=>r==='ok').length,1);
+  assert.ok(results.every(r=>['ok','SIGNING_APPROVAL_REPLAYED','SIGNING_APPROVAL_DECISION_RESERVED'].includes(r)));
+  const revoked=issueOwnerApproval({...scope,nonce:'d'.repeat(32)},privateKey);
+  revokeApproval(revoked.nonce,{ledgerDir:dir});
+  assert.equal(await run(revoked),'SIGNING_APPROVAL_REVOKED');
+  assert.deepEqual(verifyLedger(dir),{consumed:1,interrupted:[],corrupt:[],revoked:1});
 }));

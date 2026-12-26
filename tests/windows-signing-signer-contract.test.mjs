@@ -19,3 +19,11 @@ test('local key use requires the single-use approval gate before any signature, 
 test('the approval is bound to the stage proof, the pinned signer and the source SHA', () => {
   assert.match(signer, /--artifact-sha256 \$ExpectedStageProofSha256 --thumbprint \$ExpectedSignerThumbprint --source-sha \$OperationSourceSha/);
 });
+
+test('the gate is pinned to the owner public key and binds the exact signing operation',()=>{
+  assert.match(signer,/OperationApprovalOwnerPublicKeySha256 -cnotmatch/);
+  assert.match(signer,/'--owner-public-key-sha256', \$OperationApprovalOwnerPublicKeySha256, '--operation', \$operation/);
+  assert.match(signer,/'--signed-engine-sha256', \$ExpectedSignedEngineSha256/);
+  assert.match(signer,/'--review-approval-sha256', \$ExpectedViaApprovalSha256/);
+  assert.match(signer,/'VIA_INITIAL_ENGINE'.*'ENGINE_ONLY'.*'PRESERVE_SIGNED_ENGINE'/);
+});

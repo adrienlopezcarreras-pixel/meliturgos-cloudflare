@@ -1,9 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual, createPublicKey, sign, verify } from 'node:crypto';
 
 // Per-operation local approval for one signing operation. It is deliberately
 // separate from general PowerShell execution: the approval authorizes one exact
 // artifact SHA-256 with one pinned signer, expires quickly and is single use.
-// The HMAC key must live outside the signing account (owner approval channel).
+// v1 HMAC is retained only for legacy ledger verification/tests; it cannot
+// meet the independent-owner signing gate. v2 uses Ed25519 public verification.
 
 const reject = code => { throw new Error(code); };
 export const APPROVAL_SCHEMA = 'mel.windows-signing-approval.v1';
@@ -35,7 +36,10 @@ function assertShape(a) {
 }
 
 /** `consumed` is a Set of nonces already used; the nonce is burned only on success. */
-export function consumeApproval(approval, { artifactSha256, signerThumbprint, sourceSha, key, consumed, now = Date.now() }) {
+export function consumeApproval(approval, options) {
+  if (options.ownerPublicKey !== undefined || options.ownerPublicKeySha256 !== undefined)
+    return consumeOwnerApproval(approval, options);
+  const { artifactSha256, signerThumbprint, sourceSha, key, consumed, now = Date.now() } = options;
   assertShape(approval);
   assertKey(key);
   if (typeof approval.mac !== 'string' || !/^[0-9a-f]{64}$/.test(approval.mac)) reject('SIGNING_APPROVAL_MAC_INVALID');
@@ -50,4 +54,70 @@ export function consumeApproval(approval, { artifactSha256, signerThumbprint, so
   if (consumed.has(approval.nonce)) reject('SIGNING_APPROVAL_REPLAYED');
   consumed.add(approval.nonce);
   return createHash('sha256').update(canonical(approval)).digest('hex');
+}
+
+// v2 authorizes a particular operation, not merely the same stage manifest.
+// Only a public Ed25519 key is supplied to the signing process; pinning it
+// requires independently protected owner configuration outside this process.
+export const OWNER_APPROVAL_SCHEMA = 'mel.windows-signing-owner-approval.v2';
+const HEX64=/^[0-9a-f]{64}$/;
+const modes=new Set(['ENGINE_ONLY','PRESERVE_SIGNED_ENGINE','VIA_INITIAL_ENGINE']);
+const ownerFields=['schema','artifact_sha256','signer_thumbprint','source_sha','operation',
+  'signed_engine_sha256','review_approval_sha256','owner_public_key_sha256','nonce','issued_at','expires_at'];
+const ownerCanonical=a=>JSON.stringify(ownerFields.map(k=>a[k]));
+export function publicKeyFingerprint(publicKey) {
+  if(publicKey?.type!=='public'||publicKey.asymmetricKeyType!=='ed25519')reject('SIGNING_APPROVAL_OWNER_KEY_INVALID');
+  return createHash('sha256').update(publicKey.export({format:'der',type:'spki'})).digest('hex');
+}
+function assertOwnerShape(a) {
+  if(a?.schema!==OWNER_APPROVAL_SCHEMA)reject('SIGNING_APPROVAL_OWNER_SCHEMA_REQUIRED');
+  // Require exact scalar fields, UTC timestamps, and a mode-specific payload.
+  if(Object.keys(a).length!==ownerFields.length+1||ownerFields.some(k=>!Object.hasOwn(a,k)||typeof a[k]!=='string')||
+    !Object.hasOwn(a,'signature')||typeof a.signature!=='string'||!/^[0-9a-f]{128}$/.test(a.signature))
+    reject('SIGNING_APPROVAL_OWNER_SHAPE_INVALID');
+  if(!HEX64.test(a.artifact_sha256)||!HEX64.test(a.owner_public_key_sha256)||
+    !/^[0-9A-F]{40}$/.test(a.signer_thumbprint)||!/^[0-9a-f]{40}$/.test(a.source_sha)||
+    !/^[0-9a-f]{32,64}$/.test(a.nonce)||!modes.has(a.operation))
+    reject('SIGNING_APPROVAL_OWNER_SHAPE_INVALID');
+  if(a.operation==='PRESERVE_SIGNED_ENGINE'?!HEX64.test(a.signed_engine_sha256):a.signed_engine_sha256!=='')
+    reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
+  if(a.operation==='VIA_INITIAL_ENGINE'?!HEX64.test(a.review_approval_sha256):a.review_approval_sha256!=='')
+    reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
+  for(const field of ['issued_at','expires_at']){
+    const millis=Date.parse(a[field]);
+    if(!Number.isFinite(millis)||new Date(millis).toISOString()!==a[field])reject('SIGNING_APPROVAL_OWNER_SHAPE_INVALID');
+  }
+}
+export function issueOwnerApproval({artifactSha256,signerThumbprint,sourceSha,operation,signedEngineSha256='',
+  reviewApprovalSha256='',nonce,now=Date.now(),ttlMs=MAX_APPROVAL_TTL_MS},privateKey) {
+  if(privateKey?.type!=='private'||privateKey.asymmetricKeyType!=='ed25519')reject('SIGNING_APPROVAL_OWNER_KEY_INVALID');
+  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(ttlMs)||ttlMs<=0||ttlMs>MAX_APPROVAL_TTL_MS)
+    reject('SIGNING_APPROVAL_TTL_INVALID');
+  const approval={schema:OWNER_APPROVAL_SCHEMA,artifact_sha256:artifactSha256,signer_thumbprint:signerThumbprint,
+    source_sha:sourceSha,operation,signed_engine_sha256:signedEngineSha256,review_approval_sha256:reviewApprovalSha256,
+    owner_public_key_sha256:publicKeyFingerprint(createPublicKey(privateKey)),nonce,
+    issued_at:new Date(now).toISOString(),expires_at:new Date(now+ttlMs).toISOString(),signature:'0'.repeat(128)};
+  assertOwnerShape(approval);
+  approval.signature=sign(null,Buffer.from(ownerCanonical(approval)),privateKey).toString('hex');
+  return approval;
+}
+export function consumeOwnerApproval(a,{artifactSha256,signerThumbprint,sourceSha,operation,signedEngineSha256='',
+  reviewApprovalSha256='',ownerPublicKey,ownerPublicKeySha256,consumed,now=Date.now()}) {
+  assertOwnerShape(a);
+  const fingerprint=publicKeyFingerprint(ownerPublicKey);
+  if(!HEX64.test(ownerPublicKeySha256||'')||fingerprint!==ownerPublicKeySha256||a.owner_public_key_sha256!==fingerprint)
+    reject('SIGNING_APPROVAL_OWNER_PIN_MISMATCH');
+  if(!verify(null,Buffer.from(ownerCanonical(a)),ownerPublicKey,Buffer.from(a.signature,'hex')))
+    reject('SIGNING_APPROVAL_OWNER_SIGNATURE_INVALID');
+  if(a.artifact_sha256!==artifactSha256)reject('SIGNING_APPROVAL_ARTIFACT_MISMATCH');
+  if(a.signer_thumbprint!==signerThumbprint)reject('SIGNING_APPROVAL_SIGNER_MISMATCH');
+  if(a.source_sha!==sourceSha)reject('SIGNING_APPROVAL_SOURCE_MISMATCH');
+  if(a.operation!==operation||a.signed_engine_sha256!==signedEngineSha256||a.review_approval_sha256!==reviewApprovalSha256)
+    reject('SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH');
+  const issued=Date.parse(a.issued_at),expires=Date.parse(a.expires_at);
+  if(!Number.isSafeInteger(now)||!(issued<=now&&now<expires)||expires-issued>MAX_APPROVAL_TTL_MS)
+    reject('SIGNING_APPROVAL_EXPIRED');
+  if(consumed.has(a.nonce))reject('SIGNING_APPROVAL_REPLAYED');
+  consumed.add(a.nonce);
+  return createHash('sha256').update(ownerCanonical(a)).digest('hex');
 }

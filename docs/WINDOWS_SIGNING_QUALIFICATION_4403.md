@@ -149,3 +149,49 @@ propriétaire indépendante du compte de signature. La séparation effective
 du canal d'approbation et du signataire, ainsi que les ACL du registre,
 doivent encore être qualifiées. Aucune modification du certificat
 propriétaire, du signataire ni du poste physique dans ce lot.
+
+## Approbation propriétaire asymétrique v2 (remplace le gate HMAC)
+
+Le gate du signataire local n'accepte plus les approbations HMAC v1 ni
+les fichiers de secret symétrique. Cette compatibilité est conservée
+uniquement dans les primitives de registre historiques et leurs tests.
+Le nouveau gate exige une signature Ed25519, une clé **publique** SPKI
+PEM et son empreinte SHA-256 DER SPKI, épinglée indépendamment. Le
+signataire ne reçoit jamais la clé privée d'approbation. L'émetteur
+isolé utilise `issueOwnerApproval` ; le vérificateur utilise
+`consumeOwnerApproval` et le registre durable existant, sans repli v1.
+
+Le transcript signé lie le hash du manifeste, l'empreinte Authenticode,
+le SHA source, le nonce, la fenêtre d'au plus dix minutes et le mode
+exact : ENGINE_ONLY, PRESERVE_SIGNED_ENGINE ou VIA_INITIAL_ENGINE.
+Le mode de préservation lie aussi le hash exact du moteur déjà signé ;
+le mode VIA initial lie le hash de l'approbation d'examen indépendante
+existante. Les contrôles spécifiques de VIA sont conservés. En mode
+release normal, le SHA source fourni doit également correspondre à
+celui du manifeste déjà vérifié. Il n'existe aucun contournement par
+variable d'environnement, ni pour un ancien reçu HMAC, ni pour la CI.
+
+Migration des appelants locaux, **avant tout usage** :
+- `OperationApprovalFile` : JSON v2 signé par l'autorité propriétaire.
+- `OperationApprovalKeyFile` : fichier PEM **public uniquement**.
+- `OperationApprovalOwnerPublicKeySha256` : nouvelle empreinte SHA-256
+  de la clé publique, issue d'une configuration propriétaire protégée,
+  non sélectionnée librement par le processus qui demande la signature.
+- `OperationApprovalLedgerDir` et `OperationSourceSha` : registre durable
+  et SHA exact comme auparavant. Ne pas effacer l'ancien registre.
+
+La fixture GitHub hébergée génère une clé Ed25519 éphémère dans le seul
+processus émetteur ; aucun fichier de clé privée n'est créé. Elle
+exécute le garde réel, un refus d'opération et de provenance, puis les
+signatures Authenticode et la relecture du paquet avec le certificat
+CNG jetable. Les tests Node exécutent le CLI et des processus séparés
+pour les rejets, la consommation concurrente, la révocation et le rejeu.
+
+Limite : une empreinte transmise librement par un appelant non fiable
+ne prouve pas l'autorité propriétaire. L'identité de cette empreinte,
+son stockage indépendant, l'isolation du compte signataire, le registre,
+la clé CNG physique et les appelants externes doivent être provisionnés
+et qualifiés avec le coordinateur/#4409. Aucun changement de cette PR,
+aucune clé physique, signature propriétaire, fusion ni déploiement.
+Les anciens appelants non migrés échouent volontairement avant usage
+de la clé ; ne pas réactiver le chemin HMAC pour les débloquer.

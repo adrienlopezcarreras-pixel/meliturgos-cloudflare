@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { issueApproval, consumeApproval } from '../scripts/ci/windows-signing-approval.mjs';
+import { issueApproval, consumeApproval, issueOwnerApproval, publicKeyFingerprint } from '../scripts/ci/windows-signing-approval.mjs';
 
 const key = Buffer.alloc(32, 7);
 const base = { artifactSha256: 'a'.repeat(64), signerThumbprint: 'C'.repeat(40), sourceSha: 'b'.repeat(40), nonce: 'f'.repeat(32), now: 1_000_000 };
@@ -43,22 +43,59 @@ test('the verifier refuses weak keys and noncanonical MACs without burning a non
   assert.match(consumeApproval(approval,ctx({consumed})),/^[0-9a-f]{64}$/);
 });
 
-test('the actual signing gate refuses malformed key files and ambiguous command arguments before consuming',t=>{
-  const dir=mkdtempSync(join(tmpdir(),'approval-gate-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const approval=issueApproval({...base,now:Date.now()},key);
-  const keyFile=join(dir,'key.txt'),approvalFile=join(dir,'approval.json'),ledger=join(dir,'ledger');
+const ownerKeys=generateKeyPairSync('ed25519');
+const ownerPin=publicKeyFingerprint(ownerKeys.publicKey);
+const ownerBase={...base,operation:'PRESERVE_SIGNED_ENGINE',signedEngineSha256:'d'.repeat(64)};
+const ownerCtx=(o={})=>({...ctx(),key:undefined,ownerPublicKey:ownerKeys.publicKey,
+  ownerPublicKeySha256:ownerPin,operation:ownerBase.operation,signedEngineSha256:ownerBase.signedEngineSha256,...o});
+
+test('owner approval cannot be issued by the public verifier or transferred across operations',()=>{
+  const approval=issueOwnerApproval(ownerBase,ownerKeys.privateKey);
+  const consumed=new Set();
+  assert.throws(()=>issueOwnerApproval(ownerBase,ownerKeys.publicKey),{message:'SIGNING_APPROVAL_OWNER_KEY_INVALID'});
+  assert.throws(()=>consumeApproval(approval,ownerCtx({operation:'ENGINE_ONLY',signedEngineSha256:'',consumed})),{message:'SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH'});
+  assert.throws(()=>consumeApproval(approval,ownerCtx({signedEngineSha256:'9'.repeat(64),consumed})),{message:'SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH'});
+  assert.throws(()=>consumeApproval(approval,ownerCtx({ownerPublicKeySha256:'0'.repeat(64),consumed})),{message:'SIGNING_APPROVAL_OWNER_PIN_MISMATCH'});
+  assert.throws(()=>consumeApproval({...approval,operation:'ENGINE_ONLY',signed_engine_sha256:''},ownerCtx({consumed})),{message:'SIGNING_APPROVAL_OWNER_SIGNATURE_INVALID'});
+  assert.throws(()=>consumeApproval(issueApproval(base,key),ownerCtx({consumed})),{message:'SIGNING_APPROVAL_OWNER_SCHEMA_REQUIRED'});
+  assert.throws(()=>consumeApproval({...approval,extra:true},ownerCtx({consumed})),{message:'SIGNING_APPROVAL_OWNER_SHAPE_INVALID'});
+  assert.throws(()=>consumeApproval(approval,ownerCtx({now:base.now+600001,consumed})),{message:'SIGNING_APPROVAL_EXPIRED'});
+  assert.equal(consumed.size,0);
+  assert.match(consumeApproval(approval,ownerCtx({consumed})),/^[0-9a-f]{64}$/);
+  assert.throws(()=>consumeApproval(approval,ownerCtx({consumed})),{message:'SIGNING_APPROVAL_REPLAYED'});
+  const via=issueOwnerApproval({...base,operation:'VIA_INITIAL_ENGINE',reviewApprovalSha256:'8'.repeat(64)},ownerKeys.privateKey);
+  assert.throws(()=>consumeApproval(via,ownerCtx({operation:'VIA_INITIAL_ENGINE',signedEngineSha256:'',reviewApprovalSha256:'9'.repeat(64)})),{message:'SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH'});
+  assert.match(consumeApproval(via,ownerCtx({operation:'VIA_INITIAL_ENGINE',signedEngineSha256:'',reviewApprovalSha256:'8'.repeat(64)})),/^[0-9a-f]{64}$/);
+});
+
+test('actual signing gate requires owner public key pin, rejects HMAC/private PEM/forgery and binds operation',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'owner-approval-gate-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const approval=issueOwnerApproval({...ownerBase,now:Date.now()},ownerKeys.privateKey);
+  const keyFile=join(dir,'key.pem'),approvalFile=join(dir,'approval.json'),ledger=join(dir,'ledger');
+  const publicPem=ownerKeys.publicKey.export({format:'pem',type:'spki'});
   writeFileSync(approvalFile,JSON.stringify(approval));
   const args=['--approval',approvalFile,'--key-file',keyFile,'--ledger-dir',ledger,
-    '--artifact-sha256',base.artifactSha256,'--thumbprint',base.signerThumbprint,'--source-sha',base.sourceSha];
-  const run=(extra=[])=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url)),...args,...extra],{encoding:'utf8'});
-  for(const raw of [key.toString('hex')+'zz',key.toString('hex')+'f']){
-    writeFileSync(keyFile,raw);
-    const denied=run();assert.equal(denied.status,1);assert.match(denied.stderr,/SIGNING_GATE_KEY_INVALID/);assert.equal(existsSync(ledger),false);
+    '--artifact-sha256',base.artifactSha256,'--thumbprint',base.signerThumbprint,'--source-sha',base.sourceSha,
+    '--owner-public-key-sha256',ownerPin,'--operation',ownerBase.operation,'--signed-engine-sha256',ownerBase.signedEngineSha256];
+  const run=(argv=args)=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url)),...argv],{encoding:'utf8'});
+  const deny=(pattern,argv=args)=>{const denied=run(argv);assert.equal(denied.status,1,denied.stdout);assert.match(denied.stderr,pattern);assert.equal(existsSync(ledger),false);};
+  for(const raw of [key.toString('hex'),ownerKeys.privateKey.export({format:'pem',type:'pkcs8'}),publicPem+'bad']){
+    writeFileSync(keyFile,raw);deny(/SIGNING_GATE_KEY_INVALID/);
   }
-  writeFileSync(keyFile,key.toString('hex')+'\n');
-  for(const extra of [['--source-sha',base.sourceSha],['--unrecognized','x'],['--approval']]){
-    const denied=run(extra);assert.equal(denied.status,1);assert.match(denied.stderr,/SIGNING_GATE_ARGS_INVALID/);assert.equal(existsSync(ledger),false);
-  }
+  writeFileSync(keyFile,publicPem);
+  for(const extra of [['--source-sha',base.sourceSha],['--unrecognized','x'],['--approval']])deny(/SIGNING_GATE_ARGS_INVALID/,[...args,...extra]);
+  deny(/SIGNING_GATE_ARG_REQUIRED:--owner-public-key-sha256/,args.filter((v,i)=>i!==args.indexOf('--owner-public-key-sha256')&&i!==args.indexOf('--owner-public-key-sha256')+1));
+  deny(/SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH/,args.map(v=>v===ownerBase.signedEngineSha256?'0'.repeat(64):v));
+  writeFileSync(approvalFile,JSON.stringify(issueApproval({...base,now:Date.now()},key)));
+  deny(/SIGNING_APPROVAL_OWNER_SCHEMA_REQUIRED/);
+  const attacker=generateKeyPairSync('ed25519');
+  writeFileSync(keyFile,attacker.publicKey.export({format:'pem',type:'spki'}));
+  writeFileSync(approvalFile,JSON.stringify(issueOwnerApproval({...ownerBase,now:Date.now()},attacker.privateKey)));
+  deny(/SIGNING_APPROVAL_OWNER_PIN_MISMATCH/);
+  writeFileSync(keyFile,publicPem);
+  writeFileSync(approvalFile,JSON.stringify({...approval,signature:'0'.repeat(128)}));
+  deny(/SIGNING_APPROVAL_OWNER_SIGNATURE_INVALID/);
+  writeFileSync(approvalFile,JSON.stringify(approval));
   const accepted=run();assert.equal(accepted.status,0,accepted.stderr);assert.match(accepted.stdout.trim(),/^[0-9a-f]{64}$/);
   assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
 });
