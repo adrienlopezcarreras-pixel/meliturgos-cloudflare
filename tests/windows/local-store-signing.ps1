@@ -101,7 +101,15 @@ try {
     throw 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_NOT_REFUSED'
   }
   Write-Host 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_REFUSED=PASS'
-  $approval = New-FixtureApproval $proofHash $pin 'PRESERVE_SIGNED_ENGINE' $engineHash
+  # The positive full-package operation must use approval issued under
+  # the distinct non-admin SID that was denied the exact CNG key.
+  $issuedByOther=Test-HostedSigningKeyIsolation $cert $proofHash $engineHash
+  $id=[Guid]::NewGuid().ToString('N')
+  $keyFile=Join-Path $approvalRoot "$id.public.pem";$approvalFile=Join-Path $approvalRoot "$id.json"
+  Set-Content -LiteralPath $keyFile -Value $issuedByOther.publicKey -Encoding ASCII
+  $issuedByOther.approval | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $approvalFile -Encoding ASCII
+  $approval=@{OperationApprovalFile=$approvalFile;OperationApprovalKeyFile=$keyFile;
+    OperationApprovalOwnerPublicKeySha256=$issuedByOther.pin;OperationApprovalLedgerDir=(Join-Path $approvalRoot 'ledger');OperationSourceSha=('c'*40)}
   & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @approval
   foreach ($target in @($engine,$updater,$exe)) {
     $sig = Get-AuthenticodeSignature -LiteralPath $target
@@ -112,6 +120,7 @@ try {
   if ((Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $engineHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_ENGINE_CHANGED' }
   if ((Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash -cne $dataHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_DATA_CHANGED' }
   if ((Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proofHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_PROOF_CHANGED' }
+  Write-Host 'WINDOWS_SIGNING_OWNER_DISTINCT_SID_APPROVAL_USED=PASS'
   Write-Host 'WINDOWS_LOCAL_SIGN_POSITIVE=PASS'
 
   # Read the actual signature and CurrentUser certificate through the production

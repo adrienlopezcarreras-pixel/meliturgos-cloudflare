@@ -233,3 +233,24 @@ corrompues dans des répertoires jetables. Le contrôle par chemins reste
 une mitigation, non une défense atomique contre un écrivain privilégié.
 ACL, identité du signataire, provenance du pin et emplacement réel du
 registre restent à qualifier indépendamment.
+
+### Approbation positive sous un SID Windows distinct (fixture)
+
+Le scénario positif de signature du paquet hébergé utilise une
+approbation v2 émise par un deuxième compte Windows local jetable non
+administrateur. Le même processus PowerShell contrôle son SID et le refus
+d'ouverture de la clé CNG exacte avant de lancer, avec environnement
+minimal, l'émetteur Node copié en lecture seule. La clé Ed25519 privée
+éphémère n'est jamais exportée ; seul le JSON signé, son PEM public et
+son pin sont remis au compte signataire. Le garde et le signataire
+Authenticode existants doivent consommer cette approbation et valider
+l'EXE, l'updater et le moteur conservé avec le pin autorisé, sans modifier
+le manifeste ou les données. Le compte et les fichiers temporaires
+sont supprimés. Le marqueur
+WINDOWS_SIGNING_OWNER_DISTINCT_SID_APPROVAL_USED=PASS n'est émis
+qu'après la relecture des signatures et des hash.
+
+Ce contrôle ne remplace ni la provenance indépendante du pin physique
+ni une séparation de privilèges contre un administrateur du runner ;
+aucun certificat, compte ou artefact propriétaire n'est concerné.
+La qualification nécessite la CI Windows native du SHA exact.

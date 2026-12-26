@@ -36,3 +36,18 @@ test('native isolation precedes the existing full chain and is selected on both 
   assert.match(workflow, /node --test tests\/windows-signing-key-isolation.test.mjs/);
   assert.match(workflow, /-File "tests\/windows\/local-store-signing.ps1"/);
 });
+
+test('actual positive signing approval is issued under the distinct native SID, not the signer account',()=>{
+  assert.match(isolation,/WINDOWS_SIGNING_OWNER_ISSUED/);
+  assert.match(isolation,/owner-issuer\.mjs/);
+  assert.match(isolation,/generateKeyPairSync\('ed25519'\)/);
+  assert.match(isolation,/publicKey\.export\(/);
+  assert.match(isolation,/\$issuerStart\.EnvironmentVariables\.Clear\(\)/);
+  assert.match(isolation,/\$issuerProcess\.WaitForExit\(10000\)/);
+  assert.doesNotMatch(isolation,/privateKey\.export\(/);
+  assert.ok(isolation.indexOf('SIGN_ISOLATION_ADMIN_REFUSED')<isolation.indexOf("Write-Output ('WINDOWS_SIGNING_OWNER_ISSUED "));
+  assert.match(fixture,/\$issuedByOther=Test-HostedSigningKeyIsolation \$cert \$proofHash \$engineHash/);
+  assert.match(fixture,/\$issuedByOther\.approval/);
+  assert.match(fixture,/\$issuedByOther\.publicKey/);
+  assert.match(fixture,/WINDOWS_SIGNING_OWNER_DISTINCT_SID_APPROVAL_USED=PASS/);
+});

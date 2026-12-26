@@ -1,12 +1,17 @@
 # Functions only. Disposable hosted CI, never a user's signing identity.
-# Only public certificate bytes cross the fixture account boundary.
-function Test-HostedSigningKeyIsolation([Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
+# Only public certificate bytes and, optionally, a public approval cross the fixture account boundary.
+function Test-HostedSigningKeyIsolation([Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+    [string]$ProofHash='', [string]$EngineHash='') {
   $ErrorActionPreference='Stop'
   if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
     throw 'WINDOWS_SIGNING_ISOLATION_HOSTED_CI_REQUIRED'
   }
   if ($Certificate.Subject -notmatch '^CN=MEL isolated CI fixture [a-f0-9]{32}$') {
     throw 'WINDOWS_SIGNING_ISOLATION_FIXTURE_CERT_REQUIRED'
+  }
+  $issue= -not [string]::IsNullOrEmpty($ProofHash) -or -not [string]::IsNullOrEmpty($EngineHash)
+  if ($issue -and ($ProofHash -cnotmatch '\A[0-9a-f]{64}\z' -or $EngineHash -cnotmatch '\A[0-9a-f]{64}\z')) {
+    throw 'WINDOWS_SIGNING_OWNER_FIXTURE_SCOPE_INVALID'
   }
   $rsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
   try {
@@ -40,6 +45,26 @@ function Test-HostedSigningKeyIsolation([Security.Cryptography.X509Certificates.
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($other,[Security.AccessControl.FileSystemRights]::ReadAndExecute,
       $inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))
     $null=[IO.Directory]::CreateDirectory($base,$acl)
+    $node64=''
+    if ($issue) {
+      $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+      $node64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($node))
+      $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+      Copy-Item -LiteralPath (Join-Path $repo 'scripts/ci/windows-signing-approval.mjs') -Destination (Join-Path $base 'windows-signing-approval.mjs')
+      # This exact issuer runs only under the verified second SID. Its
+      # private Ed25519 key remains process-local; only signed public data
+      # is written back. The code directory is read-only for that SID.
+      $issuer=@"
+import {generateKeyPairSync,randomBytes} from 'node:crypto';
+import {issueOwnerApproval,publicKeyFingerprint} from './windows-signing-approval.mjs';
+const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+const approval=issueOwnerApproval({artifactSha256:'$ProofHash',signerThumbprint:'$thumb',
+  sourceSha:'$('c'*40)',nonce:randomBytes(16).toString('hex'),operation:'PRESERVE_SIGNED_ENGINE',
+  signedEngineSha256:'$EngineHash'},privateKey);
+console.log(JSON.stringify({approval,publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}));
+"@
+      [IO.File]::WriteAllText((Join-Path $base 'owner-issuer.mjs'),$issuer,[Text.UTF8Encoding]::new($false))
+    }
     $key64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($keyName))
     $child=@'
 $ErrorActionPreference='Stop'
@@ -79,9 +104,36 @@ try {
     if (-not $blocked) { throw 'SIGN_ISOLATION_FOREIGN_KEY_OPENED' }
   } finally { $probe.Delete();$probe.Dispose() }
 } finally { $cert.Dispose() }
+if ('__ISSUE__' -ceq 'true') {
+  $node=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NODE__'))
+  $issuerStart=[Diagnostics.ProcessStartInfo]::new()
+  $issuerStart.FileName=$node
+  $issuerStart.Arguments=('"{0}"' -f (Join-Path $PSScriptRoot 'owner-issuer.mjs'))
+  $issuerStart.UseShellExecute=$false;$issuerStart.CreateNoWindow=$true
+  $issuerStart.WorkingDirectory=$PSScriptRoot
+  $issuerStart.RedirectStandardOutput=$true;$issuerStart.RedirectStandardError=$true
+  # The Node issuer does not inherit loader flags, repository tokens or
+  # the surrounding PowerShell environment, even on a hosted runner.
+  $issuerStart.EnvironmentVariables.Clear()
+  $issuerStart.EnvironmentVariables['SystemRoot']=[Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+  $issuerStart.EnvironmentVariables['TEMP']=[IO.Path]::GetTempPath()
+  $issuerStart.EnvironmentVariables['TMP']=[IO.Path]::GetTempPath()
+  $issuerProcess=[Diagnostics.Process]::Start($issuerStart)
+  try {
+    $issuerOut=$issuerProcess.StandardOutput.ReadToEndAsync()
+    $issuerErr=$issuerProcess.StandardError.ReadToEndAsync()
+    if (-not $issuerProcess.WaitForExit(10000)) { $issuerProcess.Kill();$issuerProcess.WaitForExit();throw 'SIGN_ISOLATION_OWNER_ISSUER_TIMEOUT' }
+    $json=$issuerOut.GetAwaiter().GetResult().Trim()
+    $issuerError=$issuerErr.GetAwaiter().GetResult()
+    if ($issuerProcess.ExitCode -ne 0 -or $json.Length -gt 4096 -or $json.Length -lt 1 -or $issuerError.Length -gt 0) {
+      throw 'SIGN_ISOLATION_OWNER_ISSUER_FAILED'
+    }
+    Write-Output ('WINDOWS_SIGNING_OWNER_ISSUED ' + $json)
+  } finally { $issuerProcess.Dispose() }
+}
 Write-Output 'WINDOWS_SIGNING_ISOLATION_CHILD_OK'
 '@
-    $child=$child.Replace('__SID__',$other.Value).Replace('__PUBLIC__',$public).Replace('__THUMB__',$thumb).Replace('__KEY__',$key64)
+    $child=$child.Replace('__SID__',$other.Value).Replace('__PUBLIC__',$public).Replace('__THUMB__',$thumb).Replace('__KEY__',$key64).Replace('__ISSUE__',$issue.ToString().ToLowerInvariant()).Replace('__NODE__',$node64)
     [IO.File]::WriteAllText($childFile,$child,[Text.UTF8Encoding]::new($true))
     $psi=[Diagnostics.ProcessStartInfo]::new()
     $psi.FileName=Join-Path $PSHOME 'powershell.exe'
@@ -102,7 +154,20 @@ Write-Output 'WINDOWS_SIGNING_ISOLATION_CHILD_OK'
     try {
       if ($again -isnot [Security.Cryptography.RSACng] -or $again.Key.KeyName -cne $keyName) { throw 'WINDOWS_SIGNING_ISOLATION_PRIMARY_KEY_CHANGED' }
     } finally { if ($null -ne $again) { $again.Dispose() } }
-    Write-Output 'WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS'
+    Write-Host 'WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS'
+    if ($issue) {
+      $lines=@($stdout -split '\r?\n' | Where-Object { $_ -clike 'WINDOWS_SIGNING_OWNER_ISSUED *' })
+      if ($lines.Count -ne 1) { throw 'WINDOWS_SIGNING_OWNER_FIXTURE_OUTPUT_INVALID' }
+      $issued=$lines[0].Substring('WINDOWS_SIGNING_OWNER_ISSUED '.Length) | ConvertFrom-Json
+      if (@($issued.PSObject.Properties).Count -ne 3 -or $issued.pin -cnotmatch '\A[0-9a-f]{64}\z' -or
+          $issued.publicKey -cnotmatch '\A-----BEGIN PUBLIC KEY-----' -or
+          $issued.approval.owner_public_key_sha256 -cne $issued.pin -or
+          $issued.approval.artifact_sha256 -cne $ProofHash -or $issued.approval.signed_engine_sha256 -cne $EngineHash -or
+          $issued.approval.signer_thumbprint -cne $thumb -or $issued.approval.operation -cne 'PRESERVE_SIGNED_ENGINE') {
+        throw 'WINDOWS_SIGNING_OWNER_FIXTURE_OUTPUT_INVALID'
+      }
+      return $issued
+    }
   } finally {
     if ($null -ne $process) {
       if (-not $process.HasExited) { $process.Kill();$process.WaitForExit() }
