@@ -1,5 +1,3 @@
-import { parse } from 'acorn';
-
 // Only source-reviewed, deterministic one-line edit contracts are admitted.
 // Roadmap text is not an executable patch or an authority to add a contract.
 const target='src/diagnostics/domain-audit.js';
@@ -27,11 +25,8 @@ assert.deepEqual(auditCore({lastBackupAt:now},{now}),[]);`,
     commitTitle:'fix(audit): reject future backup evidence',
   },
 ];
-const ast=source=>JSON.stringify(parse(source,{ecmaVersion:'latest',sourceType:'module'}),
-  (key,value)=>['start','end','raw'].includes(key)?undefined:value);
 const contracts=new Map(definitions.map(row=>[row.roadmapId,Object.freeze({
   ...row,path:target,testPath,tests:Object.freeze([row.regressionName,'domain-audit']),
-  expectedAst:ast(row.expected),
 })]));
 
 export function auditEditContract(id) { return contracts.get(id) || null; }
@@ -40,11 +35,18 @@ export function auditContractForTask(task) {
   return c && Array.isArray(task.files) && task.files.includes(c.path) &&
     task.files.includes(c.testPath) && Array.isArray(task.tests) && task.tests.includes(c.testPath) ? c : null;
 }
-export function validAuditReplacement(contract,after) {
+export async function validAuditReplacement(contract,after) {
   if(!contract || typeof after!=='string' || after.length>500) return false;
-  try { return ast(after)===contract.expectedAst; } catch { return false; }
+  try {
+    // Read-only routes can load contract metadata without Node dependencies;
+    // a write proposal cannot be admitted without the actual parser.
+    const {parse}=await import('acorn');
+    const ast=source=>JSON.stringify(parse(source,{ecmaVersion:'latest',sourceType:'module'}),
+      (key,value)=>['start','end','raw'].includes(key)?undefined:value);
+    return ast(after)===ast(contract.expected);
+  } catch { return false; }
 }
-export function auditProposalMatches(contract,proposal) {
+export async function auditProposalMatches(contract,proposal) {
   return !!contract && proposal?.path===contract.path && proposal?.before===contract.before &&
     validAuditReplacement(contract,proposal.after);
 }

@@ -61,7 +61,7 @@ async function observe(env, receipt) {
       const text = output.text.trim();
       const match = /^```(?:javascript|js)?\s*\n([\s\S]*?)\n```$/i.exec(text);
       const line = match ? match[1].trim() : text;
-      if (!validAuditReplacement(contract,line)) return wait('MAX3_CODER_EDIT_INVALID');
+      if (!await validAuditReplacement(contract,line)) return wait('MAX3_CODER_EDIT_INVALID');
       output.proposal = { base_sha: baseSha, worker_sha: plan.steps[0].payload.max3_worker_sha,
         path: contract.path, before: contract.before, after: line };
     }

@@ -26,7 +26,7 @@ async function observe(env, receipt) {
   } catch { return wait('MAX3_GIT_RESULT_INVALID'); }
   const payload = plan?.steps?.[0]?.payload;
   const contract=auditEditContract(payload?.max3_roadmap_id);
-  if (!auditProposalMatches(contract,payload?.proposal) || output?.action !== 'sovereignty.source_control.max3_audit' ||
+  if (!await auditProposalMatches(contract,payload?.proposal) || output?.action !== 'sovereignty.source_control.max3_audit' ||
       !/^[a-f0-9]{40}$/.test(output.commit_sha || '') ||
       output.base_sha !== payload?.max3_base_sha || output.worker_sha !== payload?.max3_worker_sha ||
       output.roadmap_id !== contract.roadmapId || output.path !== contract.path ||
@@ -88,7 +88,7 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   if (!proposal || !assignment || !/^[a-f0-9]{40}$/.test(workerSha || ''))
     return wait('MAX3_GIT_INPUT_REQUIRED');
   const contract=auditContractForTask(assignment.task);
-  if (!auditProposalMatches(contract,proposal)) return wait('MAX3_GIT_PROPOSAL_INVALID');
+  if (!await auditProposalMatches(contract,proposal)) return wait('MAX3_GIT_PROPOSAL_INVALID');
   if (proposal.worker_sha !== workerSha) return wait('MAX3_GIT_LAUNCH_CHANGED');
   const reader = createGitHubCodeReader({ repository: assignment.repository, branch: assignment.base_ref,
     token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl });

@@ -458,3 +458,15 @@ test('MAX3 cannot use a valid edit from another roadmap contract or an arbitrary
   await assert.rejects(executeMax3AuditEdit({...options(f),roadmapId:'MEL-LIFE-01'}),{code:'MAX3_GIT_INPUT_INVALID'});
   assert.equal(run(f.repo,'worktree','list','--porcelain').match(/^worktree /gm).length,1);
 });
+
+test('contract registry metadata loads without installed parser, but edits fail closed',async t=>{
+  const isolated=await mkdtemp(path.join(os.tmpdir(),'max3-contract-no-deps-'));
+  t.after(()=>rm(isolated,{recursive:true,force:true}));
+  const file=path.join(isolated,'registry.mjs');
+  await cp(new URL('../../src/max3/audit-edit-contracts.js',import.meta.url),file);
+  const registry=await import(pathToFileURL(file));
+  const contract=registry.auditEditContract('MEL-AUDIT-05');
+  assert.equal(contract.roadmapId,'MEL-AUDIT-05');
+  assert.equal(await registry.validAuditReplacement(contract,backupAfter),false);
+  assert.equal(await registry.auditProposalMatches(contract,{path:contract.path,before:backupBefore,after:backupAfter}),false);
+});

@@ -52,7 +52,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       proposal?.path !== target || proposal?.before !== before ||
       typeof proposal?.after !== 'string' || proposal.after.length > 500)
     fail('MAX3_GIT_INPUT_INVALID');
-  if (!validAuditReplacement(contract,proposal.after)) fail('MAX3_GIT_EDIT_INVALID');
+  if (!await validAuditReplacement(contract,proposal.after)) fail('MAX3_GIT_EDIT_INVALID');
 
   const git = (args, cwd = repoRoot, options) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd, options);
   const authorize = async () => {

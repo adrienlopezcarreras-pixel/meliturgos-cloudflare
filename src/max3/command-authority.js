@@ -61,7 +61,7 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
         (audit ? (p.max3_roadmap_id!==audit.roadmapId || p.max3_base_sha===undefined) :
           (p.max3_roadmap_id!==undefined || p.max3_base_sha!==undefined))))
       return denied('MAX3_CODER_EDIT_SCOPE_INVALID');
-    if (isGit && (!audit || p.max3_roadmap_id!==audit.roadmapId || !auditProposalMatches(audit,p.proposal) ||
+    if (isGit && (!audit || p.max3_roadmap_id!==audit.roadmapId || !await auditProposalMatches(audit,p.proposal) ||
         p.repository !== assignment.repository || p.branch !== assignment.base_ref ||
         !result?.max3_coder_result?.proposal ||
         JSON.stringify(p.proposal) !== JSON.stringify(result.max3_coder_result.proposal) ||
