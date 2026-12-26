@@ -1,7 +1,7 @@
 # Functions only. Disposable hosted CI, never a user's signing identity.
 # Only public certificate bytes and, optionally, a public approval cross the fixture account boundary.
 function Test-HostedSigningKeyIsolation([Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
-    [string]$ProofHash='', [string]$EngineHash='') {
+    [string]$ProofHash='', [string]$EngineHash='', [string]$ExpectedKeyName='') {
   $ErrorActionPreference='Stop'
   if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
     throw 'WINDOWS_SIGNING_ISOLATION_HOSTED_CI_REQUIRED'
@@ -13,16 +13,41 @@ function Test-HostedSigningKeyIsolation([Security.Cryptography.X509Certificates.
   if ($issue -and ($ProofHash -cnotmatch '\A[0-9a-f]{64}\z' -or $EngineHash -cnotmatch '\A[0-9a-f]{64}\z')) {
     throw 'WINDOWS_SIGNING_OWNER_FIXTURE_SCOPE_INVALID'
   }
-  $rsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+  # Authenticode can attach a cached key handle to a certificate context;
+  # the post-signing RSACng wrapper need not retain its persisted key name.
+  # Capture the name before signing and reopen that exact named CNG key.
+  if (-not $issue) {
+    $rsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+    try {
+      if ($rsa -isnot [Security.Cryptography.RSACng] -or [string]::IsNullOrWhiteSpace($rsa.Key.KeyName)) {
+        throw 'WINDOWS_SIGNING_ISOLATION_CNG_REQUIRED'
+      }
+      $keyName=$rsa.Key.KeyName
+    } finally { if ($null -ne $rsa) { $rsa.Dispose() } }
+  } else {
+    if ([string]::IsNullOrWhiteSpace($ExpectedKeyName)) { throw 'WINDOWS_SIGNING_ISOLATION_ORIGINAL_KEY_REQUIRED' }
+    $keyName=$ExpectedKeyName
+  }
+  $provider=[Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+  $named=[Security.Cryptography.CngKey]::Open($keyName,$provider,[Security.Cryptography.CngKeyOpenOptions]::None)
   try {
-    if ($rsa -isnot [Security.Cryptography.RSACng] -or $rsa.Key.IsMachineKey -or
-        $rsa.Key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None -or
-        $rsa.Key.Provider.Provider -cne 'Microsoft Software Key Storage Provider' -or
-        [string]::IsNullOrWhiteSpace($rsa.Key.KeyName)) { throw 'WINDOWS_SIGNING_ISOLATION_CNG_REQUIRED' }
-    $keyName=$rsa.Key.KeyName
+    if ($named.IsMachineKey -or $named.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None -or
+        $named.Provider.Provider -cne 'Microsoft Software Key Storage Provider' -or $named.KeyName -cne $keyName) {
+      throw 'WINDOWS_SIGNING_ISOLATION_CNG_POLICY_INVALID'
+    }
+    $namedRsa=[Security.Cryptography.RSACng]::new($named)
+    $publicRsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate)
+    try {
+      $expected=$publicRsa.ExportParameters($false)
+      $actual=$namedRsa.ExportParameters($false)
+      if ([Convert]::ToBase64String($expected.Modulus) -cne [Convert]::ToBase64String($actual.Modulus) -or
+          [Convert]::ToBase64String($expected.Exponent) -cne [Convert]::ToBase64String($actual.Exponent)) {
+        throw 'WINDOWS_SIGNING_ISOLATION_KEY_CERT_MISMATCH'
+      }
+    } finally { $namedRsa.Dispose();$publicRsa.Dispose() }
     $public=[Convert]::ToBase64String($Certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
     $thumb=$Certificate.Thumbprint
-  } finally { if ($null -ne $rsa) { $rsa.Dispose() } }
+  } finally { $named.Dispose() }
   $name='melsfx'+[Guid]::NewGuid().ToString('N').Substring(0,10)
   $password=ConvertTo-SecureString ('Fx9!'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')) -AsPlainText -Force
   $base=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ('mel-sign-isolation-'+[Guid]::NewGuid().ToString('N'))
@@ -150,9 +175,9 @@ Write-Output 'WINDOWS_SIGNING_ISOLATION_CHILD_OK'
       throw ('WINDOWS_SIGNING_ISOLATION_CHILD_FAILED '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     # The original account can still open the very same non-exportable key.
-    $again=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+    $again=[Security.Cryptography.CngKey]::Open($keyName,$provider,[Security.Cryptography.CngKeyOpenOptions]::None)
     try {
-      if ($again -isnot [Security.Cryptography.RSACng] -or $again.Key.KeyName -cne $keyName) { throw 'WINDOWS_SIGNING_ISOLATION_PRIMARY_KEY_CHANGED' }
+      if ($again.KeyName -cne $keyName -or $again.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { throw 'WINDOWS_SIGNING_ISOLATION_PRIMARY_KEY_CHANGED' }
     } finally { if ($null -ne $again) { $again.Dispose() } }
     Write-Host 'WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS'
     if ($issue) {
@@ -168,6 +193,7 @@ Write-Output 'WINDOWS_SIGNING_ISOLATION_CHILD_OK'
       }
       return $issued
     }
+    return $keyName
   } finally {
     if ($null -ne $process) {
       if (-not $process.HasExited) { $process.Kill();$process.WaitForExit() }

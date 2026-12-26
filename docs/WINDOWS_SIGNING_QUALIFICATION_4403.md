@@ -254,3 +254,19 @@ Ce contrôle ne remplace ni la provenance indépendante du pin physique
 ni une séparation de privilèges contre un administrateur du runner ;
 aucun certificat, compte ou artefact propriétaire n'est concerné.
 La qualification nécessite la CI Windows native du SHA exact.
+
+Le run natif 51957877749, job 160644591925, a confirmé le premier
+WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS mais a échoué lors
+de la seconde interrogation de la clé après Authenticode avec
+WINDOWS_SIGNING_ISOLATION_CNG_REQUIRED. La condition composite
+ne permettait pas d'identifier le champ défaillant ; un handle mis
+en cache est une hypothèse, non une cause native démontrée.
+
+La fixture conserve désormais le nom de la clé CNG avant Authenticode,
+ouvre ce nom via le fournisseur exact après signature, revérifie les
+propriétés de non-exportabilité et compare modulus/exposant publics
+à ceux du certificat. Aucune clé privée n'est exportée. Le second
+compte reçoit toujours le même nom, doit échouer à ouvrir la clé et
+produire une approbation Ed25519 indépendante de cette clé. La nouvelle
+CI native doit encore confirmer l'ensemble ; aucun certificat physique
+n'est sollicité.

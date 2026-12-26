@@ -46,8 +46,18 @@ test('actual positive signing approval is issued under the distinct native SID, 
   assert.match(isolation,/\$issuerProcess\.WaitForExit\(10000\)/);
   assert.doesNotMatch(isolation,/privateKey\.export\(/);
   assert.ok(isolation.indexOf('SIGN_ISOLATION_ADMIN_REFUSED')<isolation.indexOf("Write-Output ('WINDOWS_SIGNING_OWNER_ISSUED "));
-  assert.match(fixture,/\$issuedByOther=Test-HostedSigningKeyIsolation \$cert \$proofHash \$engineHash/);
+  assert.match(fixture,/\$issuedByOther=Test-HostedSigningKeyIsolation \$cert \$proofHash \$engineHash \$isolatedKeyName/);
   assert.match(fixture,/\$issuedByOther\.approval/);
   assert.match(fixture,/\$issuedByOther\.publicKey/);
   assert.match(fixture,/WINDOWS_SIGNING_OWNER_DISTINCT_SID_APPROVAL_USED=PASS/);
+});
+
+test('post-Authenticode isolation reopens the original named CNG key and validates its certificate binding',()=>{
+  assert.match(fixture,/\$isolatedKeyName=Test-HostedSigningKeyIsolation \$cert/);
+  assert.match(isolation,/WINDOWS_SIGNING_ISOLATION_ORIGINAL_KEY_REQUIRED/);
+  assert.match(isolation,/\$keyName=\$ExpectedKeyName/);
+  assert.match(isolation,/CngKey\]::Open\(\$keyName,\$provider,\[Security.Cryptography.CngKeyOpenOptions\]::None\)/);
+  assert.match(isolation,/WINDOWS_SIGNING_ISOLATION_KEY_CERT_MISMATCH/);
+  assert.match(isolation,/\$namedRsa.ExportParameters\(\$false\)/);
+  assert.doesNotMatch(isolation,/ExportParameters\(\$true\)/);
 });

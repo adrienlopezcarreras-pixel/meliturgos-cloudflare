@@ -49,7 +49,7 @@ try {
   $pin = $cert.Thumbprint.ToUpperInvariant()
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_CERT_CREATED'
   . (Join-Path $PSScriptRoot 'local-signing-key-isolation.ps1')
-  Test-HostedSigningKeyIsolation $cert
+  $isolatedKeyName=Test-HostedSigningKeyIsolation $cert
   # The CurrentUser Root store may ask for interactive confirmation when adding
   # a self-signed root. Hosted Windows runners are disposable and elevated.
   # Use their machine root store, not the interactive current-user root store.
@@ -103,7 +103,7 @@ try {
   Write-Host 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_REFUSED=PASS'
   # The positive full-package operation must use approval issued under
   # the distinct non-admin SID that was denied the exact CNG key.
-  $issuedByOther=Test-HostedSigningKeyIsolation $cert $proofHash $engineHash
+  $issuedByOther=Test-HostedSigningKeyIsolation $cert $proofHash $engineHash $isolatedKeyName
   $id=[Guid]::NewGuid().ToString('N')
   $keyFile=Join-Path $approvalRoot "$id.public.pem";$approvalFile=Join-Path $approvalRoot "$id.json"
   Set-Content -LiteralPath $keyFile -Value $issuedByOther.publicKey -Encoding ASCII
