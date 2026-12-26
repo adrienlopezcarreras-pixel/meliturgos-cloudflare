@@ -134,12 +134,15 @@ test('parser and routing assertion only PRs never rebuild Windows, but native an
 
 
 test('isolated local signing fixture selects Windows package qualification without UI or triad',()=>{
- const fixture='tests/windows/local-store-signing.ps1';
- for(const event of ['pull_request','push'])assert.deepEqual(selectUnifiedPlan([fixture],{event}),{package:true,ui:false,triad:false,shared_windows:false});
+ const fixtures=['tests/windows/local-store-signing.ps1','tests/windows/local-signing-key-isolation.ps1','tests/windows-signing-key-isolation.test.mjs'];
  const workflow=read('.github/workflows/windows-release-build.yml');
  const trigger=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
- assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
- assert.ok(workflow.includes('-File "'+fixture+'"'));
+ for(const fixture of fixtures){
+  for(const event of ['pull_request','push'])assert.deepEqual(selectUnifiedPlan([fixture],{event}),{package:true,ui:false,triad:false,shared_windows:false});
+  assert.ok(mainQualificationPaths.windows.includes(fixture),fixture);
+  assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
+ }
+ assert.ok(workflow.includes('-File "'+fixtures[0]+'"'));
 });
 
  test('portable registration changes run the native package tests on integration branches and main',()=>{
