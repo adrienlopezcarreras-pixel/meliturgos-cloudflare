@@ -214,6 +214,75 @@ class TestQwen3Training(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MIMO_CHAT_TEMPLATE_PREFIX_MISMATCH"):
             MOD.encode_mimo_example(BadTokenizer(), row, 5)
 
+    def test_t4_profile_explicit_and_bounded(self):
+        default = MOD.run(self.mimo_args())
+        self.assertEqual(default["compute_profile"], "bf16")
+        self.assertFalse(default["experimental_only"])
+        args = self.mimo_args() + ["--mimo-compute-profile","t4-fp16-experimental","--max-steps","1"]
+        result = MOD.run(args)
+        self.assertTrue(result["experimental_only"])
+        self.assertEqual(result["compute_profile"], "t4-fp16-experimental")
+        self.assertEqual(result["gradient_accumulation_steps"], 1)
+        self.assertFalse(result["activated"])
+        self.assertFalse(self.output.exists())
+        for extra in (["--max-steps","2"], ["--max-length","1024"], ["--rank","32"]):
+            with self.assertRaisesRegex(ValueError, "MIMO_T4_ONE_STEP_PILOT_LIMIT"):
+                MOD.run(args+extra)
+        with self.assertRaisesRegex(ValueError, "MIMO_T4_REQUIRES_MIMO_PROFILE"):
+            MOD.run(self.args()+["--mimo-compute-profile","t4-fp16-experimental","--max-steps","1"])
+
+    def test_t4_update_requires_changed_finite_adapter_and_unskipped_step(self):
+        MOD.validate_t4_update("before","after",1,False)
+        for args in (("same","same",1,False),("before","after",0,False),
+                     ("before","after",1,True),("before","after",1,None)):
+            with self.assertRaisesRegex(RuntimeError, "MIMO_T4_OPTIMIZER_UPDATE_NOT_PROVED"):
+                MOD.validate_t4_update(*args)
+
+    def test_t4_device_refuses_non_t4_shared_gpu_and_low_memory(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        class CUDA:
+            def __init__(self, count=1, name="Tesla T4", cap=(7,5), free=12*1024**3):
+                self.count,self.name,self.cap,self.free=count,name,cap,free
+            def device_count(self): return self.count
+            def get_device_name(self,i): return self.name
+            def get_device_capability(self,i): return self.cap
+            def mem_get_info(self,i): return self.free,15*1024**3
+        with patch.dict(os.environ, {"WORLD_SIZE":"1","LOCAL_RANK":"-1"}):
+            for cuda,hip,reason in (
+                (CUDA(count=2),None,"MIMO_T4_SINGLE_CUDA_DEVICE_REQUIRED"),
+                (CUDA(),"7.2","MIMO_T4_SINGLE_CUDA_DEVICE_REQUIRED"),
+                (CUDA(name="NVIDIA L4",cap=(8,9)),None,"MIMO_T4_EXACT_DEVICE_REQUIRED"),
+                (CUDA(free=8*1024**3),None,"MIMO_INSUFFICIENT_FREE_GPU_MEMORY")):
+                with self.assertRaisesRegex(RuntimeError,reason):
+                    MOD.t4_gpu_preflight(SimpleNamespace(cuda=cuda,version=SimpleNamespace(hip=hip)))
+
+    def test_t4_parameter_fingerprint_rejects_bad_scope_nonfinite_and_nonfp32(self):
+        from types import SimpleNamespace
+        import struct
+        class Fake:
+            requires_grad=True
+            shape=(1,)
+            def __init__(self, value,dtype="f32"): self.value,self.dtype=value,dtype
+            def detach(self): return self
+            def to(self,device): return self
+            def contiguous(self): return self
+            def numpy(self): return self
+            def tobytes(self): return struct.pack("<f",self.value)
+        def model(name,param):
+            return SimpleNamespace(named_parameters=lambda: [(name,param)])
+        torch=SimpleNamespace(float32="f32",isfinite=lambda value:SimpleNamespace(
+            all=lambda:SimpleNamespace(item=lambda:__import__("math").isfinite(value.value))))
+        before=MOD.trainable_fingerprint(model("layer.lora_A.weight",Fake(0)),torch)
+        after=MOD.trainable_fingerprint(model("layer.lora_A.weight",Fake(.01)),torch)
+        self.assertNotEqual(before,after)
+        for name,value,reason in (
+            ("layer.weight",Fake(0),"MIMO_T4_FP32_LORA_REQUIRED"),
+            ("layer.lora_A.weight",Fake(0,"f16"),"MIMO_T4_FP32_LORA_REQUIRED"),
+            ("layer.lora_A.weight",Fake(float("nan")),"MIMO_T4_NONFINITE_ADAPTER")):
+            with self.assertRaisesRegex(RuntimeError,reason):
+                MOD.trainable_fingerprint(model(name,value),torch)
+
 
 if __name__ == "__main__":
     unittest.main()

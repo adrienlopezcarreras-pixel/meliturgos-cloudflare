@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import unicodedata
@@ -127,9 +128,68 @@ def validate_manifest(path: Path, dataset_digest: str):
     return manifest
 
 
+def validate_t4_experiment(args):
+    if args.mimo_compute_profile == "bf16":
+        return False
+    if args.model_profile != "mimo":
+        raise ValueError("MIMO_T4_REQUIRES_MIMO_PROFILE")
+    if args.max_steps != 1 or args.max_length > 512 or args.rank > 16:
+        raise ValueError("MIMO_T4_ONE_STEP_PILOT_LIMIT")
+    return True
+
+
+def t4_gpu_preflight(torch):
+    # Never combine two T4s into an imaginary contiguous pool.
+    if (torch.version.hip or torch.cuda.device_count() != 1
+            or os.environ.get("WORLD_SIZE", "1") != "1"
+            or os.environ.get("LOCAL_RANK", "-1") not in {"-1", "0"}):
+        raise RuntimeError("MIMO_T4_SINGLE_CUDA_DEVICE_REQUIRED")
+    name = torch.cuda.get_device_name(0).strip().upper()
+    if name not in {"TESLA T4", "NVIDIA T4", "T4"} or torch.cuda.get_device_capability(0) != (7, 5):
+        raise RuntimeError("MIMO_T4_EXACT_DEVICE_REQUIRED")
+    free, total = torch.cuda.mem_get_info(0)
+    if free < 10 * 1024**3:
+        raise RuntimeError("MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
+    x = torch.ones((16, 16), dtype=torch.float16, device="cuda:0")
+    y = x @ x
+    torch.cuda.synchronize()
+    if y[0, 0].item() != 16.0:
+        raise RuntimeError("MIMO_T4_FP16_KERNEL_TEST_FAILED")
+    del x, y
+    return {"gpu_name": name, "compute_capability": [7, 5],
+            "free_gpu_bytes": free, "total_gpu_bytes": total,
+            "fp16_kernel_observed": True}
+
+
+def trainable_fingerprint(model, torch):
+    """Fingerprint actual finite FP32 LoRA tensors, not global_step alone."""
+    h = hashlib.sha256()
+    count = 0
+    for name, parameter in sorted(model.named_parameters(), key=lambda pair: pair[0]):
+        if not parameter.requires_grad:
+            continue
+        if ".lora_" not in name or parameter.dtype != torch.float32:
+            raise RuntimeError("MIMO_T4_FP32_LORA_REQUIRED")
+        value = parameter.detach().to("cpu").contiguous()
+        if not bool(torch.isfinite(value).all().item()):
+            raise RuntimeError("MIMO_T4_NONFINITE_ADAPTER")
+        h.update(json.dumps([name, list(value.shape)], ensure_ascii=False).encode("utf-8"))
+        h.update(value.numpy().tobytes())
+        count += 1
+    if not count:
+        raise RuntimeError("MIMO_T4_NO_TRAINABLE_ADAPTER")
+    return "sha256:" + h.hexdigest()
+
+
+def validate_t4_update(before, after, global_step, skipped):
+    if global_step != 1 or skipped is not False or before == after:
+        raise RuntimeError("MIMO_T4_OPTIMIZER_UPDATE_NOT_PROVED")
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model-profile", choices=("qwen3", "mimo"), default="qwen3")
+    ap.add_argument("--mimo-compute-profile", choices=("bf16", "t4-fp16-experimental"), default="bf16")
     ap.add_argument("--eval-dataset", help="Separate reviewed MiMo holdout JSONL (never trained on)")
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--manifest", required=True, help="Reviewed source manifest with dataset_sha256")
@@ -146,6 +206,7 @@ def parse_args(argv=None):
 
 def run(argv=None):
     args = parse_args(argv)
+    t4 = validate_t4_experiment(args)
     dataset = Path(args.dataset).resolve()
     source_manifest = Path(args.manifest).resolve()
     output = Path(args.output).resolve()
@@ -221,6 +282,9 @@ def run(argv=None):
             "local_files_only": True, "activation_qualified": False,
             "labels_policy": "final_assistant_only", "resumes_other_adapter": False,
             "gpu_qualified": False, "promoted": False, "activated": False})
+    if mimo:
+        plan.update({"compute_profile": args.mimo_compute_profile,
+                     "experimental_only": t4, "gradient_accumulation_steps": 1 if t4 else 8})
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
         return plan
@@ -241,7 +305,9 @@ def run(argv=None):
             from huggingface_hub import snapshot_download
         except ImportError as exc:
             raise RuntimeError("MIMO_QWEN35_DEPENDENCIES_REQUIRED") from exc
-        if not torch.cuda.is_bf16_supported():
+        if t4:
+            plan["gpu_preflight"] = t4_gpu_preflight(torch)
+        elif not torch.cuda.is_bf16_supported():
             raise RuntimeError("MIMO_BFLOAT16_GPU_REQUIRED")
         # No download, cloud dispatch, CPU offload or implicit model substitution.
         # This conservative memory floor is a precheck, not proof of feasibility.
@@ -262,7 +328,7 @@ def run(argv=None):
         model_class = Qwen3_5ForConditionalGeneration
         model_source = str(snapshot)
         model_kwargs = {"local_files_only": True}
-        dtype = torch.bfloat16
+        dtype = torch.float16 if t4 else torch.bfloat16
     else:
         tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, revision=BASE_REVISION, trust_remote_code=False)
         model_class = AutoModelForCausalLM
@@ -294,6 +360,8 @@ def run(argv=None):
                 f"{target}.lora_" in name for target in targets) for name in trainable):
             raise RuntimeError("MIMO_TRAINABLE_PARAMETER_SCOPE_MISMATCH")
         plan["target_modules"] = targets
+        if t4:
+            before = trainable_fingerprint(model, torch)
 
     def encode(item):
         if mimo:
@@ -326,15 +394,25 @@ def run(argv=None):
     output.mkdir(parents=True, exist_ok=True)
     kwargs = dict(
         output_dir=str(output), max_steps=args.max_steps, per_device_train_batch_size=1,
-        per_device_eval_batch_size=1, gradient_accumulation_steps=8, learning_rate=args.learning_rate,
-        logging_steps=5, save_strategy="no", fp16=not mimo, bf16=mimo, gradient_checkpointing=True,
+        per_device_eval_batch_size=1, gradient_accumulation_steps=1 if t4 else 8, learning_rate=args.learning_rate,
+        logging_steps=1 if t4 else 5, save_strategy="no", fp16=not mimo or t4, bf16=mimo and not t4, gradient_checkpointing=True,
         seed=args.seed, report_to="none", remove_unused_columns=False,
     )
+    if t4:
+        kwargs["logging_nan_inf_filter"] = False
     trainer = Trainer(model=model, args=TrainingArguments(**kwargs),
                       train_dataset=train_ds, eval_dataset=eval_ds,
                       data_collator=PaddedCausalCollator())
     baseline = trainer.evaluate()
+    if t4 and not math.isfinite(float(baseline.get("eval_loss", float("nan")))):
+        raise RuntimeError("MIMO_T4_BASELINE_LOSS_NOT_FINITE")
     trained = trainer.train()
+    if t4:
+        after_fingerprint = trainable_fingerprint(model, torch)
+        skipped = getattr(trainer.accelerator, "optimizer_step_was_skipped", None)
+        validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+        plan.update({"adapter_before_sha256": before, "adapter_after_sha256": after_fingerprint,
+                     "optimizer_step_skipped": skipped, "optimizer_update_observed": True})
     after = trainer.evaluate()
     if mimo and not all(math.isfinite(float(value)) for value in (
             trained.training_loss, baseline.get("eval_loss", float("nan")), after.get("eval_loss", float("nan")))):
