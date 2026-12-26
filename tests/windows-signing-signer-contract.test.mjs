@@ -37,3 +37,15 @@ test('each local signature checks the authenticated approval window immediately 
   assert.match(signer.slice(fence,sign),/\}\s*\}\s*\$sig = $/);
   assert.match(signer.slice(fence-500,sign),/\$signingNow -lt \$approvalIssuedMs -or \$signingNow -ge \$approvalExpiresMs/);
 });
+
+test('rotation checks the old signed host and exact hash, then binds both to the dedicated gate before use',()=>{
+  assert.match(signer,/\$RotatePublisher[\s\S]*WINDOWS_SIGN_ROTATION_SCOPE_INVALID/);
+  assert.match(signer,/\$PreviousSignerThumbprint -ceq \$ExpectedSignerThumbprint/);
+  assert.match(signer,/WINDOWS_SIGN_ROTATION_PREVIOUS_HASH_MISMATCH/);
+  assert.match(signer,/\$oldSignature\.Status -ne 'Valid'[\s\S]*WINDOWS_SIGN_ROTATION_PREVIOUS_PUBLISHER_MISMATCH/);
+  assert.match(signer,/'ROTATE_ENGINE_ONLY'/);
+  assert.match(signer,/'--previous-signer-thumbprint', \$PreviousSignerThumbprint, '--previous-host-sha256', \$ExpectedPreviousHostSha256/);
+  const sign=signer.indexOf('Set-AuthenticodeSignature');
+  assert.ok(signer.lastIndexOf('Assert-RotationPreviousHost',sign)>signer.indexOf('windows-signing-gate.mjs'));
+  assert.match(signer,/WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH/);
+});

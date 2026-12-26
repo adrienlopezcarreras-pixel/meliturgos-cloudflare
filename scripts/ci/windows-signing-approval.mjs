@@ -61,10 +61,23 @@ export function consumeApproval(approval, options) {
 // requires independently protected owner configuration outside this process.
 export const OWNER_APPROVAL_SCHEMA = 'mel.windows-signing-owner-approval.v2';
 const HEX64=/^[0-9a-f]{64}$/;
-const modes=new Set(['ENGINE_ONLY','PRESERVE_SIGNED_ENGINE','VIA_INITIAL_ENGINE']);
+const modes=new Set(['ENGINE_ONLY','PRESERVE_SIGNED_ENGINE','VIA_INITIAL_ENGINE','ROTATE_ENGINE_ONLY']);
 const ownerFields=['schema','artifact_sha256','signer_thumbprint','source_sha','operation',
   'signed_engine_sha256','review_approval_sha256','owner_public_key_sha256','nonce','issued_at','expires_at'];
 const ownerCanonical=a=>JSON.stringify(ownerFields.map(k=>a[k]));
+// Exact publisher transition transcript; the verifier derives this digest
+// from the separately checked old host, not from an unverified caller digest.
+export function publisherRotationFingerprint({previousSignerThumbprint,previousHostSha256,signerThumbprint,artifactSha256,sourceSha}) {
+  if([previousSignerThumbprint,previousHostSha256,signerThumbprint,artifactSha256,sourceSha].some(v=>typeof v!=='string')||
+    previousSignerThumbprint.length!==40||signerThumbprint.length!==40||sourceSha.length!==40||
+    previousHostSha256.length!==64||artifactSha256.length!==64||
+    !/^[0-9A-F]{40}$/.test(previousSignerThumbprint)||
+    !/^[0-9A-F]{40}$/.test(signerThumbprint||'')||previousSignerThumbprint===signerThumbprint||
+    !HEX64.test(previousHostSha256||'')||!HEX64.test(artifactSha256||'')||!/^[0-9a-f]{40}$/.test(sourceSha||''))
+    reject('SIGNING_APPROVAL_ROTATION_SCOPE_INVALID');
+  return createHash('sha256').update(JSON.stringify(['mel.windows-publisher-rotation.v1',
+    previousSignerThumbprint,previousHostSha256,signerThumbprint,artifactSha256,sourceSha])).digest('hex');
+}
 export function publicKeyFingerprint(publicKey) {
   if(publicKey?.type!=='public'||publicKey.asymmetricKeyType!=='ed25519')reject('SIGNING_APPROVAL_OWNER_KEY_INVALID');
   return createHash('sha256').update(publicKey.export({format:'der',type:'spki'})).digest('hex');
@@ -81,7 +94,7 @@ function assertOwnerShape(a) {
     reject('SIGNING_APPROVAL_OWNER_SHAPE_INVALID');
   if(a.operation==='PRESERVE_SIGNED_ENGINE'?!HEX64.test(a.signed_engine_sha256):a.signed_engine_sha256!=='')
     reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
-  if(a.operation==='VIA_INITIAL_ENGINE'?!HEX64.test(a.review_approval_sha256):a.review_approval_sha256!=='')
+  if(['VIA_INITIAL_ENGINE','ROTATE_ENGINE_ONLY'].includes(a.operation)?!HEX64.test(a.review_approval_sha256):a.review_approval_sha256!=='')
     reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
   for(const field of ['issued_at','expires_at']){
     const millis=Date.parse(a[field]);

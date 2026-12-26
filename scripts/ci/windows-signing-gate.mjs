@@ -2,6 +2,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { createPublicKey } from 'node:crypto';
 import { consumeApprovalPersistent } from './windows-signing-ledger.mjs';
+import { publisherRotationFingerprint } from './windows-signing-approval.mjs';
 
 // Called by scripts/sign-windows-release.ps1 immediately before the single
 // signer uses the key. Exit 0 only after the approval was atomically consumed.
@@ -37,7 +38,7 @@ function readInput(path,limit,code){
 }
 const args = new Map();
 try {
-  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256','--receipt-format']);
+  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256','--previous-signer-thumbprint','--previous-host-sha256','--receipt-format']);
   for (let i = 2; i < process.argv.length; i += 2) {
     const name=process.argv[i],value=process.argv[i+1];
     if (!allowed.has(name) || args.has(name) || !value) throw new Error('SIGNING_GATE_ARGS_INVALID');
@@ -56,11 +57,20 @@ try {
   const approvalText=readInput(need('--approval'),4096,'SIGNING_GATE_APPROVAL_INVALID');
   let approval;
   try{approval=JSON.parse(approvalText);}catch{throw Error('SIGNING_GATE_APPROVAL_INVALID');}
+  const operation=need('--operation');
+  const artifactSha256=need('--artifact-sha256'),signerThumbprint=need('--thumbprint'),sourceSha=need('--source-sha');
+  const rotation=operation==='ROTATE_ENGINE_ONLY';
+  if(rotation?args.has('--review-approval-sha256')||args.has('--signed-engine-sha256'):
+    args.has('--previous-signer-thumbprint')||args.has('--previous-host-sha256'))
+    throw Error('SIGNING_GATE_ARGS_INVALID');
+  const reviewApprovalSha256=rotation?publisherRotationFingerprint({
+    previousSignerThumbprint:need('--previous-signer-thumbprint'),previousHostSha256:need('--previous-host-sha256'),
+    signerThumbprint,artifactSha256,sourceSha,
+  }):args.get('--review-approval-sha256')||'';
   const digest=consumeApprovalPersistent(approval,{
     ledgerDir:need('--ledger-dir'),ownerPublicKey,ownerPublicKeySha256:need('--owner-public-key-sha256'),
-    artifactSha256:need('--artifact-sha256'),signerThumbprint:need('--thumbprint'),sourceSha:need('--source-sha'),
-    operation:need('--operation'),signedEngineSha256:args.get('--signed-engine-sha256')||'',
-    reviewApprovalSha256:args.get('--review-approval-sha256')||'',
+    artifactSha256,signerThumbprint,sourceSha,
+    operation,signedEngineSha256:args.get('--signed-engine-sha256')||'',reviewApprovalSha256,
   });
   // Only report the window from the verified and durably consumed object,
   // never from a second read of the caller-controlled approval file.
