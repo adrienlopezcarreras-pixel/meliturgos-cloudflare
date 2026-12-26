@@ -54,7 +54,9 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
       const done=ok=>{
         if(settled)return;
         settled=true;clearTimeout(timer);socket?.destroy();
-        if(!ok)stopped=true;
+        // The timer callback can be delayed by a busy event loop. Never
+        // accept a proof after the absolute monotonic deadline.
+        if(!ok||performance.now()>=deadline)stopped=true;
         resolve(ok&&!stopped);
       };
       const timer=setTimeout(()=>done(false),Math.max(1,deadline-performance.now()));

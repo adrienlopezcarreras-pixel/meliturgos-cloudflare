@@ -58,3 +58,34 @@ test('real Windows pipe protocol accepts fresh proofs then permanently refuses r
   assert.equal(seen.length,3);
  }finally{await new Promise(ok=>server.close(ok));}
 });
+
+test('Windows native proof arriving after the absolute deadline fails closed', {skip:process.platform!=='win32'},async()=>{
+ const lateBinding={...binding,lab_id:randomBytes(32).toString('hex')};
+ const scope=nativeAdmissionScope(lateBinding);
+ const pipe='\\\\.\\pipe\\MEL-Max3-Admission-v1-'+scope.toString('hex');
+ let receivedRequests=0;
+ const server=createServer(socket=>{
+  let bytes=Buffer.alloc(0);
+  socket.on('error',()=>{});
+  socket.on('data',chunk=>{
+   bytes=Buffer.concat([bytes,chunk]);
+   if(bytes.length===64){
+    receivedRequests++;
+    const proof=sign('sha256',nativeAdmissionTranscript(scope,bytes.subarray(32)),privateKey);
+    // Simulate a blocked event loop; the proof cannot grant admission
+    // even if its I/O callback wins the race against the timer.
+    const until=performance.now()+900;
+    while(performance.now()<until){}
+    socket.write(proof);
+   }else if(bytes.length===65){socket.end();}
+   else if(bytes.length>65)socket.destroy();
+  });
+ });
+ await new Promise((ok,fail)=>{server.once('error',fail);server.listen(pipe,ok);});
+ const check=createNativeSupervisorAdmission({...options,binding:lateBinding});
+ try{
+  assert.equal(await check(),false);
+  assert.equal(await check(),false);
+  assert.equal(receivedRequests,1);
+ }finally{await new Promise(ok=>server.close(ok));}
+});
