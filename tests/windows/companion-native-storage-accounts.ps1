@@ -38,7 +38,9 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
   $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
   $probe=$null
   try {
+    $profileClock=[Diagnostics.Stopwatch]::StartNew()
     $probe=[Diagnostics.Process]::Start($psi)
+    Write-Output ('MAX3_NATIVE_ADMISSION_PROFILE_START_MS '+$decision+' '+$profileClock.ElapsedMilliseconds)
     $outTask=$probe.StandardOutput.ReadToEndAsync();$errTask=$probe.StandardError.ReadToEndAsync()
     if (-not $probe.WaitForExit(8000)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
@@ -73,8 +75,12 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
         Start-Sleep -Milliseconds 100
       }
       if (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json'))) { throw 'MAX3_NATIVE_ADMISSION_READY_MISSING' }
+      $peerClock=[Diagnostics.Stopwatch]::StartNew()
       Invoke-AdmissionProbe $foreign $foreignPassword 'refused'
+      if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_WORKER' }
       Invoke-AdmissionProbe $worker $workerPassword 'admitted'
+      Write-Output ('MAX3_NATIVE_ADMISSION_PEERS_ELAPSED_MS '+$peerClock.ElapsedMilliseconds)
+      if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_RECEIPT' }
       [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
     }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }

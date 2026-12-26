@@ -224,7 +224,11 @@ public static class CompanionExecutionContextSmoke
                     File.WriteAllText(ready+".tmp",json.Serialize(record));
                     File.Move(ready+".tmp",ready);
                     var waitClock=System.Diagnostics.Stopwatch.StartNew();
-                    while(!File.Exists(Path.Combine(parent,"native-admission-worker-done.txt"))&&waitClock.ElapsedMilliseconds<25000)
+                    // Hosted fixture only: two cold secondary Windows profiles may each
+                    // need tens of seconds before Node even starts. The actual
+                    // per-challenge production deadlines are unchanged.
+                    Console.WriteLine("MAX3_NATIVE_ADMISSION_FIXTURE_READY");
+                    while(!File.Exists(Path.Combine(parent,"native-admission-worker-done.txt"))&&waitClock.ElapsedMilliseconds<90000)
                         System.Threading.Thread.Sleep(50);
                     Check(File.Exists(Path.Combine(parent,"native-admission-worker-done.txt")),"cross-account worker probe timeout");
                     Check(job.IsExactEngineAdmissionLive(),"engine stopped during cross-account probe");
@@ -371,7 +375,7 @@ public static class CompanionExecutionContextSmoke
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');" +
                     "$clock=[Diagnostics.Stopwatch]::StartNew();$release=[IO.Path]::Combine($env:TEMP,'ps51.release');" +
-                    "while(-not [IO.File]::Exists($release)){if($clock.ElapsedMilliseconds -gt 65000){exit 16};Start-Sleep -Milliseconds 50};exit 0";
+                    "while(-not [IO.File]::Exists($release)){if($clock.ElapsedMilliseconds -gt 120000){exit 16};Start-Sleep -Milliseconds 50};exit 0";
                 // A cold Windows PowerShell/.NET startup on a fresh profile can
                 // exceed the inert child budget. Still fail closed at a bounded
                 // deadline; the enclosing job kills every descendant on failure.
