@@ -295,7 +295,7 @@ test('post-enrollment status authenticates a fresh challenge without pairing sec
   const response=await reader.status(request);
   assert.equal(await verifyLabHaltedStatus({token:local.token,request,response,now:later}),true);
   assert.equal(response.activation_allowed,false);
-  assert.equal(reads,1);
+  assert.equal(reads,2);
   for(const external of [request,response]) {
     assert.ok(!JSON.stringify(external).includes(local.token));
     assert.ok(!JSON.stringify(external).includes(key.credential));
@@ -330,6 +330,42 @@ test('post-enrollment status authenticates a fresh challenge without pairing sec
   }
 });
 
+test('a halted record changed during HMAC verification cannot produce a signed status',async t=>{
+  const {db,service,now}=await setup(t);
+  const {local,body}=await makeConfirmation(service,ticket,now);
+  await service.confirm(body);
+  const request=await makeLabHaltedStatusRequest({token:local.token,ticket,challenge:'83'.repeat(32),now:now()});
+  const prepare=db.prepare.bind(db);
+  const reader=createLabPairingService({labDb:db,configured:config,databaseIdentity:labId,now});
+  const key=(await prepare('SELECT credential FROM max3_lab_status_keys').first()).credential;
+  const receipt=await prepare('SELECT * FROM max3_lab_pairing_receipts').first();
+  const cases=[
+    ["UPDATE computer_devices SET halted=0","UPDATE computer_devices SET halted=1",[]],
+    ["UPDATE max3_lab_database_identity SET lab_id='changed'","UPDATE max3_lab_database_identity SET lab_id=?",[labId]],
+    ["UPDATE max3_lab_status_keys SET credential='changed'","UPDATE max3_lab_status_keys SET credential=?",[key]],
+    ["UPDATE max3_lab_pairing_receipts SET attempt_id='changed'","UPDATE max3_lab_pairing_receipts SET attempt_id=?",[receipt.attempt_id]],
+  ];
+  for(const [mutate,restore,values] of cases){
+    let reads=0;
+    db.prepare=sql=>{
+      assert.match(sql,/^SELECT /);
+      const statement=prepare(sql),first=statement.first.bind(statement);
+      statement.first=async()=>{
+        const result=await first();
+        if(++reads===1)await prepare(mutate).run();
+        return result;
+      };
+      return statement;
+    };
+    db.batch=()=>assert.fail('read-only status must not batch writes');
+    await assert.rejects(reader.status(request),{code:'MAX3_LAB_PAIRING_STATUS_UNCONFIRMED'});
+    assert.equal(reads,2);
+    await prepare(restore).bind(...values).run();
+  }
+  db.prepare=prepare;
+  assert.equal(await verifyLabHaltedStatus({token:local.token,request,response:await reader.status(request),now:now()}),true);
+});
+
 test('status transport is independently enabled and cannot call pairing or production commands',async t=>{
   const {db}=await setup(t,{identity:false});
   const live={...config,expires_at:Date.now()+60_000};
@@ -344,14 +380,20 @@ test('status transport is independently enabled and cannot call pairing or produ
   const proof=await (await post('max3/lab/pairing/proof',scope,env)).json();
   const local=await acceptLabPairingProof({secret,ticket:scope,proof:proof.proof});
   assert.equal((await post('max3/lab/pairing/confirm',{...scope,confirmation:local.confirmation},env)).status,200);
-  const {MAX3_LAB_PAIRING_SECRET, ...rest}=env;
+  const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=env;
   const statusEnv={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
   const request=await makeLabHaltedStatusRequest({token:local.token,ticket:scope,challenge:'78'.repeat(32)});
   assert.equal((await post('max3/lab/status',request,env)).status,503);
   assert.equal((await post('max3/lab/status',request,{...statusEnv,DB:db})).status,503);
+  for(const unsafe of [
+    {...statusEnv,MAX3_LAB_PAIRING_ENABLED:'true'},
+    {...statusEnv,MAX3_LAB_PAIRING_SECRET:secret},
+    {...statusEnv,MAX3_LAB_PAIRING_EXPIRES_AT:String(live.expires_at)}
+  ]) assert.equal((await post('max3/lab/status',request,unsafe)).status,503);
+  assert.equal((await post('max3/lab/pairing/proof',scope,{...env,MAX3_LAB_STATUS_ENABLED:'true'})).status,503);
   assert.equal((await post('max3/lab/pairing/proof',scope,statusEnv)).status,503);
   assert.equal((await post('computer/v1/commands',request,statusEnv)).status,503);
-  for(const headers of [{authorization:'Bearer inert'},{cookie:'inert=1'}]) {
+  for(const headers of [{authorization:'Bearer inert'},{cookie:'inert=1'},{forwarded:'for=127.0.0.1'},{'x-forwarded-for':'127.0.0.1'}]) {
     const rejected=await worker.fetch(new Request('http://127.0.0.1:17693/api/max3/lab/status',
       {method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(request)}),statusEnv);
     assert.equal(rejected.status,400);

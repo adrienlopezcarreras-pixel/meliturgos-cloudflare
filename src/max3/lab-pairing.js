@@ -273,9 +273,10 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
       statusShape(body,now());
       if(['pairing_id','device_id','source_sha'].some(k=>body[k]!==configured[k]))
         throw fail('MAX3_LAB_PAIRING_STATUS_SCOPE_OR_FRESHNESS_INVALID',403);
-      // The exact halted record and identity must be present in one SQL read.
-      // No table creation, heartbeat, activation, grant or dispatch is allowed.
-      const current=await labDb.prepare(`SELECT k.credential FROM max3_lab_pairing_receipts r
+      // Read the exact halted record and database marker in a single query.
+      // Crypto is asynchronous: re-read the same generation after HMAC
+      // computation, before returning a signed status. No writes or dispatch.
+      const readHalted=()=>labDb.prepare(`SELECT k.credential,r.token_hash,r.nonce,r.confirmed_at,r.attempt_id FROM max3_lab_pairing_receipts r
         JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id
         JOIN computer_devices d ON d.id=r.device_id
         WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=?
@@ -284,13 +285,18 @@ export function createLabPairingService({labDb,configured,secret,databaseIdentit
           AND d.name='MAX3 Lab' AND d.platform='windows' AND d.capabilities='[]' AND d.allowed_apps='[]'
           AND d.metadata=? AND ${identityFence}`)
         .bind(body.pairing_id,body.device_id,body.source_sha,now(),haltedMetadata(body),databaseIdentity,body.source_sha).first();
+      const current=await readHalted();
       if(!current || typeof current.credential!=='string' || !HEX_64.test(current.credential) ||
           !await validStatusProof(current.credential,body,'request',body.proof))
+        throw fail('MAX3_LAB_PAIRING_STATUS_UNCONFIRMED',403);
+      const responseProof=await statusProof(current.credential,body,'response');
+      const latest=await readHalted();
+      if(!latest||JSON.stringify(latest)!==JSON.stringify(current))
         throw fail('MAX3_LAB_PAIRING_STATUS_UNCONFIRMED',403);
       statusShape(body,now());
       const {proof,...scope}=body;
       return {ok:true,schema:STATUS_SCHEMA,...scope,status:'PAIRED_HALTED',activation_allowed:false,
-        proof:await statusProof(current.credential,body,'response')};
+        proof:responseProof};
     },
   };
 }
@@ -347,9 +353,13 @@ export default {
         throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       const url=new URL(request.url);
       const statusRoute=url.pathname==='/api/max3/lab/status';
-      if(statusRoute && (request.headers.has('authorization') || request.headers.has('cookie')))
-        throw fail('MAX3_LAB_PAIRING_STATUS_REQUEST_INVALID',400);
-      if((statusRoute?env.MAX3_LAB_STATUS_ENABLED:env.MAX3_LAB_PAIRING_ENABLED)!=='true')
+      if(['authorization','cookie','forwarded','x-forwarded-host','x-forwarded-for','x-forwarded-proto'].some(k=>request.headers.has(k)))
+        throw fail(statusRoute?'MAX3_LAB_PAIRING_STATUS_REQUEST_INVALID':'MAX3_LAB_PAIRING_REQUEST_INVALID',400);
+      const pairing=env.MAX3_LAB_PAIRING_ENABLED==='true'&&
+        (env.MAX3_LAB_STATUS_ENABLED===undefined||env.MAX3_LAB_STATUS_ENABLED==='false');
+      const status=env.MAX3_LAB_PAIRING_ENABLED==='false'&&env.MAX3_LAB_STATUS_ENABLED==='true'&&
+        !('MAX3_LAB_PAIRING_SECRET' in env)&&!('MAX3_LAB_PAIRING_EXPIRES_AT' in env);
+      if(statusRoute?!status:!pairing)
         throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       if(url.origin!==ORIGIN || url.search || request.method!=='POST' ||
           (!statusRoute && !['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile'].includes(url.pathname)))

@@ -36,7 +36,7 @@ const server=createServer(async (req,res)=>{
     assert.ok(!body.includes(secret));
     requests.push(req.url);
     const isStatus=req.url==='/api/max3/lab/status';
-    const {MAX3_LAB_PAIRING_SECRET, ...withoutPairingSecret}=env;
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...withoutPairingSecret}=env;
     const response=await worker.fetch(new Request('http://127.0.0.1:17693'+req.url,{
       method:'POST',headers:{'content-type':req.headers['content-type']},body,
     }),isStatus?{...withoutPairingSecret,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'}:env);

@@ -640,9 +640,10 @@ marqueur ou le transport de commandes, ni l’installation du laboratoire.
 
 Le point d'entrée isolé expose désormais uniquement, en plus de l'appairage,
 `POST /api/max3/lab/status`, activable séparément avec
-`MAX3_LAB_STATUS_ENABLED=true`. La composition de qualification peut désactiver
-l'appairage (`MAX3_LAB_PAIRING_ENABLED=false`) et retirer son secret avant
-d'interroger cet état. Cette route n'est **pas** un heartbeat, un transport de
+`MAX3_LAB_STATUS_ENABLED=true`. Le point d'entrée impose aussi
+`MAX3_LAB_PAIRING_ENABLED=false` ainsi que l'absence des variables de secret
+et d'expiration d'appairage avant d'interroger cet état. Les deux modes ne
+peuvent pas être activés simultanément. Cette route n'est **pas** un heartbeat, un transport de
 missions ou une autorisation d'exécuter : elle n'atteste qu'un instantané
 `PAIRED_HALTED` avec `activation_allowed=false`, sans modifier la base.
 Le worker principal et la production restent exclus.
@@ -666,7 +667,12 @@ challenge et la date ; pour la réponse le domaine devient `"response"` et
 les champs `"PAIRED_HALTED",false` sont ajoutés. Le client refuse un résultat
 hors fenêtre de 30 secondes, un challenge différent ou une preuve modifiée.
 Le token et la clé dérivée ne sont jamais envoyés ni retournés ; la route
-refuse les en-têtes Authorization et Cookie. Un relais peut transmettre une
+refuse les en-têtes Authorization, Cookie et de transfert proxy, même
+lorsqu'il est invoqué directement hors du listener CLI. La base et le
+registre HALTED (génération du reçu, hash et clé de statut) sont relus
+après le calcul HMAC, avant la réponse ; une mutation intermédiaire
+interdit la preuve. Ce double contrôle ne prétend pas constituer un verrou
+sur l'état après le dernier SELECT. Un relais peut transmettre une
 demande de lecture valide, mais ne peut pas fabriquer une nouvelle preuve
 sans la clé. Cette lecture n'offre aucune garantie que l'état persiste
 après l'instantané, ni aucune autorisation de commande.
