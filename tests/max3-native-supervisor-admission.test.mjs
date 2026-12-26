@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,randomBytes,sign} from 'node:crypto';
 import {createServer} from 'node:net';
-import {nativeAdmissionScope,nativeAdmissionTranscript,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
+import {nativeAdmissionScope,nativeAdmissionTranscript,nativeAdmissionConfirmation,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-native-proof',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072,publicExponent:65537});
@@ -14,6 +14,7 @@ test('proof binds exact source, pairing, key generation and one nonce to the pin
  const transcript=nativeAdmissionTranscript(scope,nonce);
  assert.deepEqual(transcript,Buffer.concat([Buffer.from('MEL-MAX3-NATIVE-ADMISSION-V1\0','ascii'),scope,nonce]));
  const signature=sign('sha256',transcript,privateKey);
+ assert.notDeepEqual(nativeAdmissionConfirmation(scope,nonce),transcript);
  assert.equal(verifyNativeAdmissionProof({...options,nonce,signature}),true);
  for(const [key,value] of Object.entries({lab_id:'f1'.repeat(32),pairing_id:'f2'.repeat(16),device_id:'max3-lab-other',source_sha:'f3'.repeat(20),key_id:'f4'.repeat(16)}))
   assert.equal(verifyNativeAdmissionProof({...options,binding:{...binding,[key]:value},nonce,signature}),false,key);
@@ -43,7 +44,7 @@ test('real Windows pipe protocol accepts fresh proofs then permanently refuses r
     const nonce=bytes.subarray(32);seen.push(nonce.toString('hex'));
     const proof=sign('sha256',nativeAdmissionTranscript(scope,nonce),privateKey);
     socket.write(replay?previous:proof);previous=proof;
-   }else if(replied&&bytes.length===65){assert.equal(bytes[64],6);socket.end();}
+   }else if(replied&&bytes.length===65){assert.equal(bytes[64],6);socket.write(sign('sha256',nativeAdmissionConfirmation(scope,bytes.subarray(32,64)),privateKey));}
    else if(bytes.length>65)socket.destroy();
   });
  });
@@ -77,7 +78,7 @@ test('Windows native proof arriving after the absolute deadline fails closed', {
     const until=performance.now()+900;
     while(performance.now()<until){}
     socket.write(proof);
-   }else if(bytes.length===65){socket.end();}
+   }else if(bytes.length===65){socket.write(sign('sha256',nativeAdmissionConfirmation(scope,bytes.subarray(32,64)),privateKey));}
    else if(bytes.length>65)socket.destroy();
   });
  });
@@ -118,6 +119,44 @@ test('Windows rejects early disconnect, malformed full proof and oversized respo
    assert.equal(await check(),false,mode);
    assert.equal(requests,1,mode);
    if(mode!=='oversized')assert.equal(receipts,0,mode);
+  }finally{await new Promise(ok=>server.close(ok));}
+ }
+});
+
+
+test('Windows refuses authenticated proof without exact server confirmation', {skip:process.platform!=='win32'},async()=>{
+ for(const mode of ['missing','wrong','extra','initial-proof']){
+  const b={...binding,lab_id:randomBytes(32).toString('hex')};
+  const scope=nativeAdmissionScope(b);
+  const pipe='\\\\.\\pipe\\MEL-Max3-Admission-v1-'+scope.toString('hex');
+  let requests=0,receipts=0;
+  const server=createServer(socket=>{
+   let bytes=Buffer.alloc(0);
+   socket.on('error',()=>{});
+   socket.on('data',chunk=>{
+    bytes=Buffer.concat([bytes,chunk]);
+    if(bytes.length===64){
+     requests++;
+     socket.write(sign('sha256',nativeAdmissionTranscript(scope,bytes.subarray(32)),privateKey));
+    }else if(bytes.length===65){
+     receipts++;
+     if(mode==='missing')socket.destroy();
+     else {
+      const final=sign('sha256',mode==='initial-proof'?nativeAdmissionTranscript(scope,bytes.subarray(32,64)):
+        nativeAdmissionConfirmation(scope,bytes.subarray(32,64)),privateKey);
+      if(mode==='wrong')final[0]^=1;
+      socket.write(mode==='extra'?Buffer.concat([final,Buffer.from([1])]):final);
+     }
+    }
+   });
+  });
+  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(pipe,ok);});
+  const check=createNativeSupervisorAdmission({...options,binding:b});
+  try{
+   assert.equal(await check(),false,mode);
+   assert.equal(await check(),false,mode);
+   assert.equal(requests,1,mode);
+   assert.equal(receipts,1,mode);
   }finally{await new Promise(ok=>server.close(ok));}
  }
 });

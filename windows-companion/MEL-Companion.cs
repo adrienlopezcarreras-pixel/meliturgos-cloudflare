@@ -904,6 +904,7 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
     internal bool DiagnosticStopped { get { return stopped; } }
     bool started, disposed;
     static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
+    static readonly byte[] ConfirmDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0");
 
     [StructLayout(LayoutKind.Sequential)]
     struct SecurityAttributes { internal int length; internal IntPtr descriptor; internal int inherit; }
@@ -998,9 +999,32 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
         var write=pipe.BeginWrite(sig,0,sig.Length,null,null);
         if(!WaitBound(write,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_WRITE_TIMEOUT");
         pipe.EndWrite(write);
-        // Bounded receipt rather than unbounded WaitForPipeDrain.
+        // A receipt alone is not an admission. Keep the pipe open until
+        // the client receives an explicit server confirmation, and recheck
+        // the exact engine before emitting it. Never rely on EPIPE as proof.
         var ack=new byte[1];
         if(!ReadExact(ack,clock)||ack[0]!=6)throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
+        if(stopped||!job.IsExactEngineAdmissionLive())return;
+        var finalTranscript=new byte[ConfirmDomain.Length+request.Length];
+        Buffer.BlockCopy(ConfirmDomain,0,finalTranscript,0,ConfirmDomain.Length);
+        Buffer.BlockCopy(request,0,finalTranscript,ConfirmDomain.Length,request.Length);
+        byte[] confirmation=signer.SignData(finalTranscript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        if(confirmation.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
+        var confirmed=pipe.BeginWrite(confirmation,0,confirmation.Length,null,null);
+        if(!WaitBound(confirmed,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CONFIRM_TIMEOUT");
+        pipe.EndWrite(confirmed);
+        // Wait for the peer to consume the final frame and close. A normal
+        // Windows broken-pipe indication is allowed ONLY for this drain,
+        // never as admission in the client. Extra bytes and stalls fail closed.
+        var extra=new byte[1];
+        try{
+            var closing=pipe.BeginRead(extra,0,1,null,null);
+            if(!WaitBound(closing,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CLOSE_TIMEOUT");
+            if(pipe.EndRead(closing)!=0)throw new InvalidDataException("MAX3_NATIVE_ADMISSION_EXTRA_DATA");
+        }catch(IOException error){
+            int code=error.HResult&0xffff;
+            if(code!=109&&code!=232&&code!=233)throw;
+        }
     }
     void Loop()
     {
@@ -1009,7 +1033,14 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
                 var ar=pipe.BeginWaitForConnection(null,null);
                 while(!ar.AsyncWaitHandle.WaitOne(100))if(stopped||!job.IsExactEngineAdmissionLive())return;
                 pipe.EndWaitForConnection(ar);
-                try{Serve();}finally{if(pipe.IsConnected)pipe.Disconnect();}
+                Serve();
+                // Use a fresh first-instance protected pipe after the peer
+                // closes; do not Disconnect an in-flight libuv read/write.
+                lock(gate){
+                    pipe.Dispose();
+                    if(stopped||!job.IsExactEngineAdmissionLive())return;
+                    pipe=OpenPipe();
+                }
             }
         }catch(Exception error){lastFailure=error.GetType().Name;}finally{stopped=true;try{pipe.Dispose();}catch{}}
     }
@@ -6026,3 +6057,4 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         if(thread==null||thread.Join(9000)){key.Dispose();stopping.Dispose();}
     }
 }
+
