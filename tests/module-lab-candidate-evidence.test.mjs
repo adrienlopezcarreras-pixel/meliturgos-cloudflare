@@ -4,6 +4,7 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {verifyModuleLabCandidateEvidence} from '../src/modules/module-lab-candidate-evidence.js';
+import {verifyModuleLabReleaseEvidence} from '../src/modules/module-lab-release-evidence.js';
 
 const h=(s,a='sha256')=>createHash(a).update(s).digest('hex');
 const json=v=>JSON.stringify(v);
@@ -160,4 +161,126 @@ test('generation must be durable and unchanged throughout verification, abort ne
   await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_GENERATION_RECEIPT_CHANGED'});
   f.sql.exec("UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE',candidate_digest=NULL");
   await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_GENERATION_RECEIPT_REQUIRED'});
+});
+
+const releasePath='module-lab/release/v1/'+id+'.json';
+async function releaseFixture(t){
+  const f=fixture(t),releaseKey=keypair(),q=await f.verify();
+  const proof={grant_id:id,key_sha256:releaseKey.sha,owner,module_id:moduleId,repository,source_sha:source,
+    candidate_sha:sha,candidate_digest:q.candidate_digest,plan_sha256:q.plan_sha256,qualification_sha256:q.proof_sha256,
+    release_branch:'release/fixture',workflow_sha:'d'.repeat(40),run_id:12345,run_attempt:1,
+    owner_plan_id:'owner-plan-1',registry_intent:'REGISTER_ONLY',issued_at:Date.now()-1,expires_at:Date.now()+60_000};
+  const releaseMap=new Map();
+  const releaseStore={get:async k=>{
+    const v=releaseMap.get(k);return v===undefined?null:{size:Buffer.byteLength(v),body:new Response(v).body};
+  }};
+  const put=(overrides={},key=releaseKey)=>{
+    const p={...proof,...overrides};
+    // Independent Node signer, documented tuple, not the verifier's signing helper.
+    const msg=json(['mel.module-lab.registry-release-evidence.v1',p.grant_id,p.key_sha256,p.owner,p.module_id,
+      p.repository,p.source_sha,p.candidate_sha,p.candidate_digest,p.plan_sha256,p.qualification_sha256,
+      p.release_branch,p.workflow_sha,p.run_id,p.run_attempt,p.owner_plan_id,p.registry_intent,p.issued_at,p.expires_at]);
+    releaseMap.set(releasePath,json({proof:p,signature:sign('sha256',Buffer.from(msg),
+      {key:key.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64')}));
+  };
+  put();
+  const run={id:proof.run_id,run_attempt:1,repository:{full_name:repository},head_repository:{full_name:repository},
+    head_branch:'main',head_sha:proof.workflow_sha,path:'.github/workflows/deploy-cloudflare-release.yml',
+    event:'workflow_dispatch',display_title:'MEL owner owner-plan-1 '+sha+' release/fixture d0a0s0b0m0o0p1',
+    actor:{login:'owner'},triggering_actor:{login:'owner'},status:'completed',conclusion:'success'};
+  const names=['Require explicit production approval','Capture current production rollback target',
+    'Create verified pre-deploy production backup','Deploy exact approved SHA to production',
+    'Verify production HTTP','Prepare and prove production autonomy launch evidence'];
+  const job=(id,name,steps)=>({id,name,run_id:run.id,run_attempt:1,head_sha:proof.workflow_sha,
+    status:'completed',conclusion:'success',steps});
+  const steps=names.map((name,i)=>({name,number:i+1,status:'completed',conclusion:'success'}));
+  steps.push({name:'Automatic rollback on failed production verification',number:7,status:'completed',conclusion:'skipped'});
+  const jobs={total_count:2,jobs:[job(31,'deploy',steps),job(32,'post-release-health-gate / summary',
+    [{name:'Report exact post-release proof outcomes',number:1,status:'completed',conclusion:'success'}])]};
+  const calls=[];
+  const fetchImpl=async(url,init)=>{
+    calls.push({url,method:init.method,redirect:init.redirect});
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');
+    assert.equal(init.headers.Authorization,'Bearer fixture-read-token');
+    if(url==='https://api.github.com/repos/owner/repo/actions/runs/12345')return Response.json(run);
+    if(url==='https://api.github.com/repos/owner/repo/actions/runs/12345/attempts/1/jobs?per_page=100')return Response.json(jobs);
+    throw new Error('unexpected URL '+url);
+  };
+  const env={...f.env,MODULE_LAB_RELEASE_STORE:releaseStore,MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI:releaseKey.spki,
+    MODULE_LAB_RELEASE_REPOSITORY:repository,MODULE_LAB_RELEASE_GITHUB_TOKEN:'fixture-read-token',MEL_DEPLOYED_GIT_SHA:sha};
+  const verify=(overrides={})=>verifyModuleLabReleaseEvidence({env,actor:owner,grantId:id,reader:f.reader,fetchImpl,...overrides});
+  return {f,verify,env,put,run,jobs,calls,fetchImpl,releaseMap,releaseKey,proof};
+}
+test('real signed release evidence requires exact serving SHA and canonical read-only run and step metadata; never grants writes',async t=>{
+  const r=await releaseFixture(t),before=r.f.snapshot();
+  const result=await r.verify();
+  assert.equal(result.status,'RELEASE_EVIDENCE_VERIFIED_AWAITING_ATOMIC_REGISTRY_GATE');
+  assert.equal(result.candidate_sha,sha);
+  assert.equal(result.run_id,12345);assert.equal(result.deploy_job_id,31);assert.equal(result.post_release_job_id,32);
+  assert.equal(result.registry_write_allowed,false);assert.equal(result.activation_allowed,false);assert.equal(result.release_allowed,false);
+  assert.equal(r.calls.length,2);assert.equal(r.f.snapshot(),before);
+});
+test('release rejects unavailable trust, wrong serving SHA and registry activation intent before GitHub reads',async t=>{
+  const r=await releaseFixture(t);
+  await assert.rejects(r.verify({env:{...r.env,MODULE_LAB_RELEASE_GITHUB_TOKEN:''}}),{code:'MODULE_LAB_RELEASE_TRUST_NOT_CONFIGURED'});
+  await assert.rejects(r.verify({env:{...r.env,MODULE_LAB_RELEASE_STORE:r.env.MODULE_LAB_QUALIFICATION_STORE}}),{code:'MODULE_LAB_RELEASE_TRUST_NOT_CONFIGURED'});
+  await assert.rejects(r.verify({env:{...r.env,MEL_DEPLOYED_GIT_SHA:'f'.repeat(40)}}),{code:'MODULE_LAB_RELEASE_SCOPE_MISMATCH'});
+  r.put({registry_intent:'ACTIVATE'});await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_SCOPE_MISMATCH'});
+  assert.equal(r.calls.length,0);
+});
+test('release proof rejects signer reuse, altered qualification and invalid signature, even with a current candidate',async t=>{
+  const r=await releaseFixture(t);
+  for(const key of [r.f.admissionKey,r.f.qualificationKey]){
+    r.put({key_sha256:key.sha},key);
+    await assert.rejects(r.verify({env:{...r.env,MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI:key.spki}}),{code:'MODULE_LAB_RELEASE_KEY_NOT_INDEPENDENT'});
+  }
+  r.put({qualification_sha256:'a'.repeat(64)});
+  await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_QUALIFICATION_MISMATCH'});
+  r.put({},r.f.qualificationKey);
+  await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_SIGNATURE_INVALID'});
+  r.put({issued_at:1,expires_at:2});
+  await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_TIME_INVALID'});
+  r.put();r.releaseMap.set(releasePath,r.releaseMap.get(releasePath).replace('"grant_id":"g-1"','"grant_id":"g-1","grant_id":"g-1"'));
+  await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_NON_CANONICAL'});
+  assert.equal(r.calls.length,0);
+});
+test('a green workflow is insufficient without matching canonical ref, workflow SHA, attempt, owner and exact input title',async t=>{
+  const r=await releaseFixture(t);
+  const patches=[{head_sha:sha},{run_attempt:2},{head_branch:'candidate/example'},{path:'.github/workflows/other.yml'},
+    {event:'push'},{display_title:r.run.display_title.replace('p1','p0')},
+    {display_title:r.run.display_title.replace('d0a0','d1a0')},{actor:{login:'other'}},
+    {triggering_actor:{login:'other'}},{conclusion:'failure'},{head_repository:{full_name:'other/repo'}}];
+  for(const patch of patches){
+    const old={...r.run};Object.assign(r.run,patch);
+    await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_RUN_NOT_PROVEN'});
+    Object.assign(r.run,old);
+  }
+  assert.equal(r.calls.length,patches.length);
+});
+test('requires complete exact attempt job page, mandatory deploy steps and post-release success, rollback skipped',async t=>{
+  const r=await releaseFixture(t),d=r.jobs.jobs[0],post=r.jobs.jobs[1];
+  r.jobs.total_count=3;await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_JOB_PAGE_UNVERIFIED'});r.jobs.total_count=2;
+  d.head_sha=sha;await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_JOB_PAGE_UNVERIFIED'});d.head_sha=r.proof.workflow_sha;
+  d.run_attempt=2;await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_JOB_PAGE_UNVERIFIED'});d.run_attempt=1;
+  for(const s of d.steps.slice(0,-1)){s.conclusion='skipped';await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_STEP_NOT_PROVEN'});s.conclusion='success';}
+  d.steps[2].number=1;await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_STEP_ORDER_UNVERIFIED'});d.steps[2].number=3;
+  d.steps.at(-1).conclusion='success';await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_STEP_NOT_PROVEN'});d.steps.at(-1).conclusion='skipped';
+  post.conclusion='skipped';await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_JOB_NOT_PROVEN'});post.conclusion='success';
+  post.steps[0].conclusion='failure';await assert.rejects(r.verify(),{code:'MODULE_LAB_RELEASE_STEP_NOT_PROVEN'});
+});
+test('rejects redirects, malformed/oversize API bodies, abort, and evidence changed after remote reads',async t=>{
+  const r=await releaseFixture(t);
+  await assert.rejects(r.verify({fetchImpl:async()=>new Response(null,{status:302,headers:{Location:'https://other.invalid'}})}),
+    {code:'MODULE_LAB_RELEASE_GITHUB_READ_UNVERIFIED'});
+  await assert.rejects(r.verify({fetchImpl:async()=>new Response('x'.repeat(512001))}),{code:'MODULE_LAB_RELEASE_RECORD_INVALID'});
+  const c=new AbortController();c.abort();
+  await assert.rejects(r.verify({signal:c.signal}),{name:'AbortError'});
+  const fetchImpl=async(url,init)=>{const response=await r.fetchImpl(url,init);
+    if(url.includes('/jobs?'))r.put({owner_plan_id:'changed'});return response;};
+  await assert.rejects(r.verify({fetchImpl}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'});
+  r.put();
+  const fetchChanged=async(url,init)=>{const response=await r.fetchImpl(url,init);
+    if(url.includes('/jobs?'))r.f.sql.prepare('UPDATE module_lab_generation_claims SET candidate_digest=?').run('c'.repeat(64));
+    return response;};
+  await assert.rejects(r.verify({fetchImpl:fetchChanged}),{code:'MODULE_LAB_QUALIFICATION_SCOPE_MISMATCH'});
 });

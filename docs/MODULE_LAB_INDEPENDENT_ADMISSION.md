@@ -210,3 +210,47 @@ write, activation, rollout or release route is introduced. The resulting
 `activation_allowed=false,release_allowed=false,registry_write_allowed=false`.
 Actual independent report production, physical trust/custody and revocation,
 a separate exact-release authorization and atomic enforcement remain open.
+
+## Independent release evidence (private, read-only)
+
+A separate release signer and isolated MODULE_LAB_RELEASE_STORE are required,
+distinct from both admission and qualification. Configure
+MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI, MODULE_LAB_RELEASE_REPOSITORY and a
+read-only MODULE_LAB_RELEASE_GITHUB_TOKEN (Actions read access only).
+No production binding, token or public route is added here.
+
+At module-lab/release/v1/<grantId>.json the canonical compact JSON envelope
+contains proof and signature. The signed array starts with
+mel.module-lab.registry-release-evidence.v1, followed by values in this order:
+
+grant_id, key_sha256, owner, module_id, repository, source_sha, candidate_sha,
+candidate_digest, plan_sha256, qualification_sha256, release_branch,
+workflow_sha, run_id, run_attempt, owner_plan_id, registry_intent,
+issued_at, expires_at.
+
+The encoding and P-256 signature format are the same as qualification.
+The proof is valid for a maximum of 15 minutes. registry_intent must be
+REGISTER_ONLY. The candidate must equal the server-configured
+MEL_DEPLOYED_GIT_SHA, not a requester-supplied value. This pin is not a
+network observation of every production instance.
+
+The verifier recomputes independent candidate evidence before and after
+reading GitHub Actions metadata on the fixed GitHub API host, with redirects
+refused. The run must be the canonical deploy-cloudflare-release.yml on main,
+explicitly dispatched and triggered by the repository owner, completed and
+successful at the exact signed workflow SHA and attempt. The canonical
+display title must bind owner plan ID, candidate SHA, release branch and the
+standard manual production mode (d0a0s0b0m0o0p1); other modes are refused.
+The exact attempt must provide a complete jobs page, successful deploy job,
+approval, rollback capture, backup, exact deploy, HTTP verification and
+autonomy evidence steps in order, rollback skipped, and successful
+post-release-health-gate / summary reporting exact proof outcomes.
+The release proof bytes and server pin must remain unchanged.
+
+This is read-only evidence validation, not a registry transaction or a
+deployment authorization. The result
+RELEASE_EVIDENCE_VERIFIED_AWAITING_ATOMIC_REGISTRY_GATE leaves activation,
+release and registry writes false. Real signer custody, CI execution against
+the live service, production pin attestation and atomic registry enforcement
+remain necessary. Fixture tests use signed local records and simulated
+GitHub responses; they do not prove a live deployment.

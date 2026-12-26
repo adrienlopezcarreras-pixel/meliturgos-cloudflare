@@ -219,5 +219,7 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
   return {status:'CANDIDATE_EVIDENCE_VERIFIED_RELEASE_UNPROVEN',grant_id:grantId,module_id:p.module_id,
     source_sha:p.source_sha,candidate_sha:p.candidate_sha,candidate_digest:p.candidate_digest,
     plan_sha256:p.plan_sha256,proof_sha256:await hash(bytes),reports,
+    owner:p.owner,repository:p.repository,branch:p.branch,
+    admission_key_sha256:row.key_sha256,qualification_key_sha256:keySha,
     activation_allowed:false,release_allowed:false,registry_write_allowed:false};
 }

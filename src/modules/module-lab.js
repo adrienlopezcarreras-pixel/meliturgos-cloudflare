@@ -35,3 +35,6 @@ export { generateReservedModuleLabCandidate, createModuleLabIsolatedGenerator } 
 
 // Independent candidate evidence is read-only and never grants release authority.
 export { verifyModuleLabCandidateEvidence } from './module-lab-candidate-evidence.js';
+
+// Verification of completed exact owner releases; no registry mutation.
+export { verifyModuleLabReleaseEvidence } from './module-lab-release-evidence.js';
