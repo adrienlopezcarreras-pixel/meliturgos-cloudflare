@@ -92,3 +92,10 @@ Le commit `5d63837c` corrige le chemin de reconstruction qui repartait du candid
 5. Intégrer les huit PR dépendantes dans l'ordre autorisé, qualifier et signer le moteur final (version intégrée approuvée **au minimum 1.5.52**, conformément à `MIN_VERSION` de `preflight_final_companion.py` ; 1.5.51 est refusée), vérifier sa distribution, reconstruire avec le nouvel input exact, requalifier le paquet et tous les modules utiles. Aucune diffusion avant preuve de recette et approbation indépendante.
 
 Toutes les validations notées comme isolées ou synthétiques restent de portée limitée. VIA n'est pas déclarée définitivement réparée.
+
+
+### Recette réelle 4.2.5 — relance NON qualifiée
+
+Conversation dédiée, Firefox normal, suggestion grise visible, champ vide, réponse assistant reconnue : 0/1 après 5 tentatives. Arrêt confirmé, aucun message ni doublon. Le compteur d'essais est incrémenté après insertion et identification du bouton, avant sauvegarde durable et revalidation. Le motif exact n'a pas encore été capturé ; le journal l'effaçait sous les comptes à rebours. La 4.2.6 **diagnostic uniquement, non signée** conserve un code fixe et arrête le suivi en cas de refus après armement, sans relâcher les protections. 24/24 tests simulés, SHA-256 XPI non signé `ccefe40b7755f9ae331fd83da761d05373c3b46e5642ce035890501631f686c1`.
+
+`python test_classic_real_extension_session.py <Firefox> <XPI-non-signé-exact-425-ou-426> <nouveau-dossier>` : véritable API de messagerie WebExtension, stockage de session du navigateur, clic dans DOM synthétique, vrai brouillon et restauration d'onglet non confirmé. Extension temporaire dédiée à loopback uniquement ; contrôles d'identité/conversation et code d'envoi conservés ; périmètre hôte adapté à la fixture et intégration native exclue. Ne pas confondre avec test de production/relance ChatGPT. [CI Windows privée](https://github.com/adrienlopezcarreras-pixel/gamedev-private-builds/actions/runs/51985490090) : première tentative stoppée avant exécution (Defender non actif), relance sans modifier les contrôles. Aucun déploiement, rebind, ni signature finale autorisés sur cette seule preuve.
