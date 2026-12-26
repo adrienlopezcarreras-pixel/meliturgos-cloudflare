@@ -188,5 +188,7 @@ test('actual second-account fixture is confined to disposable hosted Windows CI,
   assert.match(ps,/RUNNER_ENVIRONMENT -ceq 'github-hosted'/);
   assert.match(harness,/if\(hosted&&!recovery\)/);
   assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK/);
-  assert.doesNotMatch(script,/Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
+  assert.match(script,/Arguments.Length -gt 700/);
+  assert.match(script,/WriteAllText\(\$childFile,\$child/);
+  assert.doesNotMatch(script,/EncodedCommand|Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
 });

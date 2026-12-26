@@ -590,3 +590,11 @@ Le marqueur `MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK` est exigé par le
 harnais Node et remonté au journal de CI. Il ne prouve pas l'absence d'accès
 administrateur, les droits du compte physique, la garde du signataire, le
 confinement de tout le runtime ou l'installation de MAX3.
+
+Correction du premier essai multi-comptes : job 160545587018 (run 51926503940)
+refus du `Process.Start` credentialé « The parameter is incorrect », avant
+exécution du processus enfant. La fixture utilise maintenant un fichier
+PowerShell synthétique sous l'ACL racine témoin (second compte en lecture/
+exécution uniquement), lancé par une ligne courte bornée à 700 caractères.
+Pas de modification de politique d'exécution ou de privilèges. Le succès
+réel du nouvel essai reste obligatoire.

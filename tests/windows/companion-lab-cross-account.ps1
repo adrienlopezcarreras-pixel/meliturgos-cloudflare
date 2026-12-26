@@ -11,6 +11,7 @@ function Test-LabCrossAccountOnHostedRunner([byte[]]$EnvelopeBytes, $Enrollment,
   $base=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ('max3-cross-fixture-'+[Guid]::NewGuid().ToString('N'))
   $root=Join-Path $base 'MEL-Max3-Lab';$leaf=Join-Path $root 'lab-credential-v1.json'
   $control=Join-Path $base 'readable-fixture.txt'
+  $childFile=Join-Path $base 'cross-account-child.ps1'
   try {
     $created=New-LocalUser -Name $name -Password $password -Description 'Disposable MAX3 hosted CI fixture' -ErrorAction Stop
     $lab=[Security.Principal.SecurityIdentifier]::new($Enrollment.lab_sid)
@@ -91,10 +92,14 @@ Write-Output 'MAX3_LAB_CROSS_ACCOUNT_CHILD_OK'
 '@
     $child=$child.Replace('__SID__',$other.Value).Replace('__LEAF__',$leaf64).Replace('__CONTROL__',$control64)
     $child=$child.Replace('__CIPHER__',$cipher).Replace('__ENTROPY__',$entropy)
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    # A long encoded script exceeds the credentialed Windows launch boundary.
+    # Store only synthetic fixture code in the parent directory whose ACL
+    # grants the secondary SID read/execute, never write.
+    [IO.File]::WriteAllText($childFile,$child,[Text.UTF8Encoding]::new($true))
     $psi=[Diagnostics.ProcessStartInfo]::new()
     $psi.FileName=Join-Path $PSHOME 'powershell.exe'
-    $psi.Arguments='-NoProfile -NonInteractive -EncodedCommand '+$encoded
+    $psi.Arguments='-NoProfile -NonInteractive -File +$childFile+'
+    if ($psi.Arguments.Length -gt 700) { throw 'MAX3_LAB_CROSS_ACCOUNT_ARGUMENTS_TOO_LONG' }
     $psi.UserName=$name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
     $psi.WorkingDirectory=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
     $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
