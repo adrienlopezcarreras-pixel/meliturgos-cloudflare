@@ -69,4 +69,39 @@ Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' } 'MAX3_LAB_WORKE
 $script:CompanionContext.IsLaboratory = $false
 [void](Invoke-MelJson -Path '/synthetic-result')
 Assert-Test ($script:LastCall.Production -and -not $script:LastCall.RedirectBound) 'production transport unchanged'
+
+# Test the real local consent parser and strict server authority on isolated fixtures.
+$function = $ast.Find({
+  param($node)
+  $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-LocalRemoteAccess'
+}, $true)
+if (-not $function) { throw 'LAB_AUTHORITY_FUNCTION_MISSING' }
+. ([scriptblock]::Create($function.Extent.Text))
+$script:CompanionContext.IsLaboratory = $true
+function Invoke-MelJson { param($Path, $Method, $TimeoutSec) return $script:AuthorityFixture }
+function Check-AuthorityCase([string]$Name,[string]$Authority,[string]$Consent,[string]$Expected,[bool]$Stop=$false) {
+  $script:AuthorityFixture = ConvertFrom-Json -InputObject $Authority
+  Set-Content -LiteralPath $ConfigPath -Value $Consent -Encoding UTF8
+  $script:MelExitRequested = $Stop
+  $actual = ''
+  try { Assert-ActiveRemoteCommand 'test-command' } catch { $actual = $_.Exception.Message }
+  Assert-Test ($actual -ceq $Expected) ('strict authority: ' + $Name + ' result=' + $actual)
+}
+$ConfigPath = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('mel-lab-auth-' + [guid]::NewGuid().ToString('N') + '.json'))
+try {
+  $valid = '{"ok":true,"permitted":true}'
+  $consent = '{"remote_access_enabled":true}'
+  Check-AuthorityCase 'valid' $valid $consent ''
+  Check-AuthorityCase 'string authority' '{"ok":"true","permitted":"true"}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
+  Check-AuthorityCase 'numeric authority' '{"ok":1,"permitted":1}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
+  Check-AuthorityCase 'missing authority' '{"ok":true}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
+  Check-AuthorityCase 'string consent' $valid '{"remote_access_enabled":"true"}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'numeric consent' $valid '{"remote_access_enabled":1}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'missing consent' $valid '{}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'revoked' '{"ok":true,"permitted":false}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
+  Check-AuthorityCase 'STOP' $valid $consent 'COMPUTER_LOCAL_STOP_ACTIVE' $true
+} finally {
+  $script:MelExitRequested = $false
+  if (Test-Path -LiteralPath $ConfigPath) { Remove-Item -LiteralPath $ConfigPath -Force }
+}
 Write-Output 'COMPANION_LAB_TRANSPORT_OK'
