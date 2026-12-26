@@ -40,7 +40,7 @@ test('exact authenticated request, body and response without bearer disclosure',
   const responseBody=new TextEncoder().encode('{"ok":true}');
   const response=await makeLabCommandResponse({binding,secret,request,requestBody:body,status:200,body:responseBody,now});
   assert.ok(!JSON.stringify(response).includes(secret));
-  const verified=await verifyLabCommandResponse({binding,secret,request,requestBody:body,response,body:responseBody,now});
+  const verified=await verifyLabCommandResponse({binding,secret,request,requestBody:body,response,status:200,body:responseBody,now});
   assert.equal(verified.status,200);
   assert.deepEqual(verified.body,responseBody);
 });
@@ -119,4 +119,22 @@ test('verified body is an independent byte snapshot',async()=>{
   original.fill(0);
   const checked=await pending;
   assert.deepEqual(checked.body,body);
+});
+
+test('actual HTTP context and delayed nonce claim cannot authorize dispatch',async()=>{
+  const r=await make();let claims=0;
+  const claimNonce=async()=>{claims++;return true;};
+  for(const extra of [{method:'GET'},{path:'/api/computer/v1/heartbeat'},{method:undefined},{path:undefined}])
+    await assert.rejects(accept(r,{claimNonce,...extra}),{code:'MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH'});
+  assert.equal(claims,0);
+  let time=now;
+  await assert.rejects(accept(r,{clock:()=>time,claimNonce:async()=>{time+=30001;return true;}}));
+  const valid=await accept(r);assert.equal(valid.owner_authorized,false);
+  let reads=0;const strange={...r};Object.defineProperty(strange,'proof',{get(){reads++;return r.proof;}});
+  await assert.rejects(accept(strange));assert.equal(reads,0);
+  const responseBody=new TextEncoder().encode('{"ok":true}');
+  const params={binding,secret,request:r,requestBody:body,status:200,body:responseBody,now};
+  const response=await makeLabCommandResponse(params);
+  await assert.rejects(verifyLabCommandResponse({...params,response,status:201}),{code:'MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH'});
+  await assert.rejects(verifyLabCommandResponse({...params,response,status:undefined}),{code:'MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH'});
 });

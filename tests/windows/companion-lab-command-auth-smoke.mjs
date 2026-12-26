@@ -22,16 +22,17 @@ $request=New-Max3LabCommandRequestProof $binding $key '${nonce}' '${method}' '${
 if ($request.proof -cne '${request.proof}' -or $request.body_sha256 -cne '${request.body_sha256}') {throw 'MAX3_COMMAND_CROSS_LANGUAGE_REQUEST_MISMATCH'}
 $response=${asTable(response)}
 $responseBytes=[Convert]::FromBase64String('${responseBody.toString('base64')}')
-Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now}
+Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now} 200
 $rejected=$false
-try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response ([byte[]]@(1)) ${now} } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID' }
+try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response ([byte[]]@(1)) ${now} 200 } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID' }
 if (-not $rejected){throw 'MAX3_COMMAND_RESPONSE_TAMPER_ACCEPTED'}
 $rejected=$false
-try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes (${now}+30001) } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_REQUEST_INVALID' }
+try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes (${now}+30001) 200 } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_REQUEST_INVALID' }
 if (-not $rejected){throw 'MAX3_COMMAND_EXPIRED_RESPONSE_ACCEPTED'}
 $rejected=$false
+try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now} 201; throw 'MAX3_COMMAND_STATUS_TAMPER_ACCEPTED' } catch { if ($_.Exception.Message -cne 'MAX3_LAB_COMMAND_HTTP_CONTEXT_MISMATCH') {throw} }
 $response.status=302
-try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now} } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_RESPONSE_INVALID' }
+try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now} 200 } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_RESPONSE_INVALID' }
 if (-not $rejected){throw 'MAX3_COMMAND_REDIRECT_ACCEPTED'}
 Write-Output 'MAX3_LAB_COMMAND_AUTH_WINDOWS_OK'
 `;
