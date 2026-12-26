@@ -742,3 +742,23 @@ authentification ordinaire et mauvais Host. La CI Windows exécute ces
 tests en plus des tests natifs PowerShell/ACL/DPAPI déjà présents.
 Ce résultat n'est pas une installation ou qualification physique du
 laboratoire, ni une preuve de transport des commandes MAX3.
+
+### Qualification bout à bout du listener persistant et du client natif
+
+Une nouvelle étape Windows hébergée raccorde le CLI réel du listener au
+client PowerShell réel (pas le serveur HTTP de fixture). Le test provisionne
+un fichier SQLite jetable et un répertoire client distinct. Il lance le CLI
+en mode appairage, puis un premier processus PowerShell qui établit la
+preuve, protège le jeton DPAPI CurrentUser et l'enregistre via le stockage
+NTFS protégé. Le processus du listener est arrêté ; le CLI est relancé en
+mode état arrêté, sans secret ou expiration d'appairage. Un second processus
+PowerShell rouvre le fichier et authentifie deux challenges d'état frais.
+Le test compare les SHA-256 du fichier SQLite et de l'enveloppe avant/après
+la lecture et contrôle le reçu unique, le hash de jeton concordant, STOP,
+l'absence de heartbeat/capacités et de table de commandes. Aucun token brut
+n'est écrit ou retourné. Le test exige un runner Windows hébergé, ne modifie
+pas le profil de production et utilise un record d'autorité synthétique.
+Les tests séparés de deux vrais comptes Windows et de refus de rejeu restent
+inchangés. Cette nouvelle étape doit réussir sur le SHA exact avant de
+revendiquer la qualification de ce parcours ; elle n'atteste pas l'autorité
+propriétaire, la machine physique ou le transport de commandes.
