@@ -14,6 +14,8 @@ foreach ($name in @('Assert-CompanionLabRequest','Invoke-MelJson', 'Assert-Activ
 function Assert-Test([bool]$Condition, [string]$Message) {
   if (-not $Condition) { throw ('LAB_TRANSPORT_FAILED:' + $Message) }
 }
+. (Join-Path $PSScriptRoot '..\..\scripts\max3-lab-command-auth.ps1')
+function Invoke-Max3LabAuthenticatedHttp { throw 'UNEXPECTED_REAL_HTTP' }
 $script:HeadersCount = 0
 $script:LabCalls = 0
 function Headers { $script:HeadersCount++; return @{ 'X-MEL-Computer-ID' = 'synthetic-device' } }
@@ -33,7 +35,9 @@ $script:MelExitRequested = $false
 $script:CompanionContext = [pscustomobject]@{ IsLaboratory = $true; RequiredServer = 'http://127.0.0.1:17693' }
 $Server = 'http://127.0.0.1:17693'
 $ComputerId = 'max3-lab-fixture'
-$Token = 'a' * 43
+$script:CompanionContext | Add-Member -NotePropertyName CommandBinding -NotePropertyValue @{lab_id=('a1'*32);pairing_id=('b2'*16);device_id=$ComputerId;source_sha=('c3'*20);key_id=('d4'*16)}
+$script:CompanionContext | Add-Member -NotePropertyName CommandKey -NotePropertyValue ([byte[]]@(1..32 | ForEach-Object {229}))
+$Token = 'production-token-must-not-be-used'
 [void](Invoke-MelJson -Path '/api/computer/v1/commands')
 Assert-Test ($script:LastCall.Path -ceq '/api/computer/v1/commands' -and
   $script:LastCall.Method -ceq 'GET' -and -not $script:LastCall.Production) 'local GET'
@@ -59,9 +63,13 @@ Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' -Body @{} } 'MAX3
 $ComputerId = 'production-device'
 Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' } 'MAX3_LAB_WORKER_IDENTITY_INVALID'
 $ComputerId = 'max3-lab-fixture'
-$Token = 'invalid-token'
+$savedKey = $script:CompanionContext.CommandKey
+$script:CompanionContext.CommandKey = $null
 Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' } 'MAX3_LAB_WORKER_IDENTITY_INVALID'
-$Token = 'a' * 43
+$script:CompanionContext.CommandKey = $savedKey
+Remove-Item Function:\Invoke-Max3LabAuthenticatedHttp
+Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' } 'MAX3_LAB_WORKER_TRANSPORT_UNAVAILABLE'
+function Invoke-Max3LabAuthenticatedHttp { throw 'UNEXPECTED_REAL_HTTP' }
 $Server = 'https://production.example'
 Reject-Test { Invoke-MelJson -Path '/api/computer/v1/commands' } 'MAX3_LAB_WORKER_ENDPOINT_INVALID'
 $script:CompanionContext.RequiredServer = $Server
