@@ -5,7 +5,7 @@ import { handleChatObjective } from '../../src/api/chat-objective-api.js';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import { onRequestGet } from '../../src/pages/mvp-interface-v3.js';
 import { onRequestGet as onProfessorGet } from '../../src/pages/full-interface-v2.js';
-import { OBJECTIVE_PANEL_SOURCE } from '../../src/pages/objective-panel-runtime.js';
+import { OBJECTIVE_TRACKING_SOURCE } from '../../src/pages/objective-tracking-runtime.js';
 import { NORMAL_RUNTIME_SOURCE } from '../../src/pages/mvp-runtime.js';
 
 test('a chat objective becomes a short followable list', () => {
@@ -76,7 +76,12 @@ test('objective panel is absent in both chats while Professor still persists obj
   }
   assert.equal(professor.includes("if(originalText&&source!=='code-auto'"), true);
   assert.equal(professor.includes('function maybeTrackObjective'), true);
-  assert.equal(professor.includes('readObjective()'), true);
-  assert.equal(OBJECTIVE_PANEL_SOURCE.includes('/api/chat/objective/step'), true);
-  assert.equal(OBJECTIVE_PANEL_SOURCE.includes('const melQueueMessage=queueMessage'), false);
+  // The retired panel's reader and step editor must not ship to the browser.
+  // Server-side step behavior is covered by the preceding API/plan tests.
+  assert.equal(professor.includes(OBJECTIVE_TRACKING_SOURCE), true);
+  assert.equal(professor.includes('readObjective()'), false);
+  assert.equal(professor.includes('/api/chat/objective/step'), false);
+  assert.equal(OBJECTIVE_TRACKING_SOURCE.includes("method:'POST'"), true);
+  assert.equal(OBJECTIVE_TRACKING_SOURCE.includes('/api/chat/objective'), true);
+  assert.equal(OBJECTIVE_TRACKING_SOURCE.includes('const melQueueMessage=queueMessage'), false);
 });
