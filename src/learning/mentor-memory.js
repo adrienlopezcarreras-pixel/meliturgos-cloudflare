@@ -1,4 +1,5 @@
 import { migrate } from '../persistence/migrations.js';
+import { isRetiredCouncilExperience } from './retired-council-experience.js';
 
 const fallback = [];
 const MAX_LESSON = 8000;
@@ -385,7 +386,7 @@ export class MentorMemoryRepository {
   async experienceContext(goal, { limit = 10 } = {}) {
     const boundedLimit = Math.max(1, Math.min(20, Number(limit) || 10));
     const rows = await this.recent({ limit: Math.max(20, Math.min(500, boundedLimit * 12)), kind: EXPERIENCE_KIND });
-    const ranked = relevance(goal, rows).slice(0, boundedLimit).map(({ row }) => {
+    const ranked = relevance(goal, rows.filter(row => !isRetiredCouncilExperience(row))).slice(0, boundedLimit).map(({ row }) => {
       const meta = experienceMetadata(row);
       return {
         id: row.id,
@@ -412,7 +413,7 @@ export class MentorMemoryRepository {
       limit: Math.max(10, Math.min(200, Number(limit) * 8 || 80)),
       omitCoderObservations: true,
     });
-    const trusted = rows.filter(isTrustedRow);
+    const trusted = rows.filter(row => isTrustedRow(row) && !isRetiredCouncilExperience(row));
     const scored = relevance(goal, trusted);
     return scored.slice(0, Math.max(1, Math.min(20, Number(limit) || 10))).map(x => x.row);
   }

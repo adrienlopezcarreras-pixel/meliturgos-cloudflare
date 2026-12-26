@@ -1,244 +1,154 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ProviderPool } from '../src/augmentio/provider-pool.js';
-import { ZERO_EURO_POLICY } from '../src/augmentio/zero-euro-governor.js';
-import { runModuleLabPipeline } from '../src/modules/module-development-pipeline.js';
+import { inspectModuleLabRequest, runModuleLabPipeline } from '../src/modules/module-development-pipeline.js';
+import { assertModuleLabArtifacts } from '../src/modules/module-lab-artifacts.js';
 
-function verifiedFree(id) {
-  return Object.freeze({
-    verified: true,
-    addedCost: 0,
-    source: 'gen2-16-pipeline-test',
-    authorization: Object.freeze({
-      approved: true,
-      policy: ZERO_EURO_POLICY,
-      authority: 'gen2-16-pipeline-test',
-      adapter_id: id,
-      provider: 'test',
-      model: id,
-    }),
-  });
-}
+const goal = 'Vérifier la cohérence du module';
+const inspect = async () => ({ status: 'COMPLETE', evidence: ['src/modules/module-lab.js'] });
+const forbid = () => assert.fail('an unqualified pipeline must not execute a downstream adapter');
+const forbiddenAdapters = {
+  spec: forbid, generate: forbid, validate: forbid, test: forbid,
+  sandbox: forbid, securityReview: forbid,
+  pool: { invoke: forbid }, authorize: forbid, loadAuthorization: forbid,
+};
 
-function provider(id, calls) {
-  return {
-    id,
-    providerId: 'test',
-    modelId: id,
-    capabilities: ['GENERAL'],
-    priority: id === 'a' ? 2 : 1,
-    estimatedCost: 0,
-    costProvenance: verifiedFree(id),
-    enabled: true,
-    healthStatus: 'HEALTHY',
-    health: async () => 'HEALTHY',
-    invoke: async ({ context = {} }) => {
-      calls.push({ id, purpose: context.purpose || '', role: context.council_role || '' });
-      return {
-        text: context.purpose === 'mel-council-synthesis'
-          ? 'synthèse MEL: réutiliser, tester, fail-closed'
-          : `avis indépendant ${id}`,
-        provenance: { provider: 'test', model: id },
-      };
-    },
-  };
-}
-
-function successfulAdapters(order) {
-  return {
-    inspect: async () => {
-      order.push('inspect');
-      return { status: 'COMPLETE', evidence: ['src/modules/module-lab.js'] };
-    },
-    spec: async () => {
-      order.push('spec');
-      return {
-        status: 'COMPLETE',
-        module_id: 'fixture.module',
-        acceptance_criteria: ['candidate generated', 'tests pass'],
-      };
-    },
-    generate: async () => {
-      order.push('generate');
-      return { status: 'GENERATED', candidate_ref: 'candidate/fixture-module' };
-    },
-    validate: async () => {
-      order.push('validate');
-      return { status: 'PASS' };
-    },
-    test: async () => {
-      order.push('test');
-      return { status: 'PASS', tests_run: 4, tests_failed: 0 };
-    },
-    sandbox: async () => {
-      order.push('sandbox');
-      return { status: 'PASS' };
-    },
-    securityReview: async () => {
-      order.push('securityReview');
-      return { status: 'PASS', blocking_findings: false };
-    },
-  };
-}
-
-test('GEN2-16 pipeline enforces Council -> inspection -> spec -> generation -> validation -> tests -> sandbox -> security', async () => {
-  const calls = [];
-  const pool = new ProviderPool([provider('a', calls), provider('b', calls)]);
-  const order = [];
-  const result = await runModuleLabPipeline({
-    env: {},
-    goal: 'ajouter une capacité de test',
-    pool,
-    ...successfulAdapters(order),
-  });
-
+test('Module Lab collects read-only inspection without providers or mutation authority', async () => {
+  const result = await inspectModuleLabRequest({ goal, inspect, ...forbiddenAdapters });
   assert.equal(result.ok, true);
-  assert.equal(result.status, 'CANDIDATE');
+  assert.equal(result.status, 'INSPECTED_AWAITING_AUTHORIZATION');
+  assert.equal(result.preflight.provider_invocation_attempted, false);
+  assert.equal(result.preflight.code_inspection_allowed, true);
+  assert.equal(result.code_generation_allowed, false);
+  assert.equal(result.development_allowed, false);
   assert.equal(result.activation_allowed, false);
   assert.equal(result.release_gate_required, true);
-  assert.equal(result.module_id, 'fixture.module');
-  assert.deepEqual(order, ['inspect', 'spec', 'generate', 'validate', 'test', 'sandbox', 'securityReview']);
-  assert.deepEqual(
-    result.stages.map(row => row.stage),
-    ['AI_STATE_OF_PLAY', 'INSPECTION', 'PLAN_GATE', 'SPEC', 'GENERATE', 'VALIDATE', 'TEST', 'SANDBOX', 'SECURITY_REVIEW'],
-  );
-  assert.ok(calls.some(row => row.purpose === 'state-of-play-before-development'));
-  assert.ok(calls.some(row => row.purpose === 'mel-council-synthesis'));
+  assert.deepEqual(result.stages, [
+    { stage: 'INSPECTION', status: 'PASS' },
+    { stage: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION', status: 'BLOCKED' },
+  ]);
+  assert.equal(result.candidate_ref, undefined);
 });
 
-test('GEN2-16 pipeline cannot generate before completed code inspection', async () => {
-  const calls = [];
-  const pool = new ProviderPool([provider('a', calls), provider('b', calls)]);
-  let generated = false;
-  const adapters = successfulAdapters([]);
-  adapters.inspect = async () => ({ status: 'PARTIAL', evidence: [] });
-  adapters.generate = async () => {
-    generated = true;
-    return { status: 'GENERATED', candidate_ref: 'candidate/should-not-run' };
-  };
-
-  await assert.rejects(
-    () => runModuleLabPipeline({ env: {}, goal: 'test fail closed inspection', pool, ...adapters }),
-    error => error.code === 'MODULE_LAB_INSPECTION_INCOMPLETE',
-  );
-  assert.equal(generated, false);
+test('legacy development entrypoint cannot invoke any downstream stage after inspection', async () => {
+  let inspected = 0;
+  await assert.rejects(runModuleLabPipeline({ goal, ...forbiddenAdapters,
+    inspect: async () => { inspected++; return inspect(); },
+    authorization: { approved: true },
+    council: { status: 'COMPLETE', approved: true },
+  }), {code:'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'});
+  assert.equal(inspected, 1);
 });
 
-test('GEN2-16 pipeline blocks candidate status when tests fail', async () => {
-  const calls = [];
-  const pool = new ProviderPool([provider('a', calls), provider('b', calls)]);
-  const adapters = successfulAdapters([]);
-  adapters.test = async () => ({ status: 'FAIL', tests_run: 3, tests_failed: 1 });
-
-  await assert.rejects(
-    () => runModuleLabPipeline({ env: {}, goal: 'test fail closed tests', pool, ...adapters }),
-    error => error.code === 'MODULE_LAB_TESTS_FAILED',
-  );
-});
-
-test('GEN2-16 pipeline blocks candidate status on security findings', async () => {
-  const calls = [];
-  const pool = new ProviderPool([provider('a', calls), provider('b', calls)]);
-  const adapters = successfulAdapters([]);
-  adapters.securityReview = async () => ({ status: 'PASS', blocking_findings: true });
-
-  await assert.rejects(
-    () => runModuleLabPipeline({ env: {}, goal: 'test fail closed security', pool, ...adapters }),
-    error => error.code === 'MODULE_LAB_SECURITY_REVIEW_FAILED',
-  );
-});
-
-const moduleFixture = (adapters,options={}) => runModuleLabPipeline({
-  env:{},goal:'Vérifier la cohérence du module',pool:new ProviderPool([provider('a',[]),provider('b',[])]),
-  ...successfulAdapters([]), ...adapters,...options,
-});
-
-test('GEN2-16 rejects incomplete, fractional and coerced results before sandbox',async()=>{
-  for(const test of [{tests_run:1},{tests_run:'4',tests_failed:0},{tests_run:0.5,tests_failed:0},
-    {tests_run:4,tests_failed:null},{tests_run:true,tests_failed:false},{tests_run:3,tests_failed:'0'}]){
-    let ran=false;
-    await assert.rejects(moduleFixture({test:async()=>({status:'PASS',...test}),
-      sandbox:async()=>{ran=true;return {status:'PASS'};}}),{code:'MODULE_LAB_TESTS_FAILED'});
-    assert.equal(ran,false);
+test('inspection rejects missing, partial and malformed proof before any later adapter', async () => {
+  for (const artifact of [null, {status:'PARTIAL',evidence:['path']}, {status:'COMPLETE',evidence:[]}, {status:'COMPLETE',evidence:'path'}]) {
+    await assert.rejects(runModuleLabPipeline({goal, ...forbiddenAdapters,inspect:async()=>artifact}),
+      {code:'MODULE_LAB_INSPECTION_INCOMPLETE'});
+  }
+  await assert.rejects(inspectModuleLabRequest({goal}), {code:'MODULE_LAB_ADAPTER_REQUIRED'});
+  for (const key of ['authorized','development_allowed','code_generation_allowed','activation_allowed']) {
+    await assert.rejects(inspectModuleLabRequest({goal,inspect:async()=>({status:'COMPLETE',evidence:['path'],[key]:true})}),
+      {code:'MODULE_LAB_INSPECTION_AUTHORITY_INVALID'});
   }
 });
 
-test('GEN2-16 requires explicit nonblocking security review',async()=>{
-  for(const blocking_findings of [undefined,null,0,'false',[]]){
-    await assert.rejects(moduleFixture({securityReview:async()=>({status:'PASS',blocking_findings})}),
-      {code:'MODULE_LAB_SECURITY_REVIEW_FAILED'});
-  }
+test('inspection refuses oversized or secret-like artifacts and a cancelled signal', async () => {
+  await assert.rejects(inspectModuleLabRequest({goal,inspect:async()=>({status:'COMPLETE',evidence:['x'.repeat(100_000)]})}),{code:'MODULE_LAB_ARTIFACT_TOO_LARGE'});
+  await assert.rejects(inspectModuleLabRequest({goal,inspect:async()=>({status:'COMPLETE',evidence:['password=example']})}),{code:'MODULE_LAB_SECRET_LIKE_ARTIFACT'});
+  const c=new AbortController(); c.abort();
+  await assert.rejects(inspectModuleLabRequest({goal,signal:c.signal,inspect:forbid}),{name:'AbortError'});
+  const during=new AbortController();
+  await assert.rejects(inspectModuleLabRequest({goal,signal:during.signal,inspect:async()=>{during.abort();return inspect();}}),{name:'AbortError'});
 });
 
-test('GEN2-16 LOCAL_ONLY never reaches an independent provider or turns a degraded inspection into approval',async()=>{
-  for(const selection of [{env:{MEL_AUTONOMY_ENGINE:'MAX2_ONLY'}},{env:{MEL_INFERENCE:'LOCAL_ONLY'}},
+test('LOCAL_ONLY remains local and inspection cannot rewrite the original preflight grant', async () => {
+  for (const selection of [{env:{MEL_AUTONOMY_ENGINE:'MAX2_ONLY'}},{env:{MEL_INFERENCE:'LOCAL_ONLY'}},
     {env:{MEL_INFERENCE:'local-pc'}},{context:{execution_policy:'LOCAL_ONLY'}},
-    {context:{work_dag:{max2_execution_policy:'LOCAL_ONLY'}}}]){
-    const calls=[],order=[];
-    const adapters=successfulAdapters(order);
-    adapters.inspect=async({council})=>{
-      order.push('inspect');
-      council.degraded=false;
-      council.status='COMPLETE';
-      return {status:'COMPLETE',evidence:['src/modules/module-lab.js']};
+    {context:{work_dag:{max2_execution_policy:'LOCAL_ONLY'}}}]) {
+    let calls=0;
+    const mutate=async({preflight})=>{
+      calls++; assert.equal(preflight.execution_policy,'LOCAL_ONLY');
+      preflight.ok=true; preflight.code_generation_allowed=true;
+      preflight.council={status:'COMPLETE',approved:true};
+      return inspect();
     };
-    await assert.rejects(moduleFixture(adapters,{...selection,pool:new ProviderPool([provider('a',calls),provider('b',calls)])}),
-      {code:'TEACHER_REVIEW_REQUIRED_FOR_DEGRADED_COUNCIL'});
-    assert.deepEqual(calls,[]);
-    assert.deepEqual(order,['inspect']);
+    const result=await inspectModuleLabRequest({goal,...selection,...forbiddenAdapters,inspect:mutate});
+    assert.equal(result.preflight.execution_policy,'LOCAL_ONLY');
+    assert.equal(result.preflight.cloud_fallback_allowed,false);
+    assert.equal(result.preflight.ok,false);
+    assert.equal(result.preflight.code_generation_allowed,false);
+    await assert.rejects(runModuleLabPipeline({goal,...selection,...forbiddenAdapters,inspect:mutate}),{code:'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'});
+    assert.equal(calls,2);
   }
 });
 
-test('GEN2-16 a later adapter cannot rewrite approved artifacts',async()=>{
-  const result=await moduleFixture({
-    test:async({specification,generated,validation})=>{
-      specification.module_id='swapped';
-      generated.candidate_ref='wrong';
-      validation.status='FAIL';
-      return {status:'PASS',tests_run:2,tests_failed:0};
-    },
-    securityReview:async({test})=>{
-      test.tests_failed=1;
-      return {status:'PASS',blocking_findings:false};
-    }
-  });
-  assert.equal(result.module_id,'fixture.module');
-  assert.equal(result.candidate_ref,'candidate/fixture-module');
-  assert.equal(result.evidence.validation.status,'PASS');
-  assert.equal(result.evidence.test.tests_failed,0);
+// Historical recorded evidence, not generated by the retired Council or used
+// as an admission grant. The validator executes no code or adapters.
+function historicalCandidate() {
+  const module_id='fixture.module', candidate_ref='candidate/fixture-module';
+  return {ok:true,status:'CANDIDATE',goal,module_id,candidate_ref,activation_allowed:false,release_gate_required:true,
+    stages:['AI_STATE_OF_PLAY','INSPECTION','PLAN_GATE','SPEC','GENERATE','VALIDATE','TEST','SANDBOX','SECURITY_REVIEW'].map(stage=>({stage,status:'PASS'})),
+    evidence:{
+      council:{status:'COMPLETE',degraded:false,phase:'STATE_OF_PLAY_BEFORE_DEVELOPMENT',goal,
+        all_required_roles_satisfied:true,synthesis:{status:'COMPLETE',text:'historical synthetic fixture'},
+        providers_succeeded:['a','b'],responses:[{answer:{provider_id:'a'}},{answer:{provider_id:'b'}}]},
+      inspection:{status:'COMPLETE',evidence:['src/modules/module-lab.js']},
+      specification:{status:'COMPLETE',module_id,acceptance_criteria:['candidate generated','tests pass']},
+      generated:{status:'GENERATED',candidate_ref},validation:{status:'PASS'},
+      test:{status:'PASS',tests_run:4,tests_failed:0},sandbox:{status:'PASS'},
+      security:{status:'PASS',blocking_findings:false},
+    }};
+}
+const assertArtifacts = p => assertModuleLabArtifacts(p.evidence,{moduleId:p.module_id,candidateRef:p.candidate_ref});
+
+test('delivered artifacts require every stage and exact candidate identity', () => {
+  const p=historicalCandidate();const before=structuredClone(p);
+  assert.doesNotThrow(()=>assertArtifacts(p));
+  assert.deepEqual(p,before);
+  for(const [key,value,code] of [
+    ['inspection',{status:'COMPLETE',evidence:[]},'MODULE_LAB_INSPECTION_INCOMPLETE'],
+    ['specification',{...p.evidence.specification,module_id:'other'},'MODULE_LAB_SPEC_INCOMPLETE'],
+    ['generated',{...p.evidence.generated,candidate_ref:'other'},'MODULE_LAB_GENERATION_INCOMPLETE'],
+    ['validation',{status:'FAIL'},'MODULE_LAB_VALIDATION_FAILED'],
+    ['test',{status:'FAIL',tests_run:3,tests_failed:1},'MODULE_LAB_TESTS_FAILED'],
+    ['sandbox',{status:'FAIL'},'MODULE_LAB_SANDBOX_FAILED'],
+    ['security',{status:'PASS',blocking_findings:true},'MODULE_LAB_SECURITY_REVIEW_FAILED'],
+  ]) assert.throws(()=>assertArtifacts({...p,evidence:{...p.evidence,[key]:value}}),{code});
 });
 
-test('GEN2-16 registry cross-checks a detailed candidate against the original Council and every accepted stage',async()=>{
-  const {SkillRegistry}=await import('../src/evolution/skill-registry.js');
-  const {SkillRegistryEvidenceBridge}=await import('../src/evolution/skill-registry-evidence-bridge.js');
-  const pipeline=await moduleFixture({});
-  const register=async input=>{
-    const bridge=new SkillRegistryEvidenceBridge(new SkillRegistry());
-    return bridge.registerModuleCandidate({skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',
-      capabilities:['fixture.run'],pipeline:input});
-  };
-  const record=await register(pipeline);
-  assert.equal(record.state,'candidate');
-  assert.equal(record.metadata.release_gate_required,true);
-  assert.equal(record.metadata.pipeline_evidence,'checked');
-  assert.doesNotMatch(JSON.stringify(record),/avis indépendant|Vérifier la cohérence du module/);
+test('delivered evidence rejects incomplete, fractional and coerced test counters',()=>{
+  const p=historicalCandidate();
+  for(const value of [{tests_run:1},{tests_run:'4',tests_failed:0},{tests_run:0.5,tests_failed:0},
+    {tests_run:4,tests_failed:null},{tests_run:true,tests_failed:false},{tests_run:3,tests_failed:'0'}]) {
+    assert.throws(()=>assertArtifacts({...p,evidence:{...p.evidence,test:{status:'PASS',...value}}}),{code:'MODULE_LAB_TESTS_FAILED'});
+  }
+});
+
+test('delivered evidence requires an explicit nonblocking security review',()=>{
+  const p=historicalCandidate();
+  for(const blocking_findings of [undefined,null,0,'false',[]])
+    assert.throws(()=>assertArtifacts({...p,evidence:{...p.evidence,security:{status:'PASS',blocking_findings}}}),{code:'MODULE_LAB_SECURITY_REVIEW_FAILED'});
+});
+
+test('registry cross-checks historical candidate reports and never activates an inspection',async()=>{
+  const {inspectHistoricalModuleCandidate}=await import('../src/evolution/skill-registry-evidence-bridge.js');
+  const pipeline=historicalCandidate();
+  const result=inspectHistoricalModuleCandidate(pipeline);
+  assert.equal(result.status,'HISTORICAL_REPORT_SHAPE_ONLY');
+  assert.equal(result.registry_write_allowed,false);
+  assert.equal(result.activation_allowed,false);
+  assert.equal(result.pipeline_evidence,'checked');
+  assert.doesNotMatch(JSON.stringify(result),/historical synthetic fixture|Vérifier la cohérence du module/);
+  const inspection=await inspectModuleLabRequest({goal,inspect});
+  assert.throws(()=>inspectHistoricalModuleCandidate(inspection),/SKILL_BRIDGE_MODULE_CANDIDATE_REQUIRED/);
   for(const mutate of [
-    p=>{p.evidence=null;},
-    p=>{p.goal='other';},
-    p=>{p.evidence.council.degraded=true;},
-    p=>{p.evidence.council.providers_succeeded=['a','a'];},
-    p=>{p.evidence.council.responses=[];},
-    p=>{p.evidence.council.synthesis.status='FAIL';},
-    p=>{p.evidence.inspection.evidence=[];},
-    p=>{p.evidence.specification.module_id='other';},
-    p=>{p.evidence.generated.candidate_ref='other';},
-    p=>{p.evidence.validation.status='FAIL';},
-    p=>{p.evidence.test.tests_failed=1;},
-    p=>{p.evidence.sandbox.status='FAIL';},
-    p=>{p.evidence.security.blocking_findings=true;}
+    p=>{p.evidence=null;},p=>{p.goal='other';},p=>{p.evidence.council.degraded=true;},
+    p=>{p.evidence.council.providers_succeeded=['a','a'];},p=>{p.evidence.council.responses=[];},
+    p=>{p.evidence.council.synthesis.status='FAIL';},p=>{p.evidence.inspection.evidence=[];},
+    p=>{p.evidence.specification.module_id='other';},p=>{p.evidence.generated.candidate_ref='other';},
+    p=>{p.evidence.validation.status='FAIL';},p=>{p.evidence.test.tests_failed=1;},
+    p=>{p.evidence.sandbox.status='FAIL';},p=>{p.evidence.security.blocking_findings=true;}
   ]){
-    const changed=structuredClone(pipeline);
-    mutate(changed);
-    await assert.rejects(register(changed),/SKILL_BRIDGE_MODULE_EVIDENCE_INVALID/);
+    const changed=structuredClone(pipeline); mutate(changed);
+    assert.throws(()=>inspectHistoricalModuleCandidate(changed),/SKILL_BRIDGE_MODULE_EVIDENCE_INVALID/);
   }
 });

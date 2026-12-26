@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       full:
-        description: "Also run the AI-heavy proofs (stress, Council, sovereignty)"
+        description: "Also run the AI-heavy proofs (stress and sovereignty)"
         required: false
         default: false
         type: boolean
@@ -23,7 +23,7 @@ on:
         required: false
         type: string
       full:
-        description: "Also run the AI-heavy proofs (stress, Council, sovereignty)"
+        description: "Also run the AI-heavy proofs (stress and sovereignty)"
         required: false
         default: true
         type: boolean
@@ -94,7 +94,7 @@ jobs:
       expected_sha: ${{ needs.resolve.outputs.expected_sha }}
     secrets: inherit
 
-  # Platform, persistent-stress, Council, and sovereignty share the protected
+  # Platform, persistent-stress, and sovereignty share the protected
   # mel-launch-bootstrap-token lane (queue:max). Sequence dependent proofs
   # within each release; never cancel queued proof or deployment runs.
   persistent-stress:
@@ -111,14 +111,6 @@ jobs:
     uses: ./.github/workflows/workers-ai-zero-cost-proof-refresh.yml
     secrets: inherit
 
-  council-rich-ui:
-    needs: [resolve, persistent-stress]
-    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.full == 'true'
-    uses: ./.github/workflows/council-rich-ui-production-proof.yml
-    with:
-      expected_sha: ${{ needs.resolve.outputs.expected_sha }}
-    secrets: inherit
-
   connections:
     needs: resolve
     if: always() && needs.resolve.result == 'success'
@@ -129,7 +121,7 @@ jobs:
     secrets: inherit
 
   sovereignty:
-    needs: [resolve, council-rich-ui]
+    needs: [resolve, persistent-stress]
     if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.full == 'true'
     uses: ./.github/workflows/mel-sov-01-live-proof.yml
     with:
@@ -137,7 +129,7 @@ jobs:
     secrets: inherit
 
   summary:
-    needs: [resolve, platform, persistent-stress, workers-ai-proof-refresh, council-rich-ui, connections, sovereignty]
+    needs: [resolve, platform, persistent-stress, workers-ai-proof-refresh, connections, sovereignty]
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
@@ -148,7 +140,6 @@ jobs:
           PLATFORM: ${{ needs.platform.result }}
           STRESS: ${{ needs.persistent-stress.result }}
           WORKERS_AI_PROOF_REFRESH: ${{ needs.workers-ai-proof-refresh.result }}
-          COUNCIL_RICH_UI: ${{ needs.council-rich-ui.result }}
           FULL: ${{ needs.resolve.outputs.full }}
           CONNECTIONS: ${{ needs.connections.result }}
           NATIVE_CORE_ONLY: ${{ needs.resolve.outputs.native_core_only }}
@@ -162,7 +153,6 @@ jobs:
             platform:process.env.PLATFORM||'unknown',
             persistent_stress:process.env.STRESS||'unknown',
             workers_ai_proof_refresh:process.env.WORKERS_AI_PROOF_REFRESH||'unknown',
-            council_rich_ui:process.env.COUNCIL_RICH_UI||'unknown',
             connections:process.env.CONNECTIONS||'unknown',
             connections_scope:process.env.NATIVE_CORE_ONLY==='true'?'native_core_only':'all_connections',
             full_connector_certification:process.env.NATIVE_CORE_ONLY==='false'&&process.env.CONNECTIONS==='success',
@@ -172,8 +162,8 @@ jobs:
           console.log(JSON.stringify(proof,null,2));
           if(!['true','false'].includes(process.env.NATIVE_CORE_ONLY)||(proof.full&&process.env.NATIVE_CORE_ONLY==='true')) process.exit(1);
           // A light (per-release) run must skip exactly the weekly heavy proofs.
-          const heavy=[proof.persistent_stress,proof.council_rich_ui,proof.sovereignty];
+          const heavy=[proof.persistent_stress,proof.sovereignty];
           if(!proof.full&&heavy.some(value=>value!=='skipped')) process.exit(1);
-          const values=proof.full?[proof.platform,proof.persistent_stress,proof.workers_ai_proof_refresh,proof.council_rich_ui,proof.connections,proof.sovereignty]:[proof.platform,proof.workers_ai_proof_refresh,proof.connections];
+          const values=proof.full?[proof.platform,proof.persistent_stress,proof.workers_ai_proof_refresh,proof.connections,proof.sovereignty]:[proof.platform,proof.workers_ai_proof_refresh,proof.connections];
           if(values.some(value=>value!=='success')) process.exit(1);
           NODE

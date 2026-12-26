@@ -1,6 +1,5 @@
 import { detectCapabilityGap } from '../evolution/capability-gap-detector.js';
 import { validateManifest } from '../plugins/validator.js';
-import { authorizeModuleDevelopment } from '../modules/module-lab.js';
 
 function slugify(value) {
   const slug = String(value || '')
@@ -73,7 +72,7 @@ function proposeExtensionDraft({ goal, capabilities = [], threshold = 2, kind = 
       'production activation remains human-approved',
     ],
     activation_allowed: false,
-    activation_requirements: ['AI_COUNCIL_BEFORE_CODE', 'SANDBOX_TESTS', 'SECURITY_REVIEW', 'HUMAN_PRODUCTION_APPROVAL'],
+    activation_requirements: ['INDEPENDENT_DEVELOPMENT_AUTHORIZATION', 'SANDBOX_TESTS', 'SECURITY_REVIEW', 'HUMAN_PRODUCTION_APPROVAL'],
     next_action: 'Run evolution.preflight, then Mentor proposal and candidate tests. Do not activate directly from this draft.',
   };
 }
@@ -88,15 +87,13 @@ export function proposePluginDraft(options = {}) {
 
 /**
  * MEL-EVOL-02 bridge: only a genuine detected gap may enter the existing
- * Module Lab. The Council gate is reused rather than duplicated, and this
- * bridge stops at the non-mutating `need` stage: it never generates code,
- * registers a capability or activates a module.
+ * Module Lab. This bridge stops at the non-mutating `need` stage: it never
+ * generates code, registers a capability or activates a module.
  */
 export async function enterModuleLabForGap({
   goal,
   capabilities = [],
   threshold = 2,
-  councilReport,
   moduleLab,
   context = {},
 } = {}) {
@@ -112,13 +109,14 @@ export async function enterModuleLabForGap({
     };
   }
 
-  const councilGate = authorizeModuleDevelopment(councilReport);
   if (!moduleLab || typeof moduleLab.need !== 'function') {
     throw Object.assign(new Error('MODULE_LAB_NEED_ADAPTER_REQUIRED'), {
       code: 'MODULE_LAB_NEED_ADAPTER_REQUIRED',
       status: 503,
     });
   }
+  // Capturing a need is a proposal only. Authorization remains mandatory
+  // for any subsequent inspection-to-generation plan, not for this draft.
 
   const needInput = {
     goal: String(goal || '').trim(),
@@ -132,24 +130,34 @@ export async function enterModuleLabForGap({
     proposal_only: true,
     activation_allowed: false,
   };
-  const need = await moduleLab.need(needInput, context);
+  const need = await moduleLab.need(structuredClone(needInput), context);
+  if (!need || !['NEED_READY','NEED_CAPTURED'].includes(need.status)
+      || (need.manifest_id || need.module_id) !== proposal.manifest.id
+      || (Object.hasOwn(need,'manifest_id') && need.manifest_id!==proposal.manifest.id)
+      || (Object.hasOwn(need,'module_id') && need.module_id!==proposal.manifest.id)
+      || ['activation_allowed','code_generation_allowed','authorized'].some(key=>Object.hasOwn(need,key)&&need[key]!==false)
+      || (Object.hasOwn(need,'proposal_only')&&need.proposal_only!==true)) {
+    throw Object.assign(new Error('MODULE_LAB_NEED_EVIDENCE_INVALID'), {
+      code: 'MODULE_LAB_NEED_EVIDENCE_INVALID', status: 409,
+    });
+  }
 
   return {
     ...proposal,
     decision: 'MODULE_LAB_NEED',
     module_lab_entered: true,
     module_lab_stage: 'need',
-    module_lab_need: need,
-    council_gate: {
-      authorized: councilGate.authorized === true,
-      next: councilGate.next,
-      phase: councilReport?.phase || null,
-      responses: Array.isArray(councilReport?.responses) ? councilReport.responses.length : 0,
+    module_lab_need: {
+      status: need.status, manifest_id: proposal.manifest.id,
+      proposal_only: true, activation_allowed: false, code_generation_allowed: false,
+    },
+    development_gate: {
+      authorized: false, code: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED',
     },
     code_generation_allowed: false,
     activation_allowed: false,
     teacher_required: true,
-    next_action: 'Complete MEL synthesis and exact-SHA Teacher review before any spec/code generation. Keep production activation human-approved.',
+    next_action: 'Collect independent exact-SHA authority and review before any spec/code generation. Keep production activation human-approved.',
   };
 }
 

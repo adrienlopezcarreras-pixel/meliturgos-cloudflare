@@ -62,6 +62,11 @@ test('MAX roadmap manual expansion survives 15-second refresh, and closing stays
 });
 
 test('initial render and polling both use the same state-preserving helper', () => {
-  assert.ok(source.includes('renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)'));
+  const show=source.slice(source.indexOf('async function showActivity(panel){'),source.indexOf('const topCycle='));
+  assert.match(show,/const d=await readPcActivitySnapshot\(\)/);
+  assert.match(show,/for\(const panel of panels\(\)\)renderActivityPanel\(panel,d\)/);
+  assert.match(show,/await refreshActivity\(\)/);
+  assert.match(show,/if\(!document.hidden\)void refreshActivity\(\)/);
+  assert.match(source,/renderPcMode\(d.pc_executor\);return d/);
   assert.ok(!source.includes('panel.innerHTML=activityMarkup(d)'));
 });

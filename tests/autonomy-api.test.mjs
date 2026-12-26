@@ -97,7 +97,7 @@ test('autonomy state reports canonical candidate/deployed branches and lifecycle
   assert.equal(JSON.stringify(body).includes('PRIVATE AUTONOMY GOAL'), false);
 });
 
-test('manual autonomy tick executes the same Council-first heartbeat and returns refreshed state', async () => {
+test('manual autonomy tick executes the supervised heartbeat and returns refreshed state', async () => {
   const f = fixture();
   const response = await maybeHandleAutonomyApi(
     new Request('http://mel/api/gen2/autonomy/tick', { method: 'POST', headers: { authorization: authHeader() } }),
@@ -108,12 +108,8 @@ test('manual autonomy tick executes the same Council-first heartbeat and returns
   const body = await response.json();
   assert.equal(body.ok, true);
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.roadmap_id, FIRST_AUTONOMY_ID);
   assert.equal(body.tick.job.status, 'WAITING_TEACHER');
-  assert.ok(body.tick.teacher.request_id);
-  assert.ok(f.aiCalls.length >= 2, 'manual tick must preserve multi-AI Council-first rule');
   assert.equal(body.state.counts.waiting_teacher, 1);
-  assert.equal(body.state.active_jobs[0].teacher.status, 'WAITING_TEACHER');
 });
 
 test('autonomy routes enforce method contracts', async () => {
@@ -169,9 +165,7 @@ test('owner can request a real runtime cycle when no mission is active', async (
   const body = await response.json();
   assert.equal(body.mission_request, 'RUNTIME_TICK');
   assert.equal(body.tick.ensured.created, true);
-  assert.equal(body.tick.job.roadmap_id, FIRST_AUTONOMY_ID);
   assert.equal(body.tick.job.status, 'TEACHER_APPROVED');
-  assert.ok(f.aiCalls.length >= 2, 'the real runtime must retain Council-first admission');
 });
 
 test('an idle manual mission request reports a disabled MAX2 runtime without scheduling work', async () => {
@@ -831,13 +825,16 @@ test('generic MAX status preserves a disabled-runtime veto without exposing reti
   assert.ok(start>=0&&end>start);
   const elements=new Map();
   const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
-  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
+  const {maxLaunchPresentation}=await import('../src/pages/max-launch-presentation.js');
+  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false,maxLaunchPresentation};
   const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
   const control={paused:false,max_autonomy:true,max2_one_click_intent:{schema:'test'}};
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog/);
+  assert.doesNotMatch(src,/max2MandateDialog/);
+  assert.equal(qs('#melFullMax').disabled,true);
+  assert.equal(qs('#mobileMax').disabled,true);
   assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
@@ -935,7 +932,9 @@ test('retired MAX2 admission details are absent from the generic owner interface
  const {readFileSync}=await import('node:fs');
  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
  assert.doesNotMatch(src,/function max2LocalAdmissionText\(/);
- assert.doesNotMatch(src,/id="melFullMax"|max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
+ assert.doesNotMatch(src,/max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
+  assert.match(src,/id="melFullMax"[^>]*disabled[^>]*>Lancer MAX/);
+  assert.match(src,/expected_engine:'MAX3_ONLY'/);
 });
 
 test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{
@@ -1047,4 +1046,47 @@ test('MAX3 selection does not reopen legacy MAX2 repair or signed owner launch r
     assert.equal(response.status,409);
     assert.equal((await response.json()).code,'MAX2_RETIRED');
   }
+});
+
+test('integrated MAX3 observation survives MAX2 retirement and preserves the visible STOP path', async () => {
+  const { maxLaunchPresentation } = await import('../src/pages/max-launch-presentation.js');
+  for (const assignment of ['false','true']) {
+    const f=fixture();
+    const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'true',MAX3_ASSIGNMENT_ENABLED:assignment,
+      MEL_MAX2_RUNTIME_ENABLED:'false',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'false',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA};
+    const options={repository:new Proxy({}, {get(){throw Error('must not enumerate jobs');}}),
+      fetchImpl:async()=>{throw Error('must not fetch or invoke');},prepareLaunch:async()=>{throw Error('must not prepare launch');}};
+    const url='http://mel/api/gen2/autonomy/state?view=launch';
+    assert.equal((await maybeHandleAutonomyApi(new Request(url),env,options)).status,401);
+    const response=await maybeHandleAutonomyApi(new Request(url,{headers:{authorization:authHeader()}}),env,options);
+    assert.equal(response.status,200);
+    const {runtime_configuration:runtime}=await response.json();
+    assert.equal(runtime.engine,'MAX3_ONLY');
+    assert.equal(runtime.runtime_enabled,assignment==='true');
+    assert.equal(runtime.local_runtime_enabled,false);
+    assert.equal(runtime.disabled_reason,assignment==='true'?null:'MAX3_ASSIGNMENT_DISABLED');
+    assert.equal(runtime.local_execution_proven,false);
+    const active=maxLaunchPresentation(runtime,{paused:false,max_autonomy:true});
+    assert.deepEqual([active.active,active.disabled,active.label],[true,false,'Arrêter MAX']);
+    const paused=maxLaunchPresentation(runtime,{paused:true,max_autonomy:false},true);
+    assert.equal(paused.disabled,true);
+    assert.equal(f.aiCalls.length,0);
+  }
+});
+
+test('integrated MAX3 STOP survives disabled allocation and rejects a stale browser restart', async () => {
+  const f=fixture();
+  const memory={control:{paused:false,max_autonomy:true,owner_stopped:false,owner_control_version:7,updated_at:1200}};
+  const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'true',MAX3_ASSIGNMENT_ENABLED:'false',
+    MEL_MAX2_RUNTIME_ENABLED:'false',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'false'};
+  const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:memory,
+    prepareLaunch:async()=>{throw Error('must not prepare launch');},waitUntil:()=>{throw Error('must not schedule');}};
+  const request=body=>new Request('http://mel/api/gen2/autonomy/max',{method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},body:JSON.stringify(body)});
+  const stopped=await maybeHandleAutonomyApi(request({enabled:false,expected_engine:'MAX3_ONLY'}),env,options);
+  assert.equal(stopped.status,200);
+  const {control}=await stopped.json();
+  assert.equal(control.paused,true);assert.equal(control.max_autonomy,false);assert.equal(control.owner_stopped,true);
+  const stale=await maybeHandleAutonomyApi(request({enabled:true,expected_engine:'MAX3_ONLY',observed_owner_control_version:7,observed_control_revision:1200}),{...env,MAX3_ASSIGNMENT_ENABLED:'true'},options);
+  assert.equal(stale.status,409);assert.equal((await stale.json()).code,'MAX3_LAUNCH_CONTROL_CHANGED');
+  assert.equal(memory.control.owner_stopped,true);assert.equal(memory.control.max_autonomy,false);assert.equal(f.aiCalls.length,0);
 });

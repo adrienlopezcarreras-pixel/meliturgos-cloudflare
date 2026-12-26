@@ -5,7 +5,7 @@ import {MASTER_ROADMAP,flattenRoadmap} from '../src/roadmap/master-roadmap.js';
 import {computeRoadmapTruth} from '../src/roadmap/roadmap-truth.js';
 import {createCompleteEvidenceLedger} from '../scripts/roadmap-complete-evidence-ledger.mjs';
 
-test('176-item ledger reflects D1 runtime evidence, not 133 historical declarations',async()=>{
+test('170-item ledger reflects D1 runtime evidence, not 133 historical declarations',async()=>{
  const db=sqliteD1();
  await db.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT, created_at INTEGER)').run();
  await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)').run();
@@ -16,9 +16,9 @@ test('176-item ledger reflects D1 runtime evidence, not 133 historical declarati
  await insert('augmentio.fanout','FAILED',now-3600000);
  const truth=await computeRoadmapTruth(db,MASTER_ROADMAP,{now});
  assert.equal(truth.available,true);
- assert.equal(truth.total,173);
+ assert.equal(truth.total,170);
  const ledger=createCompleteEvidenceLedger(flattenRoadmap(),undefined,truth);
- assert.equal(ledger.items.length,173);
+ assert.equal(ledger.items.length,170);
  assert.equal(ledger.summary.production_not_evaluated,0);
  assert.equal(ledger.items.find(x=>x.id==='MEL-CODE-01').production_verification,'VERIFIED_LIVE');
  assert.equal(ledger.items.find(x=>x.id==='MEL-CODE-01').production_receipt.proofs[0].id,'code.read');
@@ -26,13 +26,13 @@ test('176-item ledger reflects D1 runtime evidence, not 133 historical declarati
  assert.equal(ledger.items.find(x=>x.id==='MEL-AUG-01').production_verification,'BROKEN');
  assert.equal(ledger.items.find(x=>x.id==='MEL-AUG-01').production_receipt,null);
  assert.equal(ledger.summary.verified_live,truth.counts.VERIFIED_LIVE);
- assert.ok(ledger.summary.verified_live<173);
+ assert.ok(ledger.summary.verified_live<170);
 });
 test('unavailable D1 never reports a verified roadmap objective',async()=>{
  const truth=await computeRoadmapTruth(null,MASTER_ROADMAP);
  assert.equal(truth.available,false);
  const ledger=createCompleteEvidenceLedger(flattenRoadmap(),undefined,truth);
- assert.equal(ledger.summary.total,173);
+ assert.equal(ledger.summary.total,170);
  assert.equal(ledger.summary.verified_live,0);
- assert.equal(ledger.summary.production_not_evaluated,173);
+ assert.equal(ledger.summary.production_not_evaluated,170);
 });

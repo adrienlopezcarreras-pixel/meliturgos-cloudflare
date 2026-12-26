@@ -14,7 +14,10 @@ import { createRoadmapCodeAcceptance } from '../src/roadmap/roadmap-code-accepta
 const unproven = items => ({available:true,items:Object.fromEntries(items.map(row=>[row.id,{truth:'UNPROVEN'}]))});
 test('every canonical point without a live proof has executable work or a bounded recipe-code mission', () => {
   const canonical=flattenRoadmap(), expanded=withRuntimeRecertification(canonical,unproven(canonical));
-  assert.equal(canonical.length,173);
+  assert.equal(canonical.length,170,'three Council-only execution goals were retired');
+  for(const id of ['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02','MEL-COUNCIL-OPS-01','MEL-COUNCIL-OPS-02','MEL-FOUNDER-04']){
+    assert.ok(!expanded.some(row=>row.id===id||row.id===proofRecipeMissionId(id)),id);
+  }
   for(const item of expanded.filter(row=>!row.proof_recipe_only)) {
     if(item.mode==='VERIFY_RUNTIME') continue;
     if(item.contract_revision) { assert.ok(item.code_paths.length && item.test_paths.length); continue; }
@@ -27,7 +30,7 @@ test('every canonical point without a live proof has executable work or a bounde
     assert.ok(roadmapCodeContract(recipe.id));
   }
   assert.equal(new Set(expanded.map(row=>row.id)).size,expanded.length);
-  assert.equal(flattenRoadmap().length,173,'auxiliary code work never inflates the product registry');
+  assert.equal(flattenRoadmap().length,170,'auxiliary code work never inflates the product registry');
 });
 
 test('the passive catalog counts current evidence rather than historic DONE declarations', () => {

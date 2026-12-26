@@ -69,3 +69,12 @@ test('all 127 combinations are matched by set membership, never lexicographical 
     assert.deepEqual(matches[0].down,scenario.down);
   }
 });
+
+test('contingency proof guidance uses current release gates, not retired Council', () => {
+  const html = renderContingencyTestPage();
+  assert.doesNotMatch(html, /Council/i);
+  assert.match(html, /Revue indépendante/);
+  assert.match(html, /SHA complet/);
+  assert.match(html, /CI du SHA/);
+  assert.match(html, /approbation du propriétaire/);
+});

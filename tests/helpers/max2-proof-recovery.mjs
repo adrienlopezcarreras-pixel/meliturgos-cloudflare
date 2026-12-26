@@ -19,7 +19,11 @@ export function registerProofRecovery({fixture,rotatedApproval,completedPlans}){
  for(const [name,opts] of [['normal',{}],['concurrent',{observers:12}],['legacy inspection',{}],['unavailable target',{}]]){
   test('V7 text recovery '+name+' keeps one slot for a new review after two proven rejections',()=>fixture(async f=>{
    const preflight=prepareLocalDevelopmentRequest({goal:f.job.goal,context:{job_id:f.job.id}});
-   await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight}},{expected:f.job});
+   // A newly retired preflight must carry its matching negative review receipt.
+   const bridge=f.job.result_json.teacher_bridge;
+   const retiredRequest={...bridge.request,council:{status:'REMOVED',removed:true,code:'COUNCIL_REMOVED',development_allowed:false}};
+   await f.canonical.update(f.job.id,{plan_json:{...f.job.plan_json,preflight},
+    result_json:{...f.job.result_json,teacher_bridge:{...bridge,request:retiredRequest}}},{expected:f.job});
    const {results,job,next,old}=await rotatedApproval(f,{...opts,mutate:(f,j)=>completedPlans(f,j,replies)});
    assert.equal(results.filter(r=>r?.advanced).length,1);
    assert.equal(job.status,'PLANNING');

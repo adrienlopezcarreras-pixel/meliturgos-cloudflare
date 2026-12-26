@@ -160,7 +160,9 @@ test('MAX2 and Worker transport lessons load once and only qualify for training 
     const lesson=DEVELOPMENT_EXPERIENCE_PACK.find(item=>item.id===id);
     assert.equal(validateAgentExperience(lesson).ok,true);
     assert.equal(corrections.filter(item=>item.id===id).length,1);
-    assert.equal(bundle.preference.some(item=>item.id===id),lesson.validated);
+    const archived = ['codex-max2-cycle-reel-priorite-et-livraison-20261221','codex-max2-validation-puis-conseil-20261221'].includes(id);
+    assert.equal(bundle.preference.some(item=>item.id===id),lesson.validated && !archived);
+    if (archived) assert.ok(bundle.rejected_records.some(row => row.id === id && row.reason === 'RETIRED_COUNCIL_EXPERIENCE'));
   }
 });
 
@@ -190,6 +192,11 @@ test('public FIDES meter and answer-ceiling lessons are validated for MEL', asyn
     assert.equal(BOOTSTRAP_CORRECTIONS.filter(item => item.id === id).length, 1);
     assert.ok(corrections.some(item => item.id === id));
     const pair = bundle.preference.find(item => item.id === id);
+    if (['grok-fides-502-is-internal-neuron-meter-20261112','grok-use-verified-software-roadmap-20261112'].includes(id)) {
+      assert.equal(pair, undefined);
+      assert.ok(bundle.rejected_records.some(item => item.id === id && item.reason === 'RETIRED_COUNCIL_EXPERIENCE'));
+      continue;
+    }
     assert.equal(pair.chosen, row.after);
     assert.equal(pair.rejected, row.before);
   }

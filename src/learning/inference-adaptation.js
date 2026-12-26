@@ -1,4 +1,4 @@
-const DEFAULT_SETTINGS = Object.freeze({ temperature: 0.35, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1, council_min_responses: 2 });
+const DEFAULT_SETTINGS = Object.freeze({ temperature: 0.35, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1 });
 
 function clamp(value, min, max, fallback) {
   const n = Number(value);
@@ -13,7 +13,6 @@ export function sanitizeInferenceSettings(settings = {}) {
     max_tokens: Math.round(clamp(settings.max_tokens, 128, 8192, DEFAULT_SETTINGS.max_tokens)),
     memory_results: Math.round(clamp(settings.memory_results, 1, 32, DEFAULT_SETTINGS.memory_results)),
     review_passes: Math.round(clamp(settings.review_passes, 0, 4, DEFAULT_SETTINGS.review_passes)),
-    council_min_responses: Math.round(clamp(settings.council_min_responses, 1, 8, DEFAULT_SETTINGS.council_min_responses)),
   };
 }
 
@@ -36,12 +35,10 @@ export function proposeNeighborSettings(current = {}, signal = {}) {
   }
   if (/memory|forgot|context|preference/.test(joined)) next.memory_results = Math.min(32, next.memory_results + 4);
   if (/code|regression|test/.test(joined)) {
-    next.council_min_responses = Math.min(8, next.council_min_responses + 1);
     next.review_passes = Math.min(4, next.review_passes + 1);
   }
   if (signal.too_slow === true && signal.quality_ok === true) {
     next.review_passes = Math.max(0, next.review_passes - 1);
-    next.council_min_responses = Math.max(1, next.council_min_responses - 1);
   }
   return sanitizeInferenceSettings(next);
 }
@@ -51,6 +48,9 @@ export function chooseBestSettings(trials = [], { current = DEFAULT_SETTINGS, mi
   for (const trial of Array.isArray(trials) ? trials : []) {
     const score = Number(trial?.score);
     if (!Number.isFinite(score)) continue;
+    // Historical Council-era trials are retained for audit but cannot establish
+    // comparable gains in the single-coder runtime.
+    if (Object.hasOwn(trial?.settings || {}, 'council_min_responses')) continue;
     const settings = sanitizeInferenceSettings(trial.settings || {});
     const key = settingsFingerprint(settings);
     const row = groups.get(key) || { settings, scores: [], failures: 0 };

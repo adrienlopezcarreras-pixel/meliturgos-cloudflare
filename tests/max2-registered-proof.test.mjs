@@ -161,7 +161,7 @@ test('fixture',async()=>{
   assert.deepEqual(other.changes, result.changes);
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'), '{"type":"module"}');
-  for (const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance']) {
+  for (const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','removed-council']) {
     copyFileSync(new URL('src/roadmap/'+name+'.js', root), join(dir,name+'.js'));
   }
   // Load only the two deterministic registry edits. No generated handler or test runs here.
@@ -244,7 +244,7 @@ test('fixture',async()=>{
   const result=await validateMax2MentorResponse({raw,request,pathExists:async path=>existsSync(new URL(path,root))});
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
-  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth','removed-council'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
   // Only the deterministic profile insertion is loaded. Neither the handler
   // nor the proposed test is evaluated. An independent fixture runs the bus.
@@ -331,7 +331,7 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
   assert.ok(rows.some(r=>r.id==='GEN2-06'));
   const dir=isolatedRoadmap(t);
   writeFileSync(join(dir,'package.json'),'{"type":"module"}');
-  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth'])
+  for(const name of ['proof-recipe-contracts','roadmap-code-contracts','roadmap-code-acceptance','roadmap-truth','removed-council'])
     copyFileSync(new URL('src/roadmap/'+name+'.js',root),join(dir,name+'.js'));
   const control=new URL('src/evolution/autonomy-control.js',root).href;
   const file=readFileSync(new URL('src/roadmap/runtime-recertification.js',root),'utf8');
@@ -362,6 +362,17 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
   assert.equal(joins,1);
   for(const [i,row] of rows.entries()){
     const item=result.items[row.id],source=ROADMAP_PROOF_SOURCES[row.id];
+    // GEN2-16 is intentionally not certifiable from historical job/audit
+    // records. Even a matching supplementary profile is not independent
+    // evidence of actual module qualification. Keep its synthetic row in
+    // the SQL join to ensure it cannot contribute proof to another parent.
+    if (row.id==='GEN2-16') {
+      assert.equal(item.truth,'UNPROVEN',row.id);
+      assert.equal(item.reason,'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED',row.id);
+      assert.equal(item.last_proof_at,null,row.id);
+      assert.deepEqual(item.proofs,[],row.id);
+      continue;
+    }
     assert.deepEqual(item.proofs.map(p=>p.id),[tools[i],...(source.capabilities||[]),
       ...(source.requiredCapabilities||[]),...(source.computerActions||[])],row.id);
     assert.equal(item.proofs[0].job_id,i%4===3?'extra-'+i:undefined,row.id);

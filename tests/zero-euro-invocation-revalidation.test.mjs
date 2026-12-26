@@ -55,65 +55,11 @@ test('Augmentio blocks a provider that becomes paid after selection but before i
   assert.equal(externalCalls, 0);
 });
 
-test('Council revalidates each provider at invocation time and falls back without calling one that became paid', async () => {
-  const externalCalls = [];
-  const a = {
-    id: 'a',
-    providerId: 'test',
-    modelId: 'a',
-    capabilities: ['GENERAL'],
-    priority: 2,
-    estimatedCost: 0,
-    costProvenance: verifiedFree('a', { provider: 'test', model: 'a' }),
-    enabled: true,
-    healthStatus: 'HEALTHY',
-    invoke: async ({ context = {} }) => {
-      externalCalls.push({ id: 'a', purpose: context.purpose || '', role: context.council_role || '' });
-      return { text: `safe response ${context.council_role || context.purpose || ''}`, provenance: { provider: 'test', model: 'a' } };
-    },
-  };
-
-  let bCostReads = 0;
-  const b = {
-    id: 'b',
-    providerId: 'test',
-    modelId: 'b',
-    capabilities: ['GENERAL'],
-    priority: 1,
-    get estimatedCost() {
-      bCostReads += 1;
-      return bCostReads === 1 ? 0 : 1;
-    },
-    costProvenance: verifiedFree('b', { provider: 'test', model: 'b' }),
-    enabled: true,
-    healthStatus: 'HEALTHY',
-    invoke: async ({ context = {} }) => {
-      externalCalls.push({ id: 'b', purpose: context.purpose || '', role: context.council_role || '' });
-      return { text: 'must never be called', provenance: { provider: 'test', model: 'b' } };
-    },
-  };
-
+test('removed Council does not inspect or invoke any provider', async () => {
   const pool = {
-    async refreshHealth() {},
-    list() { return [a, b]; },
+    async refreshHealth() { throw new Error('PROVIDER_HEALTH_MUST_NOT_BE_CALLED'); },
+    list() { throw new Error('PROVIDER_LIST_MUST_NOT_BE_CALLED'); },
   };
-
-  await assert.rejects(
-    () => runAugmentioStateOfPlay({ env: {}, goal: 'prove Council zero-euro TOCTOU closure', pool, minResponses: 2 }),
-    error => {
-      // Every mandatory role may fall back to a, but a single valid provider
-      // is NOT evidence of two independent Council models.
-      assert.equal(error.code, 'COUNCIL_INSUFFICIENT_RESPONSES');
-      assert.equal(error.responses, 1);
-      assert.ok(error.council_model_exclusions.includes('b'));
-      assert.ok(error.council_model_attempts.some(row =>
-        row.provider_id === 'b' && row.status === 'FAILED' && row.error === 'ZERO_EURO_BUDGET_EXCEEDED'
-        && row.duration_ms >= 0
-      ));
-      assert.ok(error.council_model_attempts.some(row => row.provider_id === 'a' && row.status === 'OK'));
-      return true;
-    }
-  );
-  assert.equal(externalCalls.some((row) => row.id === 'b'), false,
-    'provider b must fail authorization before external invocation');
+  assert.deepEqual(await runAugmentioStateOfPlay({ env: {}, goal: 'test', pool, minResponses: 2 }),
+    { ok: false, code: 'COUNCIL_REMOVED', removed: true });
 });

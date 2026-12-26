@@ -16,6 +16,8 @@ function makeTeacherRequest() {
     council: completeTeacherCouncil(),
     inspection: { status: 'COMPLETE', evidence: [{ path: 'src/work/autonomous-work-loop.js' }] },
     spec: { next: 'resume after teacher reply' },
+    candidate: { branch: TEST_CANDIDATE_BRANCH, sha: TEST_CANDIDATE_SHA },
+    provenance: { target_sha: TEST_CANDIDATE_SHA, git_sha: TEST_CANDIDATE_SHA },
   });
 }
 

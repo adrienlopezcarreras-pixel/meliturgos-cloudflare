@@ -261,7 +261,6 @@ export const families = [
       "release-tools/predeploy-backup-refresh/worker.js",
       "scripts/companion-historical-fence-release-policy.mjs",
       "tests/companion-historical-fence-release-policy.test.mjs",
-      "scripts/check-release-council-proof.mjs",
       "scripts/check-release-proof-shell.mjs",
       "scripts/check-syntax.mjs",
       "scripts/ci/mel-runtime-plan.mjs",
@@ -325,7 +324,6 @@ export const families = [
       "tests/phase5-web-research.test.mjs",
       "tests/predeploy-backup-refresh-multipart.test.mjs",
       "tests/predeploy-d1-backup-large-table.test.mjs",
-      "tests/release-council-proof.test.mjs",
       "tests/release-candidate-test-reuse.test.mjs",
       "tests/release-weekly-heavy-proofs.test.mjs",
       "tests/verified-release-owner-start.test.mjs",
@@ -615,7 +613,6 @@ export const families = [
     "scripts/rebase-prepared-packages.mjs",
     "tests/rebase-prepared-packages.test.mjs",
     "src/evolution/**",
-    "tests/council-batch-review.test.mjs",
     "src/maintenance/**",
     "release-tools/predeploy-backup-refresh/system-restore-proof.mjs",
     "release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs",
@@ -1031,6 +1028,13 @@ export const families = [
     "scripts/verify-interface-browser.mjs",
     "tests/roadmap-proof-backlog.test.mjs",
     "scripts/roadmap-proof-backlog.mjs",
+    "src/evolution/autonomy-api.js",
+    "src/evolution/max3-browser-launch-binding.js",
+    "src/pages/max-launch-presentation.js",
+    "scripts/ui-browser-checks.mjs",
+    "scripts/ui-production-audit.mjs",
+    "tests/ui-release-coverage.test.mjs",
+    "tests/max3-browser-launch-binding.test.mjs",
     "tests/ui-audit-controls.test.mjs",
     "src/evolution/autonomy-activity.js",
     "src/evolution/autonomy-runtime-core.js",
@@ -1085,6 +1089,8 @@ export const families = [
     "tests/autonomy-verification-wait.test.mjs",
     "tests/autonomy-completion-gates.test.mjs",
     "tests/autonomy-completion-mentor-learning.test.mjs",
+    "tests/ui-release-coverage.test.mjs",
+    "tests/max3-browser-launch-binding.test.mjs",
     "tests/ui-audit-controls.test.mjs",
     "tests/chat-roadmap-audit.test.mjs",
     "tests/roadmap-consolidation.test.mjs",
@@ -1197,19 +1203,6 @@ export const families = [
   ],
   "install": true,
   "check": true
-},
-{
-  "name": "mel-council-03-teacher-handoff-ci",
-  "paths": [
-    "src/teachers/**",
-    "tests/gen2/runtime-teacher-handoff.test.mjs",
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    ".github/workflows/mel-council-03-teacher-handoff-ci.yml"
-  ],
-  "tests": [
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    "tests/gen2/runtime-teacher-handoff.test.mjs"
-  ]
 },
 {
   "name": "gen2-36-platform-connectors-ci",

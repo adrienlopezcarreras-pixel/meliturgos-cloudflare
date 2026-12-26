@@ -1,9 +1,9 @@
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
-import { ROADMAP_RETIRED_IDS, roadmapContractRevision } from '../roadmap/roadmap-code-contracts.js';
+import { ROADMAP_RETIRED_IDS, isRemovedCouncilRoadmapId, roadmapContractRevision } from '../roadmap/roadmap-code-contracts.js';
 import { unmetRoadmapPrerequisites } from '../roadmap/roadmap-dependencies.js';
 
 export function roadmapCodeMissionContext(item) {
-  if (!item?.id || item.contract_revision !== roadmapContractRevision(item.id)) return {};
+  if (!item?.id || isRemovedCouncilRoadmapId(item.id) || item.contract_revision !== roadmapContractRevision(item.id)) return {};
   return { ...(item.proof_recipe_only ? { proof_recipe_only: true, verification_target_id: item.verification_target_id } : {}), roadmap_contract_revision: item.contract_revision, code_paths: [...item.code_paths],
     test_paths: [...item.test_paths], acceptance: [...item.acceptance], max_attempts: 3 };
 }
@@ -30,6 +30,9 @@ export async function refreshRoadmapCodeMissions(repository, jobs, roadmap) {
     // available on demand, but no roadmap search is needed for them.
     if (job.requested_by !== 'mel-autonomy' || !safe.has(job.status)
         || executing.has(job.result_json?.dev_bridge?.status)) continue;
+    // Removed Council has no replacement. Preserve the job and its evidence
+    // unchanged until the owner reconciles historical work; never refresh it.
+    if (isRemovedCouncilRoadmapId(job.optional_context?.roadmap_id)) continue;
     const replacement = ROADMAP_RETIRED_IDS[job.optional_context?.roadmap_id];
     if (replacement) {
       // Cancel obsolete scheduling only. Preserve all archived files, votes and receipts.

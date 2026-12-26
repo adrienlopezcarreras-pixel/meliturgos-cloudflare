@@ -117,8 +117,7 @@ test('correlated MEL proposal plus exact successful full-candidate-ci evidence c
   assert.equal(stored.result_json.autonomy_completion.mel_implementation.selected_model, 'a');
 });
 
-// Council-approved completion: no hand-written Teacher record exists, the
-// Council approved the exact candidate SHA and full-candidate-ci is green on it.
+// Historical Council decisions are preserved for audit but cannot be replayed as current completion authority.
 async function councilDb(decision, extra = {}) {
   const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
   const db = sqliteD1();
@@ -139,19 +138,24 @@ function councilFetch({ green = true } = {}) {
   };
 }
 
-test('a Council-approved SHA with green full-candidate-ci completes the job without a manual Teacher record', async () => {
+test('a historical Council-approved SHA cannot complete a job even with green full-candidate-ci', async () => {
   const repository = await approvedRepository();
   const DB = await councilDb('APPROVED');
   try {
+    const original = await DB.prepare('SELECT * FROM dev_bridge_state').all();
+    const calls = [];
     const result = await reconcileRuntimeCompletions({
       repository,
       env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH, DB },
-      fetchImpl: councilFetch(),
+      fetchImpl: async url => { calls.push(String(url)); return councilFetch()(url); },
     });
-    assert.equal(result.completed.length, 1, JSON.stringify(result.rejected));
+    assert.deepEqual(result, { ok: true, records: 0, completed: [], rejected: [] });
+    assert.equal(calls.length, 1, 'no candidate CI lookup from a retired receipt');
+    assert.ok(calls[0].includes('teacher-bridge/completions.jsonl'));
     const stored = await repository.get(JOB);
-    assert.equal(stored.status, 'COMPLETED');
-    assert.equal(stored.result_json.autonomy_completion.ci.run_id, 4242);
+    assert.equal(stored.status, 'TEACHER_APPROVED');
+    assert.equal(stored.result_json.autonomy_completion, undefined);
+    assert.deepEqual(await DB.prepare('SELECT * FROM dev_bridge_state').all(), original, 'historical rows are not changed');
   } finally { DB.close(); }
 });
 
@@ -171,7 +175,7 @@ test('Council approval alone, a rejected review, or a non-green CI never complet
   }
 });
 
-test('a VERIFY_EXISTING decision is completed once the Council approved its evidence on a green SHA', async () => {
+test('VERIFY_EXISTING is not completed after Council removal', async () => {
   const repository = await approvedRepository();
   const job = await repository.get(JOB);
   await repository.update(JOB, {
@@ -187,23 +191,14 @@ test('a VERIFY_EXISTING decision is completed once the Council approved its evid
     const current = await repository.get(JOB);
     const implementation = { ...current.result_json.implementation_proposal, candidate_sha: SHA };
     const first = await reviewVerificationEvidence({ DB }, { job: current, implementation, ciRunId: 4242, review });
-    assert.equal(first.decision, 'APPROVED');
-    assert.match(calls[0].diff, /AUCUN DIFF/);
-    const again = await reviewVerificationEvidence({ DB }, { job: current, implementation, ciRunId: 4242, review });
-    assert.equal(again.cached, true);
-    assert.equal(calls.length, 1, 'an approved verification is not re-reviewed every minute');
-    const result = await reconcileRuntimeCompletions({
-      repository,
-      env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH, DB },
-      fetchImpl: councilFetch(),
-    });
-    assert.equal(result.completed.length, 1, JSON.stringify(result.rejected));
-    assert.equal((await repository.get(JOB)).status, 'COMPLETED');
-    assert.equal((await repository.get(JOB)).result_json.verify_existing.objective_assessment, 'ALREADY_IMPLEMENTED_VERIFIED');
+    assert.equal(first.decision, 'REMOVED');
+    assert.equal(first.ok, false);
+    assert.equal(calls.length, 0);
+    assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
   } finally { DB.close(); }
 });
 
-test('an external completion cannot certify VERIFY_EXISTING without its real persisted Council decision', async () => {
+test('an external completion cannot certify VERIFY_EXISTING without independent functional acceptance', async () => {
   const repository = await approvedRepository();
   const job = await repository.get(JOB);
   await repository.update(JOB, { result_json: { ...job.result_json, implementation_proposal: {
@@ -213,11 +208,11 @@ test('an external completion cannot certify VERIFY_EXISTING without its real per
     env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH }, fetchImpl: fetchImplFor(),
   });
   assert.equal(result.completed.length, 0);
-  assert.equal(result.rejected[0].code, 'COMPLETION_VERIFICATION_COUNCIL_REQUIRED');
+  assert.equal(result.rejected[0].code, 'COMPLETION_INDEPENDENT_VERIFICATION_REQUIRED');
   assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
 });
 
-test('VERIFY_EXISTING runs the plan production reads and gives only their outcome to the Council', async () => {
+test('VERIFY_EXISTING runs the plan production reads and gives only their outcome', async () => {
   const { requestedLiveChecks, runLiveChecks } = await import('../src/evolution/verify-existing-live-checks.js');
   const plan = 'DECISION: VERIFY_EXISTING\nLIVE_CHECKS: gmail.messages.search, calendar.events.read, drive.files.list, gmail.messages.send';
   assert.deepEqual(requestedLiveChecks(plan), ['gmail.messages.search', 'calendar.events.read', 'drive.files.list'], 'only read-only checks');
@@ -235,17 +230,6 @@ test('VERIFY_EXISTING runs the plan production reads and gives only their outcom
   ]);
   assert.doesNotMatch(JSON.stringify(checks), /private-subject/);
 
-  const { reviewVerificationEvidence } = await import('../src/evolution/council-review.js');
-  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
-  const DB = sqliteD1();
-  try {
-    await DB.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
-    const seen = [];
-    const review = async (_env, input) => { seen.push(input.diff); return { decision: 'REJECTED', reviews: [] }; };
-    await reviewVerificationEvidence({ DB }, { job: { id: JOB, goal: 'x' }, implementation: { candidate_sha: SHA, selected: { text: plan } }, ciRunId: 4242, liveChecks: checks, review });
-    assert.match(seen[0], /drive\.files\.list : ÉCHEC GOOGLE_AUTH_REQUIRED/);
-    assert.match(seen[0], /gmail\.messages\.search : OK/);
-  } finally { DB.close(); }
 });
 
 test('VERIFY_EXISTING closes only on successful production reads matching the objective', async () => {
@@ -290,7 +274,7 @@ test('GPT6: older job outside the bounded list can still complete by exact ID', 
 });
 
 
-test('MEL-MANIFEST-01 records all five truthful statuses without waiting for Gmail or paused hardware', async () => {
+test('MEL-MANIFEST-01 records all active truthful statuses without waiting for Gmail or paused hardware', async () => {
   const repository = await approvedRepository({ roadmapId: 'MEL-MANIFEST-01' });
   const result = await reconcileRuntimeCompletions({
     repository,
@@ -306,8 +290,8 @@ test('MEL-MANIFEST-01 records all five truthful statuses without waiting for Gma
   assert.equal(account.status, 'ACCOUNT_RECORDED_PENDING_PRIORITIES');
   assert.equal(account.all_priorities_verified, false);
   assert.equal(account.cloud_priorities_verified, false);
-  assert.equal(account.priorities.length, 5);
-  assert.deepEqual(account.priorities.map(row => row.priority), [0, 1, 2, 3, 4]);
+  assert.equal(account.priorities.length, 4);
+  assert.deepEqual(account.priorities.map(row => row.priority), [0, 1, 2, 4]);
   assert.ok(account.priorities.some(row => row.priority === 0 && row.verified === false),
     'Gmail remains a separate actionable founder job, not a false success');
   assert.ok(account.priorities.some(row => row.priority === 4
@@ -317,39 +301,39 @@ test('MEL-MANIFEST-01 records all five truthful statuses without waiting for Gma
 
 test('manifest acceptance never treats paused hardware as a blocker or as verified', async () => {
   const { MANIFEST_01_FOUNDATION, manifest01FoundationPrerequisites } = await import('../src/roadmap/manifest-01-acceptance.js');
-  assert.equal(MANIFEST_01_FOUNDATION.length, 5);
+  assert.equal(MANIFEST_01_FOUNDATION.length, 4);
   const synthetic = MANIFEST_01_FOUNDATION.map(row => ({ id: row.roadmap_id, status: 'DONE_VERIFIED' }));
   const ready = manifest01FoundationPrerequisites(synthetic);
   assert.equal(ready.ready, true);
   assert.equal(ready.all_verified, true);
   assert.equal(ready.reportable, true);
   assert.equal(ready.account_status, 'ALL_PRIORITIES_VERIFIED');
-  assert.equal(ready.blocking_required_count, 4);
-  assert.equal(ready.verified_count, 5);
+  assert.equal(ready.blocking_required_count, 3);
+  assert.equal(ready.verified_count, 4);
   assert.equal(ready.pending.length, 0);
   assert.equal(ready.nonblocking_pending.length, 0);
-  const notEnough = synthetic.map((row, i) => i === 3 ? { ...row, status: 'DONE' }
-    : i === 4 ? { ...row, status: 'BLOCKED_HUMAN' } : row);
+  const notEnough = synthetic.map((row, i) => row.id === 'MEL-FOUNDER-03' ? { ...row, status: 'DONE' }
+    : row.id === 'MEL-FOUNDER-06' ? { ...row, status: 'BLOCKED_HUMAN' } : row);
   const pending = manifest01FoundationPrerequisites(notEnough);
   assert.equal(pending.ready, false);
   assert.equal(pending.reportable, false, 'DONE is not a canonical verified or in-progress status');
-  assert.equal(pending.verified_count, 3);
-  assert.deepEqual(pending.pending.map(row => row.priority), [3, 4]);
+  assert.equal(pending.verified_count, 2);
+  assert.deepEqual(pending.pending.map(row => row.priority), [2, 4]);
   assert.deepEqual(pending.pending.map(row => row.reason), [
     'FOUNDER_REAL_EXECUTION_NOT_VERIFIED', 'PHYSICAL_DEVICE_PROOF_REQUIRED',
   ]);
-  assert.deepEqual(pending.blocking_pending.map(row => row.priority), [3]);
+  assert.deepEqual(pending.blocking_pending.map(row => row.priority), [2]);
   assert.deepEqual(pending.nonblocking_pending.map(row => row.priority), [4]);
-  const cloudDoneHardwarePaused = synthetic.map((row, i) => i === 4
+  const cloudDoneHardwarePaused = synthetic.map(row => row.id === 'MEL-FOUNDER-06'
     ? { ...row, status: 'BLOCKED_HUMAN' } : row);
   const cloudReady = manifest01FoundationPrerequisites(cloudDoneHardwarePaused);
   assert.equal(cloudReady.ready, true, 'cloud tasks must finish without an APK/MINI/Companion');
   assert.equal(cloudReady.all_verified, false, 'hardware is not silently certified');
   assert.equal(cloudReady.reportable, true, 'a truthful account is valid while physical tests are paused');
-  assert.equal(cloudReady.verified_count, 4);
+  assert.equal(cloudReady.verified_count, 3);
   assert.deepEqual(cloudReady.nonblocking_pending.map(row => row.roadmap_id), ['MEL-FOUNDER-06']);
-  assert.equal(cloudReady.priorities[4].verified, false);
-  assert.equal(cloudReady.priorities[4].blocking, false);
+  assert.equal(cloudReady.priorities.find(row => row.priority === 4).verified, false);
+  assert.equal(cloudReady.priorities.find(row => row.priority === 4).blocking, false);
   assert.equal(manifest01FoundationPrerequisites([]).ready, false, 'missing cloud entries cannot create evidence');
   assert.equal(manifest01FoundationPrerequisites([]).reportable, false);
   const inProgress = synthetic.map(row => ({ ...row, status: row.id === 'MEL-FOUNDER-06' ? 'BLOCKED_HUMAN' : 'IN_PROGRESS' }));
@@ -581,7 +565,7 @@ test('MAX does not suppress valid completion evidence after an earlier failed wr
   assert.equal((await repository.get(JOB)).status, 'COMPLETED');
 });
 
-test('MAX deduplicates Teacher and Council completion of the same persisted SHA', async () => {
+test('MAX accepts the independent Teacher record once and never loads historical Council completion', async () => {
   const repository = await approvedRepository();
   const DB = await councilDb('APPROVED');
   try {
@@ -590,12 +574,12 @@ test('MAX deduplicates Teacher and Council completion of the same persisted SHA'
       repository, env:{MEL_GITHUB_REPOSITORY:'owner/repo',MEL_TEACHER_BRANCH:BRANCH,DB},
       fetchImpl: async url => {
         const target = String(url);
-        if (target.includes('/actions/workflows/')) return councilFetch()(url);
+        assert.ok(!target.includes('/actions/workflows/'), 'historical Council must not cause CI discovery');
         if (target.includes('/actions/runs/')) verifications++;
         return fetchImplFor()(url);
       },
     });
-    assert.equal(result.records, 2);
+    assert.equal(result.records, 1);
     assert.equal(result.completed.length, 1);
     assert.equal(result.rejected.length, 0);
     assert.equal(verifications, 1);

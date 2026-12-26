@@ -1,3 +1,4 @@
+import { isRetiredCouncilExperience } from './retired-council-experience.js';
 import { scoreBenchmarkResults } from '../evaluation/benchmarks.js';
 import { aggregateBenchmarkScore } from './benchmark-suite.js';
 
@@ -117,6 +118,10 @@ export function buildTrainingCorpus(records = [], { validatedOnly = true, minQua
   for (const raw of Array.isArray(records) ? records : []) {
     try {
       const row = createCorrectionRecord(raw);
+      if (isRetiredCouncilExperience(raw) || isRetiredCouncilExperience(row)) {
+        rejected.push({ id: row.id, reason: 'RETIRED_COUNCIL_EXPERIENCE' });
+        continue;
+      }
       if (validatedOnly && !row.validated) {
         rejected.push({ id: row.id, reason: 'NOT_VALIDATED' });
         continue;

@@ -1,4 +1,5 @@
 import { ROADMAP_PROOF_SOURCES } from './roadmap-truth.js';
+import { isRemovedCouncilRoadmapId } from './removed-council.js';
 
 export const PROOF_RECIPE_REVISION = '2026-11-07-all-roadmap-proofs-v1';
 export const proofRecipeMissionId = id => 'ROADMAP-PROOF-' + id;
@@ -6,7 +7,7 @@ export const proofRecipeMissionId = id => 'ROADMAP-PROOF-' + id;
 // Instrumentation is a separate delivery. Its CI may close this auxiliary
 // mission, never certify the original product objective or a physical device.
 export function proofRecipeContract(id, parentContract = null) {
-  if (!String(id).startsWith('ROADMAP-PROOF-')) return null;
+  if (!String(id).startsWith('ROADMAP-PROOF-') || isRemovedCouncilRoadmapId(id)) return null;
   const target = String(id).slice('ROADMAP-PROOF-'.length);
   const sources = ROADMAP_PROOF_SOURCES[target] || (parentContract?.code_paths?.length && parentContract?.test_paths?.length
     ? { code_paths: parentContract.code_paths, test_paths: parentContract.test_paths } : null);

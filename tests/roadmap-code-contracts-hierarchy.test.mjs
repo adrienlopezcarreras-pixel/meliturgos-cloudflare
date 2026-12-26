@@ -17,9 +17,9 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 const canonical = flattenRoadmap();
 const closed = row => ['DONE_VERIFIED','VERIFIED','ACCEPTED'].includes(row.status);
 
-test('all 40 open objectives have real, bounded code and test targets; proven history remains separate', async () => {
+test('all 37 open objectives have real, bounded code and test targets; proven history remains separate', async () => {
   assert.deepEqual(validateRoadmap(), {ok:true,issues:[]});
-  assert.equal(canonical.length,173);assert.equal(canonical.filter(closed).length,133);
+  assert.equal(canonical.length,170);assert.equal(canonical.filter(closed).length,133);
   for (const row of canonical.filter(row => !closed(row))) {
     assert.equal(row.mode,'IMPLEMENT',row.id);assert.equal(row.required_proof,'DIFF_TESTS_EXACT_SHA_CI');
     assert.equal(row.max_attempts,3);assert.ok(row.acceptance.length);assert.ok(row.code_paths.length);assert.ok(row.test_paths.length);
@@ -32,7 +32,7 @@ test('all 40 open objectives have real, bounded code and test targets; proven hi
 test('the whole canonical graph schedules prerequisites before every dependent, without simulated completed jobs',()=>{
   const verified=canonical.filter(closed).map(row=>row.id), order=[];
   assert.deepEqual(validateRoadmapDependencies(canonical),[]);
-  while(order.length<40){
+  while(order.length<37){
     const next=selectNextAutonomyItem({roadmap:canonical,verifiedIds:verified,completedIds:verified});
     assert.ok(next,'an acyclic code deliverable must remain schedulable');
     assert.deepEqual(unmetSoftwarePrerequisites(next, canonical, verified), [], next.id + ' ran before a software parent');
@@ -40,7 +40,8 @@ test('the whole canonical graph schedules prerequisites before every dependent, 
   }
   assert.equal(order[0],'MEL-FOUNDER-01');
   assert.ok(order.indexOf('MEL-FOUNDER-02')<order.indexOf('MEL-MANIFEST-01'));
-  assert.ok(order.indexOf('MEL-FOUNDER-04')<order.indexOf('MEL-FOUNDER-03'));
+  assert.ok(order.indexOf('MEL-FOUNDER-02')<order.indexOf('MEL-FOUNDER-03'));
+  assert.ok(!order.includes('MEL-FOUNDER-04'));
   assert.equal(selectNextAutonomyItem({roadmap:canonical,verifiedIds:verified,completedIds:verified}),null);
 });
 
@@ -52,7 +53,7 @@ test('physical acceptance cannot be certified by completion of the software harn
 
 test('the exact observed generated P4 declaration fails validation and cannot be shipped as a Manifest code patch',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'mel-roadmap-p4-'));t.after(()=>rm(dir,{recursive:true,force:true}));
-  for(const name of ['roadmap-dependencies.js','roadmap-code-contracts.js'])await cp(new URL('../src/roadmap/'+name,import.meta.url),join(dir,name));
+  for(const name of ['roadmap-dependencies.js','roadmap-code-contracts.js','removed-council.js'])await cp(new URL('../src/roadmap/'+name,import.meta.url),join(dir,name));
   // Keep the new canonical recipe factory when evaluating the isolated bad registry.
   const contractSource=await readFile(join(dir,'roadmap-code-contracts.js'),'utf8');
   await writeFile(join(dir,'roadmap-code-contracts.js'),contractSource.replace("'./proof-recipe-contracts.js'",JSON.stringify(new URL('../src/roadmap/proof-recipe-contracts.js',import.meta.url).href)));

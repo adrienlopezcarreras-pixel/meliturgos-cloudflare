@@ -1,5 +1,6 @@
 import { flattenRoadmap, ROADMAP_STATUSES } from './master-roadmap.js';
 
+// Retired Council priority 3 is intentionally absent; do not transfer its proof.
 // Founder priority 4 covers physical Companion/Android/MINI acceptance. It must
 // remain honestly unverified while hardware is absent, but MUST NOT deadlock
 // cloud development, MAX or the manifesto accounting job.
@@ -7,7 +8,6 @@ export const MANIFEST_01_FOUNDATION = Object.freeze([
   Object.freeze({ priority: 0, roadmap_id: 'MEL-FOUNDER-01', proof: 'REAL_TOOL_RESULT', blocking: true }),
   Object.freeze({ priority: 1, roadmap_id: 'MEL-FOUNDER-02', proof: 'PERSISTENT_RUNTIME_PROGRESS', blocking: true }),
   Object.freeze({ priority: 2, roadmap_id: 'MEL-FOUNDER-03', proof: 'MISSING_CAPABILITY_TO_VERIFIED_DELIVERY', blocking: true }),
-  Object.freeze({ priority: 3, roadmap_id: 'MEL-FOUNDER-04', proof: 'DISTINCT_LIVE_COUNCIL_MODELS', blocking: true }),
   Object.freeze({ priority: 4, roadmap_id: 'MEL-FOUNDER-06', proof: 'REAL_DEVICE_ACCEPTANCE', blocking: false }),
 ]);
 

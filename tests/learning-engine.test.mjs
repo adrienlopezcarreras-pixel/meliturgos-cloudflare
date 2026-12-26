@@ -146,13 +146,13 @@ test('adaptive settings reduce randomness after precision failures', () => {
 });
 
 test('settings promotion requires enough measured trials and gain', () => {
-  const current = { temperature: 0.4, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1, council_min_responses: 2 }; const candidate = { ...current, temperature: 0.3 };
+  const current = { temperature: 0.4, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1 }; const candidate = { ...current, temperature: 0.3 };
   const trials = [{ settings: current, score: 0.70 }, { settings: current, score: 0.71 }, { settings: current, score: 0.69 }, { settings: candidate, score: 0.77 }, { settings: candidate, score: 0.76 }, { settings: candidate, score: 0.78 }];
   const decision = chooseBestSettings(trials, { current, minimumTrials: 3, minimumGain: 0.02 }); assert.equal(decision.promote, true); assert.equal(decision.candidate.temperature, 0.3);
 });
 
 test('measured inference settings are promoted only after persisted comparable trials', async () => {
-  const memory = new MemoryStub(); const engine = new LearningEngine({ memory }); const current = { temperature: 0.4, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1, council_min_responses: 2 }; const candidate = { ...current, temperature: 0.3 };
+  const memory = new MemoryStub(); const engine = new LearningEngine({ memory }); const current = { temperature: 0.4, top_p: 0.9, max_tokens: 4096, memory_results: 12, review_passes: 1 }; const candidate = { ...current, temperature: 0.3 };
   for (const score of [0.70,0.71,0.69]) await engine.recordInferenceTrial({ settings: current, score, case_id: 'stable-case' }); let decision = await engine.promoteMeasuredInferenceSettings({ current }); assert.equal(decision.promoted, false);
   for (const score of [0.77,0.76,0.78]) await engine.recordInferenceTrial({ settings: candidate, score, case_id: 'stable-case' }); decision = await engine.promoteMeasuredInferenceSettings({ current, evidence: { protocol: 'stable-comparison' } }); assert.equal(decision.promoted, true); assert.equal(decision.settings.temperature, 0.3); assert.equal((await memory.recent({ kind: 'INFERENCE_SETTINGS' })).length, 1); assert.equal((await engine.report()).inference_trials, 6);
 });

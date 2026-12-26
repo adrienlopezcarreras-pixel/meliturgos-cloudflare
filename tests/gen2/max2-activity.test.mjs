@@ -97,6 +97,9 @@ test('two activity panels share a bounded poll and recover after an outage witho
  const page=await (await onRequestGet()).text();
  const start=page.indexOf('let activityTimer=');
  const code=page.slice(start,page.indexOf('const mobilePause=',start));
+ const sharedStart=page.indexOf('let pcActivityFlight=null;');
+ const shared=page.slice(sharedStart,page.indexOf('function activityTime(',sharedStart));
+ assert.ok(sharedStart>=0&&shared.includes('function readPcActivitySnapshot'));
  const timers=new Set(),requests=[];
  function panel(){
   return {hidden:false,innerHTML:'',stale:0,
@@ -109,27 +112,28 @@ test('two activity panels share a bounded poll and recover after an outage witho
   renderPcMode(){},activityMarkup(d){desktop.stale=mobile.stale=0;return d.step;},
   fetchJsonWithTimeout:(url,options,ms)=>new Promise((resolve,reject)=>requests.push({url,ms,resolve,reject})),
   setInterval:(fn,ms)=>{assert.equal(ms,15000);timers.add(fn);return fn},clearInterval:fn=>timers.delete(fn)};
- const show=runInNewContext(code+'\nshowActivity',context);
+ const show=runInNewContext(shared+'\n'+code+'\nshowActivity',context);
  const open=show(desktop),newer=show(mobile);
- assert.equal(requests[1].url,'/api/gen2/autonomy/activity');
- assert.equal(requests[1].ms,12000);
- requests[1].resolve({ok:true,step:'identified'});await newer;
- requests[0].resolve({ok:true,step:'obsolete'});await open;
+ assert.equal(requests.length,1,'both open panels use the same in-flight observation');
+ assert.equal(requests[0].url,'/api/gen2/autonomy/activity');
+ assert.equal(requests[0].ms,12000);
+ requests[0].resolve({ok:true,step:'identified'});await Promise.all([newer,open]);
+ for(const p of [desktop,mobile])assert.equal(p.innerHTML,'identified');
  assert.equal(timers.size,1);
  const poll=[...timers][0];
  const flush=()=>new Promise(resolve=>setImmediate(resolve));
- doc.hidden=true;poll();assert.equal(requests.length,2);
- doc.hidden=false;poll();poll();assert.equal(requests.length,3);
- requests[2].reject(Error('HTTP 503'));await flush();
- poll();requests[3].resolve({ok:false});await flush();
+ doc.hidden=true;poll();assert.equal(requests.length,1);
+ doc.hidden=false;poll();poll();assert.equal(requests.length,2);
+ requests[1].reject(Error('HTTP 503'));await flush();
+ poll();requests[2].resolve({ok:false});await flush();
  for(const p of [desktop,mobile]){
   assert.equal(p.stale,1);
   assert.equal(p.innerHTML,'identified');
  }
- poll();requests[4].resolve({ok:true,step:'receipt'});await flush();
+ poll();requests[3].resolve({ok:true,step:'receipt'});await flush();
  for(const p of [desktop,mobile])assert.equal(p.innerHTML,'receipt');
  shell.hidden=mobile.hidden=true;
- poll();assert.equal(timers.size,0);assert.equal(requests.length,5);
+ poll();assert.equal(timers.size,0);assert.equal(requests.length,4);
 });
 
 test('MAX2 activity explains fresh CPU and RAM refusals without publishing device metadata',async t=>{
@@ -194,7 +198,7 @@ test('the Companion indicator reflects connection state, not retired local-coder
  const start=page.indexOf('function renderPcMode(');
  const button={classList:{toggle(){}},setAttribute(k,v){this[k]=v;}};
  const label={};
- const render=runInNewContext('('+page.slice(start,page.indexOf('async function refreshPcMode',start))+')',
+ const render=runInNewContext('('+page.slice(start,page.indexOf('\n// The global Companion indicator',start))+')',
    {qs:k=>k==='#pcMode'?button:k==='#pcModeLabel'?label:null});
  for(const online of [true,false])for(const local_coder of [true,false]){
   render({online,local_coder,role:'local_inference'});
@@ -210,9 +214,11 @@ test('the Companion indicator reflects connection state, not retired local-coder
  render({online:false,local_coder:true,max2_profile_update:true});
  assert.equal(label.textContent,'Companion : hors ligne');
  assert.match(button.title,/Companion hors ligne/);
- render(null);
- assert.match(label.textContent,/vérification en cours/);
- assert.equal(button['aria-pressed'],'false');
+ for(const invalid of [null,{}, {online:'false'},{online:1}]){
+  render(invalid);
+  assert.match(label.textContent,/vérification en cours/);
+  assert.equal(button['aria-pressed'],'false');
+ }
 });
 
 test('a current Teacher device mismatch is readable in activity and never follows the next job',()=>{

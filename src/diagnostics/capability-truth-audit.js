@@ -350,7 +350,6 @@ const SAFE_SAMPLES = Object.freeze({
 // zeroCostCapabilityIds for the current run.
 const COST_SENSITIVE_CAPABILITIES = new Set([
   'augmentio.fanout',
-  'model.council',
   'council.state-of-play',
   'evolution.preflight',
   'work.plan.generate',

@@ -1,3 +1,5 @@
+import { assertInferencePurposeAllowed } from './inference-policy.js';
+
 export class ProviderAdapter {
   constructor({
     id,
@@ -40,6 +42,8 @@ export class ProviderAdapter {
     const aborted = () => Object.assign(new Error('PROVIDER_ABORTED'), { code: 'PROVIDER_ABORTED' });
     // Do not call an external model after its execution was already cancelled.
     if (args.signal?.aborted) throw aborted();
+    // Denial of a retired operation is not a provider health failure.
+    assertInferencePurposeAllowed(args.context);
     const started = Date.now();
     this.stats.calls += 1;
     try {

@@ -109,16 +109,17 @@ test('full-mode canonical controls and navigation all have a click path', async 
   const source = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 
   const ids = [
-    'chatCapRefresh','chatSend','resumeLatestChat','refreshSkills','multiRun','workCreate','workRefresh',
+    'chatSend','resumeLatestChat','refreshSkills','multiRun','workCreate','workRefresh',
     'memoryRefresh','chatgptStatusRefresh','chatgptImport','freeLoraRefresh',
     'codeSelfCheck','diagCaps','diagRoadmap','diagAug',
-    'melFullCycle','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
+    'melFullCycle','melFullMax','mobileMax','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
     'melRunBenchmark','melPrepareLora','mobileMoreNav',
   ];
   for (const id of ids) {
     assert.match(html, new RegExp('id="' + id + '"'), 'missing full-mode control ' + id);
   }
 
+  for(const id of ['chatCapRefresh','objectiveShow','objectiveAddSubmit']) assert.doesNotMatch(html,new RegExp('id="'+id+'"'));
   assert.match(source, /qsa\('#nav button\[data-view\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-jump\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /href="\/veille"/);
@@ -209,7 +210,11 @@ test('all anonymous canonical buttons use a declared delegated control family', 
   assert.ok(families.has('data-jump'));
   assert.ok(families.has('data-pc-app'));
   assert.ok(families.has('data-pc-key'));
-  assert.ok(families.has('data-mode'));
+  // The two mode tabs now have stable IDs for aria-controls/aria-labelledby.
+  // They must be inventoried as ID buttons, not anonymous controls.
+  assert.equal(families.has('data-mode'),false);
+  assert.ok(idButtonIds(html).includes('melUnifiedMeetingTab'));
+  assert.ok(idButtonIds(html).includes('melUnifiedDevelopmentTab'));
   assert.ok(families.has('data-pd-connect'));
   assert.ok(families.has('data-chat-channel'));
   assert.match(CHAT_CHANNEL_SOURCE, /querySelectorAll\('\[data-chat-channel\]'\)/);
@@ -219,7 +224,8 @@ test('all anonymous canonical buttons use a declared delegated control family', 
   assert.match(source, /qsa\('\[data-jump\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-pc-app\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-pc-key\]'\)\.forEach\(b=>b\.onclick=/);
-  assert.match(source, /modeTabs\.forEach\(tab=>tab\.onclick=/);
+  assert.match(source, /qs\('#melUnifiedMeetingTab'\)\.onclick=\(\)=>setUnifiedMode\('meeting'\)/);
+  assert.match(source, /qs\('#melUnifiedDevelopmentTab'\)\.onclick=\(\)=>setUnifiedMode\('development'\)/);
   assert.match(source, /qsa\('\[data-pd-connect\]'\)\.forEach/);
 });
 

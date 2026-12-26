@@ -28,7 +28,6 @@ import {
 } from './outcome-loop.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-development-queue.js';
-import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js';
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
@@ -503,7 +502,7 @@ async function currentSovereignty(env, maxAutonomy = false) {
 }
 
 // Advisory preflight only. The canonical repository still enforces admission
-// atomically after Council; a free slot here is never an execution grant.
+// atomically after the supervisor preflight; a free slot here is never an execution grant.
 export async function readSelfAuditRepairAdmission(db) {
   if (!db?.prepare) return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' };
   try {
@@ -521,34 +520,6 @@ export async function readSelfAuditRepairAdmission(db) {
       ? { available: false, reason: 'REPAIR_ADMISSION_BUSY' }
       : { available: true };
   } catch { return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' }; }
-}
-
-async function runCouncilRepairAnalysis(bus, context, problem) {
-  if (!bus || !problem) return null;
-  try {
-    const result = await bus.execute('model.council', {
-      request: {
-        kind: 'MEL_SELF_AUDIT_REPAIR',
-        problem,
-        instruction: 'Diagnose la cause probable, propose la correction la plus petite et testable, conserve les garde-fous, aucun coût ajouté, aucune suppression irréversible et aucun contournement des approbations.',
-      },
-      capability: 'GENERAL',
-      maxCandidates: 4,
-      timeoutMs: 30000,
-    }, context);
-    // The release and self-audit must agree on exactly the same evidence.
-    const proof = evaluateCouncilReleaseProof({ ok: true, capability: 'model.council', result });
-    return {
-      ok: proof.ok,
-      status: clean(result?.status || 'UNKNOWN', 120),
-      reason: proof.ok ? null : proof.code,
-      independent_response_count: proof.summary.reported_independent_count,
-      unique_model_count: proof.summary.reported_unique_model_count,
-      synthesis_status: clean(result?.synthesis?.status || '', 120) || null,
-    };
-  } catch (error) {
-    return { ok: false, error: safeError(error) };
-  }
 }
 
 async function maybeQueueRepair({
@@ -577,7 +548,7 @@ async function maybeQueueRepair({
     failures?.length ? `Capacités en échec runtime: ${clean(failures.map(row => row.id).join(', '),600)}.` : '',
     taskNames.length ? `Contrôles récurrents en échec: ${clean(taskNames.join(', '),400)}.` : '',
     ...recurring.flatMap(row => (row.findings || []).map(f => `${f.code.startsWith('SUPERVISION_COORD_') ? 'Diagnostic coordination' : 'Audit hebdomadaire'} ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
-    'Inspecter les preuves, lancer Council, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
+    'Inspecter les preuves, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
   ].filter(Boolean).join(' ');
 
   try {
@@ -745,7 +716,7 @@ async function runSelfAuditCycle(env = {}, {
   const results = [];
 
   // Coordination is observational: a queue can legitimately be busy or
-  // deferred. Do not send a Council repair merely because a slot is occupied.
+  // deferred. Do not enqueue a repair merely because a slot is occupied.
   // Persist the same aggregate evidence used by the dashboard on the existing
   // hourly cadence, even when MAX is disabled. Never preserve a healthy status
   // when the latest measurement failed.
@@ -961,7 +932,7 @@ async function runSelfAuditCycle(env = {}, {
 
   await assertLease();
   // Golden rule registry: every failed background task (watch, LoRA, WORK,
-  // memory, backups…) is recorded; its repair stays the streak → Council path.
+  // memory, backups…) is recorded; its repair stays the streak → repair path.
   for (const row of results.filter(r => r.ok !== true && !['development-audit', 'domain-audit', 'error-ledger'].includes(r.name))) {
     await recordError(env?.DB, { source: 'cron ' + row.name, code: clean(row.error || 'TASK_FAILED', 120), now: current, covered: true }).catch(() => null);
   }
@@ -1134,7 +1105,7 @@ async function runSelfAuditCycle(env = {}, {
   const freshCodes = new Set(currentFindings.map(row=>row.code));
   const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code)), ...coordinationFindings];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
-  // Bound one repair's payload before Council and before durable admission.
+  // Bound one repair's payload before durable admission.
   // Leave the remaining initial findings in the existing pending registry.
   const eligibleFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
   const developmentFindings = eligibleFindings.slice(0,MAX_FINDINGS_PER_REPAIR).map(row=>({...row,detail:clean(row.detail,400)}));
@@ -1176,9 +1147,9 @@ async function runSelfAuditCycle(env = {}, {
   let outcomeRepairs = outcomeLoop.ledger;
   if (repairEnabled !== false && repairNeeded && fingerprint && !repairFingerprints.includes(fingerprint)) {
     await assertLease();
-    const beforeCouncil = await readControl();
-    if (beforeCouncil?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
-    else if (beforeCouncil?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
+    const beforeRepair = await readControl();
+    if (beforeRepair?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
+    else if (beforeRepair?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
     else {
       const admission = await (deps.readRepairAdmission
         ? deps.readRepairAdmission(env?.DB)
@@ -1193,27 +1164,21 @@ async function runSelfAuditCycle(env = {}, {
       }
     }
     if (!repair) {
-      council = await runCouncilRepairAnalysis(bus, context, {
-        stress_job_id: previousStress?.job_id || previousStress?.id || null,
-        capability_failures: previousStressFailures,
-        recurring_task_failures: recurring,
-      });
-      // The owner may STOP while Council is analysing; never admit work using
+      council = null;
+      // The owner may STOP while the audit is preparing repair; never admit work using
       // the stale control snapshot from the start of the audit.
       await assertLease();
-      const repairControl = council?.ok === true ? await readControl() : control;
-      repair = council?.ok === true
-        ? await maybeQueueRepair({
-            env,
-            bus,
-            control: repairControl,
-            failures: previousStressFailures,
-            recurring,
-            fingerprint,
-            previousFingerprints: repairFingerprints,
-            enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
-          })
-        : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
+      const repairControl = await readControl();
+      repair = await maybeQueueRepair({
+        env,
+        bus,
+        control: repairControl,
+        failures: previousStressFailures,
+        recurring,
+        fingerprint,
+        previousFingerprints: repairFingerprints,
+        enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
+      });
     }
     // A durable replay after a crash may be valid. A retry pointing back
     // to the very job it should replace cannot count as a new admission.
@@ -1229,7 +1194,7 @@ async function runSelfAuditCycle(env = {}, {
   }
 
   // Remove only findings actually handed to the canonical queue, never merely
-  // because a fingerprint was considered or Council was called.
+  // because a fingerprint was only considered.
   if (pendingEnabled && repair?.queued === true) {
     const admitted = new Set(developmentFindings.map(row=>row.code));
     for (const name of Object.keys(pending)) {
@@ -1330,7 +1295,7 @@ async function runSelfAuditCycle(env = {}, {
       destructive_production_restore: false,
       repair_requires_max_autonomy: true,
       repair_enabled: repairEnabled !== false,
-      council_before_repair: true,
+      council_before_repair: false,
       zero_added_cost: true,
       owner_shutdown_always_wins: true,
       companion_required: false,

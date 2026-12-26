@@ -27,14 +27,14 @@ test('orphan proof sources are highlighted explicitly',()=>{
   assert.equal(ledger.summary.orphan_mapping_count,1);
 });
 
-test('full roadmap includes 133 historic rows and 43 open software contracts',()=>{
+test('full roadmap includes 133 historic rows and 37 open software contracts',()=>{
   const ledger=createCompleteEvidenceLedger();
-  assert.equal(ledger.summary.total,173,'All 173 roadmap objectives must be individually present');
+  assert.equal(ledger.summary.total,170,'All 170 roadmap objectives must be individually present');
   const historical=ledger.items.filter(x=>x.declared_status==='DONE_VERIFIED');
   const open=ledger.items.filter(x=>x.declared_status!=='DONE_VERIFIED');
   assert.equal(historical.length,133);
-  assert.equal(open.length,40);
-  assert.equal(ledger.summary.production_not_evaluated,173);
+  assert.equal(open.length,37);
+  assert.equal(ledger.summary.production_not_evaluated,170);
   assert.equal(ledger.summary.verified_live,0);
 });
 

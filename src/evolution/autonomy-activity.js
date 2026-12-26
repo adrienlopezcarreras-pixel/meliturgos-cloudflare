@@ -1,3 +1,4 @@
+import { isRemovedCouncilRoadmapId } from '../roadmap/removed-council.js';
 import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
@@ -68,16 +69,16 @@ function atOrAfter(value, epoch) {
 const STATUS_TEXT = Object.freeze({
   QUEUED: 'En file : attend que le cycle minute le choisisse.',
   WAITING_DEPENDENCY: 'En attente passive de prérequis vérifiables : aucun appel IA.',
-  PLANNING: 'Plan en cours d’écriture par le conseil de modèles.',
-  WAITING_TEACHER: 'Plan écrit, attend la validation (MAX la donne automatiquement).',
+  PLANNING: 'État historique : rédaction du plan signalée ; aucune reprise automatique.',
+  WAITING_TEACHER: 'État historique : plan en attente de revue ; aucune validation automatique.',
+  COUNCIL_COMPLETE: 'État historique du Council (retiré) ; aucune reprise automatique.',
   TEACHER_APPROVED: 'Plan approuvé ; implémentation ou vérification du code à confirmer.',
   CLAIMED: 'Pris en charge : exécuteur et application sur la candidate à confirmer.',
   APPLIED: 'Appliqué sur la candidate ; tests en cours.',
   TESTING: 'Tests de la candidate en cours.',
   COMMITTED: 'Commit sur la candidate ; attend CI et promotion.',
-  // COMPLETED means the code passed Council and CI, not that the roadmap
-  // objective is proven; describeJob says which one applies.
-  COMPLETED: 'Code livré (Council et CI) ; objectif de la feuille de route pas encore prouvé.',
+  // A historical completion state alone does not prove a roadmap objective.
+  COMPLETED: 'Code livré ; objectif de la feuille de route pas encore prouvé.',
   FAILED: 'Échec : voir l’erreur ; une réparation sera planifiée.',
   BLOCKED: 'Bloqué : voir la raison.',
   CANCELLED: 'Annulé.',
@@ -169,14 +170,18 @@ export function jobPipeline(job, truth = null, now = Date.now()) {
   const existingVerified = verified && impl.decision === 'VERIFY_EXISTING';
   if (impl.status === 'VERIFY_EXISTING' || r.verify_existing?.status) {
     const evidence = obj(r.verify_existing), verdict = obj(r.council_review);
-    const rejected = verdict.decision === 'REJECTED';
+    // Only show a recorded historical verdict. Verification by another
+    // mechanism must never manufacture a Council receipt or a pending vote.
+    const historicalVerdict = verdict.mode === 'VERIFY_EXISTING' && sha(verdict.head)
+      && ['APPROVED','REJECTED'].includes(verdict.decision);
+    const rejected = historicalVerdict && verdict.decision === 'REJECTED';
     const steps = [
       { key: 'chosen', label: 'Chantier choisi', done: true },
-      { key: 'plan', label: 'Plan approuvé par le Teacher', done: planApproved },
+      { key: 'plan', label: 'Revue du plan enregistrée', done: planApproved },
       { key: 'ci', label: 'CI exacte reçue', done: Number(evidence.ci_run_id) > 0 && evidence.candidate_sha === impl.candidate_sha },
       { key: 'live', label: 'Résultats fonctionnels reçus', done: Array.isArray(evidence.live_checks) && evidence.live_checks.length > 0
         && ['COUNCIL_REVIEWED','COUNCIL_APPROVED','VERIFIED'].includes(evidence.status) },
-      { key: 'council', label: 'Preuves validées par le Council', done: verdict.decision === 'APPROVED' || existingVerified },
+      ...(historicalVerdict ? [{ key: 'council', label: 'Reçu historique du Council (retiré)', done: verdict.decision === 'APPROVED' }] : []),
       { key: 'objective', label: 'Objectif prouvé (feuille de route)', done: roadmapObjectiveProven(job) },
     ];
     const current = steps.findIndex(step => !step.done);
@@ -197,7 +202,7 @@ export function jobPipeline(job, truth = null, now = Date.now()) {
     { key: 'package', label: existingVerified ? 'Vérification sans nouveau paquet' : 'Paquet prêt pour le pont', done: packageReady || existingVerified },
     { key: 'candidate', label: 'Appliqué sur la candidate', done: published || verified },
     { key: 'ci', label: 'CI complète verte', done: verified },
-    { key: 'done', label: 'Code livré (Council et CI)', done: status === 'COMPLETED' && verified },
+    { key: 'done', label: 'Code livré (CI vérifiée)', done: status === 'COMPLETED' && verified },
     { key: 'objective', label: 'Objectif prouvé (feuille de route)', done: roadmapObjectiveProven(job) },
   ];
   const current = steps.findIndex(step => !step.done);
@@ -269,7 +274,7 @@ export function describeJob(job, now = Date.now(), truth = null) {
         : status === 'COMPLETED' ? 'Reçu historique. Vérification du déploiement actuel requise.'
         : status === 'FAILED' ? 'Recette non validée : voir le diagnostic.' : 'Recertification logicielle en attente ou en cours.')
       : r.council_review?.decision === 'REJECTED' && r.council_review?.mode === 'VERIFY_EXISTING'
-        ? 'Vérification refusée par le Council : preuves ou comportement à corriger.'
+        ? 'Vérification refusée par le Council (reçu historique, dispositif retiré) : preuves ou comportement à corriger.'
       : status === 'COMPLETED' && roadmapObjectiveProven(job) ? 'Terminé : code livré et objectif prouvé.' : (STATUS_TEXT[status] || 'Statut ' + status + '.'),
     created_at: num(job?.created_at),
     updated_at: updated || null,
@@ -384,7 +389,7 @@ export function scheduledCycles(now = Date.now()) {
 // Read-only roadmap catalog. A declared objective is NOT a D1 job and never
 // reserves MAX's single-flight slot or triggers a model call.
 export function buildPassiveRoadmapCatalog(roadmap = flattenRoadmap(), jobs = [], { acceptanceJobs = [], truth = null } = {}) {
-  const rows = Array.isArray(roadmap) ? roadmap : [];
+  const rows = Array.isArray(roadmap) ? roadmap.filter(row => !isRemovedCouncilRoadmapId(row.id)) : [];
   const acceptedCodeIds = [...jobs, ...acceptanceJobs].filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
   const executionRows = truth?.available === true ? withRuntimeRecertification(rows, truth, {acceptedCodeIds}) : rows;
   const visibleRows = executionRows.filter(row => row.proof_recipe_only !== true);

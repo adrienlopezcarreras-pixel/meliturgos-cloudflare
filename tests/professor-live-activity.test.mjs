@@ -12,7 +12,7 @@ const makePlan=(chat,version=1)=>({id:'obj-'+chat,conversation_id:chat,title:'Pl
   steps:[{id:'s1',state:'doing',label:'Étape initiale'}]});
 const response=(plan,status=200,code)=>({ok:status===200,json:async()=>({ok:status===200,plan,code})});
 
-function browser(t,fetch=async()=>response(null)) {
+function browser(t,fetch=async()=>response(null),{legacyObjective=false}={}) {
   const dom=new JSDOM(html,{url:'https://mel.example/professor?view=chat',runScripts:'outside-only',pretendToBeVisual:true});
   t.after(()=>dom.window.close());
   const w=dom.window;
@@ -20,6 +20,13 @@ function browser(t,fetch=async()=>response(null)) {
   Object.assign(w,{fetch,conversationId:'alpha',qs:s=>w.document.querySelector(s),melChatRole:'code',
     chatActiveController:null,addMsg:(_,text)=>messages.push(text),esc:s=>String(s??'').replaceAll('<','&lt;')});
   w.qs('[data-panel="chat"]').classList.add('active');
+  assert.equal(w.qs('#objectivePanel,#objectiveShow,#objectiveActivity,#objectiveMax'),null);
+  if(legacyObjective){
+    // Isolate retained objective mutation/CAS semantics from the retired UI.
+    const host=w.document.createElement('div');
+    host.innerHTML='<aside id="objectivePanel"><h2 id="objectiveTitle"></h2><ol id="objectiveSteps"></ol><p id="objectiveNotice"></p><form id="objectiveAdd"><input id="objectiveNewStep"><button id="objectiveAddSubmit" type="submit">Ajouter</button></form></aside>';
+    w.document.body.append(host);
+  }
   w.qs('#melCodeLivePanel').hidden=false;
   w.qs('#melCodeLivePanel').classList.remove('is-collapsed');
   const code=html.slice(html.indexOf('const melGoalPolls=new Set();'),html.indexOf('function melCodeCancelAuto('));
@@ -29,13 +36,13 @@ function browser(t,fetch=async()=>response(null)) {
   return {w,messages};
 }
 
-test('both panels name the matched autonomous job when the local conversation is idle',t=>{
+test('Code activity names the matched autonomous job when the local conversation is idle',t=>{
   const {w}=browser(t);
   const slot={reserved:true,executing:true,mission_id:'job',roadmap_id:'A-1',status:'WAITING_TEACHER'};
   const job={id:'job',queue_state:'ACTIVE',requested_by:'mel-autonomy',status:slot.status,roadmap_id:slot.roadmap_id,
     goal:'Vérifier le calcul du planning',max2_stage:'TEACHER',status_text:'Revue en attente.'};
   const read=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},scheduler_slot:slot,jobs:[job],...changes});
-  const firstLines=()=>['#objectiveActivity','#melCodeLiveStatus'].map(id=>w.qs(id).textContent);
+  const firstLines=()=>['#melCodeLiveStatus'].map(id=>w.qs(id).textContent);
   read();
   for(const line of firstLines())assert.equal(line,'Mission autonome · Vérifier le calcul du planning');
   const turn=w.melBeginActivity('question','code');
@@ -63,7 +70,7 @@ test('both panels name the matched autonomous job when the local conversation is
     assert.doesNotMatch(line,/sample-value/);
     assert.ok(line.length<=90);
   }
-  assert.equal(w.document.querySelectorAll('#objectiveActivity img,#melCodeLiveStatus img').length,0);
+  assert.equal(w.document.querySelectorAll('#melCodeLiveStatus img').length,0);
   w.activity.max='Actualisation de la mission MAX…';
   w.melPaintActivity();
   for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
@@ -71,14 +78,14 @@ test('both panels name the matched autonomous job when the local conversation is
   for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|Inspecter/);
 });
 
-test('late read from another tab does not replace the new plan and failed edits keep typed input',async t=>{
+test('isolated retained objective protocol rejects a late read from another tab and keeps typed input on failed edits',async t=>{
   const late=Promise.withResolvers(), requests=[];
   const {w}=browser(t,async (url,options)=>{
     requests.push({url,options});
     if(requests.length===1)return late.promise;
     if(options.method==='POST')return response(null,409,'OBJECTIVE_CHANGED');
     return response(makePlan('beta'));
-  });
+  },{legacyObjective:true});
   w.conversationId='beta';
   w.switchObjectiveChat();
   await next();
@@ -97,24 +104,24 @@ test('late read from another tab does not replace the new plan and failed edits 
   assert.equal(requests.filter(r=>r.options.method==='POST').length,1);
 });
 
-test('both panels track events, approval and interrupted answers independently of steps and MAX',async t=>{
+test('Code activity tracks events, approval and interrupted answers independently of MAX',async t=>{
   const {w}=browser(t,async()=>response(makePlan('alpha')));
   await next();
   const turn=w.melBeginActivity('first','code');
   turn.progress({id:'tool',status:'running',label:'Vérification du fichier'});
   w.melDisplayMax({control:{paused:true},scheduler_slot:{executing:true},plan:{current:{goal:'old'}}});
-  for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,/Vérification du fichier/);
-  assert.equal(w.qs('#objectiveMax').textContent,'MAX en pause');
-  assert.ok(w.qs('.objective-doing'));
+  for(const id of ['#melCodeLiveStatus'])assert.match(w.qs(id).textContent,/Vérification du fichier/);
+  assert.equal(w.qs('#melCodeMax').textContent,'MAX en pause');
+  assert.equal(w.qs('.objective-doing'),null);
   turn.finish({approval_required:true});
-  assert.equal(w.qs('#objectiveActivity').textContent,'Confirmation requise');
+  assert.equal(w.qs('#melCodeLiveStatus').textContent,'Confirmation requise');
   const second=w.melBeginActivity('next','assistant');
   turn.progress({id:'tool',label:'obsolete'});
   second.finish(null,true);
-  assert.equal(w.qs('#objectiveActivity').textContent,'Réponse interrompue');
+  assert.equal(w.qs('#melCodeLiveStatus').textContent,'Réponse interrompue');
   w.melBeginActivity('third','code').finish({text:'ok',ok:true,tool_results:[{status:'FAILED',capability:'reader'}]});
   assert.match(w.qs('#melCodeLiveStatus').textContent,/non aboutie.*reader/);
-  assert.ok(w.qs('.objective-doing'));
+  assert.equal(w.qs('.objective-doing'),null);
   assert.equal(w.activity.started,0);
 });
 
@@ -144,14 +151,14 @@ test('a changing server receipt updates one event, conceals credentials, and can
   assert.doesNotMatch(w.qs('#melCodePlan').textContent,/private data/);
 });
 
-test('a confirmed stop reaches both panels and late activity cannot reverse it',async t=>{
+test('a confirmed stop reaches Code activity and late activity cannot reverse it',async t=>{
  const {w}=browser(t);
  const late=Promise.withResolvers();
  w.jfetch=()=>late.promise;
  const pending=w.melCodeRefreshActivity();
  w.melSyncMaxActivity({paused:true,max_autonomy:false});
  const check=label=>{
-  for(const id of ['#objectiveMax','#melCodeMax'])assert.equal(w.qs(id).textContent,label);
+  for(const id of ['#melCodeMax'])assert.equal(w.qs(id).textContent,label);
  };
  check('MAX en pause');
  late.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:true}});
@@ -174,10 +181,10 @@ test('a late error cannot erase a newer MAX observation or release its pending r
  await pending;
  await w.melCodeRefreshActivity();
  assert.equal(reads,2);
- assert.doesNotMatch(w.qs('#objectiveMax').textContent,/indisponible/);
+ assert.doesNotMatch(w.qs('#melCodeMax').textContent,/indisponible/);
  second.resolve({ok:true,control:{paused:false,max_autonomy:true},scheduler_slot:{executing:false,reserved:false}});
  await next();
- for(const id of ['#objectiveMax','#melCodeMax'])assert.match(w.qs(id).textContent,/disponible/);
+ for(const id of ['#melCodeMax'])assert.match(w.qs(id).textContent,/disponible/);
 });
 
 test('WORK restores by GET, drains all pages before announcing the cycle, never resubmits the mission',async t=>{
@@ -198,7 +205,7 @@ test('WORK restores by GET, drains all pages before announcing the cycle, never 
   assert.equal(messages.length,13);
   assert.match(messages[11],/partie 11/);
   assert.match(messages[12],/Cycle de travail/);
-  assert.match(w.qs('#objectiveActivity').textContent,/12\/12.*cycle terminé/);
+  assert.match(w.qs('#melCodeLiveStatus').textContent,/12\/12.*cycle terminé/);
   assert.equal(w.melSavedGoals().length,0);
 });
 
@@ -211,12 +218,12 @@ test('a pending WORK read never injects content into a different conversation',a
   gate.resolve({ok:true,id:goal,offset:0,complete_cycle:true,sections:[{step:'old',text:'foreign'}]});
   await pending;
   assert.equal(messages.length,0);
-  assert.doesNotMatch(w.qs('#objectiveActivity').textContent,/WORK/);
+  assert.doesNotMatch(w.qs('#melCodeLiveStatus').textContent,/WORK/);
   assert.equal(w.melSavedGoals().length,0);
   assert.ok(w.sessionStorage.getItem('mel.follow.work.alpha').includes(goal));
 });
 
-test('MAX2 objective and Code distinguish a reserved slot from current execution and a changing Teacher wait',async t=>{
+test('Historical MAX2 observations in Code distinguish a reserved slot from current execution and a changing Teacher wait',async t=>{
   const {w}=browser(t);
   const slot={reserved:true,executing:true,mission_id:'current',roadmap_id:'ROW-1',status:'WAITING_TEACHER'};
   const job={id:'current',roadmap_id:'ROW-1',queue_state:'ACTIVE',requested_by:'mel-autonomy',
@@ -224,8 +231,7 @@ test('MAX2 objective and Code distinguish a reserved slot from current execution
   const a={ok:true,control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true},
     scheduler_slot:slot,jobs:[job],plan:{current:{roadmap_id:'ROW-1',goal:'ancienne description'}}};
   const both=pattern=>{
-    const summary=w.qs('#objectiveMax').textContent;
-    assert.equal(w.qs('#melCodeMax').textContent,summary);
+    const summary=w.qs('#melCodeMax').textContent;
     assert.match(summary,pattern);
     assert.doesNotMatch(summary,/MAX en cours|ancienne description|fixture-value/);
   };
@@ -258,20 +264,19 @@ test('MAX2 code command, plan and package show distinct stages without claiming 
       scheduler_slot:{reserved:true,executing:true,mission_id:'job',status:'TEACHER_APPROVED'},
       jobs:[{id:'job',requested_by:'mel-autonomy',queue_state:'ACTIVE',status:'TEACHER_APPROVED',
         max2_stage:stage,status_text:'Contrôle local <img>'}]});
-    const title=w.qs('#objectiveMax').textContent;
+    const title=w.qs('#melCodeMax').textContent;
     assert.match(title,pattern);assert.doesNotMatch(title,/livré|terminé|MAX en cours/);
-    assert.equal(w.qs('#melCodeMax').textContent,title);
-    assert.equal(w.qs('#objectiveMax img'),null);
+    assert.equal(w.qs('#melCodeMax img'),null);
   }
 });
 
-test('both panels track an incident through review, recurrence and loss of evidence without reusing a stale goal',t=>{
+test('Code activity tracks an incident through review, recurrence and loss of evidence without reusing a stale goal',t=>{
  const {w}=browser(t);
  const row={key:'repair-TOOL_WORK_RUN_FAILED-123-0-OPEN',title:'Work',stage:'OPEN'};
  const receipt={ok:true,response_mode:'autonomy-status',core_followup:row.key,text:'diagnostic',
   tool_results:[{capability:'autonomy.status',status:'SUCCEEDED',result:{work:{waiting:3,supervision:{followup:[row]}}}}]};
  const both=expected=>{
-  for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,expected);
+  for(const id of ['#melCodeLiveStatus'])assert.match(w.qs(id).textContent,expected);
  };
  w.melBeginActivity('incident','code').finish(receipt);
  both(/Work · incident enregistré/);
@@ -284,7 +289,7 @@ test('both panels track an incident through review, recurrence and loss of evide
  w.melResetActivity();w.melUpdateRepairStatus([row]);both(/Aucune demande|En attente/);
 });
 
-test('fresh MAX2 observation replaces an old chat acknowledgement on both surfaces without another turn',t=>{
+test('fresh MAX2 observation replaces an old chat acknowledgement in Code activity without another turn',t=>{
   const {w}=browser(t);
   let now=1000;
   w.Date.now=()=>now;
@@ -294,7 +299,7 @@ test('fresh MAX2 observation replaces an old chat acknowledgement on both surfac
   const refresh=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},
     scheduler_slot:slot,jobs:[job],...changes});
   const both=pattern=>{
-    for(const id of ['#objectiveActivity','#melCodeLiveStatus'])assert.match(w.qs(id).textContent,pattern);
+    for(const id of ['#melCodeLiveStatus'])assert.match(w.qs(id).textContent,pattern);
   };
   w.melBeginActivity('read','code').finish({ok:true,text:'Bonjour'});
   now+=9999;
@@ -319,4 +324,15 @@ test('fresh MAX2 observation replaces an old chat acknowledgement on both surfac
   now+=60000;
   refresh();
   both(/Échec de la demande/);
+});
+
+test('removed objective view performs no read on page initialization or conversation switch',async t=>{
+  const requests=[];
+  const {w}=browser(t,async(url,options)=>{requests.push({url,options});return response(null)});
+  await next();
+  w.conversationId='beta';
+  w.switchObjectiveChat();
+  await next();
+  assert.deepEqual(requests,[]);
+  assert.equal(w.qs('#objectivePanel,#objectiveShow,#objectiveActivity,#objectiveMax'),null);
 });

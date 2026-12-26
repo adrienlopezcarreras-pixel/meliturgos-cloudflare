@@ -26,9 +26,14 @@ test('full control surface stays bounded and free of retired Vercel controls', (
   }
   assert.ok(rows.filter(row => !missionControls.has(attr(row.attrs, 'id'))).length <= 102,
     'existing control surface budget unchanged');
-  assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax').length,0,'MAX is status-only, not a launch command');
-  assert.ok(!rows.some(row=>/Max2Mandate|melFullMax/.test(attr(row.attrs,'id')||'')));
-  assert.doesNotMatch(source,/\/api\/gen2\/autonomy\/max|view=launch/);
+  for(const id of ['melFullMax','mobileMax']){
+    const matches=rows.filter(row=>attr(row.attrs,'id')===id);
+    assert.equal(matches.length,1,id+' must be unique');
+    assert.match(matches[0].attrs,/\bdisabled\b/,'MAX must start disabled');
+  }
+  assert.ok(!rows.some(row=>/Max2Mandate/.test(attr(row.attrs,'id')||'')));
+  assert.match(source,/expected_engine:'MAX3_ONLY'/);
+  assert.doesNotMatch(source,/view=launch/);
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'pcMode').length, 1, 'one PC mode light');
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'chatLoraMode').length, 1, 'one canonical LoRA mode button');
   assert.equal(rows.filter(row => /id="melRole(?:Assistant|Code)"/.test(row.attrs)).length, 2, 'exactly two role controls in Professor');
@@ -110,7 +115,8 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
   const normalized = buttons().map(row => row.label.toLowerCase());
   const duplicates = [...new Set(normalized.filter((label, index) => normalized.indexOf(label) !== index))];
   const allowed = new Set([
-    '▶ démarrer cycle mel',
+    'démarrer mel',
+    'lancer max',
     'mettre mel en pause',
     'activité',
     'annuler les travaux ouverts', // Desktop and mobile both confirm the same cancellation.
@@ -189,9 +195,19 @@ test('cloud quota banner does not describe a pause of local MAX', async () => {
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
   assert.equal(chip.textContent, 'Neurones cloud : 7000 / 9000');
   assert.equal(add.hidden, true);
-  data = null;
+  // A transient failure after a genuinely low quota must hide the bonus
+  // action and clear stale evidence rather than leave an actionable button.
+  data = { paused: false, remaining: 100, cap: 9000 };
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
-  assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+  assert.equal(add.hidden, false);
+  for (const invalid of [null, {}, {paused:false,remaining:100,cap:0},
+    {paused:true,remaining:0,cap:9000,reset_at:'unavailable'}]) {
+    data = invalid;
+    await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+    assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+    assert.equal(add.hidden, true);
+    assert.equal(ctx.window.__melBudget, null);
+  }
 });
 
 test('cycle feedback separates runtime veto, no progress and reported progress', async () => {

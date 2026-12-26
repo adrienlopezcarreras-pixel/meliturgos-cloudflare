@@ -201,7 +201,7 @@ function proposalFromMarkedFiles(raw) {
 // there (FOUNDER-02 failed 4 repairs on tests/src/roadmap/…, 25/10).
 const NEW_TEST_PATH = /^tests\/[A-Za-z0-9_.-]+\.test\.mjs$/;
 
-// The Council rejects code without a test that exercises it; reject earlier,
+// The validation contract rejects code without a test that exercises it; reject earlier,
 // while other providers can still answer, an implementation without one.
 function assertTestIncluded(proposal, mode, requireTest = false, scope = null) {
   // A roadmap contract allows only its own files. Refuse here, per provider,
@@ -306,7 +306,7 @@ function applyInspectedEdits(edits, inspectedFiles, repairReferences = [], visib
     // An empty SEARCH on an existing test file appends a new test at its end.
     // 30/10 production: FOUNDER-02 asked for one more regression in an existing
     // test file; qwen2.5-coder appended it with an empty SEARCH twice and both
-    // attempts were refused, so the coder Council could never deliver it.
+    // attempts were refused, so the coder could never deliver it.
     if (byPath.has(path) && NEW_TEST_PATH.test(path) && !String(edit?.find ?? '')) {
       const added = String(edit?.replace ?? '');
       const source = byPath.get(path);
@@ -645,7 +645,7 @@ function buildPrompt({ role, goal, files, lessons, experiences, previousAttempts
 
 function buildTestFollowUpPrompt({ goal, change, files = [], allowed = [] }) {
   return [
-    'Tu es le mentor code de MELITURGOS. Ta modification ci-dessous n’a pas de test : le Council refuse un code non testé.',
+    'Tu es le mentor code de MELITURGOS. Ta modification ci-dessous n’a pas de test : le contrat de validation refuse un code non testé.',
     'Écris UNIQUEMENT le test, au format : une ligne « EDIT tests/<nom>.test.mjs », une ligne « <<<<<<< SEARCH », une ligne « ======= », le contenu complet du test, une ligne « >>>>>>> REPLACE ». La section SEARCH reste vide.',
     'Le test utilise node:test et node:assert/strict, importe le module modifié par chemin relatif (../src/…) et vérifie le comportement demandé. Aucun autre texte.',
     'Pour un test existant, utilise un SEARCH exact et unique copié des sources ci-dessous, ou ajoute un test sans redéclarer les imports existants.',
@@ -695,7 +695,7 @@ export class MentorEngine {
     this.now = typeof now === 'function' ? now : () => Date.now();
   }
 
-  async _providers(env, { codeCouncil = false, escalate = false } = {}) {
+  async _providers(env, { cloudRepairOnly = false } = {}) {
     if (this.providerFactory) return this.providerFactory(env);
     const pool = createDefaultAugmentioPool(env);
     await pool.refreshHealth();
@@ -716,10 +716,10 @@ export class MentorEngine {
     const top = new Set(topModelIds(env));
     const topCoders = pool.list({ capability: 'CODE' }).filter(provider => top.has(provider.modelId) && governor.allows(provider));
     const cloud = topCoders.length ? preferTopModels(topCoders, env)
-      : coders.length ? coders : pool.list({ capability: 'CODE' }).filter(provider => governor.allows(provider)).slice(0, codeCouncil ? 16 : 6);
+      : coders.length ? coders : pool.list({ capability: 'CODE' }).filter(provider => governor.allows(provider)).slice(0, 6);
     const companion = await createMentorCompanionFallback(env);
     const pcCoder = await createLocalPcCoderProvider(env);
-    if (codeCouncil) return cloud;
+    if (cloudRepairOnly) return cloud;
     const local = [pcCoder, companion].filter(Boolean);
     return local.length ? [...local, ...cloud] : cloud;
   }
@@ -780,22 +780,16 @@ export class MentorEngine {
       this.memory.context(objective, { limit: learned.inference.memory_results }),
       this.memory.experienceContext(objective, { limit: learned.inference.memory_results }),
     ]);
-    const codeCouncil = mode === 'repair' || previousAttempts.length >= 2;
-    // A local implementation can retry with feedback. The separate code
-    // Council for a repair or repeated refusals still requires independent models.
+    const cloudRepairOnly = mode === 'repair' || previousAttempts.length >= 2;
+    // Preserve the existing strict-local refusal for legacy repair admission.
+    // Removing Council must not implicitly authorize that path.
     const localAtSelection = localAtStart || requiresLocalInference(env);
-    const providers = localAtSelection && codeCouncil ? [] : await this._providers(env, {
-      codeCouncil,
-      // In a repair, previousAttempts holds the failing tests, not the failed
-      // rounds: one stubborn test never escalated (30/10: FOUNDER-02 failed
-      // three repairs on qwen2.5-coder and never reached gpt-oss-120b).
-      escalate: previousAttempts.length >= 3 || Number(failedRounds) >= 2,
-    });
+    const providers = localAtSelection && cloudRepairOnly ? [] : await this._providers(env, { cloudRepairOnly });
     const strict = localAtSelection || requiresLocalInference(env);
     const localIds = new Set(['local-pc-coder', 'local-companion-ai']);
     const governor = new ZeroEuroGovernor();
     const localProviders = providers.filter(provider => localIds.has(provider.providerId)
-      && (!strict || (!codeCouncil && authorizedLocalCoder(provider, governor))));
+      && (!strict || (!cloudRepairOnly && authorizedLocalCoder(provider, governor))));
     const cloudProviders = strict ? [] : providers.filter(provider => !localIds.has(provider.providerId));
     if (!localProviders.length && !cloudProviders.length) throw Object.assign(new Error('MENTOR_NO_ZERO_COST_CODE_PROVIDER'), { code: 'MENTOR_NO_ZERO_COST_CODE_PROVIDER', status: 503 });
 
@@ -808,16 +802,14 @@ export class MentorEngine {
 
     // The legacy hybrid route escalates after any rejected proposal. Under
     // LOCAL_ONLY neither a failure nor a provider factory may enable cloud.
-    const problem = codeCouncil || previousAttempts.length > 0;
+    const problem = previousAttempts.length > 0 || mode === 'repair';
     const tiers = strict ? [localProviders]
       : !problem && localProviders.length ? [localProviders, cloudProviders] : [cloudProviders];
     const providerWaves = [];
-    // Normal generation spends another model call only if the preferred coder
-    // and its bounded repair could not deliver. A code Council still compares
-    // independent candidates in its existing bounded parallel waves.
-    const waveSize = codeCouncil ? 3 : 1;
+    // Exactly one coder at a time, including difficult repairs. An eligible
+    // fallback is attempted only after the previous coder yields no valid proposal.
     for (const tier of tiers) {
-      for (let offset = 0; offset < tier.length; offset += waveSize) providerWaves.push(tier.slice(offset, offset + waveSize));
+      for (const provider of tier) providerWaves.push([provider]);
     }
     const startedAt = this.now();
     const remaining = () => this.proposeBudgetMs - (this.now() - startedAt);
@@ -854,7 +846,7 @@ export class MentorEngine {
     const cloudReserveMs = localProviders.length && cloudProviders.length && !problem
       ? Math.min(20_000, Math.floor(this.proposeBudgetMs / 3)) : 0;
     for (const wave of providerWaves) {
-      if (!codeCouncil && proposals.length) break;
+      if (proposals.length) break;
       // A new wave never starts once it could not finish inside the budget.
       if (attemptedProviders.length && remaining() < Math.min(this.invokeTimeoutMs, 10_000)) {
         failures.push({ provider: 'mentor', error: 'MENTOR_TIME_BUDGET_EXHAUSTED', stage: 'initial' });
@@ -980,11 +972,10 @@ export class MentorEngine {
       throw error;
     }
 
-    proposals.sort((a, b) => b.score - a.score);
     const best = proposals[0];
     await this.memory.acquireExperience({
       fingerprint: [
-        'mentor-council-proposal',
+        'mentor-single-coder-proposal',
         jobId || 'no-job',
         mode,
         best.summary,
@@ -992,7 +983,7 @@ export class MentorEngine {
       ].join('|'),
       job_id: jobId || null,
       goal: objective,
-      source_type: mode === 'repair' ? 'MENTOR_COUNCIL_REPAIR_PROPOSAL' : 'MENTOR_COUNCIL_CODE_PROPOSAL',
+      source_type: mode === 'repair' ? 'MENTOR_REPAIR_PROPOSAL' : 'MENTOR_CODE_PROPOSAL',
       lesson: best.summary,
       evidence: {
         proposal_kind: mode === 'repair' ? 'REPAIR_PROPOSAL' : 'CODE_PROPOSAL',
@@ -1003,14 +994,15 @@ export class MentorEngine {
         active_adapter_id: learned.activeAdapter?.adapter?.id || null,
       },
       score: best.confidence,
-      tags: ['development', 'mentor', 'council', mode],
+      tags: ['development', 'mentor', 'single-coder', mode],
     });
 
     return {
       ok: true,
       job_id: jobId || null,
       mode,
-      code_council: { triggered: codeCouncil, eligible_only: 'CODE', attempted: attemptedProviders, valid_proposals: proposals.length, selected: best.provider_id },
+      // Compatibility telemetry only; never an approval or a Council execution.
+      code_council: { triggered: false, removed: true, eligible_only: 'CODE', attempted: attemptedProviders, valid_proposals: proposals.length, selected: best.provider_id },
       proposal: {
         summary: best.summary,
         changes: best.changes,
@@ -1021,6 +1013,7 @@ export class MentorEngine {
         provenance: best.provenance,
       },
       council: {
+        removed: true,
         providers_attempted: attemptedProviders,
         valid_proposals: proposals.length,
         rejected_proposals: failures,

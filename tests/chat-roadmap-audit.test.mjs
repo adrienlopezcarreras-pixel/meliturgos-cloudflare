@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {getRoadmapPayload,flattenRoadmap,validateRoadmap,ROADMAP_REGISTRY_REVISION} from '../src/roadmap/master-roadmap.js';
 import {classifyRoadmapItem} from '../src/roadmap/roadmap-truth.js';
 
-test('the actual roadmap audit payload exposes professional-chat, Council and LoRA acceptance goals as open',()=>{
+test('the actual roadmap audit payload exposes professional-chat and LoRA acceptance goals as open, not removed Council',()=>{
  const payload=getRoadmapPayload(),phase=payload.phases.find(row=>row.id==='P19');
  assert.ok(phase);assert.equal(payload.source.revision,ROADMAP_REGISTRY_REVISION);
- assert.deepEqual(phase.items.map(row=>row.id),['MEL-CHAT-01','MEL-CHAT-02','MEL-CHAT-03','MEL-CHAT-04','MEL-CHAT-05','MEL-CHAT-06','MEL-CHAT-07','MEL-CHAT-08','MEL-COUNCIL-OPS-01','MEL-COUNCIL-OPS-02','MEL-LORA-CHAT-01','MEL-LORA-MODE-01']);
+ assert.deepEqual(phase.items.map(row=>row.id),['MEL-CHAT-01','MEL-CHAT-02','MEL-CHAT-03','MEL-CHAT-04','MEL-CHAT-05','MEL-CHAT-06','MEL-CHAT-07','MEL-CHAT-08','MEL-LORA-CHAT-01','MEL-LORA-MODE-01']);
  assert.ok(phase.items.filter(row=>!row.id.startsWith('MEL-LORA-')).every(row=>['IN_PROGRESS','PLANNED'].includes(row.status)));
  assert.deepEqual(phase.items.filter(row=>row.id.startsWith('MEL-LORA-')).map(row=>row.status),
    ['PLANNED','PLANNED'], 'software benchmark gates can be coded before external model acceptance');
@@ -16,6 +16,7 @@ test('the actual roadmap audit payload exposes professional-chat, Council and Lo
   if(row.id.startsWith('MEL-LORA-')){assert.equal(row.external_acceptance.status,'BLOCKED_EXTERNAL');assert.equal(row.external_acceptance.blocking_code,false);}
  }
  assert.equal(validateRoadmap().ok,true);
+ assert.ok(!payload.phases.flatMap(row=>row.items).some(row=>/^MEL-COUNCIL-OPS-/.test(row.id)));
 });
 
 test('a successful primitive capability cannot falsely verify a complete chat acceptance goal',()=>{

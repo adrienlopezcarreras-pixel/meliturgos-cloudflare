@@ -89,7 +89,7 @@ test('real WORK button clears only an acknowledged unchanged goal and cannot cre
   qs('#workGoal').value='Deliver the requested report';
   let calls=0;
   const ui=await browser(async()=>{calls++;return Response.json({ok:true,id:'actual-work-job',status:'PREPARED'});});
-  new Function('qs','jfetch','selectedWorkComputer','workComputerLastView','workComputerInterpretation',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),()=>null,null,null);
+  new Function('qs','jfetch','selectedWorkComputer','workComputerLastView','workComputerInterpretation','workComputerContextEpoch',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),()=>null,null,null,0);
   await Promise.all([qs('#workCreate').onclick(),qs('#workCreate').onclick()]);
   assert.equal(calls,1);assert.equal(qs('#workGoal').value,'');
   ui.expire();await qs('#workCreate').onclick();assert.equal(calls,1);

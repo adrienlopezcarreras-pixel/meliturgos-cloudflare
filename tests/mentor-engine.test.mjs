@@ -197,7 +197,7 @@ test('mentor rejects an edit that is not unique in the inspected file', async ()
   }), error => error.code === 'MENTOR_NO_VALID_CODE_PROPOSAL' && error.failures[0].error === 'MENTOR_INVALID_CHANGE');
 });
 
-test('mentor engine selects a valid multi-provider code proposal and stores it as an unvalidated observation', async () => {
+test('mentor falls back after invalid code and stores the first valid proposal as an unvalidated observation', async () => {
   const DB = sqliteD1();
   try {
     const memory = new MentorMemoryRepository(DB);
@@ -236,8 +236,9 @@ test('mentor engine selects a valid multi-provider code proposal and stores it a
     assert.equal(result.proposal.changes[0].path, 'src/example.js');
     assert.equal(result.proposal.changes[0].content, "export const ready = true;\n");
     assert.deepEqual(result.proposal.tests, ['test:smoke']);
-    assert.equal(result.council.valid_proposals, 2);
+    assert.equal(result.council.valid_proposals, 1);
     assert.equal(result.council.selected_provider, 'coder-a');
+    assert.deepEqual(result.council.providers_attempted, ['bad-json', 'coder-a']);
     assert.equal(result.policy, 'ZERO_ADDED_COST_FAIL_CLOSED');
 
     const rows = (await DB.prepare('SELECT * FROM mentor_lessons WHERE job_id=?').bind('job-1').all()).results;
@@ -246,11 +247,11 @@ test('mentor engine selects a valid multi-provider code proposal and stores it a
     assert.equal(rows[0].outcome, 'OBSERVED');
     const evidence = JSON.parse(rows[0].evidence_json);
     assert.equal(evidence.experience.validated, false);
-    assert.equal(evidence.experience.source_type, 'MENTOR_COUNCIL_REPAIR_PROPOSAL');
+    assert.equal(evidence.experience.source_type, 'MENTOR_REPAIR_PROPOSAL');
   } finally { DB.close(); }
 });
 
-test('mentor engine performs one bounded structured repair pass when every initial proposal is invalid', async () => {
+test('mentor engine repairs the first invalid proposal and stops before another coder', async () => {
   const calls = [];
   const valid = {
     summary: 'Répare la structure sans élargir le périmètre.',
@@ -281,8 +282,11 @@ test('mentor engine performs one bounded structured repair pass when every initi
   assert.equal(result.council.structured_repair_attempted, true);
   assert.equal(result.council.structured_repair_valid_proposals, 1);
   assert.equal(result.council.selected_from_repair, true);
-  assert.equal(calls.length, 4);
-  assert.match(String(calls[2].input?.input || ''), /RÉPONSE_INVALIDE_À_RÉPARER/);
+  assert.deepEqual(calls.map(call => call.id), ['coder-a', 'coder-a']);
+  assert.match(String(calls[1].input?.input || ''), /RÉPONSE_INVALIDE_À_RÉPARER/);
+  assert.deepEqual(result.council.providers_attempted, ['coder-a']);
+  assert.equal(result.code_council.triggered, false);
+  assert.equal(result.code_council.removed, true);
 });
 
 test('mentor engine rejects sensitive and outside-repository paths', async () => {
@@ -752,7 +756,7 @@ test('mentor structured repair receives the same unambiguous bounded format', as
   assert.equal(result.proposal.changes[0].content, 'export const enabled = true;\n');
 });
 
-test('CODE council exhausts eligible independent coder proposals for a difficult repair', async () => {
+test('difficult repair stops at the first valid coder without Council fanout', async () => {
   const calls = [];
   const good = i => ({
     summary: 'Solution de code indépendante ' + i,
@@ -768,14 +772,31 @@ test('CODE council exhausts eligible independent coder proposals for a difficult
     ],
   });
   const result = await engine.propose({
-    env: {}, goal: 'Réparer un cas épineux avec plusieurs modèles CODE',
+    env: {}, goal: 'Réparer un cas épineux sans vote ni fanout',
     mode: 'repair',
     inspectedFiles: [{ path: 'src/example.js', content: 'export const value = 1;\n' }],
   });
-  assert.equal(result.code_council.triggered, true);
-  assert.equal(result.code_council.valid_proposals, 4);
-  assert.equal(result.code_council.attempted.length, 4);
-  assert.equal(calls.length, 4);
+  assert.equal(result.code_council.triggered, false);
+  assert.equal(result.code_council.removed, true);
+  assert.equal(result.council.removed, true);
+  assert.equal(result.code_council.valid_proposals, 1);
+  assert.deepEqual(result.code_council.attempted, ['coder-a']);
+  assert.deepEqual(calls.map(call => call.id), ['coder-a']);
+});
+
+test('repeated historic rejections do not trigger Council fanout', async () => {
+  const calls = [];
+  const good = { summary: 'Correction', edits: [{ path: 'src/example.js', find: 'value = 1', replace: 'value = 2' }], tests: ['test:smoke'] };
+  const engine = new MentorEngine({ providerFactory: async () => [
+    sequenceProvider('first', [good], calls),
+    sequenceProvider('second', [good], calls),
+  ] });
+  const result = await engine.propose({
+    env: {}, goal: 'Corriger après deux refus', previousAttempts: [{ error: 'A' }, { error: 'B' }],
+    inspectedFiles: [{ path: 'src/example.js', content: 'export const value = 1;\n' }],
+  });
+  assert.equal(result.code_council.triggered, false);
+  assert.deepEqual(calls.map(call => call.id), ['first']);
 });
 
 test('ordinary Mentor stops after a valid initial wave without deep CODE council', async () => {
@@ -1074,18 +1095,31 @@ test('an empty SEARCH on an existing inspected test file appends the new test at
 
 // 30/10: FOUNDER-02 failed three repairs on qwen2.5-coder; a repair passes the
 // failing tests as previousAttempts (one test) so the large coder never came.
-test('two lost rounds escalate to the large coder even with a single failing test', async () => {
-  const seen = [];
+test('one or two lost repair rounds use one eligible legacy coder without Council escalation', async () => {
+  const seen = [], calls = [];
+  const edit = { summary: 'Correction', edits: [{ path: 'src/math.js', find: 'x = 1', replace: 'x = 2' }], tests: ['test:smoke'] };
   class Spy extends MentorEngine {
-    async _providers(env, options) { seen.push(options); return [provider('spy', 'SUMMARY x')]; }
+    async _providers(env, options) {
+      seen.push(options);
+      return [
+        { ...sequenceProvider('pc', [edit], calls), providerId: 'local-pc-coder' },
+        sequenceProvider('first-cloud', [edit], calls),
+        sequenceProvider('second-cloud', [edit], calls),
+      ];
+    }
   }
   const engine = new Spy({});
   const inspectedFiles = [{ path: 'src/math.js', content: 'export const x = 1;\n' }];
   const oneFailingTest = [{ name: 'test', passed: false, error: 'not ok 23' }];
-  await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds: 1 }).catch(() => null);
-  await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds: 2 }).catch(() => null);
-  assert.equal(seen[0].escalate, false);
-  assert.equal(seen[1].escalate, true);
+  for (const failedRounds of [1, 2]) {
+    const result = await engine.propose({ env: {}, goal: 'x', inspectedFiles, previousAttempts: oneFailingTest, mode: 'repair', failedRounds });
+    assert.equal(result.code_council.triggered, false);
+    assert.equal(result.code_council.removed, true);
+    assert.deepEqual(result.code_council.attempted, ['first-cloud']);
+    assert.match(result.proposal.changes[0].content, /x = 2/);
+  }
+  assert.deepEqual(seen, [{ cloudRepairOnly: true }, { cloudRepairOnly: true }]);
+  assert.deepEqual(calls.map(call => call.id), ['first-cloud', 'first-cloud']);
 });
 
 // 31/10: MANIFEST-05's coder edited files outside its roadmap contract; the

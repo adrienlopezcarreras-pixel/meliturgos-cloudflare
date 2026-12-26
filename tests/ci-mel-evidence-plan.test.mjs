@@ -51,3 +51,7 @@ test('automatic evidence route excludes migrated Professor only; independent pro
  assert.equal(selectPlan(sharedPaths,{excludeProfessor:true}).length,3);
  assert.equal(selectPlan([],{event:'workflow_dispatch'}).length,3);
 });
+
+test('new UI release and owner-launch paths route to the Professor audit',()=>{
+ for(const path of ['src/evolution/autonomy-api.js', 'src/evolution/max3-browser-launch-binding.js', 'src/pages/max-launch-presentation.js', 'scripts/ui-browser-checks.mjs', 'scripts/ui-production-audit.mjs', 'tests/ui-release-coverage.test.mjs', 'tests/max3-browser-launch-binding.test.mjs'])assert.ok(selectPlan([path]).includes('professor-ui-audit-ci'),path);
+});

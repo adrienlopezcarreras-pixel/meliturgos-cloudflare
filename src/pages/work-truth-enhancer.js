@@ -26,7 +26,9 @@ export const WORK_TRUTH_PATCH = `<script id="mel-work-truth-runtime">
   function workRows(){
     const panel=document.querySelector('[data-panel="work"]');
     if(!panel)return [];
-    return [...panel.querySelectorAll('.card.wide .status-row')];
+    const card=[...panel.querySelectorAll('.card.wide')].find(item=>
+      [...item.querySelectorAll('h2')].some(title=>String(title.textContent||'').startsWith('Cycle d’évolution')));
+    return card?[...card.querySelectorAll('.status-row')]:[];
   }
 
   function setPhase(index,text,tone='warn'){
@@ -45,13 +47,12 @@ export const WORK_TRUTH_PATCH = `<script id="mel-work-truth-runtime">
 
   function renderPhases(job){
     if(!job){
-      setPhase(0,'RÈGLE','good');setPhase(1,'AU REPOS','warn');setPhase(2,'NON LANCÉ','warn');setPhase(3,'NON LANCÉ','warn');setPhase(4,'NON LANCÉ','warn');return;
+      setPhase(0,'RETIRÉ','warn');setPhase(1,'AU REPOS','warn');setPhase(2,'NON LANCÉ','warn');setPhase(3,'NON LANCÉ','warn');setPhase(4,'NON LANCÉ','warn');return;
     }
     const status=String(job.status||'').toUpperCase();
     const plan=job.plan_json&&typeof job.plan_json==='object'?job.plan_json:{};
     const result=job.result_json&&typeof job.result_json==='object'?job.result_json:{};
-    const councilDone=plan?.preflight?.stage==='AI_STATE_OF_PLAY_COMPLETE'||['COUNCIL_COMPLETE','WAITING_TEACHER','TEACHER_APPROVED','READY_FOR_REVIEW','REPAIR_REQUIRED','APPROVED','COMPLETED','DONE','SUCCEEDED'].includes(status);
-    setPhase(0,councilDone?'FAIT':'OBLIGATOIRE',councilDone?'good':'warn');
+    setPhase(0,'RETIRÉ','warn');
 
     const inspection=plan?.inspection||plan?.dev_bridge?.inspection||result?.inspection||result?.dev_bridge?.inspection;
     const inspectionDone=String(inspection?.status||'').toUpperCase()==='COMPLETE'||Array.isArray(inspection?.evidence)&&inspection.evidence.length>0;

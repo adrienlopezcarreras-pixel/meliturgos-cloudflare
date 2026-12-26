@@ -11,14 +11,12 @@ import {
   WORK_NODE_STATUS,
   verifyWorkDag,
 } from '../src/work/work-dag.js';
-import { completeTeacherCouncil, teacherReply, TEST_CANDIDATE_BRANCH, TEST_CANDIDATE_SHA } from './helpers/teacher-review-fixtures.mjs';
-
-function council() { return completeTeacherCouncil(); }
+import { teacherReply, TEST_CANDIDATE_BRANCH, TEST_CANDIDATE_SHA } from './helpers/teacher-review-fixtures.mjs';
 
 function teacherRequest() {
   return createTeacherReviewRequest({
     goal: 'Prouver la reprise Work de MEL',
-    council: council(),
+    candidate: { branch: TEST_CANDIDATE_BRANCH, sha: TEST_CANDIDATE_SHA },
     inspection: { status: 'COMPLETE', evidence: [{ path: 'src/work/work-dag.js' }] },
     spec: { scope: 'bounded-test' },
   });
@@ -40,7 +38,7 @@ test('general Work DAG executes dependencies, .augmentio, waits for Teacher, the
     async fanOut(input) {
       augmentioCalls += 1;
       assert.equal(input.capability, 'GENERAL');
-      return { best: { text: 'bounded council result' }, candidates: [{ text: 'bounded council result' }] };
+      return { best: { text: 'bounded result' }, candidates: [{ text: 'bounded result' }] };
     },
   };
   const taskExecutor = async (node) => {
@@ -49,12 +47,12 @@ test('general Work DAG executes dependencies, .augmentio, waits for Teacher, the
   };
   const dag = createWorkDag({
     jobId: job.id,
-    goal: 'Council -> task -> Teacher -> continuation',
+    goal: 'Augmentio -> task -> Teacher -> continuation',
     candidateBranch: 'candidate/mel-clean-autonomy',
     candidateSha: TEST_CANDIDATE_SHA,
     nodes: [
-      { id: 'council', kind: 'AUGMENTIO', idempotent: true, payload: { input: 'state of play', capability: 'GENERAL', maxCandidates: 2 } },
-      { id: 'inspect', kind: 'TASK', depends_on: ['council'], idempotent: true },
+      { id: 'augmentio', kind: 'AUGMENTIO', idempotent: true, payload: { input: 'state of play', capability: 'GENERAL', maxCandidates: 2 } },
+      { id: 'inspect', kind: 'TASK', depends_on: ['augmentio'], idempotent: true },
       { id: 'teacher', kind: 'TEACHER', depends_on: ['inspect'], payload: { request } },
       { id: 'continue', kind: 'TASK', depends_on: ['teacher'], idempotent: true },
     ],
