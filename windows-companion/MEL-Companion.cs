@@ -375,6 +375,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly CompanionExecutionContext context;
     readonly string labSid, productionSid;
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
+    readonly Mutex supervisorLease;
     readonly object gate = new object();
     bool stopConfirmed;
 
@@ -526,6 +527,16 @@ internal sealed class CompanionLabChildJob : IDisposable
             throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
         AssertLaunchIdentity(approvedLabSid, productionSid);
         context.InspectIsolatedStorage(approvedLabSid, productionSid);
+        // Use the existence of a dedicated named kernel object, not thread
+        // ownership or recursive WaitOne, as the supervisor lifetime lease.
+        // Another session/account must fail closed even if access is denied.
+        bool created;
+        var lease = new Mutex(false, context.DesktopMutexName + ".Supervisor", out created);
+        if (!created) {
+            lease.Dispose();
+            throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE");
+        }
+        try {
         // No named job, no inheritable handle and no breakaway flags.
         var handle = CreateJobObject(IntPtr.Zero, null);
         if (handle == null || handle.IsInvalid) {
@@ -544,6 +555,8 @@ internal sealed class CompanionLabChildJob : IDisposable
         this.labSid = approvedLabSid;
         this.productionSid = productionSid;
         this.job = handle;
+        this.supervisorLease = lease;
+        } catch { lease.Dispose(); throw; }
     }
 
     internal static SortedDictionary<string,string> BuildEnvironment(CompanionExecutionContext context)
@@ -711,7 +724,15 @@ internal sealed class CompanionLabChildJob : IDisposable
         }
     }
 
-    public void Dispose() { lock (gate) { job.Dispose(); } }
+    public void Dispose()
+    {
+        lock (gate) {
+            // Close the job before releasing exclusivity. An unconfirmed
+            // stop is still not evidence of termination or permission to restart.
+            try { job.Dispose(); }
+            finally { supervisorLease.Dispose(); }
+        }
+    }
 
     internal sealed class Child : IDisposable
     {

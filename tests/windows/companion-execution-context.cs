@@ -252,6 +252,10 @@ public static class CompanionExecutionContextSmoke
             using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
             Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
             using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
+                Reject(() => {
+                    using (var duplicate = new CompanionLabChildJob(context, current.Value, other.Value)) {}
+                }, "MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE");
+                Console.WriteLine("MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK");
                 Reject(() => job.Start(Path.Combine(Environment.SystemDirectory,"cmd.exe"), new string[0], expectedImageSha), "MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
                 Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, ""), "MAX3_LAB_IMAGE_SHA_REQUIRED");
                 Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
