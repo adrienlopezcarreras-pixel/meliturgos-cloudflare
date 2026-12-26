@@ -225,6 +225,49 @@ test('MAX3 adapter refuses a remote update after tests and before the commit', a
   assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
 });
 
+test('MAX3 refuses altered staged bytes even after the tests passed', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  const authority = async () => {
+    if (++checks === 5) {
+      const file = path.join(f.repo, '.git', 'max3-worktrees', commandId, 'src/diagnostics/domain-audit.js');
+      await writeFile(file, (await readFile(file, 'utf8')) + '\n// unauthorized after tests\n');
+    }
+    return true;
+  };
+  await assert.rejects(executeMax3AuditEdit(options(f, authority)), { code: 'MAX3_GIT_STAGED_TREE_INVALID' });
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+  assert.equal(run(path.join(f.repo, '.git', 'max3-worktrees', commandId), 'rev-parse', 'HEAD'), f.baseSha);
+});
+
+test('MAX3 rechecks owner authority after staging and before creating a commit', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  await assert.rejects(executeMax3AuditEdit(options(f, async () => ++checks !== 6)),
+    { code: 'MAX3_AUTHORITY_REQUIRED' });
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+  assert.equal(run(path.join(f.repo, '.git', 'max3-worktrees', commandId), 'rev-parse', 'HEAD'), f.baseSha);
+});
+
+test('MAX3 refuses a candidate update after commit and before recording the result ref', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  const authority = async () => {
+    if (++checks === 7) {
+      await writeFile(path.join(f.repo, 'concurrent.txt'), 'new commit\n');
+      run(f.repo, 'add', 'concurrent.txt');
+      run(f.repo, 'commit', '-m', 'concurrent');
+      run(f.repo, 'push', 'fixture', 'candidate/test');
+    }
+    return true;
+  };
+  await assert.rejects(executeMax3AuditEdit(options(f, authority)), { code: 'MAX3_GIT_BASE_CHANGED' });
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  assert.notEqual(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+  assert.equal(run(worktree, 'rev-parse', 'HEAD^'), f.baseSha);
+});
+
 test('Companion child executes through the stdin authority protocol', async t => {
   const f = await fixture(t);
   await mkdir(path.join(f.repo, 'scripts'));

@@ -67,6 +67,23 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
     const value = await git(['ls-remote', '--exit-code', remote, ref]);
     if (value !== `${baseSha}\t${ref}`) fail('MAX3_GIT_BASE_CHANGED');
   };
+  // Verify Git objects, not just the checkout. Clean filters, index changes,
+  // file modes or a concurrent writer can change the bytes Git will record.
+  const verifyTree = async (treeish, code) => {
+    if (await git(['diff', '--name-status', '--no-renames', baseSha, treeish, '--']) !== `M\t${target}`)
+      fail(code);
+    const mode = async revision => {
+      const entry = await git(['ls-tree', revision, '--', target]);
+      return /^(100644|100755) blob [a-f0-9]{40}\t/.exec(entry)?.[1];
+    };
+    const baseMode = await mode(baseSha);
+    if (!baseMode || await mode(treeish) !== baseMode) fail(code);
+    const original = await git(['show', `${baseSha}:${target}`], repoRoot, { trim: false });
+    const recorded = await git(['show', `${treeish}:${target}`], repoRoot, { trim: false });
+    if (original.split(before).length !== 2 || recorded !== original.replace(before, proposal.after))
+      fail(code);
+    return recorded;
+  };
   await authorize();
   await checkHead();
   const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -75,13 +92,9 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   if (await git(['for-each-ref', '--format=%(refname)', resultRef])) {
     const commitSha = await git(['rev-parse', '--verify', `${resultRef}^{commit}`]);
     if (!/^[a-f0-9]{40}$/.test(commitSha) ||
-        await git(['rev-list', '--parents', '-n', '1', commitSha]) !== `${commitSha} ${baseSha}` ||
-        await git(['diff', '--name-status', '--no-renames', baseSha, commitSha, '--']) !== `M\t${target}`)
+        await git(['rev-list', '--parents', '-n', '1', commitSha]) !== `${commitSha} ${baseSha}`)
       fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
-    const original = await git(['show', `${baseSha}:${target}`], repoRoot, { trim: false });
-    const committed = await git(['show', `${commitSha}:${target}`], repoRoot, { trim: false });
-    if (original.split(before).length !== 2 || committed !== original.replace(before, proposal.after))
-      fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
+    const committed = await verifyTree(commitSha, 'MAX3_GIT_RECORDED_COMMIT_INVALID');
     const checkoutMatches = text => text === committed || text === committed.replace(/\r?\n/g, '\r\n');
     await authorize();
     const verification = path.join(root, `${commandId}-verify`);
@@ -157,12 +170,22 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await authorize();
   await checkHead();
   await git(['add', '--', target], worktree);
+  const stagedTree = await git(['write-tree'], worktree);
+  await verifyTree(stagedTree, 'MAX3_GIT_STAGED_TREE_INVALID');
+  await authorize();
   await git(['-c', 'user.name=MEL MAX3', '-c', 'user.email=max3@localhost',
     'commit', '-m', 'fix(audit): exclude future chat events',
     '-m', 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'], worktree);
   const commitSha = await git(['rev-parse', 'HEAD'], worktree);
-  if (await git(['rev-parse', 'HEAD^'], worktree) !== baseSha) fail('MAX3_GIT_PARENT_MISMATCH');
+  if (await git(['rev-list', '--parents', '-n', '1', commitSha], worktree) !== `${commitSha} ${baseSha}`)
+    fail('MAX3_GIT_PARENT_MISMATCH');
+  if (await git(['rev-parse', `${commitSha}^{tree}`], worktree) !== stagedTree)
+    fail('MAX3_GIT_COMMITTED_TREE_INVALID');
+  await verifyTree(commitSha, 'MAX3_GIT_COMMITTED_TREE_INVALID');
   await authorize();
+  // A candidate can change while the local commit is being created. Preserve
+  // the detached worktree for reconciliation rather than expose a stale result.
+  await checkHead();
   await git(['update-ref', '--create-reflog', resultRef, commitSha, '0'.repeat(40)]);
   await git(['worktree', 'remove', '--', worktree]);
   return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
