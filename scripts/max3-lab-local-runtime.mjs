@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, openSync, readSync, closeSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import worker, { LAB_DATABASE_IDENTITY_SQL, LAB_PAIRING_TABLE_SQL, haltedMetadata } from '../src/max3/lab-pairing.js';
@@ -59,8 +59,19 @@ function canonicalExistingFile(path) {
     try{
       if(!lstatSync(side).isFile()||lstatSync(side).nlink!==1||comparable(realpathSync.native(side))!==comparable(side))
         refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+      if(suffix!=='-journal')refuse('MAX3_LAB_LOCAL_DB_JOURNAL_MODE_INVALID');
     }catch(error){if(error?.code!=='ENOENT')throw error;}
   }
+  // SQLite read-only WAL connections can still create or use shared-memory
+  // sidecars. Require rollback-journal format before opening SQLite, even
+  // when no WAL/SHM files currently exist. Never convert a supplied DB.
+  const fd=openSync(canonical,'r');
+  try{
+    const header=Buffer.alloc(20);
+    if(readSync(fd,header,0,header.length,0)!==header.length||
+      !header.subarray(0,16).equals(Buffer.from('SQLite format 3\0'))||
+      header[18]!==1||header[19]!==1)refuse('MAX3_LAB_LOCAL_DB_JOURNAL_MODE_INVALID');
+  }finally{closeSync(fd);}
   return canonical;
 }
 

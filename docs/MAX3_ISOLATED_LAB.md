@@ -957,3 +957,20 @@ sur ce scénario ; après correction les suites locales réussissent.
 Le contrôle repose sur l'horloge de l'hôte et le dernier contrôle
 synchrone avant COMMIT ; il ne constitue pas un verrou temporel matériel,
 une qualification du poste physique ou une activation des commandes.
+
+### Format de journal SQLite du listener dédié
+
+Le listener exige désormais le format SQLite à journal de rollback
+(octets de version lecture/écriture de l'en-tête égaux à 1). Le mode WAL
+peut créer ou utiliser des fichiers auxiliaires WAL/SHM même avec une
+connexion SQLite ouverte en lecture seule. La présence de ces fichiers
+ou d'un en-tête WAL est refusée avant ouverture SQLite et lors des
+contrôles de chemin ultérieurs. Le listener n'effectue ni conversion,
+ni checkpoint WAL, ni suppression des fichiers auxiliaires. Le journal
+de rollback ordinaire reste autorisé sous les contrôles de chemin
+existants, notamment pour la reprise après interruption. La fixture
+réalise un enrôlement jetable, convertit cette base de test en WAL puis
+vérifie que les deux modes refusent son ouverture sans modifier ses
+octets ni créer de fichiers. Ce contrôle ne remplace ni les ACL NTFS,
+ni le provisionnement indépendant, ni une protection atomique contre
+un changement de fichier ou de mode imposé par un autre processus.

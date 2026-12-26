@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, linkSync, renameSync, copyFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -483,4 +483,32 @@ test('ticket expiration inside enrollment transaction rolls back every associati
     }finally{db.close();}
     assert.equal((await post('pairing/proof',f.ticket)).status,403);
   }finally{await listener.close();t.mock.restoreAll();}
+});
+
+test('WAL-format laboratory DB is refused before a listener can create or use SQLite sidecars', async t => {
+  const f=fixture(t);f.provision();
+  let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    assert.equal((await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation})).status,200);
+  }finally{await listener.close();}
+  const db=new DatabaseSync(f.databasePath);
+  try{assert.equal(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode,'wal');}
+  finally{db.close();}
+  const before=readFileSync(f.databasePath);
+  assert.equal(before[18],2);assert.equal(before[19],2);
+  const files=readdirSync(f.dir).sort();
+  assert.deepEqual(files,['max3-lab-pairing.sqlite']);
+  const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+  const statusConfig={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
+  for(const config of [statusConfig,f.config]){
+    await assert.rejects(async()=>{
+      const unexpected=await startLabPairingListener({...f,config});
+      await unexpected.close();
+    },/MAX3_LAB_LOCAL_DB_JOURNAL_MODE_INVALID/);
+    assert.deepEqual(readdirSync(f.dir).sort(),files);
+    assert.deepEqual(readFileSync(f.databasePath),before);
+  }
 });
