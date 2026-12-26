@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -96,6 +96,32 @@ test('actual signing gate requires owner public key pin, rejects HMAC/private PE
   writeFileSync(approvalFile,JSON.stringify({...approval,signature:'0'.repeat(128)}));
   deny(/SIGNING_APPROVAL_OWNER_SIGNATURE_INVALID/);
   writeFileSync(approvalFile,JSON.stringify(approval));
+  const accepted=run();assert.equal(accepted.status,0,accepted.stderr);assert.match(accepted.stdout.trim(),/^[0-9a-f]{64}$/);
+  assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
+});
+
+test('signing gate refuses malformed, oversized and aliased inputs without logging bytes or consuming the approval',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'owner-approval-input-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const approval=issueOwnerApproval({...ownerBase,now:Date.now()},ownerKeys.privateKey);
+  const keyFile=join(dir,'key.pem'),approvalFile=join(dir,'approval.json'),ledger=join(dir,'ledger');
+  const publicPem=ownerKeys.publicKey.export({format:'pem',type:'spki'});
+  const args=['--approval',approvalFile,'--key-file',keyFile,'--ledger-dir',ledger,
+    '--artifact-sha256',base.artifactSha256,'--thumbprint',base.signerThumbprint,'--source-sha',base.sourceSha,
+    '--owner-public-key-sha256',ownerPin,'--operation',ownerBase.operation,'--signed-engine-sha256',ownerBase.signedEngineSha256];
+  const run=()=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url)),...args],{encoding:'utf8',timeout:10000});
+  const deny=code=>{const r=run();assert.equal(r.status,1);assert.equal(r.stdout,'');
+    assert.equal(r.stderr.trim(),code);assert.equal(existsSync(ledger),false);};
+  writeFileSync(keyFile,publicPem);
+  for(const payload of ['fixture-sensitive-invalid-json',JSON.stringify({...approval,padding:'x'.repeat(8192)}),Buffer.from([0xff,0x00])]){
+    writeFileSync(approvalFile,payload);deny('SIGNING_GATE_APPROVAL_INVALID');
+  }
+  writeFileSync(approvalFile,JSON.stringify(approval));
+  linkSync(approvalFile,join(dir,'approval-alias'));deny('SIGNING_GATE_APPROVAL_INVALID');
+  rmSync(join(dir,'approval-alias'));
+  writeFileSync(keyFile,' '.repeat(4096)+publicPem);deny('SIGNING_GATE_KEY_INVALID');
+  writeFileSync(keyFile,publicPem);
+  linkSync(keyFile,join(dir,'key-alias'));deny('SIGNING_GATE_KEY_INVALID');
+  rmSync(join(dir,'key-alias'));
   const accepted=run();assert.equal(accepted.status,0,accepted.stderr);assert.match(accepted.stdout.trim(),/^[0-9a-f]{64}$/);
   assert.match(run().stderr,/SIGNING_APPROVAL_REPLAYED/);
 });

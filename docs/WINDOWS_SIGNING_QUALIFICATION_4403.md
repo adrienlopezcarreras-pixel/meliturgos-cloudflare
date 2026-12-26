@@ -195,3 +195,19 @@ et qualifiés avec le coordinateur/#4409. Aucun changement de cette PR,
 aucune clé physique, signature propriétaire, fusion ni déploiement.
 Les anciens appelants non migrés échouent volontairement avant usage
 de la clé ; ne pas réactiver le chemin HMAC pour les débloquer.
+
+### Lecture bornée des approbations et confidentialité des erreurs
+
+Le garde Node ne lit que des fichiers réguliers à lien physique unique :
+PEM public limité à 1024 octets et JSON signé limité à 4096 octets.
+L'identité et les métadonnées du handle ouvert sont comparées avant et
+après une lecture bornée ; les liens physiques multiples, les entrées
+malformées et les changements détectés sont refusés avant consommation.
+Le journal ne contient que les codes d'erreur internes, jamais les octets
+invalides d'un JSON ni les messages de lecture du système. Les tests
+du CLI utilisent des fichiers et des clés Ed25519 jetables, vérifient
+l'absence de registre créé lors des refus puis la consommation unique
+d'une autorisation intacte. Aucune signature Authenticode n'est réalisée
+par ces tests Node. Ces contrôles ne qualifient ni les ACL physiques ni
+l'origine indépendante du pin et ne constituent pas une défense complète
+contre un écrivain autorisé sur le répertoire parent.
