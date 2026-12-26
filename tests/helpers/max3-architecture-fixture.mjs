@@ -1,5 +1,7 @@
-import { cp, mkdir } from 'node:fs/promises';
+import { cp, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'acorn';
 
 // Exact project sources and transitive imports for the two roadmap suites.
 // The real production UI entry is read as text by the existing tests, not run.
@@ -74,5 +76,48 @@ export async function copyBackupProofMissionSources(repo){
     const target=path.join(repo,file);
     await mkdir(path.dirname(target),{recursive:true});
     await cp(new URL('../../'+file,import.meta.url),target);
+  }
+}
+
+
+// Exact deep-audit suite and runtime dependencies. The regression invokes
+// the real registrations and durable stress store against disposable SQLite.
+export async function copyDeepAuditMissionSources(repo){
+  const files=[
+    'src/capabilities/capability-audit-capability.js','src/capabilities/self-audit-capability.js',
+    'src/diagnostics/capability-truth-audit.js','src/diagnostics/persistent-capability-stress.js',
+    'src/diagnostics/isolated-contract-samples.js','src/memory/portable-export.js',
+    'tests/helpers/sqlite-d1.mjs','tests/self-audit-deep.test.mjs',
+  ];
+  for(const file of files){
+    const target=path.join(repo,file);
+    await mkdir(path.dirname(target),{recursive:true});
+    await cp(new URL('../../'+file,import.meta.url),target);
+  }
+}
+
+// Follow only static local module dependencies of the actual acceptance
+// suite. Include its literal dynamic import as a separate root. This keeps
+// the fixture coupled to the real module graph rather than retired modules.
+export async function copyManifestReadinessMissionSources(repo){
+  const root=fileURLToPath(new URL('../../',import.meta.url));
+  const queue=['src/roadmap/manifest-01-acceptance.js','tests/autonomy-readiness.test.mjs'];
+  const seen=new Set();
+  while(queue.length){
+    const file=queue.shift();
+    if(seen.has(file))continue;
+    if(path.isAbsolute(file)||file==='..'||file.startsWith('..'+path.sep)||seen.size>=200)
+      throw Error('MAX3_READINESS_FIXTURE_GRAPH_OUT_OF_BOUNDS');
+    seen.add(file);
+    const source=path.join(root,file);
+    const ast=parse(await readFile(source,'utf8'),{ecmaVersion:'latest',sourceType:'module'});
+    for(const node of ast.body){
+      const spec=node.source?.value;
+      if(typeof spec==='string'&&spec.startsWith('.'))
+        queue.push(path.normalize(path.join(path.dirname(file),spec)));
+    }
+    const target=path.join(repo,file);
+    await mkdir(path.dirname(target),{recursive:true});
+    await cp(source,target);
   }
 }

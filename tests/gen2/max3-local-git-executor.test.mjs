@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources,copyBackupProofMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources,copyBackupProofMissionSources,copyDeepAuditMissionSources,copyManifestReadinessMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import { auditEditContract, auditContractForTask } from '../../src/max3/audit-edit-contracts.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
@@ -18,7 +18,7 @@ const backupAfter='const backup = time(lastBackupAt) <= now ? time(lastBackupAt)
 const commandId = '12345678-1234-1234-1234-123456789abc';
 const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false, lifeSource = false, backupProofSource = false } = {}) {
+async function fixture(t, { failTest = false, mutateTest = false, outcomeSource = false, architectureSource = false, developmentSource = false, lifeSource = false, backupProofSource = false, deepAuditSource = false, manifestReadinessSource = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'max3-git-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo'), remote = path.join(root, 'remote.git');
@@ -57,6 +57,8 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
   if(developmentSource) await copyDevelopmentMissionSources(repo);
   if(lifeSource) await copyLifeMissionSources(repo);
   if(backupProofSource) await copyBackupProofMissionSources(repo);
+  if(deepAuditSource) await copyDeepAuditMissionSources(repo);
+  if(manifestReadinessSource) await copyManifestReadinessMissionSources(repo);
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');
@@ -640,6 +642,47 @@ test('MAX3 MEL-MANIFEST-04 requires complete restore proof and runs the exact pr
   const original=await readFile(path.join(f.repo,contract.path),'utf8');
   assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),contract.roadmapId],
     {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes('restore proof cannot omit mandatory tables'));
+  const result=await executeMax3AuditEdit(input);
+  assert.deepEqual(result.tests,contract.tests);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
+});
+
+
+test('MAX3 MEL-MANIFEST-05 counts real audit reports and refuses unfinished stress in signed Git',async t=>{
+  const f=await fixture(t,{deepAuditSource:true});
+  const contract=auditEditContract('MEL-MANIFEST-05');
+  const task={roadmapId:contract.roadmapId,files:[contract.path,...contract.testPaths],tests:contract.testPaths};
+  assert.equal(auditContractForTask(task),contract);
+  assert.equal(auditContractForTask({...task,tests:[]}),null);
+  const input={...options(f),roadmapId:contract.roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),contract.roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes('deep counters use the actual completed runtime capability report'));
+  const result=await executeMax3AuditEdit(input);
+  assert.deepEqual(result.tests,contract.tests);
+  assert.equal(result.signature_verified,true);
+  assert.equal(run(f.repo,'diff-tree','--no-commit-id','--name-only','-r',result.commit_sha),contract.path);
+  assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
+  assert.deepEqual(await executeMax3AuditEdit(input),result);
+});
+
+test('MAX3 MEL-MANIFEST-01 refuses software proof as physical acceptance in signed Git',async t=>{
+  const f=await fixture(t,{manifestReadinessSource:true});
+  const contract=auditEditContract('MEL-MANIFEST-01');
+  const task={roadmapId:contract.roadmapId,files:[contract.path,...contract.testPaths],tests:contract.testPaths};
+  assert.equal(auditContractForTask(task),contract);
+  assert.equal(auditContractForTask({...task,tests:[]}),null);
+  const input={...options(f),roadmapId:contract.roadmapId,
+    proposal:{...options(f).proposal,path:contract.path,before:contract.before,after:contract.expected}};
+  const original=await readFile(path.join(f.repo,contract.path),'utf8');
+  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs',import.meta.url)),contract.roadmapId],
+    {cwd:f.repo,encoding:'utf8',stdio:'pipe'}),error=>error.status!==0&&String(error.stdout).includes('software proof cannot satisfy physical acceptance'));
   const result=await executeMax3AuditEdit(input);
   assert.deepEqual(result.tests,contract.tests);
   assert.equal(result.signature_verified,true);

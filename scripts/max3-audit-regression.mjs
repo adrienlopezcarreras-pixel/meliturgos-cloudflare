@@ -145,4 +145,85 @@ if(roadmapId==='MEL-AUDIT-03') {
       assert.deepEqual(gate({tables:{...validTables,dev_jobs:row}}),{ok:false,promotion_allowed:false,code:'RESTORE_COMPARISON_DIVERGENT'});
     }
   });
+} else if(roadmapId==='MEL-MANIFEST-05') {
+  const {registerSelfAuditCapabilities}=await import(pathToFileURL(resolve(process.cwd(),'src/capabilities/self-audit-capability.js')).href);
+  const {registerCapabilityAuditCapability}=await import(pathToFileURL(resolve(process.cwd(),'src/capabilities/capability-audit-capability.js')).href);
+  const {readPersistentCapabilityStress}=await import(pathToFileURL(resolve(process.cwd(),'src/diagnostics/persistent-capability-stress.js')).href);
+  const {sqliteD1}=await import(pathToFileURL(resolve(process.cwd(),'tests/helpers/sqlite-d1.mjs')).href);
+  // Real registrations, real runtime audit and real SQLite stress store;
+  // the echo canary and passive inventory are explicitly test-only.
+  function fixture({db,records=1}={}){
+    const handlers=new Map();
+    const inventory=[{id:'echo',name:'echo',category:'diagnostic',provider:'fixture',risk:'LOW',enabled:true,health:'HEALTHY'}];
+    for(let i=1;i<records;i++)inventory.push({id:'fixture.passive.'+i,risk:'MEDIUM',enabled:true,health:'HEALTHY'});
+    let calls=0;
+    const bus={
+      list:()=>inventory, discover:(definition,handler)=>handlers.set(definition.id,handler),
+      async execute(id,input,context={}) {
+        if(id==='echo'){calls++;return {ok:true,value:input.value};}
+        if(!handlers.has(id))throw Error('unexpected fixture execution '+id);
+        return handlers.get(id)(input,context);
+      },
+    };
+    registerCapabilityAuditCapability(bus,db?{DB:db}:{});
+    registerSelfAuditCapabilities(bus,db?{DB:db}:{});
+    return {run:()=>bus.execute('self.audit.deep',{}),calls:()=>calls};
+  }
+  test('deep counters use the actual completed runtime capability report',async()=>{
+    const f=fixture();
+    const result=await f.run();
+    assert.equal(f.calls(),1);
+    assert.deepEqual(result,{called:1,refused:0,failed:0,verified:0});
+  });
+  test('deep counters use the completed durable SQLite report',async t=>{
+    const db=sqliteD1();t.after(()=>db.close());
+    const f=fixture({db});
+    const result=await f.run();
+    const job=await readPersistentCapabilityStress({db});
+    assert.equal(job.status,'COMPLETE');
+    assert.equal(job.report.partial,false);
+    assert.equal(job.report.capabilities.length,1);
+    assert.equal(f.calls(),1);
+    assert.deepEqual(result,{called:1,refused:0,failed:0,verified:0});
+  });
+  test('a real queued stress job cannot be presented as zero completed calls',async t=>{
+    const db=sqliteD1();t.after(()=>db.close());
+    const f=fixture({db,records:7});
+    await assert.rejects(f.run(),{code:'SELF_AUDIT_RESULT_INCOMPLETE'});
+    const job=await readPersistentCapabilityStress({db});
+    assert.equal(job.status,'QUEUED');
+    assert.equal(job.progress.done,6);
+    assert.equal(job.progress.total,7);
+    assert.equal(job.report.partial,true);
+  });
+} else if(roadmapId==='MEL-MANIFEST-01') {
+  const {manifest01FoundationPrerequisites,MANIFEST_01_FOUNDATION}=await import(pathToFileURL(resolve(process.cwd(),'src/roadmap/manifest-01-acceptance.js')).href);
+  const items=MANIFEST_01_FOUNDATION.map(row=>({id:row.roadmap_id,status:'DONE_VERIFIED'}));
+  const physical=MANIFEST_01_FOUNDATION.find(row=>row.priority===4);
+  const verifiedIds=items.map(row=>row.id);
+  const report=external=>manifest01FoundationPrerequisites(items.map(row=>row.id===physical.roadmap_id?
+    {...row,...external}:row),{verifiedIds});
+  test('software proof cannot satisfy physical acceptance',()=>{
+    for(const external of [{},{external_acceptance:{}},{external_acceptance:{status:''}}]){
+      const r=report(external);
+      assert.equal(r.priorities.find(row=>row.priority===4).status,'BLOCKED_HUMAN');
+      assert.equal(r.all_verified,false);
+      assert.equal(r.ready,true);
+      assert.equal(r.reportable,true);
+      assert.equal(r.verified_count,MANIFEST_01_FOUNDATION.length-1);
+      assert.equal(r.nonblocking_pending[0].reason,'PHYSICAL_DEVICE_PROOF_REQUIRED');
+    }
+  });
+  test('explicit external status is preserved and missing item never passes',()=>{
+    // Synthetic input exercises accounting only; no physical receipt is issued.
+    for(const status of ['BLOCKED_EXTERNAL','DONE_VERIFIED']){
+      const r=report({status:'PLANNED',external_acceptance:{status}});
+      assert.equal(r.priorities.find(row=>row.priority===4).status,status);
+      assert.equal(r.all_verified,status==='DONE_VERIFIED');
+    }
+    const missing=manifest01FoundationPrerequisites(items.filter(row=>row.id!==physical.roadmap_id),{verifiedIds});
+    assert.equal(missing.priorities.find(row=>row.priority===4).status,'NOT_FOUND');
+    assert.equal(missing.reportable,false);
+    assert.equal(missing.all_verified,false);
+  });
 } else throw new Error('MAX3_AUDIT_REGRESSION_CONTRACT_UNKNOWN');

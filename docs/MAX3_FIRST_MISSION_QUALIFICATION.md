@@ -316,3 +316,34 @@ raccordement physique à un snapshot, ne déclenche aucune sauvegarde
 ou restauration de production et ne constitue pas une mission réelle.
 Aucune activation ; huit contrats bornés, dix missions réelles toujours
 à qualifier.
+
+### Neuvième contrat borné : MEL-MANIFEST-05
+
+Le compteur de self.audit.deep lisait uniquement rows alors que le moteur
+réel renvoie capabilities, ou report.capabilities pour le stress durable.
+Le contrat n'accepte un rapport durable que s'il est terminal, non
+partiel et contient exactement le nombre de capacités annoncé. Un audit
+en cours ou incomplet déclenche SELF_AUDIT_RESULT_INCOMPLETE au lieu
+d'annoncer zéro exécution. Le test utilise l'enregistrement réel des
+capacités, un canari de fixture et un véritable stockage SQLite jetable.
+Les trois régressions sont rouges sur le source initial ; le dépôt Git
+jetable signé exécute la suite existante et réconcilie le même ref.
+
+### Dixième contrat borné : MEL-MANIFEST-01
+
+Le statut logiciel d'une tâche ne peut plus être utilisé comme preuve
+d'acceptation physique P4 lorsqu'aucun statut externe n'est fourni.
+Ce cas reste BLOCKED_HUMAN, sans bloquer les autres priorités. Une tâche
+absente reste NOT_FOUND ; le statut externe explicite reste inchangé.
+Le test exerce le véritable calcul des prérequis, avec des entrées
+de fixture, et la suite autonomie exacte dans un dépôt Git jetable.
+Il ne vérifie pas l'authenticité d'une preuve matérielle et ne délivre
+aucun reçu physique. Les imports statiques locaux de la suite sont
+copiés depuis le graphe effectif, sans recréer de modules supprimés.
+
+Ces deux contrats ne modifient pas les sources métier de cette branche.
+Les scénarios D1/HTTP/Git avec réponse MiMo de fixture sont proposés à la
+CI ; dix contrats bornés ne sont pas dix missions réelles. Toute
+modification des sources ou suites par une PR coordonnée exige une
+nouvelle vérification des contrats sur le SHA intégré. Le STOP, le
+verrou du laboratoire et l'interdiction de publication restent intacts.
