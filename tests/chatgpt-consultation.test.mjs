@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { createChatGPTConsultationService } from '../src/capabilities/chatgpt-consultation.js';
+import { createChatGPTConsultationService, shouldRequestChatGPTConsultation } from '../src/capabilities/chatgpt-consultation.js';
 
 async function archiveFixture(db, ids=['c1']) {
   await db.prepare("CREATE TABLE conversations (id TEXT PRIMARY KEY, owner TEXT NOT NULL)").run();
@@ -170,4 +170,20 @@ test('a foreign conversation, conflicting archive id or absent atomic batch cann
   assert.deepEqual(await svc.archiveAnswered({conversationId:'c1'}),[]);
   assert.equal((await f.DB.prepare('SELECT delivered_at FROM chatgpt_consultations').first()).delivered_at,null);
   assert.equal((await f.DB.prepare('SELECT content FROM archive_messages').first()).content,'other');
+});
+
+test('advisory consultation is independent of Council and fails closed for private or local-only requests', () => {
+  const ordinary={localOnly:false,privateData:false,excludedScope:false,executionForbidden:false};
+  assert.equal(shouldRequestChatGPTConsultation(),false);
+  assert.equal(shouldRequestChatGPTConsultation(ordinary),false);
+  for(const signal of ['explicit','unusableAnswer','failedTool','uncertain','actionWithoutAnswer']) {
+    assert.equal(shouldRequestChatGPTConsultation({...ordinary,[signal]:true}),true,signal);
+    for(const veto of [
+      {localOnly:true}, {localOnly:null}, {privateData:true}, {privateData:null},
+      {developmentQueued:{job_id:'fixture'}}, {excludedScope:true}, {excludedScope:null},
+    ]) assert.equal(shouldRequestChatGPTConsultation({...ordinary,[signal]:true,...veto}),false,signal+JSON.stringify(veto));
+  }
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,uncertain:true,executionForbidden:true}),false);
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,explicit:true,executionForbidden:true}),true);
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,uncertain:'yes'}),false);
 });

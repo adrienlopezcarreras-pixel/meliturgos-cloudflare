@@ -104,7 +104,7 @@ import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference,
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
 import { explainCitedMax2Diagnostic, maintenanceDiagnostic } from '../evolution/max2-chat-diagnostic.js';
-import { createChatGPTConsultationService } from '../capabilities/chatgpt-consultation.js';
+import { createChatGPTConsultationService, shouldRequestChatGPTConsultation } from '../capabilities/chatgpt-consultation.js';
 import { stripRawHtmlFromReply } from './plain-text.js';
 import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability, isExplicitChatGPTConsultRequest } from '../evolution/turn-intent.js';
 import { isEvolutionDevelopmentIntent, isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
@@ -2629,14 +2629,13 @@ export async function handleNativeChat(request, env, options = {}) {
   let automaticRecoveredAssessment = null;
   let qualityCandidateText = evidenceAlignedResponseText;
 
-  const escalationNeeded = shouldEscalateNativeChatToCouncil({
+  if (!localRequired && !negativeFeedbackRecovery && hasChatBudget(chatDeadlineAt, COUNCIL_RECOVERY_MIN_REMAINING_MS) && shouldEscalateNativeChatToCouncil({
     userText:activeTaskText,
     responseText:evidenceAlignedResponseText,
     assessment:initialQualityAssessment,
     toolResults,
     developmentQueued,
-  });
-  if (!localRequired && !negativeFeedbackRecovery && hasChatBudget(chatDeadlineAt, COUNCIL_RECOVERY_MIN_REMAINING_MS) && escalationNeeded) {
+  })) {
     automaticCouncilRecovery = await runCouncilRecovery({
       runtime,
       env,
@@ -2727,7 +2726,19 @@ export async function handleNativeChat(request, env, options = {}) {
   if (!releaseSmoke && !approvalReplay && env?.DB && env?.MELITURGOS_USER) {
     const consultations = createChatGPTConsultationService({ db: env.DB, owner: String(env.MELITURGOS_USER) });
     const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
-    if ((escalationNeeded || explicitConsult) && !developmentQueued && (explicitConsult || !executionForbidden) && !privateConnectedDataRequest(activeTaskText)) {
+    const consultationAllowed = shouldRequestChatGPTConsultation({
+      explicit:explicitConsult,
+      localOnly:localRequired || professorCodeChat,
+      privateData:privateConnectedDataRequest(activeTaskText),
+      developmentQueued,
+      executionForbidden,
+      excludedScope:initialQualityAssessment?.issues?.some(issue => issue?.code === 'EXCLUDED_SCOPE_ACTION') === true,
+      unusableAnswer:initialQualityAssessment?.issues?.some(issue => UNUSABLE_RESPONSE_CODES.includes(String(issue?.code || ''))) === true,
+      failedTool:toolResults.some(row => row?.status === 'FAILED'),
+      uncertain:responseAdmitsUncertainty(evidenceAlignedResponseText),
+      actionWithoutAnswer:actionLikeRequest(activeTaskText) && !String(evidenceAlignedResponseText || '').trim(),
+    });
+    if (consultationAllowed) {
       try {
         const failures = toolResults.filter(row => row?.status === 'FAILED').map(row => `${row.capability}: ${row.error || row.code || 'FAILED'}`).slice(0, 5).join('\n');
         const consult = await consultations.request({

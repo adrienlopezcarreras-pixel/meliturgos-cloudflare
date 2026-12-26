@@ -12,6 +12,20 @@ const MAX_CONTEXT = 6000;
 const MAX_ANSWER = 12000;
 const SECRET = /(?:bearer\s+[a-z0-9._~+/=-]{12,}|\bsk-[a-z0-9_-]{16,}|\bgh[pousr]_[a-z0-9]{20,}|\b(?:api[_ -]?key|password|mot\s+de\s+passe|secret|token)\s*[=:]\s*\S+)/gi;
 
+// An advisory consultation is not a model fallback, a vote, or authority to
+// execute. Unknown privacy or local-only state must not export a question.
+// This decision deliberately does not depend on any legacy Council predicate.
+export function shouldRequestChatGPTConsultation({
+  explicit = false, localOnly = true, privateData = true,
+  developmentQueued = null, executionForbidden = true, excludedScope = true,
+  unusableAnswer = false, failedTool = false, uncertain = false, actionWithoutAnswer = false,
+} = {}) {
+  if (localOnly !== false || privateData !== false || developmentQueued || excludedScope !== false) return false;
+  if (explicit === true) return true;
+  if (executionForbidden !== false) return false;
+  return [unusableAnswer, failedTool, uncertain, actionWithoutAnswer].some(value => value === true);
+}
+
 function fail(code, status = 400) {
   const error = new Error(code);
   error.code = code;
