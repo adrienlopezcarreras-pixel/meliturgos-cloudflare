@@ -105,15 +105,15 @@ fetch(ROUTE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON
     body=body.replace("ROUTE",json.dumps(route))
     return ('<!doctype html><meta charset="utf-8"><style>.placeholder:empty:before,.placeholder[data-placeholder]:before{content:attr(data-placeholder);color:#999;pointer-events:none}</style><main><div id="fixture"></div></main><script>'+helpers+composer+insert+body+'</script>').encode("utf-8")
 
-def run(source, firefox, output):
+def run(source, firefox, output, *, expected_sha="155a89bfb73bcfc1b107e83fcd07244a6b47924d4b9d7c414b590160cebd497e", fixture_builder=fixture):
     raw=source.read_bytes()
     sha=hashlib.sha256(raw).hexdigest()
-    if sha != "155a89bfb73bcfc1b107e83fcd07244a6b47924d4b9d7c414b590160cebd497e": raise ValueError("SOURCE_IDENTITY_MISMATCH")
+    if sha != expected_sha: raise ValueError("SOURCE_IDENTITY_MISMATCH")
     if not firefox.is_file() or output.exists() or output.is_symlink(): raise ValueError("INPUT_OR_OUTPUT_INVALID")
     output.mkdir()
     profile=output/"profile";profile.mkdir()
     route="/receipt-"+secrets.token_hex(16)
-    page=fixture(raw,route)
+    page=fixture_builder(raw,route)
     (output/"fixture.html").write_bytes(page)
     received=threading.Event()
     receipt={}
