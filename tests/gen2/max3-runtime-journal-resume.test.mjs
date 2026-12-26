@@ -104,3 +104,127 @@ test('runtime supplies canonical consultation only under its flag and refuses a 
     } });
   assert.equal(driverCalls, 2);
 }));
+
+for(const scenario of ['owner-stop','grant-revoked','maintenance','device-revoked','assignment-changed','control-epoch']) {
+  test('journal CAS refuses '+scenario+' arriving after the runtime authority read', () => fixture(async ({db,env,repository,job,authorize}) => {
+    assert.equal((await authorize()).status,200);
+    assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+    const journal=new Max3MissionJournal(db);
+    const before=await journal.get(job.id);
+    assert.equal(before.state,'PLANNING');
+    const prepare=db.prepare.bind(db);
+    let injected=false,driverCalls=0;
+    db.prepare=sql=>{
+      const statement=prepare(sql);
+      if(!/^UPDATE max3_missions SET version=/.test(sql))return statement;
+      const run=statement.run.bind(statement);
+      statement.run=async()=>{
+        if(!injected){
+          injected=true;
+          if(scenario==='owner-stop')await prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=json_set(metadata_json,'$.owner_stopped',json('true'),'$.paused',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+          if(scenario==='grant-revoked')await prepare("UPDATE max3_authorizations SET status='REVOKED' WHERE owner_id='owner'").run();
+          if(scenario==='device-revoked')await prepare("UPDATE permission_device_bindings SET revoked_at=2 WHERE device_id='pc-1'").run();
+          if(scenario==='assignment-changed')await prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_assignment.device_id','foreign') WHERE id=?").bind(job.id).run();
+          if(scenario==='control-epoch')await prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_control_version',2) WHERE bridge_id='mel-autonomy-control'").run();
+          if(scenario==='maintenance')await prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',1,'PAUSED','{}')").run();
+        }
+        return run();
+      };
+      return statement;
+    };
+    const result=await runMax3RuntimeTick({...env,MAX3_CODER_ENABLED:'true',MAX3_ORCHESTRATOR_ENABLED:'true'},
+      {repository,driver:async()=>{driverCalls++;return {status:'MAX3_WAITING',advanced:false};}});
+    assert.equal(injected,true);
+    assert.equal(result.status,'MAX3_STOPPED');
+    assert.equal(result.advanced,false);
+    assert.equal(driverCalls,0);
+    assert.deepEqual(await journal.get(job.id),before);
+  }));
+}
+
+test('STOP after assignment commit leaves the received journal intact; explicit resume reconciles the same assignment',()=>fixture(async({db,env,repository,job,authorize})=>{
+  assert.equal((await authorize()).status,200);
+  const prepare=db.prepare.bind(db);
+  let interrupted=false;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(!/^UPDATE max3_missions SET version=/.test(sql))return statement;
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+      if(!interrupted){
+        interrupted=true;
+        await prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+          .bind(JSON.stringify({paused:true,owner_stopped:true,owner_control_version:2})).run();
+      }
+      return run();
+    };
+    return statement;
+  };
+  assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_STOPPED');
+  assert.equal(interrupted,true);
+  const journal=new Max3MissionJournal(db);
+  assert.equal((await journal.get(job.id)).state,'RECEIVED');
+  const assigned=await repository.get(job.id);
+  assert.equal(assigned.status,'MAX3_ASSIGNED');
+  assert.equal((await runMax3RuntimeTick(env,{repository})).status,'PAUSED');
+  await prepare("UPDATE dev_bridge_state SET status='MAX_AUTONOMY',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+    .bind(JSON.stringify({paused:false,max_autonomy:true,owner_control_version:3})).run();
+  assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+  assert.equal((await journal.get(job.id)).state,'PLANNING');
+  const resumed=await repository.get(job.id);
+  assert.equal(resumed.result_json.max3_assignment.owner_control_version,3);
+  assert.equal(resumed.result_json.max3_assignment.authorization_id,assigned.result_json.max3_assignment.authorization_id);
+  assert.equal((await prepare("SELECT COUNT(*) AS n FROM permission_audit WHERE action='MAX3_JOB_ASSIGNED'").first()).n,1);
+}));
+
+test('STOP before recording an already received coder result preserves that receipt without advancing journal or rerunning the driver',()=>fixture(async({db,env,repository,job,authorize})=>{
+  assert.equal((await authorize()).status,200);
+  assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+  const active={...env,MAX3_CODER_ENABLED:'true',MAX3_ORCHESTRATOR_ENABLED:'true'};
+  const wait={status:'MAX3_WAITING',advanced:false};
+  await runMax3RuntimeTick(active,{repository,driver:async()=>wait});
+  const journal=new Max3MissionJournal(db);
+  const before=await journal.get(job.id);
+  assert.equal(before.state,'READING_CONTEXT');
+  const prepare=db.prepare.bind(db);
+  let interrupted=false,driverCalls=0;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(!/^UPDATE max3_missions SET version=/.test(sql))return statement;
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+      if(!interrupted){
+        interrupted=true;
+        await prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+          .bind(JSON.stringify({paused:true,owner_stopped:true,owner_control_version:2})).run();
+      }
+      return run();
+    };
+    return statement;
+  };
+  const id='33333333-3333-4333-8333-333333333333';
+  const driver=async()=>{
+    driverCalls++;
+    await prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?")
+      .bind(JSON.stringify({command_id:id}),JSON.stringify({command_id:id,text:'verified fixture'}),job.id).run();
+    return wait;
+  };
+  const stopped=await runMax3RuntimeTick(active,{repository,driver});
+  assert.equal(stopped.status,'MAX3_STOPPED');
+  assert.equal(interrupted,true);
+  assert.deepEqual(await journal.get(job.id),before);
+  assert.equal((await repository.get(job.id)).result_json.max3_coder_result.command_id,id);
+  assert.equal((await runMax3RuntimeTick(active,{repository,driver})).status,'PAUSED');
+  assert.equal(driverCalls,1);
+}));
+
+test('two authorized ticks reconcile an interrupted journal without duplicating transitions',()=>fixture(async({db,env,repository,job,authorize})=>{
+  assert.equal((await authorize()).status,200);
+  assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+  await db.prepare("UPDATE max3_missions SET version=0,document=json_set(document,'$.version',0,'$.state','RECEIVED','$.history',json('[]')) WHERE id=?").bind(job.id).run();
+  const ticks=await Promise.all([runMax3RuntimeTick(env,{repository}),runMax3RuntimeTick(env,{repository})]);
+  assert.deepEqual(ticks.map(tick=>tick.status),['MAX3_ASSIGNED','MAX3_ASSIGNED']);
+  const mission=await new Max3MissionJournal(db).get(job.id);
+  assert.equal(mission.state,'PLANNING');
+  assert.deepEqual(mission.history.map(event=>event.to),['VALIDATING','PLANNING']);
+}));

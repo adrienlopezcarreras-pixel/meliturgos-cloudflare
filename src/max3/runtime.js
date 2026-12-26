@@ -1,4 +1,4 @@
-import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
+import { getAutonomyControl, isLegacyOwnerMaxStop, autonomyControlCasValues } from '../evolution/autonomy-control.js';
 import { ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL } from '../evolution/provider-exhaustion-rotation.js';
 import { MAINTENANCE_FENCE_ID, readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { permissionBrokerDeviceAllowed } from '../core/security.js';
@@ -38,8 +38,18 @@ function missionContract(job, task, authorization) {
     paths: task.files, successCriteria: task.acceptance };
 }
 
-async function syncMissionJournal(db, job, task, authorization, target, receipts = {}) {
-  const journal = new Max3MissionJournal(db);
+function assignmentFor(job, task, authorization, control) {
+  return { authorization_id: authorization.authorization_id, owner: authorization.owner_id,
+    device_id: authorization.device_id, repository: authorization.repository, base_ref: authorization.base_ref,
+    job_created_at: job.created_at, owner_control_version: control.owner_control_version, task };
+}
+
+async function syncMissionJournal(db, job, task, authorization, control, target, receipts = {}) {
+  const journal = new Max3MissionJournal(db, { runtimeFence: {
+    controlSnapshot: autonomyControlCasValues(control, {exact:true}), maintenanceFenceId: MAINTENANCE_FENCE_ID,
+    authorization, jobId: job.id, jobCreatedAt: job.created_at,
+    assignment: job.result_json?.max3_assignment || assignmentFor(job, task, authorization, control)
+  } });
   await journal.initialize();
   const expected = missionContract(job, task, authorization);
   let mission = await journal.get(job.id);
@@ -74,7 +84,10 @@ async function syncMissionJournal(db, job, task, authorization, target, receipts
     }
     if (JSON.stringify(mission.evidence) !== JSON.stringify(recordedEvidence))
       fail('MAX3_JOURNAL_RECONCILIATION_REQUIRED');
-    if (index >= targetIndex) return mission;
+    if (index >= targetIndex) {
+      await journal.assertRuntimeAuthority();
+      return mission;
+    }
     const step = journalSteps[index + 1];
     const evidence = step.evidence ? commandEvidence[step.evidence] : null;
     if (step.evidence && !evidence) fail('MAX3_JOURNAL_EVIDENCE_REQUIRED');
@@ -189,10 +202,7 @@ async function readAuthorization(env) {
 }
 
 async function assignMax3Mission(env, job, task, authorization, control, lease) {
-  const assignment = { authorization_id: authorization.authorization_id, owner: authorization.owner_id,
-    device_id: authorization.device_id, repository: authorization.repository, base_ref: authorization.base_ref,
-    job_created_at: job.created_at,
-    owner_control_version: control.owner_control_version, task };
+  const assignment = assignmentFor(job, task, authorization, control);
   const raw = await env.DB.prepare('SELECT optional_context FROM dev_jobs WHERE id=?').bind(job.id).first();
   if (!raw || JSON.stringify(JSON.parse(raw.optional_context)) !== JSON.stringify(job.optional_context))
     fail('MAX3_ASSIGNMENT_CONFLICT');
@@ -310,7 +320,15 @@ async function resumeUnstartedAssignment(env, job, authorization, control) {
   }
 }
 
-export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fetchImpl = fetch, driver = null, consult = null } = {}) {
+export async function runMax3RuntimeTick(env, options = {}) {
+  try { return await runMax3RuntimeTickInternal(env, options); }
+  catch (error) {
+    if (error?.code === 'MAX3_JOURNAL_AUTHORITY_REVOKED') return { status: 'MAX3_STOPPED', advanced: false };
+    throw error;
+  }
+}
+
+async function runMax3RuntimeTickInternal(env, { repository, onlyJobId = null, fetchImpl = fetch, driver = null, consult = null } = {}) {
   if (!enabled(env)) return { status: 'MAX3_ASSIGNMENT_DISABLED', advanced: false };
   if (!env.DB || !repository) return { status: 'MAX3_STORAGE_UNAVAILABLE', advanced: false };
   const control = await getAutonomyControl(env.DB);
@@ -338,7 +356,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
     if (authorization.scope[task.roadmapId] !== task.contractRevision ||
         JSON.stringify(task) !== JSON.stringify(assignment.task))
       return { status: 'MAX3_ASSIGNMENT_STALE', advanced: false };
-    const mission = await syncMissionJournal(env.DB, job, task, authorization, 'PLANNING');
+    const mission = await syncMissionJournal(env.DB, job, task, authorization, control, 'PLANNING');
     if (assignment.owner_control_version !== control.owner_control_version) {
       if (!await resumeUnstartedAssignment(env, job, authorization, control))
         return { status: 'MAX3_ASSIGNMENT_RECONCILIATION_REQUIRED', advanced: false };
@@ -361,7 +379,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         return { status: 'MAX3_ATTEMPT_BUDGET_RECONCILIATION_REQUIRED', advanced: false };
       // The correction loop (context admission, repair, resume, report) owns coder and git dispatch.
       if (['RECEIVED', 'VALIDATING', 'PLANNING'].includes(mission.state))
-        await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
+        await syncMissionJournal(env.DB, job, task, authorization, control, 'READING_CONTEXT');
       const codingEvidence = (await new Max3MissionJournal(env.DB).get(job.id))?.history?.find(event => event.to === 'CODING')?.evidence || null;
       const { driveMax3Mission } = await import('./mission-driver.js');
       // The physical command fences still perform the atomic authorization
@@ -407,9 +425,9 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       const coderReceipt = fresh?.result_json?.max3_coder?.command_id;
       if (coderReceipt && fresh.result_json.max3_coder_result?.command_id === coderReceipt &&
           !['CODING', 'APPLYING', 'TESTING', 'COMMITTING'].includes(mission.state))
-        await syncMissionJournal(env.DB, fresh, task, authorization, 'CODING', { coder: `command:${coderReceipt}` });
+        await syncMissionJournal(env.DB, fresh, task, authorization, control, 'CODING', { coder: `command:${coderReceipt}` });
       if (driven.status === 'MAX3_GIT_COMMITTED' && fresh?.result_json?.max3_git?.command_id)
-        await syncMissionJournal(env.DB, fresh, task, authorization, 'COMMITTING', {
+        await syncMissionJournal(env.DB, fresh, task, authorization, control, 'COMMITTING', {
           // The ledger keeps the first CODING evidence; failed attempts stay archived in the job, never rewritten.
           ...(codingEvidence ? { coder: codingEvidence } : {}),
           git: `command:${fresh.result_json.max3_git.command_id}` });
@@ -421,19 +439,19 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
           const { runMax3Coder } = await import('./coder.js');
           const coder = await runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
           if (coder.status !== 'MAX3_CODER_ANSWERED') return coder;
-          await syncMissionJournal(env.DB, job, task, authorization, 'CODING', { coder: `command:${coder.command_id}` });
+          await syncMissionJournal(env.DB, job, task, authorization, control, 'CODING', { coder: `command:${coder.command_id}` });
         }
         const { runMax3Git } = await import('./git-runner.js');
         const result = await runMax3Git(env, job, { workerSha: control.launch_approved_sha, fetchImpl });
         if (result.status === 'MAX3_GIT_COMMITTED')
-          await syncMissionJournal(env.DB, job, task, authorization, 'COMMITTING',
+          await syncMissionJournal(env.DB, job, task, authorization, control, 'COMMITTING',
             { git: `command:${result.command_id}` });
         return result;
       }
       const { runMax3Coder } = await import('./coder.js');
       const result = await runMax3Coder(env, job, task, { workerSha: control.launch_approved_sha, fetchImpl });
       if (result.status === 'MAX3_CODER_ANSWERED')
-        await syncMissionJournal(env.DB, job, task, authorization, 'CODING', { coder: `command:${result.command_id}` });
+        await syncMissionJournal(env.DB, job, task, authorization, control, 'CODING', { coder: `command:${result.command_id}` });
       return result;
     }
     return { status: 'MAX3_ASSIGNED', advanced: false, task, device_id: assignment.device_id };
@@ -475,7 +493,7 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
       }
       if (authorization.scope[task.roadmapId] !== task.contractRevision) continue;
       if (await assignMax3Mission(env, job, task, authorization, currentControl, lease)) {
-        await syncMissionJournal(env.DB, job, task, authorization, 'PLANNING');
+        await syncMissionJournal(env.DB, job, task, authorization, currentControl, 'PLANNING');
         return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: authorization.device_id };
       }
       return { status: 'MAX3_ASSIGNMENT_CONFLICT', advanced: false };
