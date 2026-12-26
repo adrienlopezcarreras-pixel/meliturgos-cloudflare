@@ -115,14 +115,19 @@ try {
   $null=[IO.Directory]::CreateDirectory($base,(New-StorageFixtureAcl $false))
   $null=[IO.Directory]::CreateDirectory($work,(New-StorageFixtureAcl $true))
   [IO.File]::Copy((Resolve-Path -LiteralPath $FixtureExecutable).Path,$exe,$false)
-  [IO.File]::Copy((Get-Command node.exe -CommandType Application).Source,(Join-Path $base 'node.exe'),$false)
+  [IO.File]::WriteAllText((Join-Path $work 'positive-control.txt'),'native-storage-fixture')
+  $nodePath=(& node -p 'process.execPath' | Select-Object -Last 1)
+  if ($LASTEXITCODE -ne 0 -or -not $nodePath -or -not [IO.File]::Exists($nodePath)) {throw 'MAX3_NATIVE_ADMISSION_NODE_PATH_INVALID'}
+  [IO.File]::Copy([string]$nodePath,(Join-Path $base 'node.exe'),$false)
+  Write-Output 'MAX3_NATIVE_ADMISSION_NODE_STAGED' 
   foreach ($relative in @('tests/windows/companion-native-admission-worker.mjs','scripts/max3-native-supervisor-admission.mjs','src/max3/lab-device-identity.js')) {
-    $destination=Join-Path $base $relative
+    $destination=Join-Path $base ($relative.Replace('/',[IO.Path]::DirectorySeparatorChar))
     $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
-    [IO.File]::Copy((Resolve-Path -LiteralPath $relative).Path,$destination,$false)
+    $source=(Resolve-Path -LiteralPath $relative).ProviderPath
+    [IO.File]::Copy([string]$source,[string]$destination,$false)
   }
   [IO.File]::WriteAllText((Join-Path $base 'package.json'),'{"type":"module"}')
-  [IO.File]::WriteAllText((Join-Path $work 'positive-control.txt'),'native-storage-fixture')
+  Write-Output 'MAX3_NATIVE_ADMISSION_JS_STAGED'
   $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value $work
   if ($LASTEXITCODE -ne 0 -or ($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED\s*$') {
     throw 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_NOT_REFUSED'
@@ -136,10 +141,13 @@ try {
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
   Invoke-StorageFixture 'foreign' $foreign $foreignPassword 'MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED'
   Invoke-StorageFixture 'recheck' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_RECHECK_OK'
+} catch {
+  Write-Output ('MAX3_NATIVE_STORAGE_PRIMARY_FAILURE: '+$_.Exception.Message)
+  throw
 } finally {
   # Only the actual owner removes its private tree; no takeown or ACL bypass.
   try {
-    if ($null -ne $lab -and $null -ne $foreign -and $null -ne $worker -and [IO.File]::Exists($exe) -and [IO.Directory]::Exists($work)) {
+    if ($null -ne $lab -and $null -ne $foreign -and $null -ne $worker -and [IO.File]::Exists($exe) -and [IO.Directory]::Exists((Join-Path $work 'MEL-Max3-Lab')) -and [IO.File]::Exists((Join-Path $work 'positive-control.txt'))) {
       Invoke-StorageFixture 'cleanup' $lab $labPassword 'MAX3_NATIVE_STORAGE_ACCOUNT_CLEANUP_OK'
     }
   } finally {
