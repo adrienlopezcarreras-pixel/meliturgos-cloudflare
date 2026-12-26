@@ -67,5 +67,41 @@ try{c(${JSON.stringify(approval)},{artifactSha256:${JSON.stringify(base.artifact
   const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code]).then(r => r.stdout.trim());
   const results = await Promise.all(Array.from({ length: 8 }, run));
   assert.equal(results.filter(r => r === 'ok').length, 1);
-  assert.ok(results.every(r => r === 'ok' || r === 'SIGNING_APPROVAL_REPLAYED'));
+  assert.ok(results.every(r => r === 'ok' || r === 'SIGNING_APPROVAL_REPLAYED' || r === 'SIGNING_APPROVAL_DECISION_RESERVED'));
+}));
+
+
+test('revocation and consumption arbitrate one nonce across separate processes', withDir(async dir => {
+  const mod = new URL('../scripts/ci/windows-signing-ledger.mjs', import.meta.url).href;
+  for (let i=0;i<8;i++) {
+    const nonce=i.toString(16).padStart(32,'0');
+    const approval=issueApproval({...base,nonce},key);
+    const consume=`import {consumeApprovalPersistent as c} from ${JSON.stringify(mod)};
+      try { c(${JSON.stringify(approval)},{...${JSON.stringify({...expected(dir),key:undefined})},key:Buffer.alloc(32,7)});console.log('CONSUMED'); } catch(e) {console.log(e.message);}`;
+    const revoke=`import {revokeApproval as r} from ${JSON.stringify(mod)};
+      try {r(${JSON.stringify(nonce)},{ledgerDir:${JSON.stringify(dir)}});console.log('REVOKED');}catch(e){console.log(e.message);}`;
+    const run=code=>promisify(execFile)(process.execPath,['--input-type=module','-e',code]).then(r=>r.stdout.trim());
+    const [claimed,revoked]=await Promise.all([run(consume),run(revoke)]);
+    assert.notEqual(claimed==='CONSUMED',revoked==='REVOKED','exactly one operation wins');
+    if(claimed==='CONSUMED') {
+      assert.ok(['SIGNING_APPROVAL_REVOCATION_TOO_LATE','SIGNING_APPROVAL_DECISION_RESERVED'].includes(revoked),revoked);
+      assert.throws(()=>revokeApproval(nonce,{ledgerDir:dir}),{message:'SIGNING_APPROVAL_REVOCATION_TOO_LATE'});
+    } else {
+      assert.ok(['SIGNING_APPROVAL_REVOKED','SIGNING_APPROVAL_DECISION_RESERVED'].includes(claimed),claimed);
+      assert.throws(()=>consumeApprovalPersistent(approval,expected(dir)),{message:'SIGNING_APPROVAL_REVOKED'});
+    }
+  }
+  const report=verifyLedger(dir);
+  assert.equal(report.consumed+report.revoked,8);
+  assert.deepEqual(report.interrupted,[]);
+  assert.deepEqual(report.corrupt,[]);
+}));
+
+test('interrupted shared decision refuses both operations and is reported without freeing it', withDir(async dir => {
+  const approval=issueApproval(base,key);
+  mkdirSync(join(dir,'decisions'),{recursive:true});
+  writeFileSync(join(dir,'decisions',approval.nonce),'');
+  assert.throws(()=>consumeApprovalPersistent(approval,expected(dir)),{message:'SIGNING_APPROVAL_DECISION_RESERVED'});
+  assert.throws(()=>revokeApproval(approval.nonce,{ledgerDir:dir}),{message:'SIGNING_APPROVAL_DECISION_RESERVED'});
+  assert.deepEqual(verifyLedger(dir),{consumed:0,revoked:0,interrupted:[approval.nonce],corrupt:[]});
 }));

@@ -110,3 +110,23 @@ Marqueur attendu : `WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS`.
 La preuve réelle reste conditionnée au succès du job Windows sur ce commit ;
 elle ne constitue pas une qualification du PC de production ou du canal
 d'approbation propriétaire.
+
+
+## Arbitrage de consommation/révocation
+
+Les deux opérations réservent le même fichier `decisions/<nonce>` via
+création exclusive. Une décision existante, y compris interrompue, ne peut
+être récupérée ni effacée automatiquement. Les anciens fichiers
+`consumed/<nonce>` et `revoked/<nonce>` restent pris en compte et sont
+conservés pour l’audit. Si la consommation gagne, la révocation ultérieure
+renvoie explicitement `SIGNING_APPROVAL_REVOCATION_TOO_LATE` (elle ne peut
+pas annuler une utilisation déjà autorisée) ; si la révocation gagne, aucune
+consommation n’aboutit. Les processus des deux opérations testent la même
+nouvelle version, sans mélange avec d’anciens writers. La CI teste la course
+avec des processus distincts sur Linux et Windows, sans certificat physique.
+
+La primitive couvre l’arbitrage entre processus coopérants et l’interruption
+processus ; elle ne qualifie pas les ACL réelles, un compte privilégié,
+la persistance après coupure de courant, ni le canal propriétaire. Le
+signataire ne doit pas être exécuté avec un registre non protégé ou une
+ancienne version du writer. Aucune signature physique n’est autorisée.

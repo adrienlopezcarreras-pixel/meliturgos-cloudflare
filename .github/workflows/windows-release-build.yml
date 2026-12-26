@@ -11,6 +11,11 @@ on:
       - 'tests/windows/local-store-signing.ps1'
       - 'tests/windows/local-signing-key-isolation.ps1'
       - 'tests/windows-signing-key-isolation.test.mjs'
+      - 'scripts/ci/windows-signing-approval.mjs'
+      - 'scripts/ci/windows-signing-ledger.mjs'
+      - 'scripts/ci/windows-signing-gate.mjs'
+      - 'tests/windows-signing-approval.test.mjs'
+      - 'tests/windows-signing-ledger.test.mjs'
       - 'tests/companion-powershell-engine-contract.test.mjs'
       - 'tests/companion-exec-pipe-drain.test.mjs'
       - 'tests/companion-engine-version.test.mjs'
@@ -132,6 +137,11 @@ on:
       - 'tests/windows/local-store-signing.ps1'
       - 'tests/windows/local-signing-key-isolation.ps1'
       - 'tests/windows-signing-key-isolation.test.mjs'
+      - 'scripts/ci/windows-signing-approval.mjs'
+      - 'scripts/ci/windows-signing-ledger.mjs'
+      - 'scripts/ci/windows-signing-gate.mjs'
+      - 'tests/windows-signing-approval.test.mjs'
+      - 'tests/windows-signing-ledger.test.mjs'
       - 'tests/companion-powershell-engine-contract.test.mjs'
       - 'tests/companion-exec-pipe-drain.test.mjs'
       - 'tests/companion-engine-version.test.mjs'
@@ -367,7 +377,7 @@ jobs:
         run: npm run check -- --imports-only
       - name: GEN2-59 contract tests
         if: steps.route.outputs.package == 'true'
-        run: node --test tests/windows-signing-key-isolation.test.mjs tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
+        run: node --test tests/windows-signing-key-isolation.test.mjs tests/windows-signing-approval.test.mjs tests/windows-signing-ledger.test.mjs tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
 
       - name: Cross-session desktop mutex contract
         if: steps.route.outputs.package == 'true'
@@ -898,6 +908,13 @@ jobs:
         run: |
           $result = & .\scripts\inspect-windows-release-signing.ps1 -FixtureOnly
           if ($result -cne 'WINDOWS_RELEASE_SIGNING_PREFLIGHT_FIXTURES_OK') { throw 'WINDOWS_RELEASE_SIGNING_PREFLIGHT_FAILED' }
+      - name: Verify atomic approval consumption and revocation on Windows
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: powershell
+        run: |
+          node --test tests/windows-signing-approval.test.mjs tests/windows-signing-ledger.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SIGN_APPROVAL_LEDGER_FAILED' }
+          Write-Host 'WINDOWS_SIGN_APPROVAL_LEDGER_RACE=PASS'
       - name: Verify local-store signing with disposable CI certificate
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         timeout-minutes: 4

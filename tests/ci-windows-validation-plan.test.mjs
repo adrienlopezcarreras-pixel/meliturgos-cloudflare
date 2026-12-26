@@ -134,7 +134,7 @@ test('parser and routing assertion only PRs never rebuild Windows, but native an
 
 
 test('isolated local signing fixture selects Windows package qualification without UI or triad',()=>{
- const fixtures=['tests/windows/local-store-signing.ps1','tests/windows/local-signing-key-isolation.ps1','tests/windows-signing-key-isolation.test.mjs'];
+ const fixtures=['tests/windows/local-store-signing.ps1','tests/windows/local-signing-key-isolation.ps1','tests/windows-signing-key-isolation.test.mjs','scripts/ci/windows-signing-approval.mjs','scripts/ci/windows-signing-ledger.mjs','scripts/ci/windows-signing-gate.mjs','tests/windows-signing-approval.test.mjs','tests/windows-signing-ledger.test.mjs'];
  const workflow=read('.github/workflows/windows-release-build.yml');
  const trigger=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
  for(const fixture of fixtures){
@@ -143,6 +143,8 @@ test('isolated local signing fixture selects Windows package qualification witho
   assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
  }
  assert.ok(workflow.includes('-File "'+fixtures[0]+'"'));
+ assert.ok(workflow.includes('WINDOWS_SIGN_APPROVAL_LEDGER_RACE=PASS'));
+ assert.ok(workflow.includes('node --test tests/windows-signing-approval.test.mjs tests/windows-signing-ledger.test.mjs'));
 });
 
  test('portable registration changes run the native package tests on integration branches and main',()=>{
