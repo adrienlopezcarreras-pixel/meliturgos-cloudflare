@@ -35,9 +35,10 @@ export function admittedPromptSha(checkpoint, messages, { requirePending = false
  * either kept as an explicit, labelled excerpt around `focus` lines or omitted;
  * the manifest records every decision so the admission can be audited.
  */
-export function admitContext({ instruction, files, errors = '', budgetBytes = MAX3_CONTEXT_BYTES, reserveBytes = 1_000 } = {}) {
+export function admitContext({ instruction, files, errors = '', outputFooter = '', budgetBytes = MAX3_CONTEXT_BYTES, reserveBytes = 1_000 } = {}) {
   if (typeof instruction !== 'string' || !instruction.trim()) throw Object.assign(new Error('MAX3_CONTEXT_INSTRUCTION_REQUIRED'), { code: 'MAX3_CONTEXT_INSTRUCTION_REQUIRED' });
-  let remaining = budgetBytes - reserveBytes - bytes(instruction);
+  if (typeof outputFooter !== 'string') throw Object.assign(new Error('MAX3_CONTEXT_INSTRUCTION_REQUIRED'), { code: 'MAX3_CONTEXT_INSTRUCTION_REQUIRED' });
+  let remaining = budgetBytes - reserveBytes - bytes(instruction) - bytes(outputFooter);
   if (remaining <= 0) throw Object.assign(new Error('MAX3_CONTEXT_TOO_LARGE'), { code: 'MAX3_CONTEXT_TOO_LARGE' });
   const sections = [], manifest = [];
   const errorText = String(errors || '').trim();
@@ -79,7 +80,7 @@ export function admitContext({ instruction, files, errors = '', budgetBytes = MA
     remaining -= bytes(body);
     manifest.push({ kind: 'file', path, bytes: full, sha256: sha(content), mode: 'excerpt', lines: [from + 1, to + 1] });
   }
-  const content = [instruction.trim(), ...sections].join('\n\n');
+  const content = [instruction.trim(), ...sections].join('\n\n') + outputFooter;
   const total = bytes(content);
   if (total > budgetBytes) throw Object.assign(new Error('MAX3_CONTEXT_TOO_LARGE'), { code: 'MAX3_CONTEXT_TOO_LARGE' });
   return { model: MAX3_MODEL, content, total_bytes: total, budget_bytes: budgetBytes, manifest, complete: manifest.every(row => row.kind === 'file' ? row.mode === 'full' : row.truncated === false) };

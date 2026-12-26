@@ -2,6 +2,7 @@
 // Roadmap text is not an executable patch or an authority to add a contract.
 const target='src/diagnostics/domain-audit.js';
 const testPath='tests/domain-audit.test.mjs';
+const boundedAuditOutputFooter="\nRÉPONSE FINALE : écris uniquement le remplacement de la déclaration cible originale ci-dessus, sans recopier la définition de contexte ni le test. Aucune clôture Markdown, aucun commentaire, aucun caractère d’échappement littéral. Pour deux instructions, sépare-les uniquement par un point-virgule, jamais une virgule.\n";
 const definitions=[
   {
     roadmapId:'MEL-AUDIT-03',
@@ -17,7 +18,8 @@ assert.deepEqual(auditChat([{id:'future',created_at:now+1,response_excerpt:'{"na
     roadmapId:'MEL-AUDIT-05',
     before:'const backup = time(lastBackupAt);',
     expected:'const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;',
-    instruction:'Corrige uniquement cette déclaration de auditCore : une sauvegarde de date future est une preuve invalide, traite-la comme absente (0), sans modifier les sauvegardes passées.',
+    instruction:"Dans auditCore, modifie uniquement le membre droit de la déclaration existante const backup. Utilise un opérateur ternaire : si time(lastBackupAt) <= now, conserve time(lastBackupAt), sinon 0. Utilise le now déjà disponible, ne déclare rien d'autre et ne retourne pas de tableau.",
+    outputFooter:boundedAuditOutputFooter,
     regression:`const now=Date.parse('2026-10-24T10:00:00Z');
 assert.equal(auditCore({lastBackupAt:now+1},{now})[0].code,'BACKUP_STALE');
 assert.deepEqual(auditCore({lastBackupAt:now},{now}),[]);`,
@@ -32,7 +34,8 @@ assert.deepEqual(auditCore({lastBackupAt:now},{now}),[]);`,
     contextSymbol:'validOutcomeFinding',
     before:'const blocked = new Set(escalated.map(row => row.code));',
     expected:'const blocked = new Set(escalated.map(row => row.code)); findings = Array.isArray(findings) ? findings.filter(validOutcomeFinding) : [];',
-    instruction:'Dans findingsForRepair, conserve la déclaration blocked puis filtre findings avec validOutcomeFinding (tableau invalide = []). Aucun constat malformé ne peut créer une réparation ; ne modifie pas les règles de délai ou d’escalade.',
+    instruction:"Dans findingsForRepair, conserve exactement la déclaration const blocked existante. Sur la même ligne, ajoute une seconde instruction qui réaffecte findings (variable existante, pas de const) avec un ternaire : Array.isArray(findings) ? findings.filter(validOutcomeFinding) : []. Ne renvoie ni la définition auxiliaire, ni la suite de la fonction.",
+    outputFooter:boundedAuditOutputFooter,
     regression:`assert.deepEqual(findingsForRepair([null,{}, {code:'__proto__'}, {code:'WATCH',detail:'ok'}]).map(row=>row.code),['WATCH']);
 assert.deepEqual(findingsForRepair(null),[]);`,
     regressionName:'max3-audit-outcome-regression',
@@ -47,7 +50,8 @@ assert.deepEqual(findingsForRepair(null),[]);`,
     contextSymbol:'KEY',
     before:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first().catch(() => null);",
     expected:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first();",
-    instruction:'Corrige uniquement cette déclaration de storeArchitectureReport : une lecture échouée de l’identité existante doit bloquer l’écriture, pas être assimilée à une absence de rapport. Conserve la vérification du SHA et la logique de rejeu.',
+    instruction:"Dans storeArchitectureReport, supprime intégralement le suffixe .catch(() => null) de la déclaration existante. Termine la déclaration directement après .first() par un point-virgule. Ne remplace pas le catch et ne modifie rien d'autre ; toute exception doit se propager.",
+    outputFooter:boundedAuditOutputFooter,
     regression:"await assert.rejects(storeArchitectureReport(dbWithFailedIdentityRead, changedReport, {sha, now}), /fixture identity read failed/); assert.deepEqual(await readArchitectureReport(db), original);",
     regressionName:'max3-audit-architecture-regression',
     commitTitle:'fix(audit): refuse unverified architecture report identity',
@@ -158,4 +162,9 @@ export async function validAuditReplacement(contract,after) {
 export async function auditProposalMatches(contract,proposal) {
   return !!contract && proposal?.path===contract.path && proposal?.before===contract.before &&
     validAuditReplacement(contract,proposal.after);
+}
+
+// Keep the tested output contract after the context and regression evidence.
+export function buildAuditPrompt(contract, contextDefinition) {
+  return `${contract.instruction} Retourne uniquement la ligne corrigée.\n${contextDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}${contract.outputFooter || ''}`;
 }

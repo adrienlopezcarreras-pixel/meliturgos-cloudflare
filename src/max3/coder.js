@@ -5,7 +5,7 @@ import { readMax3CommandFence, persistMax3CommandReceipt, createMax3SourceFence 
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
 import { admittedPromptSha, fitsCoderPrompt } from './context-budget.js';
-import { auditEditContract, auditContractForTask, validAuditReplacement } from './audit-edit-contracts.js';
+import { auditEditContract, auditContractForTask, validAuditReplacement, buildAuditPrompt } from './audit-edit-contracts.js';
 
 const model = 'mimo-v2.6:9b-q4_K_M';
 const wait = status => ({ status, advanced: false });
@@ -37,7 +37,7 @@ async function prepareAuditPrompt(env, contract, workerSha, sourceFence) {
     if (declarations.length !== 1) return wait('MAX3_CODER_SOURCE_CHANGED');
     contextDefinition = source.content.slice(declarations[0].start, declarations[0].end);
   } catch { return wait('MAX3_CODER_SOURCE_CHANGED'); }
-  return { content: `${contract.instruction} Retourne uniquement la ligne corrigée.\n${contextDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}`,
+  return { content: buildAuditPrompt(contract, contextDefinition),
     baseSha: head.sha, workerSha };
 }
 
