@@ -1,6 +1,6 @@
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
-import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
+import { MAINTENANCE_FENCE_ID, readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { runMax3Mission } from './orchestrator.js';
 import { auditEditContract } from './audit-edit-contracts.js';
 
@@ -21,7 +21,7 @@ const RETRYABLE = new Set(['MAX3_CODER_EDIT_INVALID', 'MAX3_CODER_FAILED']);
 async function loadJob(db, id) {
   const row = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
   if (!row) return null;
-  return { ...row, result_json: JSON.parse(row.result_json || '{}'),
+  return { ...row, rawResult: row.result_json, rawContext: row.optional_context, result_json: JSON.parse(row.result_json || '{}'),
     optional_context: row.optional_context ? JSON.parse(row.optional_context) : null };
 }
 
@@ -48,7 +48,43 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
   const db = env.DB;
   let job = await loadJob(db, jobInput.id);
   if (!job || job.status !== 'MAX3_ASSIGNED') return { status: 'MAX3_DRIVER_JOB_REQUIRED', advanced: false };
+  const assignment = job.result_json.max3_assignment;
+  const originalGoal = job.goal, originalContext = job.rawContext;
   const refresh = async () => { job = await loadJob(db, job.id); };
+  // The asynchronous owner check is useful for stopping external operations,
+  // but it cannot authorize a later D1 write: revocation may race the UPDATE.
+  // Match the exact observed result and original assignment in the same SQL.
+  const writeRefused = () => Object.assign(new Error('MAX3_CHECKPOINT_WRITE_REFUSED'), { code:'MAX3_CHECKPOINT_WRITE_REFUSED' });
+  const writeFence = ` AND created_at=? AND requested_by='mel-autonomy' AND result_json=? AND goal=? AND optional_context IS ?
+    AND EXISTS (SELECT 1 FROM max3_authorizations a
+      JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+      JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+      JOIN json_each(a.scope_json) s
+      WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+        AND a.repository=? AND a.base_ref=? AND s.key=? AND s.value=?
+        AND b.revoked_at IS NULL AND d.halted=0)
+    AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+      AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
+      AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+      AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+      AND json_extract(c.metadata_json,'$.max_autonomy')=1
+      AND json_extract(c.metadata_json,'$.owner_control_version')=?
+      AND json_extract(c.metadata_json,'$.launch_approved_sha')=?
+      AND json_extract(c.metadata_json,'$.repair') IS NULL
+      AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)
+    AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')`;
+  const writeBindings = () => {
+    if (!assignment || !job || assignment.job_created_at !== job.created_at ||
+        JSON.stringify(job.result_json.max3_assignment) !== JSON.stringify(assignment) ||
+        JSON.stringify(assignment.task) !== JSON.stringify(task) ||
+        ![assignment.owner,assignment.authorization_id,assignment.device_id,assignment.repository,
+          assignment.base_ref,task.roadmapId,task.contractRevision].every(v=>typeof v==='string' && v.length) ||
+        !Number.isSafeInteger(assignment.owner_control_version) || !/^[a-f0-9]{40}$/.test(workerSha || ''))
+      throw writeRefused();
+    return [job.created_at,job.rawResult,originalGoal,originalContext,assignment.owner,assignment.authorization_id,assignment.device_id,
+      assignment.repository,assignment.base_ref,task.roadmapId,task.contractRevision,
+      assignment.owner_control_version,workerSha,MAINTENANCE_FENCE_ID];
+  };
   const stored = () => job.result_json.max3_checkpoint || null;
   let committed = null, blocked = null, contextBaseSha = null;
 
@@ -72,9 +108,9 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     const next = JSON.stringify(checkpoint);
     if (JSON.stringify(stored()) === next) return;
     const result = await db.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint',json(?)),updated_at=?
-      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?`)
-      .bind(next, Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at).run();
-    if (Number(result?.meta?.changes) !== 1) throw Object.assign(new Error('MAX3_CHECKPOINT_CONFLICT'), { code: 'MAX3_CHECKPOINT_CONFLICT' });
+      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?${writeFence}`)
+      .bind(next, Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at, ...writeBindings()).run();
+    if (Number(result?.meta?.changes) !== 1) throw writeRefused();
     await refresh();
   };
 
@@ -87,9 +123,9 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     const archive = [...(rest.max3_attempt_archive || []), { max3_coder, max3_coder_result }];
     const next = JSON.stringify({ ...rest, max3_checkpoint: checkpoint, max3_attempt_archive: archive });
     const result = await db.prepare(`UPDATE dev_jobs SET result_json=?,updated_at=?
-      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?`)
-      .bind(next, Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at).run();
-    if (Number(result?.meta?.changes) !== 1) throw Object.assign(new Error('MAX3_CHECKPOINT_CONFLICT'), { code: 'MAX3_CHECKPOINT_CONFLICT' });
+      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?${writeFence}`)
+      .bind(next, Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at, ...writeBindings()).run();
+    if (Number(result?.meta?.changes) !== 1) throw writeRefused();
     await refresh();
   };
 
@@ -145,19 +181,27 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
   };
 
   // ownerStopped is evaluated before every attempt; tests ran inside the fenced command.
-  const outcome = await runMax3Mission({ mission: missionFromTask(task, job.id), deps,
-    checkpoint: stored(), maxAttempts });
+  let outcome;
+  try {
+    outcome = await runMax3Mission({ mission: missionFromTask(task, job.id), deps,
+      checkpoint: stored(), maxAttempts });
+  } catch (error) {
+    if (error?.code === 'MAX3_CHECKPOINT_WRITE_REFUSED') return { status:error.code, advanced:false };
+    throw error;
+  }
   await refresh();
   if (outcome.outcome === 'COMMITTED') {
     if (await ownerStopped(db, checkAuthority)) return { status: 'MAX3_STOPPED', advanced: false };
     const existing = job.result_json.max3_mission_report;
     if (existing && JSON.stringify(existing) !== JSON.stringify(outcome.report))
       return { status: 'MAX3_REPORT_CONFLICT', advanced: false };
+    let reportBindings;
+    try { reportBindings = writeBindings(); } catch { return {status:'MAX3_CHECKPOINT_WRITE_REFUSED',advanced:false}; }
     const saved = existing ? null : await db.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_mission_report',json(?)),updated_at=?
-      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?`)
-      .bind(JSON.stringify(outcome.report), Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at).run();
+      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=?${writeFence}`)
+      .bind(JSON.stringify(outcome.report), Math.max(Date.now(), Number(job.updated_at) + 1), job.id, job.updated_at, ...reportBindings).run();
     if (!existing && Number(saved?.meta?.changes) !== 1)
-      return { status: 'MAX3_REPORT_CONFLICT', advanced: false };
+      return { status: 'MAX3_CHECKPOINT_WRITE_REFUSED', advanced: false };
     return { status: 'MAX3_GIT_COMMITTED', advanced: false, commit_sha: committed?.sha || outcome.report.commit?.sha,
       report: outcome.report, ci_verified: false, outcome: outcome.outcome };
   }

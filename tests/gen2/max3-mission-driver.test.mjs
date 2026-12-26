@@ -4,7 +4,7 @@ import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import { D1DevJobRepository } from '../../src/dev/d1-dev-job-repository.js';
 import { driveMax3Mission } from '../../src/max3/mission-driver.js';
 
-const task = { roadmapId: 'MEL-X', goal: 'Corriger le filtre', acceptance: ['tests verts'], files: ['src/a.js'] };
+const task = { roadmapId: 'MEL-X', contractRevision: 'rev-1', goal: 'Corriger le filtre', acceptance: ['tests verts'], files: ['src/a.js'] };
 const FILE = [{ path: 'src/a.js', content: 'const a = 1;\n' }];
 
 async function fixture(fn) {
@@ -14,10 +14,16 @@ async function fixture(fn) {
     await repository.init();
     await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
       VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
-      .bind(JSON.stringify({ max_autonomy: true, paused: false, owner_control_version: 1 })).run();
+      .bind(JSON.stringify({ max_autonomy: true, paused: false, owner_control_version: 1, launch_approved_sha: 'a'.repeat(40) })).run();
     const job = await repository.create({ id: 'drv-1', requested_by: 'mel-autonomy', goal: 'g', optional_context: {} });
+    await db.prepare('CREATE TABLE max3_authorizations(owner_id TEXT, authorization_id TEXT, device_id TEXT, repository TEXT, base_ref TEXT, scope_json TEXT, status TEXT)').run();
+    await db.prepare('CREATE TABLE permission_device_bindings(owner_id TEXT, device_id TEXT, token_hash TEXT, revoked_at INTEGER)').run();
+    await db.prepare("INSERT INTO max3_authorizations VALUES('owner','grant-1','pc-1','owner/repo','main',?,'ACTIVE')").bind(JSON.stringify({'MEL-X':'rev-1'})).run();
+    await db.prepare("INSERT INTO permission_device_bindings VALUES('owner','pc-1','hash',NULL)").run();
+    await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at) VALUES('pc-1','hash','PC','windows','[]','[]',0,1,1)").run();
     await db.prepare("UPDATE dev_jobs SET status='MAX3_ASSIGNED',result_json=? WHERE id='drv-1'")
-      .bind(JSON.stringify({ max3_assignment: { device_id: 'pc-1' } })).run();
+      .bind(JSON.stringify({ max3_assignment: { owner:'owner', authorization_id:'grant-1', device_id:'pc-1',
+        repository:'owner/repo', base_ref:'main', owner_control_version:1, job_created_at:job.created_at, task } })).run();
     await fn({ db, env: { DB: db }, job });
   } finally { db.close(); }
 }
@@ -255,4 +261,63 @@ test('a malformed repair lane or an unavailable authority check prevents any sou
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.repair',json('{}')) WHERE bridge_id='mel-autonomy-control'").run();
   assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_STOPPED');
   assert.equal((await state(db)).max3_checkpoint,undefined);
+}));
+
+for (const [label,mutation] of [
+  ['maintenance started', "INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-global-maintenance-fence',2,'PAUSED','{}')"],
+  ['scope changed', "UPDATE max3_authorizations SET scope_json='{}'"],
+  ['grant revoked', "UPDATE max3_authorizations SET status='REVOKED'"],
+  ['device binding revoked', "UPDATE permission_device_bindings SET revoked_at=2"],
+  ['owner STOP', "UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'"],
+  ['launch changed', "UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha','other') WHERE bridge_id='mel-autonomy-control'"]
+]) test('atomic checkpoint fence refuses '+label,()=>fixture(async({db,env,job})=>{
+  const prepare=db.prepare.bind(db);
+  let injected=false;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(sql.includes("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint'")){
+      const run=statement.run.bind(statement);
+      statement.run=async()=>{
+        if(!injected){injected=true;await prepare(mutation).run();}
+        return run();
+      };
+    }
+    return statement;
+  };
+  const result=await driveMax3Mission(env,job,task,{workerSha:'a'.repeat(40),readFile:async()=>FILE,
+    runCoder:async()=>assert.fail('dispatch after lost checkpoint authority'),
+    runGit:async()=>assert.fail('Git after lost checkpoint authority')});
+  assert.equal(injected,true);
+  assert.equal(result.status,'MAX3_CHECKPOINT_WRITE_REFUSED');
+  assert.equal((await state(db)).max3_checkpoint,undefined);
+}));
+
+for (const stage of ['archive','report']) test('revocation racing '+stage+' preserves durable evidence',()=>fixture(async({db,env,job})=>{
+  const prepare=db.prepare.bind(db);
+  let snapshot, injected=false;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    const target=stage==='archive' ? 'UPDATE dev_jobs SET result_json=?,updated_at=?' :
+      "UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_mission_report'";
+    if(sql.includes(target)){
+      const run=statement.run.bind(statement);
+      statement.run=async()=>{
+        snapshot=await state(db);
+        injected=true;
+        await prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+        return run();
+      };
+    }
+    return statement;
+  };
+  const ex=stage==='archive' ? executors({coder:[{status:'MAX3_CODER_EDIT_INVALID'}],git:[]}) :
+    executors({coder:[{status:'MAX3_CODER_ANSWERED',response:'good'}],
+      git:[{status:'MAX3_GIT_COMMITTED',commit_sha:'b'.repeat(40),path:'src/a.js',result_ref:'refs/max3/x'}]});
+  const result=await driveMax3Mission(env,job,task,common(ex));
+  assert.equal(injected,true);
+  assert.equal(result.status,'MAX3_CHECKPOINT_WRITE_REFUSED');
+  assert.deepEqual(await state(db),snapshot);
+  assert.equal(ex.calls.coder,1);
+  assert.equal(ex.calls.git,stage==='archive'?0:1);
+  assert.equal(snapshot.max3_mission_report,undefined);
 }));

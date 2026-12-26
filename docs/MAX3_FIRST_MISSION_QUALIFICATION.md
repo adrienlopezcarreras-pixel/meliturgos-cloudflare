@@ -368,3 +368,23 @@ sont conservés. Ce contrôle vérifie la cohérence interne, non l'authenticit�
 cryptographique d'un reçu ou la résistance à un écrivain privilégié qui
 réécrirait une histoire cohérente. L'autorité et le STOP réels restent
 des conditions indépendantes du journal ; aucune activation physique.
+
+### Autorité atomique des checkpoints du conducteur MAX3
+
+Le conducteur vérifiait STOP avant ses étapes, mais le compare-and-swap
+du checkpoint ne vérifiait que le statut du job et son horodatage.
+Une révocation survenue entre cette lecture et l'UPDATE pouvait donc
+laisser une écriture tardive. Les écritures checkpoint, archivage
+d'une tentative et rapport final exigent maintenant, dans le même SQL,
+le résultat exact observé, le contrat d'origine, le grant actif et son
+scope, le binding de périphérique intact, la version du contrôle et
+le SHA de lancement, sans STOP ni maintenance. Un conflit rend
+MAX3_CHECKPOINT_WRITE_REFUSED et n'autorise aucun nouveau dispatch.
+
+Les tests du conducteur utilisent la base SQLite jetable réelle et
+injectent une mutation avant l'UPDATE, y compris révocation de grant ou
+binding, changement de scope, STOP et maintenance et changement de SHA.
+Ils vérifient également la préservation des reçus lors d'une révocation
+au moment de l'archivage ou du rapport. Les réponses Companion restent
+des fixtures : ce contrôle ne constitue ni une mission MiMo réelle,
+ni une qualification physique, ni une activation.
