@@ -11,6 +11,7 @@ import { port } from '../core/contracts.js';
 export const MODULE_DEVELOPMENT_POLICY = Object.freeze({
   first_stage: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION',
   authorization_available: false,
+  read_only_inspection_adapter_required: true,
   code_generation_requires_authorization: true,
   reuse_existing_components_first: true,
   evidence_and_test_plan_required: true
@@ -26,4 +27,4 @@ export function authorizeModuleDevelopment() {
 export const methods = ['need','spec','manifest','generate','validate','test','sandbox','securityReview','candidate','activate','monitor','rollback'];
 export const createModuleLab = adapters => port('module-lab',methods,adapters);
 
-export { runModuleLabPipeline } from './module-development-pipeline.js';
+export { runModuleLabPipeline, inspectModuleLabRequest } from './module-development-pipeline.js';

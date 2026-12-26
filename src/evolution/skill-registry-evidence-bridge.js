@@ -1,3 +1,5 @@
+import { assertModuleLabArtifacts } from '../modules/module-lab-artifacts.js';
+
 function required(value, code) {
   const normalized = String(value ?? '').trim();
   if (!normalized) throw new Error(code);
@@ -36,13 +38,12 @@ function consistentModuleEvidence(pipeline) {
     .filter(id => typeof id === 'string' && id.trim()));
   if (providers.size < 2 || providers.size !== council.providers_succeeded.length ||
       ![...providers].every(id => council.providers_succeeded.includes(id))) return false;
-  return e.inspection?.status === 'COMPLETE' && Array.isArray(e.inspection.evidence) && e.inspection.evidence.length > 0 &&
-    e.specification?.status === 'COMPLETE' && e.specification.module_id === pipeline.module_id &&
-    Array.isArray(e.specification.acceptance_criteria) && e.specification.acceptance_criteria.length > 0 &&
-    e.generated?.status === 'GENERATED' && e.generated.candidate_ref === pipeline.candidate_ref &&
-    e.validation?.status === 'PASS' && e.test?.status === 'PASS' &&
-    Number.isSafeInteger(e.test.tests_run) && e.test.tests_run > 0 && e.test.tests_failed === 0 &&
-    e.sandbox?.status === 'PASS' && e.security?.status === 'PASS' && e.security.blocking_findings === false;
+  try {
+    assertModuleLabArtifacts(e, { moduleId: pipeline.module_id, candidateRef: pipeline.candidate_ref });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function assertModuleCandidatePipeline(pipeline) {
