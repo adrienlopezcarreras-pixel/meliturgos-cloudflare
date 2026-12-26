@@ -74,7 +74,15 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       while (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json')) -and -not $process.HasExited -and $clock.ElapsedMilliseconds -lt 100000) {
         Start-Sleep -Milliseconds 100
       }
-      if (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json'))) { throw 'MAX3_NATIVE_ADMISSION_READY_MISSING' }
+      if (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json'))) {
+        if ($process.HasExited) {
+          $nativeError=$errTask.GetAwaiter().GetResult()
+          Write-Output ('MAX3_NATIVE_ADMISSION_SUPERVISOR_ERROR '+$nativeError.Substring(0,[Math]::Min(1500,$nativeError.Length)))
+          $nativeOut=$outTask.GetAwaiter().GetResult()
+          foreach ($m in [Regex]::Matches($nativeOut,'(?m)^(?:MAX3_NATIVE_[A-Z0-9_]+|COMPANION_LAB_[A-Z0-9_]+)\s*$')) { Write-Output $m.Value.Trim() }
+        }
+        throw 'MAX3_NATIVE_ADMISSION_READY_MISSING'
+      }
       $peerClock=[Diagnostics.Stopwatch]::StartNew()
       Invoke-AdmissionProbe $foreign $foreignPassword 'refused'
       if ($process.HasExited) {
