@@ -279,11 +279,22 @@ test('MAX3 rechecks owner authority after staging and before creating a commit',
   assert.equal(run(path.join(f.repo, '.git', 'max3-worktrees', commandId), 'rev-parse', 'HEAD'), f.baseSha);
 });
 
+test('MAX3 rechecks owner STOP after signer verification and before the signature side effect', async t => {
+  const f = await fixture(t);
+  let checks = 0;
+  await assert.rejects(executeMax3AuditEdit(options(f, async () => ++checks !== 7)),
+    { code: 'MAX3_AUTHORITY_REQUIRED' });
+  assert.equal(run(f.repo, 'for-each-ref', '--format=%(refname)', `refs/max3/${commandId}`), '');
+  const worktree = path.join(f.repo, '.git', 'max3-worktrees', commandId);
+  assert.equal(run(worktree, 'rev-parse', 'HEAD'), f.baseSha);
+  assert.equal(run(worktree, 'diff', '--cached', '--name-only'), 'src/diagnostics/domain-audit.js');
+});
+
 test('MAX3 refuses a candidate update after commit and before recording the result ref', async t => {
   const f = await fixture(t);
   let checks = 0;
   const authority = async () => {
-    if (++checks === 7) {
+    if (++checks === 8) {
       await writeFile(path.join(f.repo, 'concurrent.txt'), 'new commit\n');
       run(f.repo, 'add', 'concurrent.txt');
       run(f.repo, 'commit', '-m', 'concurrent');
@@ -380,7 +391,7 @@ test('MAX3 refuses a valid signed exact edit without the required co-author',asy
   await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
 });
 
-test('MAX3 rechecks the configured signer after the last authority callback',async t=>{
+test('MAX3 rechecks the configured signer after the staging authority callback',async t=>{
   const f=await fixture(t);
   let checks=0;
   await assert.rejects(executeMax3AuditEdit(options(f,async ()=>{
@@ -608,7 +619,7 @@ test('candidate environment is isolated',()=>{
 test('owner revocation at final publication gate leaves an unrecorded committed worktree without result ref',async t=>{
   const f=await fixture(t);
   let checks=0;
-  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==8)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==9)),{code:'MAX3_AUTHORITY_REQUIRED'});
   assert.equal(run(f.repo,'for-each-ref','--format=%(refname)','refs/max3/'+commandId),'');
   const worktree=path.join(f.repo,'.git','max3-worktrees',commandId);
   assert.equal(run(worktree,'rev-parse','HEAD^'),f.baseSha);
@@ -618,7 +629,7 @@ test('owner revocation at final publication gate leaves an unrecorded committed 
 test('revocation after local ref creation cannot return success; exact receipt can be reconciled without a duplicate commit',async t=>{
   const f=await fixture(t);
   let checks=0;
-  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==9)),{code:'MAX3_AUTHORITY_REQUIRED'});
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>++checks!==10)),{code:'MAX3_AUTHORITY_REQUIRED'});
   const ref='refs/max3/'+commandId;
   const sha=run(f.repo,'rev-parse',ref);
   assert.equal(run(f.repo,'rev-parse',ref+'^'),f.baseSha);
