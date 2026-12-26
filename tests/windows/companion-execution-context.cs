@@ -295,7 +295,9 @@ public static class CompanionExecutionContextSmoke
                     "$env:GIT_CONFIG_NOSYSTEM -cne '1' -or $env:GIT_TERMINAL_PROMPT -cne '0' -or " +
                     "$env:MEL_LAB_MODE -cne '1' -or $env:MEL_JOB_PROBE_SECRET -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){exit 14};" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
-                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');exit 0";
+                    "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');" +
+                    "$clock=[Diagnostics.Stopwatch]::StartNew();$release=[IO.Path]::Combine($env:TEMP,'ps51.release');" +
+                    "while(-not [IO.File]::Exists($release)){if($clock.ElapsedMilliseconds -gt 30000){exit 16};Start-Sleep -Milliseconds 50};exit 0";
                 // A cold Windows PowerShell/.NET startup on a fresh profile can
                 // exceed the inert child budget. Still fail closed at a bounded
                 // deadline; the enclosing job kills every descendant on failure.
@@ -306,12 +308,24 @@ public static class CompanionExecutionContextSmoke
                     scriptHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
                 Reject(() => job.StartPowerShellEngine(psHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
                 Check(!File.Exists(Path.Combine(temp,"ps51.temp")), "invalid script digest launched no engine");
+                Check(!job.IsExactEngineAdmissionLive(), "no engine must not admit transport");
                 using (var shell = job.StartPowerShellEngine(psHash, scriptHash)) {
                     Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
+                    var readyClock = System.Diagnostics.Stopwatch.StartNew();
+                    while (!File.Exists(Path.Combine(temp,"ps51.temp")) && readyClock.ElapsedMilliseconds < 45000) {
+                        if (shell.WaitForExit(0)) throw new Exception("engine exited before readiness");
+                        System.Threading.Thread.Sleep(50);
+                    }
+                    Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
+                    Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
+                    File.WriteAllText(Path.Combine(temp,"ps51.release"), "release");
                     Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
                     uint exitCode = shell.ExitCode();
                     Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
+                    Check(!job.IsExactEngineAdmissionLive(), "exited engine must not admit transport");
                 }
+                Check(!job.IsExactEngineAdmissionLive(), "disposed engine handle must not admit transport");
+                Console.WriteLine("MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK");
                 Check(File.ReadAllText(Path.Combine(local,"ps51.profile")) == "ps51" &&
                     File.ReadAllText(Path.Combine(temp,"ps51.temp")) == "ps51" &&
                     !File.Exists(Path.Combine(parent,"ps51.profile")) && !File.Exists(Path.Combine(parent,"ps51.temp")),
@@ -345,6 +359,7 @@ public static class CompanionExecutionContextSmoke
                     using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
                         Check(job.Contains(direct) && job.Contains(grandchild), "both processes are in the same job");
                         Check(!direct.HasExited && !grandchild.HasExited, "both children are active");
+                        Check(!job.IsExactEngineAdmissionLive(), "unrelated live job members do not admit transport");
                         // The job, not the short suspended-launch scope,
                         // owns the private directory handles at this point.
                         foreach (string path in new[]{context.DataDirectory,temp,profile,Path.Combine(profile,"Roaming"),local}) {
@@ -358,6 +373,7 @@ public static class CompanionExecutionContextSmoke
                         }
                         job.Dispose();
                         Check(child.WaitForExit(10000) && grandchild.WaitForExit(10000), "closing job terminates all descendants");
+                        Check(!job.IsExactEngineAdmissionLive(), "closed job must not admit transport");
                     }
                     bool rejected = false;
                     try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
