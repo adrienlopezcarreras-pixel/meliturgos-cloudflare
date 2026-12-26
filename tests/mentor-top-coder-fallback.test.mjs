@@ -29,7 +29,7 @@ const request = { goal: 'Change answer', inspectedFiles: [{ path: 'src/answer.js
 
 test('real pool retains both authorized top CODE models, including the non-specialist', async () => {
   const { env } = fixture(() => valid);
-  const selected = await new MentorEngine()._providers(env, { codeCouncil: true, escalate: true });
+  const selected = await new MentorEngine()._providers(env, { cloudRepairOnly: true });
   assert.deepEqual(selected.map(p => p.modelId), [primary, secondary]);
 });
 
@@ -58,16 +58,18 @@ test('a second model without an authoritative zero-cost proof remains excluded',
 test('the configured top-model order remains authoritative', async () => {
   const { env } = fixture(() => valid);
   env.MEL_TOP_MODELS = `${secondary},${primary}`;
-  const selected = await new MentorEngine()._providers(env, { codeCouncil: true });
+  const selected = await new MentorEngine()._providers(env, { cloudRepairOnly: true });
   assert.deepEqual(selected.map(p => p.modelId), [secondary, primary]);
 });
 
 
-test('a difficult repair still compares both independent eligible top coders', async () => {
+test('a difficult repair stops after the primary valid code proposal', async () => {
   const { env, calls } = fixture(() => valid);
   const result = await new MentorEngine().propose({ ...request, env, mode: 'repair' });
-  assert.deepEqual(calls, [primary, secondary]);
-  assert.equal(result.code_council.valid_proposals, 2);
+  assert.deepEqual(calls, [primary]);
+  assert.equal(result.code_council.triggered, false);
+  assert.equal(result.code_council.removed, true);
+  assert.equal(result.code_council.valid_proposals, 1);
 });
 
 test('expired authorization cannot become fallback eligibility', async () => {

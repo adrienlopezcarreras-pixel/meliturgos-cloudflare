@@ -197,7 +197,7 @@ test('mentor rejects an edit that is not unique in the inspected file', async ()
   }), error => error.code === 'MENTOR_NO_VALID_CODE_PROPOSAL' && error.failures[0].error === 'MENTOR_INVALID_CHANGE');
 });
 
-test('mentor engine selects a valid multi-provider code proposal and stores it as an unvalidated observation', async () => {
+test('mentor falls back after invalid code and stores the first valid proposal as an unvalidated observation', async () => {
   const DB = sqliteD1();
   try {
     const memory = new MentorMemoryRepository(DB);
@@ -236,8 +236,9 @@ test('mentor engine selects a valid multi-provider code proposal and stores it a
     assert.equal(result.proposal.changes[0].path, 'src/example.js');
     assert.equal(result.proposal.changes[0].content, "export const ready = true;\n");
     assert.deepEqual(result.proposal.tests, ['test:smoke']);
-    assert.equal(result.council.valid_proposals, 2);
+    assert.equal(result.council.valid_proposals, 1);
     assert.equal(result.council.selected_provider, 'coder-a');
+    assert.deepEqual(result.council.providers_attempted, ['bad-json', 'coder-a']);
     assert.equal(result.policy, 'ZERO_ADDED_COST_FAIL_CLOSED');
 
     const rows = (await DB.prepare('SELECT * FROM mentor_lessons WHERE job_id=?').bind('job-1').all()).results;
@@ -246,7 +247,7 @@ test('mentor engine selects a valid multi-provider code proposal and stores it a
     assert.equal(rows[0].outcome, 'OBSERVED');
     const evidence = JSON.parse(rows[0].evidence_json);
     assert.equal(evidence.experience.validated, false);
-    assert.equal(evidence.experience.source_type, 'MENTOR_COUNCIL_REPAIR_PROPOSAL');
+    assert.equal(evidence.experience.source_type, 'MENTOR_REPAIR_PROPOSAL');
   } finally { DB.close(); }
 });
 
@@ -752,7 +753,7 @@ test('mentor structured repair receives the same unambiguous bounded format', as
   assert.equal(result.proposal.changes[0].content, 'export const enabled = true;\n');
 });
 
-test('CODE council exhausts eligible independent coder proposals for a difficult repair', async () => {
+test('difficult repair stops at the first valid coder without Council fanout', async () => {
   const calls = [];
   const good = i => ({
     summary: 'Solution de code indépendante ' + i,
@@ -768,14 +769,31 @@ test('CODE council exhausts eligible independent coder proposals for a difficult
     ],
   });
   const result = await engine.propose({
-    env: {}, goal: 'Réparer un cas épineux avec plusieurs modèles CODE',
+    env: {}, goal: 'Réparer un cas épineux sans vote ni fanout',
     mode: 'repair',
     inspectedFiles: [{ path: 'src/example.js', content: 'export const value = 1;\n' }],
   });
-  assert.equal(result.code_council.triggered, true);
-  assert.equal(result.code_council.valid_proposals, 4);
-  assert.equal(result.code_council.attempted.length, 4);
-  assert.equal(calls.length, 4);
+  assert.equal(result.code_council.triggered, false);
+  assert.equal(result.code_council.removed, true);
+  assert.equal(result.council.removed, true);
+  assert.equal(result.code_council.valid_proposals, 1);
+  assert.deepEqual(result.code_council.attempted, ['coder-a']);
+  assert.deepEqual(calls.map(call => call.id), ['coder-a']);
+});
+
+test('repeated historic rejections do not trigger Council fanout', async () => {
+  const calls = [];
+  const good = { summary: 'Correction', edits: [{ path: 'src/example.js', find: 'value = 1', replace: 'value = 2' }], tests: ['test:smoke'] };
+  const engine = new MentorEngine({ providerFactory: async () => [
+    sequenceProvider('first', [good], calls),
+    sequenceProvider('second', [good], calls),
+  ] });
+  const result = await engine.propose({
+    env: {}, goal: 'Corriger après deux refus', previousAttempts: [{ error: 'A' }, { error: 'B' }],
+    inspectedFiles: [{ path: 'src/example.js', content: 'export const value = 1;\n' }],
+  });
+  assert.equal(result.code_council.triggered, false);
+  assert.deepEqual(calls.map(call => call.id), ['first']);
 });
 
 test('ordinary Mentor stops after a valid initial wave without deep CODE council', async () => {
