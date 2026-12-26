@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { recoverNoopReview } from '../src/evolution/noop-review-recovery.js';
 import { roadmapContractRevision } from '../src/roadmap/roadmap-code-contracts.js';
 import { isCouncilRejectedPackage, packageContentFingerprint, rememberCouncilRejectedPackage } from '../src/evolution/council-rejected-package.js';
 const sha = 'a'.repeat(40);
-const files = JSON.parse(fs.readFileSync('prepared/MEL-MANIFEST-01.json', 'utf8')).changes;
+// The old prepared snapshot was retired: use an isolated synthetic package
+// within the current mission's contract. Neither file is ever written.
+const files = [
+  { path: 'src/roadmap/manifest-01-acceptance.js', content: 'export const fixturePriority = 4;\n' },
+  { path: 'tests/autonomy-readiness.test.mjs', content: '/* fixture: verified priority accounting */\n' },
+];
 
 test('historical rejected content remains blocked without inventing a current Council decision', async () => {
   const history = await rememberCouncilRejectedPackage({

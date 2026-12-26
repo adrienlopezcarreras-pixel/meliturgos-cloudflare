@@ -155,3 +155,20 @@ test('retired Council cannot be replayed by the delivered MEL-CHAT-08 package', 
   assert.ok(loaded);
   assert.equal(loaded.all_already_applied,true, 'delivered snapshots must not schedule a rollback');
 });
+
+test('delivered founder package cannot restore the retired Council allowlist',async()=>{
+  const pkg=JSON.parse(fs.readFileSync('prepared/MEL-FOUNDER-01.json','utf8'));
+  const agent=pkg.changes.find(change=>change.path==='src/api/agent-tools.js');
+  assert.ok(agent);
+  assert.doesNotMatch(agent.content,/['"]model\.council['"]/);
+  const {preparedMissionPackage}=await import('../src/evolution/autonomy-bridge-preparer.js');
+  const code={repository:'o/r',branch:'candidate/x',candidate_sha:'c'.repeat(40)};
+  const fetchImpl=async()=>{
+    const body=JSON.stringify(pkg);
+    return Response.json({type:'file',sha:'a'.repeat(40),size:Buffer.byteLength(body),content:Buffer.from(body).toString('base64')});
+  };
+  const files=pkg.changes.map(change=>({path:change.path,content:fs.readFileSync(change.path,'utf8')}));
+  const loaded=await preparedMissionPackage({},code,{optional_context:{roadmap_id:pkg.roadmap_id}},files,fetchImpl);
+  assert.ok(loaded);
+  assert.equal(loaded.all_already_applied,true);
+});
