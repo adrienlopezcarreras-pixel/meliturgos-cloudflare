@@ -50,35 +50,37 @@ test('only transient CPU pressure defers an exact signed MAX2 command',()=>{
  assert.equal(check(code,green,plan,now-20000),false,'overlong');
 });
 function hasClaimFence(s){
- const fence=s.indexOf('const max2Claim=await readMax2LocalCommandClaimFence(');
- const call=s.indexOf('const computeVerdict=max2Claim.ok?evaluateQueuedOptionalComputeClaim(',fence+1);
- const deferred=s.indexOf('if(isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({',call+1);
+ const fence=s.indexOf('const commandFence=isMax3Command(plan)');
+ const call=s.indexOf('const computeVerdict=commandFence.ok?evaluateQueuedOptionalComputeClaim(',fence+1);
+ const deferred=s.indexOf('if(!isMax3Command(plan)&&isMax2PinnedCommand(plan)&&isTransientPinnedLocalAiClaimDelay({',call+1);
  const claim=s.indexOf('const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=?',call+1);
  if(!(fence>=0&&call>fence&&deferred>call&&claim>deferred))return false;
  const guard=s.slice(call,claim);
  const end=s.indexOf('.run();',claim);
  if(end<claim)return false;
  const sql=s.slice(claim,end+7);
- return /\}\):max2Claim;/.test(guard)
+ return s.slice(fence,call).includes('readMax3CommandFence({env,row:r,plan})')
+  && s.slice(fence,call).includes('readMax2LocalCommandClaimFence({env,row:r,plan})')
+  && /\}\):commandFence;/.test(guard)
   && /if\(!computeVerdict\.ok\)/.test(guard)
   && /blocked_command:\{id:r\.id,code:computeVerdict\.code\}/.test(guard)
   && /COMPUTER_CLAIM_REVALIDATION_RACE/.test(guard)
   && /status=\?/.test(guard)
   && /COMPUTER_COMMAND_STATUS\.FAILED/.test(guard)
   && /status=\? AND EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0\)/.test(sql)
-  && /\+grantFence\+max2Claim\.sql/.test(sql)
-  && /\.bind\(\.\.\.claimBindings,\.\.\.max2Claim\.bindings\)/.test(sql);
+  && /\+grantFence\+max3Identity\+commandFence\.sql/.test(sql)
+  && /\.bind\(\.\.\.claimBindings,\.\.\.commandFence\.bindings\)/.test(sql);
 }
 test('claim endpoint revalidates before atomic PENDING to RUNNING update',async()=>{
  const s=await readFile(new URL('../../src/devices/computer-companion-api.js',import.meta.url),'utf8');
  assert.equal(hasClaimFence(s),true,'MAX2 and optional-compute fences must precede the atomic claim and remain bound to its SQL');
  for(const [from,to] of [
   [
-    "const max2Claim=await readMax2LocalCommandClaimFence(",
-    "const ignoredFence=await readMax2LocalCommandClaimFence("
+    "readMax2LocalCommandClaimFence({env,row:r,plan})",
+    "{ok:true}"
   ],
   [
-    "}):max2Claim;",
+    "}):commandFence;",
     "}):{ok:true};"
   ],
   [
@@ -86,11 +88,11 @@ test('claim endpoint revalidates before atomic PENDING to RUNNING update',async(
     "if(false)"
   ],
   [
-    "+grantFence+max2Claim.sql",
+    "+grantFence+max3Identity+commandFence.sql",
     "+grantFence"
   ],
   [
-    "...claimBindings,...max2Claim.bindings",
+    "...claimBindings,...commandFence.bindings",
     "...claimBindings"
   ]
 ]){

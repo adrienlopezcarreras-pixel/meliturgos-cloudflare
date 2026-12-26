@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+test('laboratory desktop switches refuse before any production startup', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('static void Main(string[] args)'));
+  const gate = main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)');
+  const exit = main.indexOf('return;', gate);
+  assert.ok(gate >= 0 && exit > gate);
+  assert.match(source, /String\.Equals\(a, "--lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /String\.Equals\(a, "--max3-lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(main.slice(gate, exit), /Environment\.ExitCode = 2/);
+  for (const action of ['MelApp.EnableDpiAwareness()', 'MelApp.LoadConfig()', 'new Mutex(', 'MelApp.InstallFiles(']) {
+    assert.ok(main.indexOf(action) > exit, action);
+  }
+});
+
+test('native laboratory cannot use production startup, helpers or updater', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  for (const [method, refusal] of [
+    ['public static void InstallFiles(bool startup)', 'MAX3_LAB_INSTALL_NOT_READY'],
+    ['public static void StartCompanion()', 'MAX3_LAB_ENGINE_NOT_READY'],
+    ['public static void StartAdbWifiMonitor()', 'MAX3_LAB_ADB_DISABLED'],
+    ['public static void StartBackgroundSupervisor()', 'MAX3_LAB_SUPERVISOR_NOT_READY'],
+    ['public static bool MaybeRefreshCompanionEngine(bool force)', 'MAX3_LAB_ENGINE_UPDATE_DISABLED'],
+  ]) {
+    const start = source.indexOf(method);
+    const guard = source.indexOf('if (ExecutionContext.IsLaboratory)', start);
+    assert.ok(start >= 0 && guard > start && guard - start < 160, method);
+    const error = source.indexOf(refusal, guard);
+    assert.ok(error > guard && error - guard < 130, method);
+  }
+  const startup = source.slice(source.indexOf('public static void ConfigureStartup(bool enabled)'), source.indexOf('public static bool StartupEnabled()'));
+  assert.ok(startup.indexOf('if (ExecutionContext.IsLaboratory) return;') < startup.indexOf('File.WriteAllText'));
+});
+
+test('PowerShell laboratory opt-in refuses before reading production credentials', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets, dist);
+  const gate = assets.indexOf('if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1")');
+  const refusal = assets.indexOf('throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"', gate);
+  assert.ok(gate >= 0 && refusal > gate);
+  for (const action of ['Add-Type -AssemblyName', '$MelDir =', '$config =', '$Token =']) {
+    assert.ok(assets.indexOf(action) > refusal, action);
+  }
+  assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
+  assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
+  assert.match(assets, /function Ensure-DevExecutor \{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ \$script:DevExecutorCode = "DISABLED_LAB"; return \}/);
+  const command = assets.slice(assets.indexOf('function Process-Command($command)'));
+  const planCheck = command.indexOf('Assert-CompanionLabPlan $command.plan');
+  assert.ok(planCheck >= 0 && planCheck < command.indexOf("mel.companion.desktop-view-request/v1"));
+  assert.ok(planCheck < command.indexOf('Perform-Step $step'));
+});

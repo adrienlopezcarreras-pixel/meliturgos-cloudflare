@@ -35,9 +35,9 @@ test('incomplete or timed-out test files fail closed instead of hanging the rele
 
 test('only the exact 101-recovery file gets a longer bounded deadline', () => {
   assert.equal(DEFAULT_TEST_FILE_MS,180_000);
-  assert.equal(MAX2_101_RECOVERY_CHILD_MS,300_000);
-  assert.equal(testFileDeadlineMs('tests/gen2/max2-101-retries.test.mjs'),315_000);
-  assert.equal(testFileDeadlineMs('tests\\gen2\\max2-101-retries.test.mjs'),315_000);
+  assert.equal(MAX2_101_RECOVERY_CHILD_MS,360_000);
+  assert.equal(testFileDeadlineMs('tests/gen2/max2-101-retries.test.mjs'),375_000);
+  assert.equal(testFileDeadlineMs('tests\\gen2\\max2-101-retries.test.mjs'),375_000);
   for(const file of ['tests/other.test.mjs','tests/max2-101-retries.test.mjs','tests/gen2/max2-101-retries.test.mjs.extra'])
     assert.equal(testFileDeadlineMs(file),180_000);
   assert.ok(runner.includes('const deadlineMs = testFileDeadlineMs(file)'));

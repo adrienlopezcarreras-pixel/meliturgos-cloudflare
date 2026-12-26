@@ -1,4 +1,6 @@
 $ErrorActionPreference='Stop'
+# Production execution context: Companion helpers branch on the laboratory flag.
+$script:CompanionContext=[pscustomobject]@{IsLaboratory=$false;RequiredServer=''}
 Set-StrictMode -Version 2
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1'))
 $tokens=$null; $errors=$null
@@ -65,9 +67,9 @@ try {
  # Regression: signed claims cannot precede receipt settlement on either lane.
  $signedPoll=$source.LastIndexOf('Poll-SignedProposalOnce $proposalWait')
  $genericDrain=$source.LastIndexOf('$genericReceiptReady = Flush-CommandResult')
- $signedDrain=$source.LastIndexOf('$signedReceiptReady = Flush-SignedProposalReceipt')
+ $signedDrain=$source.LastIndexOf('$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }')
  $bothGate=$source.LastIndexOf('if (-not $genericReceiptReady -or -not $signedReceiptReady)')
- $postSignedDrain=$source.IndexOf('if (-not (Flush-SignedProposalReceipt))', $signedPoll)
+ $postSignedDrain=$source.IndexOf('if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt))', $signedPoll)
  Assert ($genericDrain -ge 0 -and $signedDrain -gt $genericDrain -and $bothGate -gt $signedDrain -and $signedPoll -gt $bothGate) 'BOTH_RECEIPTS_MUST_DRAIN_BEFORE_SIGNED_CLAIM'
  Assert ($postSignedDrain -gt $signedPoll -and $postSignedDrain -lt $claim) 'SIGNED_RECEIPT_MUST_DRAIN_BEFORE_GENERIC_CLAIM'
  Assert ($source.Substring($bothGate,$signedPoll-$bothGate).Contains('continue')) 'PENDING_RECEIPTS_MUST_SKIP_BOTH_CLAIMS'
