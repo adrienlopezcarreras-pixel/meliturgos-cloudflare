@@ -22,6 +22,17 @@ ATTR_OLD = """        if([...el.attributes].some(a=>!['class','style','contented
 ATTR_NEW = """        const rootAttrs=observedGhost?['class','style','contenteditable','aria-hidden','data-cumberbatch','inert']:['class','style','contenteditable','aria-hidden','role'];
         if([...el.attributes].some(a=>!rootAttrs.includes(a.name)))return false;"""
 
+DESC_OLD = """        // Only passive text/formatting, not a clickable suggestion or document node."""
+DESC_NEW = """        // Exact live DOM: span[data-cumberbatch][inert] > span.cumberbatch-content > p > span (plain text).
+        // The inert root, absence of editable/interactive descendants, and exact
+        // attribute-free subtree bound this exception to the observed decoration.
+        if(observedGhost&&el.children.length===1){
+          const body=el.firstElementChild;
+          if(body.matches('span.cumberbatch-content')&&[...body.attributes].every(a=>a.name==='class')&&
+             body.children.length>0&&[...body.children].every(p=>p.tagName==='P'&&!p.attributes.length&&
+               [...p.children].every(n=>n.tagName==='SPAN'&&!n.attributes.length&&!n.children.length)))return true;
+        }
+        // Only passive text/formatting, not a clickable suggestion or document node."""
 def sha(b): return hashlib.sha256(b).hexdigest()
 def swap(s,a,b):
     if s.count(a)!=1: raise ValueError("UNEXPECTED_SOURCE_SHAPE")
@@ -32,6 +43,7 @@ def qualify(raw):
     s=raw.decode("utf-8")
     s=swap(s,OLD,NEW)
     s=swap(s,ATTR_OLD,ATTR_NEW)
+    s=swap(s,DESC_OLD,DESC_NEW)
     return s.encode("utf-8")
 
 def stage(base,out):
@@ -46,14 +58,14 @@ def stage(base,out):
         if sha(b)!=pin: raise ValueError("FILE_CHANGED: "+name)
         files[name]=b
     if sha(files["content.js"])!="72556fd8b90b61150cd64f169b9f5ef969bd44e4f0e13c370b582705a0c22af1": raise ValueError("BASE_CONTENT_IDENTITY_MISMATCH")
-    files["content.js"]=swap(qualify(files["content.js"]).decode("utf-8"),"version:'1.4.8',active:st.active","version:'1.4.9',active:st.active").encode("utf-8")
+    files["content.js"]=swap(qualify(files["content.js"]).decode("utf-8"),"version:'1.4.8',active:st.active","version:'1.4.10',active:st.active").encode("utf-8")
     manifest=json.loads(files["manifest.json"])
     if manifest["version"]!="1.4.8": raise ValueError("BASE_VERSION_MISMATCH")
-    manifest["version"]="1.4.9"
-    manifest["name"]="ChatGPT Auto-Relance (revue 1.4.9)"
-    manifest["action"]["default_title"]="ChatGPT Auto-Relance 1.4.9 - revue"
+    manifest["version"]="1.4.10"
+    manifest["name"]="ChatGPT Auto-Relance (revue 1.4.10)"
+    manifest["action"]["default_title"]="ChatGPT Auto-Relance 1.4.10 - revue"
     files["manifest.json"]=(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n").encode("utf-8")
-    files["popup.html"]=swap(files["popup.html"].decode("utf-8"),"Firefox • v1.4 • chaque conversation est indépendante","Firefox • v1.4.9 • chaque conversation est indépendante").encode("utf-8")
+    files["popup.html"]=swap(files["popup.html"].decode("utf-8"),"Firefox • v1.4 • chaque conversation est indépendante","Firefox • v1.4.10 • chaque conversation est indépendante").encode("utf-8")
     out.mkdir()
     for name,b in files.items(): (out/name).write_bytes(b)
     result={"staged_files":{name:sha(b) for name,b in files.items()},"manual_start_only":True,"installed":False,"signed":False,"live_markup_observed":True,"live_send_verified":False}
