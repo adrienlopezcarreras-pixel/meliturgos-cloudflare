@@ -175,7 +175,7 @@ test('Control Center keeps Work as a compatibility alias inside the single IA & 
   const panels=[...html.matchAll(/data-panel="([^"]+)"/g)].map(match=>match[1]);
   assert.ok(panels.includes('multi'));
   assert.ok(!panels.includes('work'));
-  assert.match(runtime,/multi:\['IA & Développement','Réunion multi-IA et travaux persistants dans une seule surface\.'\]/);
+  assert.match(runtime,/multi:\['IA & Développement','Consultation manuelle et travaux persistants dans une seule surface\.'\]/);
   assert.match(runtime,/const legacyPanelAliases=\{work:\{panel:'multi',mode:'development'\}\}/);
   assert.doesNotMatch(runtime,/work:\['Work'/);
   assert.doesNotMatch(runtime,/work:\(\)=>loadWork\(\)/);
