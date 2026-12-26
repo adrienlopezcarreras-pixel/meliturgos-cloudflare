@@ -500,6 +500,22 @@ public static class CompanionExecutionContextSmoke
         Check(context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value) == 3, "actual non-admin lab storage not accepted");
         Reject(() => context.InspectIsolatedStorageForAdmission(foreign.Value, lab.Value), "MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
         Console.WriteLine("MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK");
+        // Exercise the handle-based descriptor with the actual non-admin
+        // owner; an open writer must not be accepted by the read-only scan.
+        using (var writer = File.Open(context.ConfigPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
+            Reject(() => context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value),
+                "MAX3_LAB_STORAGE_HANDLE_UNAVAILABLE");
+        }
+        var foreignAce = PrivateFileAcl(lab);
+        foreignAce.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(foreign,
+            System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Allow));
+        File.SetAccessControl(context.ConfigPath, foreignAce);
+        try {
+            Reject(() => context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value),
+                "MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE");
+        } finally { File.SetAccessControl(context.ConfigPath, PrivateFileAcl(lab)); }
+        Check(context.InspectIsolatedStorageForAdmission(lab.Value, foreign.Value) == 3, "clean native storage recheck");
+        Console.WriteLine("MAX3_NATIVE_STORAGE_HANDLE_DACL_OK");
         Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only", "fixture bytes changed");
         Console.WriteLine(phase == "create" ? "MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK" : "MAX3_NATIVE_STORAGE_LAB_RECHECK_OK");
     }

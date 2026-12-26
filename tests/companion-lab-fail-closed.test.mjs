@@ -68,8 +68,8 @@ test('the native storage check is read-only and exits before production setup', 
   assert.doesNotMatch(region,/MelApp\.|Process\.Start|Directory\.CreateDirectory|File\.Write/);
   const storage = source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
   for(const marker of ['identity.User.Equals(lab)','lab.Equals(production)','DriveType.Fixed','"NTFS"',
-    'DiscretionaryAclProtected','AceType.AccessAllowed','NumberOfLinks != 1','FileMode.Open','FileAccess.Read',
-    'MAX3_LAB_STORAGE_ENTRY_LIMIT','CheckLabPath(path, directory, false)'])
+    'DiscretionaryAclProtected','AceType.AccessAllowed','NumberOfLinks != 1','GetSecurityInfo(handle, 1, 5','LabImageLease.OpenStorageEntry(path)',
+    'MAX3_LAB_STORAGE_ENTRY_LIMIT','MAX3_LAB_STORAGE_REQUIRED_FILE_MISSING'])
     assert.ok(storage.includes(marker),marker);
   assert.doesNotMatch(storage,/Directory\.CreateDirectory|File\.Write|SetAccessControl|Process\.Start/);
 });
@@ -327,4 +327,24 @@ test('system PowerShell can only enter through the dedicated pinned-script launc
   assert.ok(core.indexOf('MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED') < core.indexOf('CreateProcess(image, command'));
   assert.match(fixture, /job\.Start\(ps, new\[\] \{"-NoProfile","-NonInteractive","-Command","exit 0"\}, psHash\)/);
   assert.match(harness, /'MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED'/);
+});
+
+
+test('storage admission uses the same non-following handle for metadata and owner/DACL and pins ancestor directories',async()=>{
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const storage=source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
+  const entry=storage.slice(storage.indexOf('void InspectLabEntry'),storage.indexOf('internal int InspectIsolatedStorageForAdmission'));
+  assert.match(entry,/using \(var handle = LabImageLease.OpenStorageEntry\(path\)\)/);
+  assert.match(entry,/GetFileInformationByHandle\(handle, out info\)/);
+  assert.match(entry,/CheckLabAcl\(handle, depth == 0, lab, system\)/);
+  assert.match(entry,/InspectLabEntry\(entry, depth \+ 1/);
+  assert.match(storage,/GetSecurityInfo\(handle, 1, 5/);
+  assert.match(storage,/finally \{ if \(descriptor != IntPtr.Zero\) LocalFree\(descriptor\); \}/);
+  assert.match(storage,/FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT/);
+  assert.doesNotMatch(storage,/File.GetAccessControl|Directory.GetAccessControl|CheckSingleFileLink/);
+  assert.match(storage,/CreateFile\(path, GENERIC_READ, FILE_SHARE_READ,/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_HANDLE_DACL_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  assert.match(harness,/MAX3_NATIVE_STORAGE_HANDLE_DACL_MISSING/);
 });

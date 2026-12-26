@@ -101,30 +101,54 @@ internal sealed class CompanionExecutionContext
         CheckLabPath(EnginePath, false, false);
         var system = new System.Security.Principal.SecurityIdentifier(
             System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
-        const int maxEntries = 4096;
         int discovered = 1, checkedEntries = 0;
-        var pending = new Stack<string>();
-        pending.Push(DataDirectory);
-        while (pending.Count != 0) {
-            string path = pending.Pop();
-            FileAttributes attributes = File.GetAttributes(path);
-            bool directory = (attributes & FileAttributes.Directory) != 0;
-            CheckLabPath(path, directory, false);
-            CheckLabAcl(path, directory, String.Equals(path, DataDirectory, StringComparison.OrdinalIgnoreCase), lab, system);
+        bool configSeen = false, engineSeen = false;
+        // Hold the existing ancestry and each directory through enumeration.
+        // Query type/link count and DACL from the very same opened entry.
+        var ancestors = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        try {
+            LabImageLease.PinDirectoryChain(Path.GetDirectoryName(DataDirectory), ancestors, "MAX3_LAB_STORAGE");
+            InspectLabEntry(DataDirectory, 0, lab, system, ref discovered, ref checkedEntries,
+                ref configSeen, ref engineSeen);
+        } finally {
+            for (int i = ancestors.Count - 1; i >= 0; i--) ancestors[i].Dispose();
+        }
+        if (!configSeen || !engineSeen) throw new IOException("MAX3_LAB_STORAGE_REQUIRED_FILE_MISSING");
+        // This is still a bounded inspection, not a persistent filesystem
+        // sandbox or guarantee against a later same-SID/privileged writer.
+        return checkedEntries;
+    }
+
+    void InspectLabEntry(string path, int depth, System.Security.Principal.SecurityIdentifier lab,
+        System.Security.Principal.SecurityIdentifier system, ref int discovered, ref int checkedEntries,
+        ref bool configSeen, ref bool engineSeen)
+    {
+        if (depth >= 64) throw new IOException("MAX3_LAB_STORAGE_DEPTH_LIMIT");
+        using (var handle = LabImageLease.OpenStorageEntry(path)) {
+            LabFileInformation info;
+            if (!GetFileInformationByHandle(handle, out info))
+                throw new IOException("MAX3_LAB_STORAGE_HANDLE_UNAVAILABLE");
+            if ((info.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0)
+                throw new IOException("MAX3_LAB_REPARSE_POINT");
+            bool directory = (info.FileAttributes & (uint)FileAttributes.Directory) != 0;
+            bool config = String.Equals(path, ConfigPath, StringComparison.OrdinalIgnoreCase);
+            bool engine = String.Equals(path, EnginePath, StringComparison.OrdinalIgnoreCase);
+            if ((depth == 0 && !directory) || ((config || engine) && directory))
+                throw new IOException("MAX3_LAB_PATH_WRONG_TYPE");
+            if (!directory && info.NumberOfLinks != 1)
+                throw new IOException("MAX3_LAB_STORAGE_FILE_ALIAS");
+            CheckLabAcl(handle, depth == 0, lab, system);
+            if (config) configSeen = true;
+            if (engine) engineSeen = true;
+            checkedEntries++;
             if (directory) {
                 foreach (string entry in Directory.EnumerateFileSystemEntries(path)) {
-                    if (++discovered > maxEntries)
-                        throw new IOException("MAX3_LAB_STORAGE_ENTRY_LIMIT");
-                    pending.Push(entry);
+                    if (++discovered > 4096) throw new IOException("MAX3_LAB_STORAGE_ENTRY_LIMIT");
+                    InspectLabEntry(entry, depth + 1, lab, system, ref discovered, ref checkedEntries,
+                        ref configSeen, ref engineSeen);
                 }
-            } else {
-                CheckSingleFileLink(path);
             }
-            checkedEntries++;
         }
-        // No changes made. A subsequent launch still needs race-free opening,
-        // restricted process identity, separate secrets and independent proof.
-        return checkedEntries;
     }
 
     // The operator-visible read-only admission must reject an otherwise
@@ -139,17 +163,34 @@ internal sealed class CompanionExecutionContext
         return entries;
     }
 
-    static void CheckLabAcl(string path, bool directory, bool root,
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int objectType,
+        uint securityInfo, out IntPtr owner, IntPtr group, out IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
+
+    static void CheckLabAcl(Microsoft.Win32.SafeHandles.SafeFileHandle handle, bool root,
         System.Security.Principal.SecurityIdentifier lab, System.Security.Principal.SecurityIdentifier system)
     {
-        const System.Security.AccessControl.AccessControlSections sections =
-            System.Security.AccessControl.AccessControlSections.Owner | System.Security.AccessControl.AccessControlSections.Access;
-        System.Security.AccessControl.FileSystemSecurity acl = directory
-            ? (System.Security.AccessControl.FileSystemSecurity)Directory.GetAccessControl(path, sections)
-            : File.GetAccessControl(path, sections);
-        // Inspect the raw DACL. Do not accept an empty/null ACL, unsupported
-        // callbacks/object ACEs, broad principals or a different owner.
-        var raw = new System.Security.AccessControl.RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        // SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION=5.
+        // No SACL access, no SeSecurityPrivilege and no pathname reopen.
+        IntPtr owner, dacl, descriptor;
+        uint result = GetSecurityInfo(handle, 1, 5, out owner, IntPtr.Zero, out dacl, IntPtr.Zero, out descriptor);
+        System.Security.AccessControl.RawSecurityDescriptor raw;
+        try {
+            if (result != 0 || descriptor == IntPtr.Zero)
+                throw new IOException("MAX3_LAB_STORAGE_DACL_UNAVAILABLE");
+            uint length = GetSecurityDescriptorLength(descriptor);
+            if (length < 20 || length > 1024 * 1024)
+                throw new IOException("MAX3_LAB_STORAGE_DACL_INVALID_SIZE");
+            var bytes = new byte[(int)length];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            raw = new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0);
+        } finally { if (descriptor != IntPtr.Zero) LocalFree(descriptor); }
+        // Reject null ACL, unsupported callbacks/object ACEs, broad principals
+        // and a different owner. All fields refer to the same opened object.
         if (raw.Owner == null || !raw.Owner.Equals(lab))
             throw new IOException("MAX3_LAB_STORAGE_OWNER_MISMATCH");
         var flags = raw.ControlFlags;
@@ -187,20 +228,6 @@ internal sealed class CompanionExecutionContext
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out LabFileInformation information);
 
-    static void CheckSingleFileLink(string path)
-    {
-        // A regular path may nevertheless be a hard link outside this tree.
-        // Query link count from a real file handle, not the filename or Get-Item.
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
-            LabFileInformation information;
-            if (!GetFileInformationByHandle(stream.SafeFileHandle, out information))
-                throw new IOException("MAX3_LAB_STORAGE_LINK_COUNT_UNAVAILABLE");
-            if ((information.FileAttributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
-                information.NumberOfLinks != 1)
-                throw new IOException("MAX3_LAB_STORAGE_FILE_ALIAS");
-        }
-    }
-
     // Hold each existing parent directory without delete sharing, root to
     // leaf, then open the final image itself without following a reparse
     // point or allowing write/delete sharing. Hash that exact file handle.
@@ -220,6 +247,21 @@ internal sealed class CompanionExecutionContext
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
             string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        internal static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStorageEntry(string path)
+        {
+            // GENERIC_READ includes READ_CONTROL, FILE_READ_ATTRIBUTES and
+            // read/list access. Do not follow reparse points or share delete.
+            var handle = CreateFile(path, GENERIC_READ, FILE_SHARE_READ,
+                IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (handle == null || handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                if (handle != null) handle.Dispose();
+                if (error == 5) throw new UnauthorizedAccessException("MAX3_LAB_STORAGE_HANDLE_DENIED");
+                throw new IOException("MAX3_LAB_STORAGE_HANDLE_UNAVAILABLE");
+            }
+            return handle;
+        }
 
         static LabFileInformation Information(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
         {

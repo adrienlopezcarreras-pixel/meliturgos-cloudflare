@@ -63,6 +63,8 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
     if ($phase -ceq 'create' -or $phase -ceq 'recheck') {
       if ($stdout -notmatch '(?m)^MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK\s*$') { throw 'MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_MISSING' }
       Write-Output 'MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_STORAGE_HANDLE_DACL_OK\s*$') { throw 'MAX3_NATIVE_STORAGE_HANDLE_DACL_MISSING' }
+      Write-Output 'MAX3_NATIVE_STORAGE_HANDLE_DACL_OK'
     }
     Write-Output $marker
   } finally {
