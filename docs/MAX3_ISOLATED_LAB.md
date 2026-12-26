@@ -605,3 +605,20 @@ un nom de fichier littéral au lieu du chemin .ps1 attendu. Correction du
 formatage de la ligne de commande et nouveau contrat statique vérifiant
 explicitement le chemin entre guillemets. Aucun contrôle NTFS/DPAPI
 contourné ; la qualification multi-comptes reste en attente.
+
+
+### Garde de provenance de la base d’appairage
+
+Le worker HTTP dédié refuse tout binding ou secret non déclaré, y compris les
+jetons GitHub/R2 et les identifiants ordinaires. Il exige désormais
+`MAX3_LAB_DB_ID` (64 hexadécimaux, non nuls) et une identité préprovisionnée
+hors du worker dans la base dédiée : table `max3_lab_database_identity`,
+ligne `singleton=1`, champs `lab_id`, `scope='MAX3_LAB_PAIRING_ONLY'` et
+`source_sha` exact du ticket. Le worker ne crée ni ne corrige cette identité ;
+son absence, une discordance ou une erreur SQL refusent preuve, confirmation
+et réconciliation avant toute écriture d’appairage. La fixture native
+provisionne cette identité uniquement dans sa SQLite mémoire jetable.
+Cette garde réduit le risque d’une erreur de binding ; elle ne constitue pas
+une attestation indépendante de la destination physique ou une autorisation
+de créer le marqueur sur la base de production. Aucun provisioning réel,
+démarrage ou activation n’est autorisé par cette modification.

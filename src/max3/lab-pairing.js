@@ -214,6 +214,25 @@ async function readJson(request) {
   finally { reader.releaseLock(); }
 }
 
+// The marker is provisioned out of band in the isolated database. The HTTP
+// worker never creates it. A binding name alone cannot identify a database.
+// Reject every undeclared binding/secret rather than copying production env.
+const PAIRING_ENV_KEYS = new Set(['LAB_DB','MAX3_LAB_DB_ID',
+  'MAX3_LAB_PAIRING_ENABLED','MAX3_LAB_PAIRING_ID','MAX3_LAB_PAIRING_DEVICE_ID',
+  'MAX3_LAB_PAIRING_SOURCE_SHA','MAX3_LAB_PAIRING_EXPIRES_AT','MAX3_LAB_PAIRING_SECRET']);
+async function assertLabDatabaseIdentity(env) {
+  if(typeof env.MAX3_LAB_DB_ID!=='string' || !HEX_64.test(env.MAX3_LAB_DB_ID) ||
+      /^0+$/.test(env.MAX3_LAB_DB_ID) || !env.LAB_DB || typeof env.LAB_DB.prepare!=='function')
+    throw fail('MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED',503);
+  let row;
+  try {
+    row=await env.LAB_DB.prepare("SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1").first();
+  } catch { throw fail('MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED',503); }
+  if(row?.lab_id!==env.MAX3_LAB_DB_ID || row.scope!=='MAX3_LAB_PAIRING_ONLY' ||
+     row.source_sha!==env.MAX3_LAB_PAIRING_SOURCE_SHA)
+    throw fail('MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED',503);
+}
+
 // A dedicated pairing-only worker entrypoint, not imported by the main
 // worker. Configure a separate local D1 binding LAB_DB on the isolated VM.
 // The peer is pinned to the exact loopback origin. Running this module with
@@ -222,8 +241,9 @@ export default {
   async fetch(request,env={}) {
     const reply=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
     try {
-      if(env.MAX3_LAB_PAIRING_ENABLED!=='true' || 'DB' in env ||
-          'MELITURGOS_USER' in env || 'MELITURGOS_PASSWORD' in env)
+      if(env.MAX3_LAB_PAIRING_ENABLED!=='true' ||
+          Reflect.ownKeys(env).some(k=>!PAIRING_ENV_KEYS.has(k)) ||
+          'DB' in env || 'MELITURGOS_USER' in env || 'MELITURGOS_PASSWORD' in env)
         throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       const url=new URL(request.url);
       if(url.origin!==ORIGIN || url.search || request.method!=='POST' ||
@@ -233,6 +253,7 @@ export default {
         source_sha:env.MAX3_LAB_PAIRING_SOURCE_SHA,expires_at:Number(env.MAX3_LAB_PAIRING_EXPIRES_AT)};
       const svc=createLabPairingService({labDb:env.LAB_DB,configured,secret:env.MAX3_LAB_PAIRING_SECRET});
       const body=await readJson(request);
+      await assertLabDatabaseIdentity(env);
       return reply(await (url.pathname.endsWith('/proof')?svc.prove(body):
         url.pathname.endsWith('/confirm')?svc.confirm(body):svc.reconcile(body)));
     } catch (error) {

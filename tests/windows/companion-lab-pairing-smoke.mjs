@@ -12,7 +12,10 @@ const hosted=process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT
 if(process.env.MAX3_LAB_REQUIRE_CROSS_ACCOUNT==='1') assert.ok(hosted&&!recovery,'required disposable Windows account fixture unavailable');
 const sourceSha='22'.repeat(20), pairingId='11'.repeat(16), deviceId='max3-lab-fixture';
 const expires=Date.now()+240_000, secret='ab'.repeat(32);
-const env={LAB_DB:db,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_LAB_PAIRING_ID:pairingId,
+const labId='fe'.repeat(32);
+await db.prepare('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)').run();
+await db.prepare('INSERT INTO max3_lab_database_identity VALUES(1,?,?,?)').bind(labId,'MAX3_LAB_PAIRING_ONLY',sourceSha).run();
+const env={LAB_DB:db,MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_LAB_PAIRING_ID:pairingId,
   MAX3_LAB_PAIRING_DEVICE_ID:deviceId,MAX3_LAB_PAIRING_SOURCE_SHA:sourceSha,
   MAX3_LAB_PAIRING_EXPIRES_AT:String(expires),MAX3_LAB_PAIRING_SECRET:secret};
 const requests=[];

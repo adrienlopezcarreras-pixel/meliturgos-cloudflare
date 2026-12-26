@@ -5,6 +5,11 @@ import {isReservedLabComputerId,LAB_DEVICE_ID} from '../src/max3/lab-device-iden
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 
 const secret='ab'.repeat(32);
+const labId='fe'.repeat(32);
+async function provisionFixtureIdentity(db,sourceSha,identity=labId) {
+  await db.prepare('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)').run();
+  await db.prepare('INSERT INTO max3_lab_database_identity VALUES(1,?,?,?)').bind(identity,'MAX3_LAB_PAIRING_ONLY',sourceSha).run();
+}
 const config={pairing_id:'11'.repeat(16),device_id:'max3-lab-fixture',source_sha:'22'.repeat(20),expires_at:50_000};
 const ticket={...config,nonce:'33'.repeat(32)};
 const sha=async token=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),b=>b.toString(16).padStart(2,'0')).join('');
@@ -107,7 +112,7 @@ test('a failed transactional device insert leaves no receipt and allows retry',a
 test('isolated worker refuses production bindings, origin, methods, extra fields and oversized requests before pairing',async t=>{
   const {db}=setup(t);
   const live={...config,expires_at:Date.now()+60_000};
-  const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,
+  const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,MAX3_LAB_DB_ID:labId,
     MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
     MAX3_LAB_PAIRING_SOURCE_SHA:live.source_sha,MAX3_LAB_PAIRING_EXPIRES_AT:String(live.expires_at),
     MAX3_LAB_PAIRING_SECRET:secret};
@@ -120,8 +125,22 @@ test('isolated worker refuses production bindings, origin, methods, extra fields
   assert.equal((await post(url,input,{...env,MAX3_LAB_PAIRING_ENABLED:'false'})).status,503);
   assert.equal((await post(url.replace('127.0.0.1','localhost'),input,env)).status,404);
   assert.equal((await worker.fetch(new Request(url),env)).status,404);
-  assert.equal((await post(url,{...input,extra:'x'},env)).status,400);
   assert.equal((await post(url,{...input,extra:'x'.repeat(2048)},env)).status,413);
+  for(const key of ['MEL_GITHUB_TOKEN','R2','OWNER_SECRET','UNDECLARED_BINDING']) {
+    assert.equal((await post(url,input,{...env,[key]:poison})).status,503);
+  }
+  const missing=await post(url,input,env);
+  assert.equal(missing.status,503);
+  assert.equal((await missing.json()).code,'MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED');
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='max3_lab_database_identity' OR name='computer_devices'").first()).n,0);
+  await provisionFixtureIdentity(db,live.source_sha);
+  assert.equal((await post(url,{...input,extra:'x'},env)).status,400);
+  for(const change of [{MAX3_LAB_DB_ID:'ac'.repeat(32)},{MAX3_LAB_PAIRING_SOURCE_SHA:'aa'.repeat(20)},{MAX3_LAB_DB_ID:'0'.repeat(64)}]) {
+    const rejected=await post(url,input,{...env,...change});
+    assert.equal(rejected.status,503);
+    assert.equal((await rejected.json()).code,'MAX3_LAB_PAIRING_DB_IDENTITY_REQUIRED');
+  }
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_devices'").first()).n,0);
   const proof=await (await post(url,input,env)).json();
   const local=await acceptLabPairingProof({secret,ticket:input,proof:proof.proof});
   const response=await post(url.replace('proof','confirm'),{...input,confirmation:local.confirmation},env);
@@ -209,10 +228,11 @@ test('lost confirmation is reconciled by one authenticated read, never by replay
 test('read-only HTTP reconciliation rejects old receipts and claims without fresh challenge',async t=>{
   const {db}=setup(t);
   const live={...config,expires_at:Date.now()+60_000};
-  const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,
+  const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,MAX3_LAB_DB_ID:labId,
     MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
     MAX3_LAB_PAIRING_SOURCE_SHA:live.source_sha,MAX3_LAB_PAIRING_EXPIRES_AT:String(live.expires_at),
     MAX3_LAB_PAIRING_SECRET:secret};
+  await provisionFixtureIdentity(db,live.source_sha);
   const scope={...live,nonce:ticket.nonce};
   const post=(route,body)=>worker.fetch(new Request('http://127.0.0.1:17693/api/max3/lab/pairing/'+route,
      {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env);
