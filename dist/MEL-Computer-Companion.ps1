@@ -5368,7 +5368,9 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
     throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
   }
   if ($null -ne $state -and $null -ne $state.PSObject.Properties["code"] -and $state.code -eq "MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE") { throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE" }
-  if ($state.ok -ne $true -or $state.permitted -ne $true) {
+  if ($null -eq $state -or $state -is [array] -or
+      $state.ok -isnot [bool] -or -not $state.ok -or
+      $state.permitted -isnot [bool] -or -not $state.permitted) {
     throw "COMPUTER_REMOTE_COMMAND_REVOKED"
   }
 }
@@ -5378,7 +5380,8 @@ function Assert-LocalRemoteAccess {
   try {
     if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
     $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
-    if ($current.remote_access_enabled -ne $true) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
+    if ($null -eq $current -or $current -is [array] -or
+        $current.remote_access_enabled -isnot [bool] -or -not $current.remote_access_enabled) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
   } catch {
     throw "REMOTE_ACCESS_DISABLED_LOCALLY"
   }
