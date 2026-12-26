@@ -336,6 +336,13 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         return { status: 'MAX3_ASSIGNMENT_RECONCILIATION_REQUIRED', advanced: false };
       return { status: 'MAX3_ASSIGNED', advanced: true, task, device_id: assignment.device_id };
     }
+    if (env.MAX3_CI_OBSERVATION_ENABLED === 'true' && mission.state === 'COMMITTING' &&
+        job.result_json?.max3_git_result) {
+      // No new Companion or Git command; independently observe a published
+      // receipt only after the owner has opted into the read-only policy.
+      const {observeMax3Ci}=await import('./git-runner.js');
+      return observeMax3Ci(env,job,{fetchImpl});
+    }
     if (env.MAX3_CODER_ENABLED === 'true' && env.MAX3_ORCHESTRATOR_ENABLED === 'true') {
       // The correction loop (context admission, repair, resume, report) owns coder and git dispatch.
       if (['RECEIVED', 'VALIDATING', 'PLANNING'].includes(mission.state))

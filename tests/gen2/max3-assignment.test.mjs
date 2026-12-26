@@ -932,3 +932,61 @@ test('the runtime hands an assigned mission to the correction-loop driver only w
   const mission = await new Max3MissionJournal(db).get(job.id);
   assert.equal(mission.state, 'READING_CONTEXT');
 }));
+
+test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt and never redispatches',()=>fixture(async context=>{
+  const {db,env,repository}=context;
+  const {gitTick,gitCommand,deviceRequest}=await prepareAuditGit(context);
+  const p=JSON.parse(gitCommand.plan_json).steps[0].payload;
+  const commit='d'.repeat(40),blob='e'.repeat(40);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'),env)).json()).command.id,gitCommand.id);
+  const receipt={action:'sovereignty.source_control.max3_audit',commit_sha:commit,base_sha:p.max3_base_sha,
+    worker_sha:p.max3_worker_sha,path:p.proposal.path,roadmap_id:p.max3_roadmap_id,tests:['max3-audit-regression','domain-audit'],
+    result_ref:`refs/max3/${gitCommand.id}`,signature_verified:true,signer_fingerprint:env.MAX3_GIT_SIGNER_FINGERPRINT};
+  assert.equal((await maybeHandleComputerApi(deviceRequest('result',{command_id:gitCommand.id,ok:true,result:{outputs:[receipt]}}),env)).status,200);
+  assert.equal((await gitTick).status,'MAX3_GIT_COMMITTED');
+  const jobId='max3-assignment-test';
+  const originalReport=(await repository.get(jobId)).result_json.max3_report;
+  env.MAX3_CI_OBSERVATION_ENABLED='true';
+  env.MAX3_CI_REQUIRED_POLICY_JSON=JSON.stringify([{workflow_id:11,job:'validate',step:'Suite'},{workflow_id:12,job:'runtime',step:'Native'}]);
+  env.MEL_GITHUB_TOKEN='inert-fixture-token';
+  let calls=0;
+  let available=false;
+  const fetchImpl=async url=>{
+    calls++;
+    const u=new URL(url),path=u.pathname;
+    assert.equal(u.origin,'https://api.github.com');
+    if(!available)return new Response(null,{status:404});
+    if(path.endsWith('/commits/'+commit))return Response.json({sha:commit,parents:[{sha:p.max3_base_sha}],
+      commit:{verification:{verified:true,reason:'valid'},message:'fix(audit): exclude future chat events\n\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'},
+      files:[{filename:p.proposal.path,status:'modified',sha:blob}]});
+    if(path.includes('/contents/')){
+      const isBase=u.searchParams.get('ref')===p.max3_base_sha;
+      const content=isBase?p.proposal.before:p.proposal.after;
+      return Response.json({path:p.proposal.path,type:'file',encoding:'base64',sha:isBase?'f'.repeat(40):blob,size:Buffer.byteLength(content),content:Buffer.from(content).toString('base64')});
+    }
+    if(path.endsWith('/actions/runs'))return Response.json({total_count:2,workflow_runs:[11,12].map(id=>({
+      workflow_id:id,id:id+100,run_attempt:1,head_sha:commit,repository:{full_name:'owner/repo'},head_repository:{full_name:'owner/repo'},event:'pull_request',status:'completed',conclusion:'success'}))});
+    const match=/\/actions\/runs\/(111|112)\/attempts\/1\/jobs$/.exec(path);
+    assert.ok(match,path);
+    const id=Number(match[1]);
+    return Response.json({total_count:1,jobs:[{id:id+100,run_id:id,head_sha:commit,name:id===111?'validate':'runtime',
+      status:'completed',conclusion:'success',steps:[{name:id===111?'Suite':'Native',status:'completed',conclusion:'success'}]}]});
+  };
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_REMOTE_UNAVAILABLE');
+  assert.equal((await repository.get(jobId)).result_json.max3_ci_observation,undefined);
+  available=true;
+  const observed=await runAutonomyRuntimeTick(env,{repository,fetchImpl});
+  assert.equal(observed.status,'MAX3_CI_OBSERVED');
+  assert.equal(observed.ci_observation.verified,true);
+  const persisted=await repository.get(jobId);
+  assert.deepEqual(persisted.result_json.max3_ci_observation,observed.ci_observation);
+  assert.deepEqual(persisted.result_json.max3_report,originalReport);
+  assert.equal(persisted.status,'MAX3_ASSIGNED');
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'MAX3_CI_OBSERVED');
+  assert.equal((await repository.get(jobId)).updated_at,persisted.updated_at);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,2);
+  const before=calls;
+  await db.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id='mel-autonomy-control'").run();
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'PAUSED');
+  assert.equal(calls,before);
+},{roadmapId:'MEL-AUDIT-03'}));

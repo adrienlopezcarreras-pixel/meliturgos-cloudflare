@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {inspectMax3GitHubCI,parseMax3CiPolicy} from '../../src/max3/ci-observation.js';
+import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
+
+const repository='owner/repo',contract=auditEditContract('MEL-AUDIT-05');
+const base='a'.repeat(40),sha='b'.repeat(40),blob='c'.repeat(40),worker='d'.repeat(40);
+const policy=[{workflow_id:11,job:'validate',step:'Full test suite'},{workflow_id:12,job:'runtime',step:'Native test'}];
+const task={roadmapId:contract.roadmapId,files:[contract.path,contract.testPath],tests:[contract.testPath]};
+const proposal={base_sha:base,worker_sha:worker,path:contract.path,before:contract.before,after:contract.expected};
+const proof={command_id:'command-1',commit_sha:sha,base_sha:base,worker_sha:worker,roadmap_id:contract.roadmapId,path:contract.path,tests:contract.tests,signature_verified:true};
+function fixture({mutate=()=>{},authority=async()=>true}={}) {
+  const calls=[];
+  const message=contract.commitTitle+'\n\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>';
+  const content=(s,id)=>({type:'file',path:contract.path,encoding:'base64',sha:id,content:btoa(s),size:s.length});
+  const run=(r,id)=>({workflow_id:r.workflow_id,id,run_attempt:1,head_sha:sha,repository:{full_name:repository},head_repository:{full_name:repository},event:'pull_request',status:'completed',conclusion:'success'});
+  const data={
+    ['commits/'+sha+'?per_page=100']:{sha,parents:[{sha:base}],commit:{message,verification:{verified:true,reason:'valid'}},files:[{filename:contract.path,status:'modified',sha:blob}]},
+    ['contents/'+contract.path+'?ref='+base]:content('prefix\n'+contract.before+'\n','e'.repeat(40)),
+    ['contents/'+contract.path+'?ref='+sha]:content('prefix\n'+contract.expected+'\n',blob),
+    ['actions/runs?head_sha='+sha+'&per_page=100']:{total_count:2,workflow_runs:policy.map((r,i)=>run(r,i+100))},
+  };
+  policy.forEach((r,i)=>data['actions/runs/'+(i+100)+'/attempts/1/jobs?per_page=100']={
+    total_count:1,jobs:[{id:i+200,run_id:i+100,head_sha:sha,name:r.job,status:'completed',conclusion:'success',
+      steps:[{name:r.step,status:'completed',conclusion:'success'}]}]});
+  const fetchImpl=async(url,init)=>{
+    assert.match(url,/^https:\/\/api\.github\.com\/repos\/owner\/repo\//);
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');
+    assert.equal(init.headers.authorization,'Bearer inert-test-token');
+    const key=url.split('/repos/owner/repo/')[1];
+    calls.push(key);assert.ok(data[key],key);
+    const value=structuredClone(data[key]);const response=mutate(key,value,calls);
+    return response instanceof Response?response:Response.json(value);
+  };
+  return {calls,run:options=>inspectMax3GitHubCI({repository,task,proposal,proof,policy,token:'inert-test-token',
+    fetchImpl,checkAuthority:authority,...options})};
+}
+test('observes exact signed commit, scoped source and required actual successful job steps',async()=>{
+  const f=fixture(),r=await f.run();
+  assert.equal(r.verified,true);assert.equal(r.commit_sha,sha);
+  assert.deepEqual(r.workflows.map(w=>[w.workflow_id,w.run_id,w.job_id]),[[11,100,200],[12,101,201]]);
+  assert.equal(r.physical_qualification_verified,false);assert.equal(r.mission_completed,false);
+  assert.equal(r.signer_fingerprint_independently_verified,false);
+  assert.equal(f.calls.length,7);
+});
+test('refuses arbitrary workflow policy and no authority without network traffic',async()=>{
+  const f=fixture({authority:async()=>false});
+  assert.equal((await f.run()).status,'MAX3_CI_AUTHORITY_REQUIRED');assert.equal(f.calls.length,0);
+  assert.equal(parseMax3CiPolicy(JSON.stringify([policy[0]])),null);
+  assert.equal(parseMax3CiPolicy(JSON.stringify([policy[0],policy[0]])),null);
+  assert.equal((await f.run({proof:{...proof,roadmap_id:'MEL-AUDIT-03'}})).status,'MAX3_CI_RECEIPT_INVALID');
+  assert.equal(f.calls.length,0);
+});
+test('refuses wrong parent, signature, extra file or mismatched content',async()=>{
+  for(const mutate of [
+    (k,v)=>{if(k.startsWith('commits/'))v.parents[0].sha=worker;},
+    (k,v)=>{if(k.startsWith('commits/'))v.commit.verification.verified=false;},
+    (k,v)=>{if(k.startsWith('commits/'))v.files.push({...v.files[0],filename:'evil'});},
+    (k,v)=>{if(k.includes('ref='+sha))v.content=btoa('tampered');},
+  ])assert.equal((await fixture({mutate}).run()).status,'MAX3_CI_COMMIT_MISMATCH');
+});
+test('refuses old SHA, fork, skipped step, newest failed run and incomplete run and job listings',async()=>{
+  for(const [mutate,status] of [
+    [(k,v)=>{if(k.startsWith('actions/runs?'))v.workflow_runs[0].head_sha=base;},'MAX3_CI_RUN_IDENTITY_INVALID'],
+    [(k,v)=>{if(k.startsWith('actions/runs?'))v.workflow_runs[0].head_repository.full_name='fork/repo';},'MAX3_CI_RUN_IDENTITY_INVALID'],
+    [(k,v)=>{if(k.includes('/jobs'))v.jobs[0].steps[0].conclusion='skipped';},'MAX3_CI_TEST_STEP_NOT_SUCCESSFUL'],
+    [(k,v)=>{if(k.startsWith('actions/runs?')){v.workflow_runs.push({...v.workflow_runs[0],id:999,conclusion:'failure'});v.total_count++;}},'MAX3_CI_RUN_NOT_SUCCESSFUL'],
+    [(k,v)=>{if(k.startsWith('actions/runs?'))v.total_count++;},'MAX3_CI_RUNS_INCOMPLETE'],
+    [(k,v)=>{if(k.includes('/jobs'))v.total_count++;},'MAX3_CI_JOBS_INCOMPLETE'],
+  ])assert.equal((await fixture({mutate}).run()).status,status);
+});
+test('refuses a run changed while checking jobs, redirect or revoked authority',async()=>{
+  const f=fixture({mutate:(k,v,calls)=>{if(k.startsWith('actions/runs?')&&calls.filter(p=>p===k).length===2)v.workflow_runs[0].run_attempt++;}});
+  assert.equal((await f.run()).status,'MAX3_CI_RUNS_CHANGED');
+  assert.equal((await fixture({mutate:()=>new Response(null,{status:302,headers:{location:'https://other.invalid'}})}).run()).status,'MAX3_CI_REMOTE_UNAVAILABLE');
+  let n=0;assert.equal((await fixture({authority:async()=>++n<4}).run()).status,'MAX3_CI_AUTHORITY_REQUIRED');
+});

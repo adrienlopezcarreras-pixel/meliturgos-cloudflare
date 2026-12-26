@@ -117,3 +117,34 @@ isolée ; le certificat Authenticode de #4403 n'est ni utilisé ni modifié.
 Les fixtures Git utilisent exclusivement des clés de test jetables,
 créées dans des répertoires temporaires, sans toucher les clés du
 propriétaire. Aucun push de mission, aucune installation, aucun déploiement.
+
+### Observation indépendante GitHub après le reçu local
+
+Le runtime peut observer un reçu déjà enregistré en état COMMITTING, sans
+nouvelle commande Companion, lorsque le propriétaire configure explicitement
+`MAX3_CI_OBSERVATION_ENABLED=true` (absent/false par défaut),
+`MEL_GITHUB_TOKEN` autorisé en lecture du dépôt et des Actions, et
+`MAX3_CI_REQUIRED_POLICY_JSON` (au moins deux identifiants numériques
+de workflows distincts, nom exact du job et nom exact de l'étape de test).
+Exemple de forme, pour le dépôt de qualification concerné : 
+`[{"workflow_id":367098535,"job":"validate","step":"Full test suite"},{"workflow_id":438117777,"job":"contracts","step":"Run selected security, syntax, business tests and at most one full regression"}]`.
+Le propriétaire doit confirmer la politique complète; cet exemple ne
+remplace pas les sept workflows de qualification du projet.
+
+Après publication autorisée séparément du commit, le worker effectue
+uniquement des GET GitHub (aucun push, aucune création de PR ou de run).
+Il vérifie le SHA, parent unique, fichier modifié, contenu exact,
+message/co-auteur et verdict de signature GitHub, puis les derniers runs
+du SHA (push ou pull_request du même dépôt) et l'étape requise effectivement
+réussie dans chaque tentative. Un run absent, échoué, relancé, incomplet,
+une étape ignorée ou un défaut d'autorité bloque. Le STOP et le reçu
+sont revérifiés avant chaque appel et avant la sauvegarde CAS D1.
+
+`max3_ci_observation` conserve une observation horodatée des IDs de runs,
+tentatives, jobs et étapes, sans remplacer le reçu ou le rapport immuables.
+Un tick doit revérifier l'état distant; une ancienne observation n'autorise
+jamais le travail. Cette observation ne vérifie pas indépendamment
+l'empreinte du signataire, le mode de fichier, le poste, l'exécution MiMo
+ni la qualification physique ; elle ne termine pas la mission et ne lève
+aucun STOP. Les tests de transport GitHub utilisent des réponses HTTP de
+fixture, pas le lancement d'une CI de mission réelle.

@@ -148,3 +148,67 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
 function refAllowed(ref, id) {
   try { assertWritableRef(ref, id); return true; } catch { return false; }
 }
+
+// Observe only a previously recorded receipt. This path cannot reserve or
+// dispatch a Companion command, and never changes the original report.
+export async function observeMax3Ci(env,job,{fetchImpl=fetch}={}) {
+  if(env.MAX3_CI_OBSERVATION_ENABLED!=='true')return wait('MAX3_CI_DISABLED');
+  const receipt=job.result_json?.max3_git;
+  if(!receipt||!job.result_json?.max3_git_result)return wait('MAX3_CI_RECEIPT_REQUIRED');
+  const validated=await observe(env,receipt);
+  if(validated.status!=='MAX3_GIT_COMMITTED')return validated;
+  const {inspectMax3GitHubCI,parseMax3CiPolicy}=await import('./ci-observation.js');
+  const policy=parseMax3CiPolicy(env.MAX3_CI_REQUIRED_POLICY_JSON);
+  if(!policy)return wait('MAX3_CI_POLICY_REQUIRED');
+  const row=await env.DB.prepare('SELECT * FROM computer_commands WHERE id=? AND device_id=?')
+    .bind(receipt.command_id,receipt.device_id).first();
+  if(!row)return wait('MAX3_CI_RECEIPT_REQUIRED');
+  const plan=JSON.parse(row.plan_json);
+  const initial=await readMax3CommandFence({env,row,plan,mode:'result'});
+  if(!initial.ok)return wait('MAX3_CI_AUTHORITY_REQUIRED');
+  const stored=JSON.parse(initial.raw.result_json);
+  const proof=stored.max3_git_result;
+  let output;
+  try {
+    const outputs=JSON.parse(row.result_json).outputs;
+    if(!Array.isArray(outputs)||outputs.length!==1)return wait('MAX3_CI_RECEIPT_REQUIRED');
+    output=outputs[0];
+  } catch{return wait('MAX3_CI_RECEIPT_REQUIRED');}
+  if(JSON.stringify(proof)!==JSON.stringify(job.result_json.max3_git_result)||
+    proof?.commit_sha!==validated.commit_sha||proof.command_id!==validated.command_id||
+    output?.action!=='sovereignty.source_control.max3_audit'||
+    Object.entries(proof).some(([key,value])=>key!=='command_id'&&JSON.stringify(output[key])!==JSON.stringify(value)))
+    return wait('MAX3_CI_RECEIPT_REQUIRED');
+  const readFence=async()=>{
+    if(env.MAX3_CI_OBSERVATION_ENABLED!=='true'||JSON.stringify(parseMax3CiPolicy(env.MAX3_CI_REQUIRED_POLICY_JSON))!==JSON.stringify(policy))
+      return null;
+    const latest=await env.DB.prepare('SELECT * FROM computer_commands WHERE id=? AND device_id=?')
+      .bind(receipt.command_id,receipt.device_id).first();
+    if(!latest||latest.plan_json!==row.plan_json||latest.result_json!==row.result_json||
+      latest.finished_at!==row.finished_at)return null;
+    const fence=await readMax3CommandFence({env,row:latest,plan,mode:'result'});
+    return fence.ok&&fence.raw.result_json===initial.raw.result_json&&fence.raw.updated_at===initial.raw.updated_at?fence:null;
+  };
+  const observed=await inspectMax3GitHubCI({repository:initial.assignment.repository,task:initial.task,
+    proposal:stored.max3_coder_result.proposal,proof,policy,token:env.MEL_GITHUB_TOKEN,
+    fetchImpl,checkAuthority:async()=>!!await readFence()});
+  if(!observed.verified)return {...wait(observed.status),ci_observation:observed};
+  const fence=await readFence();
+  if(!fence)return wait('MAX3_CI_AUTHORITY_REQUIRED');
+  const {observed_at,...identity}=observed;
+  const previous=stored.max3_ci_observation;
+  // Do not write every tick if the exact observed workflow attempts and jobs
+  // are unchanged; the historical timestamp stays on the saved observation.
+  const same=previous&&JSON.stringify({...previous,observed_at:undefined})===JSON.stringify(identity);
+  if(!same) {
+    const saved=await env.DB.prepare(`UPDATE dev_jobs
+      SET result_json=json_set(result_json,'$.max3_ci_observation',json(?)),updated_at=?
+      WHERE id=? AND EXISTS (SELECT 1 FROM computer_commands
+        WHERE id=? AND device_id=? AND session_id=? AND plan_json=? AND status='SUCCEEDED'
+          AND finished_at=? AND result_json=?) ${fence.sql}`)
+      .bind(JSON.stringify(observed),Math.max(Date.now(),Number(fence.raw.updated_at)+1),job.id,
+        row.id,row.device_id,row.session_id,row.plan_json,row.finished_at,row.result_json,...fence.bindings).run();
+    if(Number(saved?.meta?.changes)!==1)return wait('MAX3_CI_AUTHORITY_REQUIRED');
+  }
+  return {...wait('MAX3_CI_OBSERVED'),ci_observation:observed,mission_completed:false};
+}
