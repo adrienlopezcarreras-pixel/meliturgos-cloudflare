@@ -19,15 +19,17 @@ const systemEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>s
 const nativeGuard={GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows'};
 const cli=fileURLToPath(new URL('../../scripts/max3-lab-local-runtime.mjs',import.meta.url));
 const ps=fileURLToPath(new URL('./companion-lab-persistent-listener-smoke.ps1',import.meta.url));
-const base=realpathSync.native(mkdtempSync(join(tmpdir(),'max3-persistent-native-')));
+const split=process.argv.includes('--split-accounts');
+const base=realpathSync.native(mkdtempSync(join(split?process.env.ProgramData:tmpdir(),'max3-persistent-native-')));
 const client=join(base,'client'),worker=join(base,'worker');
 const databasePath=join(worker,'max3-lab-pairing.sqlite');
 const expiry=Date.now()+240000;
 const scope={MAX3_LAB_DB_ID:'fe'.repeat(32),MAX3_LAB_PAIRING_ID:'11'.repeat(16),
   MAX3_LAB_PAIRING_DEVICE_ID:'max3-lab-native-persistent',MAX3_LAB_PAIRING_SOURCE_SHA:'22'.repeat(20)};
 const sha=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
-function run(executable,args,env,timeout){
-  const child=spawn(executable,args,{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+function run(executable,args,env,timeout,input=false){
+  const child=spawn(executable,args,{env,windowsHide:true,stdio:[input?'pipe':'ignore','pipe','pipe']});
+  if(input)child.stdin.on('error',()=>{});
   let stdout='',stderr='';
   let timer;
   const exited=new Promise((ok,fail)=>{
@@ -39,7 +41,7 @@ function run(executable,args,env,timeout){
   });
   // Attach a rejection handler immediately even while awaiting readiness.
   exited.catch(()=>{});
-  return {child,exited,async stop(){
+  return {child,exited,get stdout(){return stdout;},async stop(){
     if(child.exitCode===null&&child.signalCode===null)child.kill();
     await exited;
   }};
@@ -63,7 +65,33 @@ async function start(mode){
   finally{clearTimeout(readyTimer);}
 }
 const processExec=process.execPath;
+let broker;
+async function waitMarker(process,marker){
+  let timer,onData;
+  try{
+    await Promise.race([new Promise((ok,fail)=>{
+      onData=()=>{if(process.stdout.split(/\r?\n/).some(line=>line.trim()===marker))ok();};
+      process.child.stdout.on('data',onData);
+      timer=setTimeout(()=>fail(new Error('MAX3_LAB_SPLIT_MARKER_TIMEOUT '+marker)),75000);
+      onData();
+    }),process.exited.then(result=>{throw new Error('MAX3_LAB_SPLIT_BROKER_EXITED '+result.stderr.slice(0,2000));})]);
+  }finally{clearTimeout(timer);if(onData)process.child.stdout.off('data',onData);}
+}
 async function stage(name){
+  if(split){
+    if(name==='Protect'){
+      const env={...systemEnv,...nativeGuard,MAX3_LAB_PERSISTENT_FIXTURE_ROOT:client,
+        MAX3_LAB_PERSISTENT_FIXTURE_EXPIRES:String(expiry)};
+      broker=run(process.argv[2]||'powershell.exe',['-NoProfile','-NonInteractive','-File',ps,'-Stage','Broker'],env,240000,true);
+      await waitMarker(broker,'MAX3_LAB_SPLIT_BROKER_READY');
+    }else{
+      const marker=name==='Pair'?'MAX3_LAB_PERSISTENT_NATIVE_PAIR_DPAPI_OK':'MAX3_LAB_SPLIT_AUTHORIZED_STATUS_OK';
+      broker.child.stdin.write(name+'\n');
+      await waitMarker(broker,marker);
+      console.log(marker);
+    }
+    return;
+  }
   const env={...systemEnv,...nativeGuard,MAX3_LAB_PERSISTENT_FIXTURE_ROOT:client,
     ...(name==='Pair'?{MAX3_LAB_PERSISTENT_FIXTURE_EXPIRES:String(expiry)}:{})};
   const child=run(process.argv[2]||'powershell.exe',['-NoProfile','-NonInteractive','-File',ps,'-Stage',name],env,100000);
@@ -94,6 +122,7 @@ function checkDatabase(){
     assert.equal(devices[0].halted,1);assert.equal(devices[0].last_seen_at,0);
     assert.equal(devices[0].capabilities,'[]');assert.equal(devices[0].allowed_apps,'[]');
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_commands'").get().n,0);
+    return record;
   }finally{db.close();}
 }
 let listener;
@@ -108,16 +137,42 @@ try{
   listener=await start('pairing');
   await stage('Pair');
   await listener.stop();listener=null;
-  checkDatabase();
-  const dbHash=sha(databasePath),credentialHash=sha(join(client,'MEL-Max3-Lab','lab-credential-v1.json'));
+  const initial=checkDatabase();
+  const dbHash=sha(databasePath),credentialPath=join(client,'MEL-Max3-Lab','lab-credential-v1.json');
+  const denied=error=>['EACCES','EPERM'].includes(error.code);
+  let credentialHash;
+  if(split){
+    assert.notEqual(initial.lab_sid,initial.production_sid);
+    assert.throws(()=>readFileSync(credentialPath),denied);
+  }else credentialHash=sha(credentialPath);
   listener=await start('status');
   await stage('Status');
   await listener.stop();listener=null;
-  checkDatabase();
+  assert.deepEqual(checkDatabase(),initial);
   assert.equal(sha(databasePath),dbHash,'status changed the SQLite file');
-  assert.equal(sha(join(client,'MEL-Max3-Lab','lab-credential-v1.json')),credentialHash,'status changed the stored credential');
-  console.log('MAX3_LAB_PERSISTENT_NATIVE_READONLY_RESTART_OK');
+  if(split){
+    assert.throws(()=>readFileSync(credentialPath),denied);
+    broker.child.stdin.end('Close\n');
+    const result=await broker.exited;
+    assert.equal(result.code,0,'split broker failed: '+result.stderr.slice(0,2000));
+    assert.match(result.stdout,/^MAX3_LAB_SPLIT_CLEANUP_OK\s*$/m);
+    broker=null;
+    console.log('MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK');
+  }else{
+    assert.equal(sha(credentialPath),credentialHash,'status changed the stored credential');
+    console.log('MAX3_LAB_PERSISTENT_NATIVE_READONLY_RESTART_OK');
+  }
 }finally{
   if(listener)await listener.stop().catch(()=>{});
+  if(broker){broker.child.stdin.end();await broker.exited.catch(()=>{});}
   rmSync(base,{recursive:true,force:true});
+}
+
+if(!split){
+  const child=run(processExec,[fileURLToPath(import.meta.url),process.argv[2]||'powershell.exe','--split-accounts'],
+    {...systemEnv,...nativeGuard},300000);
+  const result=await child.exited;
+  assert.equal(result.code,0,'split accounts failed: '+result.stderr.slice(0,2500));
+  assert.match(result.stdout,/^MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK\s*$/m);
+  console.log(result.stdout.trim());
 }

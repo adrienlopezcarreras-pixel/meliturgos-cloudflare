@@ -820,3 +820,21 @@ rester identiques après arrêt. Le test ne transmet aucune clé de statut
 au second utilisateur ; il ne prouve pas une installation autorisée avec
 le moteur et le client chacun sous son propre compte. Il ne concerne
 que des comptes jetables sur runners Windows hébergés.
+
+### Parcours positif sous deux comptes Windows hébergés distincts
+
+Le scénario natif supplémentaire lance le listener et SQLite sous le
+compte du runner, et les véritables clients d'inscription puis de
+statut sous un utilisateur local jetable non administrateur, avec son
+propre profil DPAPI. Le compte client doit être refusé sur la base
+SQLite en lecture et en écriture ; le compte worker doit être refusé
+sur le fichier de credential privé du client. L'inscription HALTED
+doit réussir, et les deux lectures authentifiées après redémarrage
+doivent conserver la base et le record d'inscription à l'identique.
+Les processus de client sont distincts et le compte jetable est
+supprimé à la fin. Le scénario négatif précédent reste exécuté.
+Le marqueur final MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK est requis
+pour valider ce parcours ; aucun succès n'est revendiqué avant la CI.
+Il s'agit d'une qualification hébergée de la paire listener/client,
+pas du superviseur complet, d'une autorisation de commandes, d'une
+activation ni d'une installation physique.
