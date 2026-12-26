@@ -241,8 +241,81 @@ public static class CompanionExecutionContextSmoke
         }
     }
 
+    // Called only by the hosted-runner harness. Both SIDs are real disposable
+    // local users, not the administrator running CI. The fixture never launches
+    // the supervisor, PowerShell engine or an installed Companion.
+    static void NativeStorageAccountFixture(string[] args)
+    {
+        Check(args.Length == 5 && Environment.OSVersion.Platform == PlatformID.Win32NT, "native storage fixture arguments");
+        string phase = args[1], parent = Path.GetFullPath(args[2]);
+        Check(Path.GetFileName(parent) == "work" &&
+            Path.GetFileName(Path.GetDirectoryName(parent)).StartsWith("max3-native-storage-fixture-", StringComparison.Ordinal),
+            "native storage fixture root");
+        var lab = new System.Security.Principal.SecurityIdentifier(args[3]);
+        var foreign = new System.Security.Principal.SecurityIdentifier(args[4]);
+        Check(lab.IsAccountSid() && foreign.IsAccountSid() && !lab.Equals(foreign), "distinct fixture accounts");
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) {
+            var principal = new System.Security.Principal.WindowsPrincipal(identity);
+            Check(identity.User.Equals(phase == "foreign" ? foreign : lab), "wrong effective fixture SID");
+            Check(!principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "fixture account is administrator");
+            var admin = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+            foreach (var group in identity.Groups) Check(!admin.Equals(group), "fixture account has administrator group");
+        }
+        Check(File.ReadAllText(Path.Combine(parent, "positive-control.txt")) == "native-storage-fixture", "positive control unreadable");
+        string root = Path.Combine(parent, "MEL-Max3-Lab");
+        if (phase == "cleanup") {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            Console.WriteLine("MAX3_NATIVE_STORAGE_ACCOUNT_CLEANUP_OK");
+            return;
+        }
+        if (phase == "foreign") {
+            foreach (string name in new[] { "computer.json", "MEL-Computer-Companion.ps1" }) {
+                string file = Path.Combine(root, name);
+                bool readDenied = false, writeDenied = false;
+                try { File.ReadAllBytes(file); }
+                catch (UnauthorizedAccessException) { readDenied = true; }
+                try { using (var handle = File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
+                catch (UnauthorizedAccessException) { writeDenied = true; }
+                Check(readDenied && writeDenied, "foreign storage access was not denied: " + name);
+            }
+            // The context constructor may itself hit the protected path before
+            // the effective-SID check. Either refusal is fail-closed.
+            bool refused = false;
+            try {
+                var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+                otherContext.InspectIsolatedStorage(lab.Value, foreign.Value);
+            } catch (UnauthorizedAccessException) { refused = true; }
+              catch (InvalidOperationException error) { refused = error.Message == "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH"; }
+            Check(refused, "native storage inspector accepted a foreign account");
+            bool relabelRefused = false;
+            try {
+                var otherContext = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+                otherContext.InspectIsolatedStorage(foreign.Value, lab.Value);
+            } catch (UnauthorizedAccessException) { relabelRefused = true; }
+              catch (IOException error) { relabelRefused = error.Message == "MAX3_LAB_STORAGE_OWNER_MISMATCH"; }
+            Check(relabelRefused, "foreign account relabelled the lab storage as its own");
+            Console.WriteLine("MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED");
+            return;
+        }
+        Check(phase == "create" || phase == "recheck", "invalid native storage phase");
+        var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+        if (phase == "create") {
+            Check(!Directory.Exists(root), "fixture root already exists");
+            Directory.CreateDirectory(root, PrivateDirectoryAcl(lab));
+            File.WriteAllText(context.ConfigPath, "{}");
+            File.WriteAllText(context.EnginePath, "# fixture only");
+            File.SetAccessControl(context.ConfigPath, PrivateFileAcl(lab));
+            File.SetAccessControl(context.EnginePath, PrivateFileAcl(lab));
+        }
+        Check(context.InspectIsolatedStorage(lab.Value, foreign.Value) == 3, "actual lab storage not accepted");
+        Reject(() => context.InspectIsolatedStorage(foreign.Value, lab.Value), "MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+        Check(File.ReadAllText(context.ConfigPath) == "{}" && File.ReadAllText(context.EnginePath) == "# fixture only", "fixture bytes changed");
+        Console.WriteLine(phase == "create" ? "MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK" : "MAX3_NATIVE_STORAGE_LAB_RECHECK_OK");
+    }
+
     public static void Main(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--native-storage-account") { NativeStorageAccountFixture(args); return; }
         if (args.Length != 0 && (args[0] == "--job-child" || args[0] == "--job-grandchild")) { RunProbeChild(args); return; }
         Check(args.Length == 0, "unexpected fixture arguments");
         string previousLabMode = Environment.GetEnvironmentVariable("MEL_LAB_MODE");

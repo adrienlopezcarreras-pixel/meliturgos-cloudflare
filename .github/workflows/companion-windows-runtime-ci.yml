@@ -20,6 +20,7 @@ on:
       - 'windows-companion/ViaLocalExecutionFence.cs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows/companion-execution-context.cs'
+      - 'tests/windows/companion-native-storage-accounts.ps1'
       - 'tests/windows/companion-context-smoke.ps1'
       - 'tests/windows/companion-lab-transport-smoke.ps1'
       - 'tests/windows/companion-lab-transport-redirect.mjs'
@@ -82,6 +83,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_CONTRACT_FAILED' }
+      - name: Qualify native storage inspector across two non-admin Windows accounts
+        shell: powershell
+        run: .\tests\windows\companion-native-storage-accounts.ps1 -FixtureExecutable (Join-Path $env:RUNNER_TEMP 'CompanionExecutionContextSmoke.exe')
       - name: Test PowerShell execution contexts
         shell: powershell
         run: .\tests\windows\companion-context-smoke.ps1
