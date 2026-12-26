@@ -41,18 +41,14 @@ function pointer(win,target,type,x,y,id=1) {
   target.dispatchEvent(e);
 }
 
-test('objective is a fixed floating Professeur-only panel outside chat layout sizing',async()=>{
+test('Professor no longer renders the floating objective or its launcher; Normal remains unchanged',async()=>{
   const prof=await (await professorPage()).text();
   const normal=await (await normalPage()).text();
-  assert.equal((prof.match(/id="objectivePanel"/g)||[]).length,1);
-  assert.match(prof,/\.professor-objective-panel\{position:fixed;z-index:90/);
-  assert.match(prof,/id="objectiveDrag"/);
-  assert.match(prof,/id="objectiveHide"/);
-  assert.match(prof,/id="objectiveCollapse"/);
-  assert.match(prof,/id="objectiveShow"/);
-  assert.match(prof,/\.professor-objective-panel\[hidden\],#objectiveShow\[hidden\]\{display:none!important\}/);
-  assert.ok(!normal.includes('id="objectivePanel"'),'Normal chat must not show objective');
-  assert.ok(!prof.includes('.professor-objective-panel{display:block;margin-top:14px'));
+  for(const id of ['objectivePanel','objectiveDrag','objectiveHide','objectiveShow']){
+    assert.ok(!prof.includes('id="'+id+'"'),id);
+    assert.ok(!normal.includes('id="'+id+'"'),id);
+  }
+  assert.ok(prof.includes('maybeTrackObjective(originalText)'),'objective tracking remains server-backed');
 });
 
 test('dragging, keyboard movement, collapse, hide and restore retain local position',()=>{

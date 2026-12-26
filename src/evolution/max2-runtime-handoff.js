@@ -10,6 +10,8 @@ import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { reusablePackage,runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
+import { MAX2_RETIRED, max2ProductionRetired, max2LegacyExecutionRetired } from './max2-retirement.js';
+export { MAX2_RETIRED, max2ProductionRetired, max2LegacyExecutionRetired } from './max2-retirement.js';
 // A review at the end of a planning-only grant has no external response
 // pending. Expose only a reason code. Never forward the model output.
 export function max2RuntimeWaitCode(result,grant){
@@ -33,6 +35,7 @@ function builtWorker(){return typeof MEL_DEPLOYED_GIT_SHA!=='undefined';}
 // that lack the compile-time Worker SHA. Only unconfigured fixtures retain compatibility.
 export const max2OnlyRuntime=env=>builtWorker()||env?.MEL_RUNTIME_ENV==='preview'||env?.MEL_PREVIEW_ISOLATED==='true'||env?.MEL_AUTONOMY_ENGINE!=null;
 export function max2OnlyDisabledReason(env){
+ if(max2LegacyExecutionRetired(env))return MAX2_RETIRED;
  if(!max2OnlyRuntime(env))return null;
  if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED';
  if(env.MEL_MAX2_RUNTIME_ENABLED!=='true')return 'MAX2_RUNTIME_DISABLED';
@@ -40,6 +43,8 @@ export function max2OnlyDisabledReason(env){
  return null;
 }
 export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
+ if(max2LegacyExecutionRetired(env))return {handled:true,kind:'WAIT',code:MAX2_RETIRED,advanced:false,
+  releaseAuthorized:false,cloudFallbackAllowed:false};
  const enabled=env?.MEL_MAX2_RUNTIME_ENABLED==='true';
  // Green PC and persisted local evidence are a veto on the legacy lane
  // even when a deployment forgot to enable the MAX2 pilot. Never reinterpret

@@ -75,7 +75,7 @@ test('Professor uses one canonical functional owner without response-time patch 
   }
   assert.doesNotMatch(indexSource, /mvp-behavior-enhancer|enhanceMvpBehavior/);
   assert.doesNotMatch(learningEntry, /PROFESSOR_LIVE_LEARNING_PATCH|enhanceProfessorLearning/);
-  for (const id of ['melFullMax','melFullCycle','melFullStop','melFullActivity','melRunBenchmark','melPrepareLora']) {
+  for (const id of ['melFullCycle','melFullStop','melFullActivity','melRunBenchmark','melPrepareLora']) {
     assert.match(html, new RegExp('id="' + id + '"'));
   }
 });

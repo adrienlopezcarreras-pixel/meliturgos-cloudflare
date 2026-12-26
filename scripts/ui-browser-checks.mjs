@@ -44,16 +44,22 @@ export async function readDeployment(baseUrl, headers, request = fetch) {
 }
 
 export function pairedObservations(rows, viewports) {
-  if (!rows.length || rows.some(r => !r || typeof r !== 'object')) return false;
-  const key = row => JSON.stringify([row.path, row.panel || '']);
-  const sets = viewports.map(v => new Set(rows.filter(r => r.viewport === v.name).map(key)));
-  return sets[0].size > 0 && rows.length === sets[0].size * sets.length &&
-    sets.every(s => s.size === sets[0].size && [...sets[0]].every(id => s.has(id))) &&
-    rows.every(r => viewports.some(v => v.name === r.viewport) && ['/', '/professor'].includes(r.path)
-      && r.loaded !== false && r.navigation_ok !== false && r.keyboard_complete !== false
-      && typeof r.focus_restored === 'boolean' && typeof r.horizontal_scroll === 'boolean'
-      && Array.isArray(r.controls) && r.controls.length > 0
-      && r.controls.every(c => c?.id && typeof c.focusable === 'boolean' && typeof c.disabled === 'boolean'));
+  if (!Array.isArray(rows) || !Array.isArray(viewports) || !viewports.length) return false;
+  const key = (viewport, path, panel) => JSON.stringify([viewport, path, panel]);
+  const expected = new Set(viewports.flatMap(v => [
+    key(v.name, '/', null),
+    ...PANELS.map(panel => key(v.name, '/professor', panel)),
+  ]));
+  if (rows.length !== expected.size) return false;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' ||
+      !expected.delete(key(r.viewport, r.path, r.panel ?? null)) ||
+      r.loaded !== true || r.navigation_ok !== true || r.keyboard_complete !== true ||
+      typeof r.focus_restored !== 'boolean' || typeof r.horizontal_scroll !== 'boolean' ||
+      !Array.isArray(r.controls) || !r.controls.length ||
+      !r.controls.every(c => c?.id && typeof c.focusable === 'boolean' && typeof c.disabled === 'boolean')) return false;
+  }
+  return expected.size === 0;
 }
 
 async function pressNavigation(page, selector) {
@@ -176,4 +182,22 @@ export function finalizeUiAudit(observations, summary, releaseAuditReport, { bef
   release.read_only_checks_passed = release.conclusive && !findings.length && !release.failed_controls
     && !summary.blocked_calls && !summary.blocked_stuck && !observations.some(o => o.aborted.length);
   return { ...summary, release, controls, findings };
+}
+
+// The registry exposes this read through the capability dispatcher. Only this
+// exact method, unqualified path and input are recognized as a navigation read.
+// All other non-read methods remain command-risk, even if they return an error.
+// The classifier is for local audit evidence, never runtime authorization.
+export function classifyNavigationRequest(method, path, body) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return 'HTTP_READ';
+  if (method === 'POST' && path === '/api/gen2/capabilities/execute') {
+    try {
+      const payload = JSON.parse(String(body));
+      if (payload && Object.keys(payload).length === 2 &&
+          payload.id === 'skill.list' &&
+          payload.input && Object.keys(payload.input).length === 1 &&
+          payload.input.active_only === true) return 'SKILL_LIST_READ';
+    } catch { /* malformed requests must not be exempted */ }
+  }
+  return 'COMMAND_OR_UNKNOWN';
 }

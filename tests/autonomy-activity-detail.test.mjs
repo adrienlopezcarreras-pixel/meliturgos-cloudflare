@@ -99,21 +99,20 @@ test('activity report gathers jobs, ledger, dispatches and WORK from D1', async 
 
 test('the Activité panel reads the detailed feed and the top buttons report their result', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /jfetch\('\/api\/gen2\/autonomy\/activity'\)/);
+  assert.match(page, /fetchJsonWithTimeout\('\/api\/gen2\/autonomy\/activity',\{cache:'no-store'\},12000\)/);
+  assert.match(page,/const d=await readPcActivitySnapshot\(\)/);
   assert.match(page, /id="melFullFeedback"/);
   assert.ok(page.includes("'Cycle MEL',qs('#melFullFeedback'))"), 'Cycle MEL');
-  assert.match(page, /id="max2LaunchFeedback"/);
-  assert.match(page, /autonomyAction\(topMax,[\s\S]*?'MAX2',feedback\)/);
-  assert.match(page, /const feedback=qs\('#max2LaunchFeedback'\)/);
+  assert.doesNotMatch(page, /max2LaunchFeedback|max2MandateDialog/);
+  assert.match(page, /topMax\.onclick=\(\)=>requestMaxLaunch\(topMax,qs\('#melFullFeedback'\)\)/);
+  assert.match(page, /expected_engine:'MAX3_ONLY'/);
+  assert.match(page, /autonomyAction\(topCycle,[\s\S]*?'Cycle MEL'/);
   const api = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
   assert.match(api, /'\/api\/gen2\/autonomy\/activity'/);
 });
 
 test('header buttons follow the real control state and never act during a release pause', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /'MAX2 en attente · Arrêter'/);
-  assert.match(page, /'Lancer MAX2'/);
-  assert.match(page, /max\.disabled=releasePause/);
   assert.match(page, /pause\.disabled=releasePause/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
   assert.match(page, /!awaitingOwnerLaunch&&/);

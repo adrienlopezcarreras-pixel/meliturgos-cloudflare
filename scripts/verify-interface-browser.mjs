@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, objectivePositionRestored } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -16,19 +16,24 @@ const env={MELITURGOS_USER:'local-audit',MELITURGOS_PASSWORD:'local-audit-fixtur
  if(!/^\/assets\/[a-zA-Z0-9/_\-.]+$/.test(path)||path.split('/').includes('..'))return new Response('NOT_FOUND',{status:404});
  try{const bytes=await readFile(new URL('../dist'+path,import.meta.url));return new Response(bytes,{headers:{'content-type':path.endsWith('.webp')?'image/webp':path.endsWith('.png')?'image/png':'application/octet-stream'}});}catch{return new Response('NOT_FOUND',{status:404});}
 }}};
-const requests=[],errors=[],matrix=[],inventories=[];
+const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
  server=createServer(async(req,res)=>{
+  // Observe before dispatch so pending requests cannot evade navigation checks.
+  const path=new URL(req.url,'http://127.0.0.1').pathname;
+  const traffic={method:req.method,path,operation_class:'COMMAND_OR_UNKNOWN'};
+  navigationTraffic.push(traffic);
   try{
    const bytes=[];for await(const chunk of req)bytes.push(chunk);
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
+   traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
-   requests.push({method:req.method,path:new URL(url).pathname,status:result.status});
+   requests.push({...traffic,status:result.status});
    res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
-  }catch(error){requests.push({method:req.method,path:req.url,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
+  }catch(error){requests.push({...traffic,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=spawn(process.env.MEL_TEST_BROWSER_PATH||'chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-first-run','--disable-background-networking','--disable-component-update','--remote-debugging-port=0','--user-data-dir='+join(directory,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe']});
@@ -70,7 +75,7 @@ try{
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -78,6 +83,16 @@ try{
   inventories.push({page:path,...snapshot});
   for(const c of snapshot.controls.filter(c=>!c.accessibleName&&['INPUT','SELECT','TEXTAREA','BUTTON'].includes(c.tag)))record(path,c.id||c.tag+'['+c.index+']','accessible name','Programmatic label available','Missing accessible name','FAIL','inventory.json');record(path,'page','navigate','HTML rendered by production entrypoint',snapshot.heading||snapshot.title,snapshot.title&&snapshot.bodyLength>30&&requests.some(r=>r.path===path&&r.method==='GET'&&r.status===200)?'PASS':'FAIL','inventory.json');
   for(const c of snapshot.controls)record(path,c.id||c.tag+'['+c.index+'] '+c.label,'inventory / functional execution','Function and durable outcome verified',c.disabled?'Disabled; live prerequisites unverified':'Requires functional scenario and live prerequisites','BLOCKED','inventory.json');
+  // Only a control with an observed local effect can replace its inventory
+  // placeholder. Never certify a live/durable command from a UI-only test.
+  const linkLocalReceipt=(control,passed,expected,obtained)=>{
+   if(!control||!passed)return;
+   const name=control.id||control.tag+'['+control.index+'] '+control.label;
+   const row=matrix.find(r=>r.page===path&&r.element===name&&r.action==='inventory / functional execution');
+   if(!row)throw Error('UI_LOCAL_RECEIPT_INVENTORY_MISSING');
+   Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
+  };
+
   if(path==='/'||path==='/professor'){
    const attachmentSelector=path==='/'?'#attachments':'#chatAttachments';
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
@@ -95,36 +110,120 @@ try{
   if(path==='/'){
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
+   const originalTheme=await evaluate('document.documentElement.dataset.theme');
+   const beforeTheme=requests.filter(r=>r.method==='POST').length;
+   const choices=await evaluate(`(()=>{const all=[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')];
+    return [...document.querySelectorAll('[data-mel-theme-choice]')].map(e=>({theme:e.dataset.melThemeChoice,index:all.indexOf(e)}))})()`);
+   for(const choice of choices){
+    const opened=await pointerClick('#themeTrigger');
+    const expanded=await evaluate("document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='true'");
+    const clicked=opened&&expanded&&await pointerClick('[data-mel-theme-choice="'+choice.theme+'"]');
+    const result=await evaluate(`(()=>{const chosen=${JSON.stringify(choice.theme)},buttons=[...document.querySelectorAll('[data-mel-theme-choice]')];
+     return {applied:document.documentElement.dataset.theme===chosen,persisted:localStorage.getItem('mel.theme.v4')===chosen,
+       selected:buttons.filter(e=>e.getAttribute('aria-pressed')==='true').map(e=>e.dataset.melThemeChoice).join()===chosen,
+       closed:document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='false',
+       focus:document.activeElement?.id==='themeTrigger'};})()`);
+    const passed=clicked&&Object.values(result).every(Boolean)&&requests.filter(r=>r.method==='POST').length===beforeTheme;
+    record(path,'theme:'+choice.theme,'real pointer selection','Apply only local theme; selected state, focus and persistence agree',JSON.stringify(result),passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(snapshot.controls.find(c=>c.index===choice.index),passed,'Local theme selection, no server mutation',JSON.stringify(result));
+   }
+   const openTheme=await pointerClick('#themeTrigger');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const escapeTheme=await evaluate("document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='false'&&document.activeElement?.id==='themeTrigger'&&!document.querySelector('#themePanelV3').classList.contains('open')");
+   const noThemePost=requests.filter(r=>r.method==='POST').length===beforeTheme;
+   record(path,'theme:keyboard-dismissal','open and press Escape','Disclosure closes and returns focus without mutation',escapeTheme,openTheme&&escapeTheme&&noThemePost?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(snapshot.controls.find(c=>c.id==='themeTrigger'),openTheme&&escapeTheme&&noThemePost,'Open and dismiss local theme menu',String(escapeTheme));
+   const last=await evaluate('document.documentElement.dataset.theme');
+   await navigateAuditDocument({send,evaluate,pause});
+   const restored=await evaluate('document.documentElement.dataset.theme');
+   record(path,'theme:reload','reload Normal page','Selected theme remains after reload',restored,restored===last?'PASS':'FAIL','browser-results.json');
+   if(choices.some(c=>c.theme===originalTheme)){
+    await pointerClick('#themeTrigger');await pointerClick('[data-mel-theme-choice="'+originalTheme+'"]');
+   }
   }
   if(path==='/professor'){
-   const state=await evaluate("(()=>{const p=document.querySelector('#objectivePanel');const r=p?.getBoundingClientRect();return {fixed:getComputedStyle(p).position==='fixed',visible:!!r?.width&&!!r?.height,right:r?.right,bottom:r?.bottom,viewWidth:innerWidth,viewHeight:innerHeight}})()");
-   record(path,'objective:floating','computed style and layout','Fixed and inside viewport',JSON.stringify(state),state.fixed&&state.visible&&state.right<=state.viewWidth+1&&state.bottom<=state.viewHeight+1?'PASS':'FAIL','browser-results.json');
-   const start=await evaluate("(()=>{const r=document.querySelector('#objectiveDrag').getBoundingClientRect();const p=document.querySelector('#objectivePanel').getBoundingClientRect();return {x:r.left+30,y:r.top+r.height/2,left:p.left,top:p.top}})()");
-   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x,y:start.y});
-   await send('Input.dispatchMouseEvent',{type:'mousePressed',x:start.x,y:start.y,button:'left',clickCount:1});
-   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x-60,y:start.y+35,button:'left',buttons:1});
-   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:start.x-60,y:start.y+35,button:'left',clickCount:1});
-   const moved=await evaluate("(()=>{const r=document.querySelector('#objectivePanel').getBoundingClientRect();return {left:r.left,top:r.top}})()");
-   record(path,'objective:drag','real Chromium pointer drag','Panel moved without repositioning chat',JSON.stringify({start,moved}),Math.abs(moved.left-(start.left-60))<3&&Math.abs(moved.top-(start.top+35))<3?'PASS':'FAIL','browser-results.json');
-   const collapsedClick=await pointerClick('#objectiveCollapse');
-   const collapsed=await evaluate("document.querySelector('#objectivePanel').classList.contains('is-collapsed')");
-   record(path,'objective:collapse','real pointer click','Objective reduced',collapsed,collapsedClick&&collapsed?'PASS':'FAIL','browser-results.json');
-   await pointerClick('#objectiveCollapse');
-   await pointerClick('#objectiveHide');
-   const hidden=await evaluate("document.querySelector('#objectivePanel').hidden&&!document.querySelector('#objectiveShow').hidden");
-   record(path,'objective:hide','real pointer click','Objective hidden and restore available',hidden,hidden?'PASS':'FAIL','browser-results.json');
-   const restoredClick=await pointerClick('#objectiveShow');
-   const reopened=await evaluate("!document.querySelector('#objectivePanel').hidden");
-   record(path,'objective:restore','real pointer click','Objective shown again',reopened,restoredClick&&reopened?'PASS':'FAIL','browser-results.json');
+   // Removed controls are intentionally absent, not a browser exception.
+   // Keep the remaining activity-panel pointer, scroll and reload tests below.
+   const absent=await evaluate("!document.querySelector('#objectivePanel,#objectiveShow,#chatCapabilityHelp,#chatCapRefresh,#councilOwner,#max2MandateDialog')");
+   record(path,'cleanup:retired-panels','inspect Professor UI','All retired controls absent',absent,absent?'PASS':'FAIL','browser-results.json');
+   await navigateAuditDocument({send,evaluate,pause});
+   for(const width of [1440,390,768]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await pause(120);
+    // The full interface deliberately opens on chat. On narrow screens the
+    // quick controls belong to Overview, accessible through the More menu.
+    // Navigate there by actual pointer interaction, not by forcing CSS.
+    if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+     const opened=await pointerClick('#mobileMoreNav');
+     const clicked=opened&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+     const active=await evaluate("document.querySelector('.view.active')?.dataset.panel");
+     record(path,'cleanup:overview-navigation:'+width,'open More and select Overview','Overview active via visible pointer',active,clicked&&active==='overview'?'PASS':'FAIL','browser-results.json');
+     await pause(100);
+    }
+    const state=await evaluate(`(()=>{
+     const mobile=${width!==1440};
+     const start=document.querySelector(mobile?'#mobileStartCycle':'#melFullCycle'),max=document.querySelector(mobile?'#mobileMax':'#melFullMax');
+     const alternate=document.querySelector(mobile?'#melFullMax':'#mobileMax');
+     if(!start||!max||!alternate)return {exists:false};
+     const a=start.getBoundingClientRect(),b=max.getBoundingClientRect();
+     return {exists:true,visible:a.width>0&&a.height>0&&b.width>0&&b.height>0,
+      sameRow:Math.abs(a.top-b.top)<=2,ordered:a.right<=b.left+1&&start.nextElementSibling===max,
+      alternateHidden:!alternate.getClientRects().length,disabled:max.disabled===true,
+      labels:start.textContent.trim()+ ' / '+max.textContent.trim()};
+     })()`);
+    record(path,'cleanup:primary-controls:'+width,'measure real Chromium layout without launching','MEL then MAX in the same row, alternate hidden, MAX fail-closed without live state',JSON.stringify(state),
+     state.exists&&state.visible&&state.sameRow&&state.ordered&&state.alternateHidden&&state.disabled&&state.labels==='Démarrer MEL / Lancer MAX'?'PASS':'FAIL','browser-results.json');
+   }
+   // Replay only a labelled historical notification in the local browser.
+   // No Council action or production command may be invoked.
+   for(const width of [1440,390]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await navigateAuditDocument({send,evaluate,pause});
+    const result=await evaluate(`(()=>{
+     show('chat');
+     const key='council-local-audit-'+${width},at=Date.now();
+     showCoreMessages([{key,title:'Notification historique de test',text:'Exemple local, aucune mission lancée.',at}],at);
+     const notice=document.querySelector('[data-core-key="'+key+'"]'),button=notice?.querySelector('button');
+     if(button?.textContent!=='Voir l’activité')return {opened:false};
+     button.click();
+     const panel=document.querySelector(${width===1440?"'#desktopActivityPanel'":"'#mobileActivityPanel'"});
+     const visible=!!panel?.getClientRects().length&&!panel.hidden;
+     return {opened:visible,view:document.querySelector('.view.active')?.dataset.panel,label:button.textContent};
+    })()`);
+    record(path,'cleanup:historical-notice:'+width,'open Activity from labelled local notification','Surviving Activity panel opens; mobile switches to overview',JSON.stringify(result),
+      result.opened&&result.label==='Voir l’activité'&&(width===1440||result.view==='overview')?'PASS':'FAIL','browser-results.json');
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});
+   const quotaHidden=await evaluate("document.querySelector('#neuronAddDay')?.hidden===true&&!document.querySelector('#neuronAddDay')?.getClientRects().length");
+   record(path,'cleanup:unverified-cloud-quota','inspect initial unverified quota','Extra-day action is hidden until a valid low quota is proven',quotaHidden,quotaHidden?'PASS':'FAIL','browser-results.json');
+   // Real keyboard navigation within Development/Manual consultation.
+   // Preview only: no work job, model consultation or control command.
+   const beforeWork=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length;
+   const moreOpened=await pointerClick('#mobileMoreNav');
+   const workOpened=moreOpened&&await pointerClick('#mobileMoreMenu [data-open-mode="development"]');
+   const privacy=await evaluate(`(()=>{const dev=document.querySelector('[data-mode-panel="development"]');return {
+     visible:!!dev?.getClientRects().length&&!dev.hidden,consent:!!document.querySelector('#workComputerInterpretConsent'),
+     noCouncil:!document.querySelector('#workComputerShareText'),noStaticProgress:!dev?.textContent.includes('Cycle d’évolution'),
+     checkboxOff:document.querySelector('#workComputerInterpretConsent')?.checked===false};})()`);
+   record(path,'cleanup:work-privacy','open Development from visible menu','Work visible with explicit interpretation consent and no Council sharing/static progress',JSON.stringify(privacy),
+     workOpened&&privacy.visible&&privacy.consent&&privacy.noCouncil&&privacy.noStaticProgress&&privacy.checkboxOff?'PASS':'FAIL','browser-results.json');
+   await evaluate("document.querySelector('#melUnifiedTabs [data-mode=development]').focus()");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
+   const consultation=await evaluate(`(()=>{const tab=document.querySelector('#melUnifiedTabs [data-mode="meeting"]');
+     return document.activeElement===tab&&tab.getAttribute('aria-selected')==='true'&&
+       !!document.querySelector('[data-mode-panel="meeting"]')?.getClientRects().length&&
+       document.querySelector('[data-mode-panel="development"]')?.hidden===true;})()`);
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+   const returned=await evaluate("document.activeElement?.dataset.mode==='development'&&document.activeElement.getAttribute('aria-selected')==='true'&&document.querySelector('[data-mode-panel=meeting]').hidden===true");
+   const mutations=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length-beforeWork;
+   record(path,'cleanup:development-keyboard','ArrowLeft and ArrowRight through tabs','Keyboard focus and selected panel agree, no job or consultation submitted',JSON.stringify({consultation,returned,mutations}),
+     consultation&&returned&&mutations===0?'PASS':'FAIL','browser-results.json');
    await navigateAuditDocument({send,evaluate,pause});
    await pause(100);
-   const persisted=objectivePositionRestored(moved,await evaluate(`(()=>{
-    const p=document.querySelector('#objectivePanel'),r=p?.getBoundingClientRect();
-    let stored;
-    try{stored=JSON.parse(localStorage.getItem('mel-professor-objective-float-v1'));}catch{}
-    return {visible:!!r?.width&&!!r?.height&&!p.hidden&&getComputedStyle(p).visibility==='visible',left:r?.left,top:r?.top,stored};
-   })()`));
-   record(path,'objective:persistence','reload after drag','Stored position restored',persisted,persisted?'PASS':'FAIL','browser-results.json');
   }
   if(path==='/professor'){
    for(const view of await evaluate('[...document.querySelectorAll("#nav [data-view]")].map(e=>e.dataset.view)')){
@@ -132,6 +231,36 @@ try{
     if(!clicked){await pointerClick('#mobileMoreNav');clicked=await pointerClick('#mobileMoreMenu [data-jump="'+view+'"]');}
     const result=await evaluate(`({active:document.querySelector('.view.active')?.dataset.panel,title:document.querySelector('#viewTitle')?.textContent})`);
     record(path,'navigation:'+view,'visible browser pointer click','Requested section visible',result.active,clicked&&result.active===view?'PASS':'FAIL','browser-results.json');
+   }
+   // Exercise actual secondary navigation controls rather than treating an
+   // inventory entry as a failed or untested live operation.
+   const beforeNav=navigationTraffic.length;
+   const navigationEffects=()=>{
+    const traffic=navigationTraffic.slice(beforeNav);
+    return {
+     commandRisk:traffic.filter(r=>r.operation_class==='COMMAND_OR_UNKNOWN').length,
+     registryReads:traffic.filter(r=>r.operation_class==='SKILL_LIST_READ').length
+    };
+   };
+   const openMore=await pointerClick('#mobileMoreNav');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const closedMore=await evaluate("document.querySelector('#mobileMoreMenu').hidden&&document.querySelector('#mobileMoreNav').getAttribute('aria-expanded')==='false'&&document.activeElement?.id==='mobileMoreNav'");
+   const escapeEffects=navigationEffects();
+   const morePassed=openMore&&closedMore&&escapeEffects.commandRisk===0;
+   record(path,'cleanup:more-keyboard','open Plus and press Escape','Menu closes, focus stays on trigger, no command-risk request',JSON.stringify({closedMore,...escapeEffects}),morePassed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(snapshot.controls.find(c=>c.id==='mobileMoreNav'),morePassed,'Local menu opens and dismisses by keyboard',String(closedMore));
+   for(const [view,label] of [['skills','Compétences'],['roadmap','Feuille de route'],['connections','Connexions'],['diagnostics','Diagnostic'],['lora','Entraînement']]){
+    const opened=await pointerClick('#mobileMoreNav');
+    const clicked=opened&&await pointerClick('#mobileMoreMenu [data-jump="'+view+'"]');
+    const result=await evaluate(`({active:document.querySelector('.view.active')?.dataset.panel,
+      closed:document.querySelector('#mobileMoreMenu').hidden,focus:document.activeElement?.id==='mobileMoreNav'})`);
+    await pause(100);
+    const effects=navigationEffects();
+    const receipt={...result,...effects};
+    const passed=clicked&&result.active===view&&result.closed&&result.focus&&effects.commandRisk===0;
+    record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed, focus restored; no command-risk request (exact registry read allowed)',JSON.stringify(receipt),passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(receipt));
    }
    await pointerClick('#nav [data-view="chat"]');await pointerClick('#melRoleCode');await pause(100);
    const codeAlone=await evaluate("document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleStatus').getClientRects().length>0&&document.querySelector('#chatLoraMode').getClientRects().length===0&&document.querySelector('#melLocalChat').getClientRects().length===0");
@@ -213,13 +342,15 @@ try{
   const shot=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(output,(path==='/'?'normal':path.slice(1).replaceAll('/','-'))+'.png'),Buffer.from(shot.data,'base64'));
  }
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
- for(const feature of ['MAX persistence after release','Council real models','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
- await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));
+ for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
+ await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));await writeFile(join(output,'navigation-traffic.json'),JSON.stringify(navigationTraffic,null,2));
  const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,external_network_blocked:true,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
  await writeFile(join(output,'matrix.md'),'# Local Chromium interface audit\n\nLocal UI only; blocked integrations are never certified.\n\nPage | Élément | Action | Résultat attendu | Résultat obtenu | PASS/FAIL/BLOCKED | Preuve\n--- | --- | --- | --- | --- | --- | ---\n'+matrix.map(r=>[r.page,r.element,r.action,r.expected,r.obtained,r.status,r.proof].map(cell).join(' | ')).join('\n')+'\n');
  console.log(JSON.stringify({output,controls:inventories.reduce((n,p)=>n+p.controls.length,0),passed:matrix.filter(r=>r.status==='PASS').length,failed:matrix.filter(r=>r.status==='FAIL').length,blocked:matrix.filter(r=>r.status==='BLOCKED').length,errors:errors.length}));
+ // No raw page or provider content in CI output; publish failing contract identifiers only.
+ for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
  ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/max2-cutover-readonly-evidence.yml'
       - 'scripts/read-max2-cutover-evidence.mjs'
+      - 'scripts/read-max2-historical-mission.mjs'
+      - 'tests/max2-historical-mission-readonly.test.mjs'
       - 'scripts/read-max2-worker-budget-cap.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'scripts/read-autonomy-d1-evidence.mjs'
@@ -19,6 +21,7 @@ on:
         options:
           - METERED_CLOUD
           - LOCAL_ONLY
+          - HISTORICAL_MISSION
 
 permissions:
   contents: read
@@ -40,7 +43,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
-      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs
+      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs tests/max2-historical-mission-readonly.test.mjs
   contract:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
@@ -53,7 +56,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
-      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs
+      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs tests/max2-historical-mission-readonly.test.mjs
   observe:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     needs: contract
@@ -86,6 +89,9 @@ jobs:
           case "$MAX2_DIAGNOSTIC_POLICY" in
             METERED_CLOUD) args=() ;;
             LOCAL_ONLY) args=(--local-only) ;;
+            HISTORICAL_MISSION)
+              node scripts/read-max2-historical-mission.mjs | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
+              exit 0 ;;
             *)
               printf '%s\n' '{"ok":false,"code":"CUTOVER_DIAGNOSTIC_POLICY_INVALID","observation_attempted":false,"activation_authorized":false,"production_readiness":false}' | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
               exit 1

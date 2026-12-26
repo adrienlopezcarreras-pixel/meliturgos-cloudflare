@@ -187,7 +187,7 @@ test('registry input preflight rejects the observed skip-plus-pins error before 
 });
 
 
-test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages gated and production unchanged', async () => {
+test('isolated preview keeps MAX2 retired while preserving resource isolation', async () => {
   const workflow = await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml', import.meta.url), 'utf8');
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const preview = config.env.preview.vars;
@@ -195,11 +195,13 @@ test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages g
   assert.equal(preview.MEL_RUNTIME_ENV, 'preview');
   assert.equal(preview.MEL_PREVIEW_ISOLATED, 'true');
   assert.equal(preview.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(preview.MEL_MAX2_RETIRED, 'true');
   assert.equal(preview.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
   assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED, 'true');
   assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_MAX2_RETIRED, 'true');
   assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
 
@@ -208,7 +210,7 @@ test('isolated preview explicitly selects MAX2_ONLY while keeping proof stages g
   assert.ok(proofStart >= 0 && proofEnd > proofStart);
   const proof = workflow.slice(proofStart, proofEnd);
   assert.ok(proof.includes("if(control?.paused!==true) throw new Error('PREVIEW_AUTONOMY_NOT_PAUSED_BEFORE_PROOF')"));
-  assert.ok(proof.includes("code==='MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED'"));
+  assert.ok(proof.includes("['MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED','MAX2_RETIRED'].includes(code)"));
   assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=false\\n')"));
   assert.ok(proof.includes("fs.appendFileSync(process.env.GITHUB_OUTPUT,'enabled=true\\n')"));
   assert.ok(proof.includes('PREVIEW_MAX2_DISABLED_BY_DESIGN'));
@@ -268,13 +270,14 @@ test('preview UI smoke reports the failing read-only endpoint without exposing r
   assert.doesNotMatch(smoke, /cat "\$body"|--retry|--data/);
 });
 
-test('isolated Teacher preview explicitly enables MAX with cleanup armed before mutation',async()=>{
+test('isolated Teacher preview skips all activation when retirement is reported',async()=>{
  const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
  const start=workflow.indexOf('      - name: Prove preview is paused then enable isolated autonomy proof');
  const end=workflow.indexOf('      - name: Run isolated GEN2-42 sourced watch proof',start);
  const s=workflow.slice(start,end);
  assert.ok(s.includes('/api/gen2/autonomy/owner-max"'));
  assert.ok(s.includes("--data '{\"enabled\":true}'"));
+ assert.ok(s.includes("['MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED','MAX2_RETIRED'].includes(code)"));
  assert.doesNotMatch(s,/\/api\/gen2\/autonomy\/resume"|--retry/);
  assert.ok(s.includes('PREVIEW_MAX2_DEPLOYED_SHA_UNVERIFIED'));
  assert.ok(s.includes('PREVIEW_EXISTING_MANDATE_OR_REPAIR'));

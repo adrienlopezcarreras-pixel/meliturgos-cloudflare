@@ -37,7 +37,7 @@ export function melReceiptNotice(data) {
     const row = Array.isArray(data.tool_results) && data.tool_results.length === 1 ? data.tool_results[0] : null;
     return data.ok === true && data.operation_ok === true && !data.stream_error
       && row?.capability === 'autonomy.status' && row.status === 'SUCCEEDED'
-      ? 'État de MAX2 lu par CORE.' : 'Lecture de MAX2 non confirmée.';
+      ? 'État de MAX lu par CORE.' : 'Lecture de MAX non confirmée.';
   }
   if (data?.response_mode !== 'capability-receipt') return '';
   const rows = Array.isArray(data.tool_results) ? data.tool_results : [];

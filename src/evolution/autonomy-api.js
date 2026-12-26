@@ -1,3 +1,4 @@
+import { max3ObservedLaunchControlMatches } from './max3-browser-launch-binding.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 import {signedLocalLaunch} from './max2-owner-local-launch.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
@@ -12,7 +13,7 @@ import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from './autonomy-runtime-lease.js';
-import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
+import { max2OnlyDisabledReason, max2OnlyRuntime, max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from './max2-runtime-handoff.js';
 import { readAutonomyControl,postReleaseMax2Pause } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot, isMax2ReceiptMission, max2CutoverClockExpiredOnly } from './max2-owner-cutover.js';
 import { createMax2OwnerActionRequest, readMax2OwnerActionRequest } from './max2-owner-action-request.js';
@@ -110,11 +111,12 @@ function readRuntimeConfiguration(env, control) {
   const deployed = validSha(env?.MEL_DEPLOYED_GIT_SHA) ||
     validSha(typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : null);
   const approved = validSha(control?.launch_approved_sha);
+  const retired = max2ProductionRetired(env);
   return {
-    engine: max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
-    runtime_enabled: env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
-    local_runtime_enabled: env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
-    disabled_reason: max2OnlyDisabledReason(env),
+    engine: retired ? MAX2_RETIRED : max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
+    runtime_enabled: !retired && env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
+    local_runtime_enabled: !retired && env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
+    disabled_reason: retired ? MAX2_RETIRED : max2OnlyDisabledReason(env),
     deployed_sha: deployed,
     launch_approved_sha: approved,
     sha_match: deployed && approved ? deployed === approved : null,
@@ -263,6 +265,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   let signed=null;
   if(ownerDispatch){
+    if(max2LegacyExecutionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     signed=await signedLocalLaunch(request,env,readRuntimeConfiguration(env,null).deployed_sha);
     if(!signed)return Response.json({ok:false,code:'SIGNED_OWNER_DISPATCH_REQUIRED'},{status:403});
   }else{
@@ -322,6 +325,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isMax2Repair) {
+    if(max2LegacyExecutionRetired(env))return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     // Separate owner-authenticated candidate operation. This route never
     // calls prepareLaunch or schedules a runtime tick.
     const {handleMax2RepairOwnerRequest}=await import('./max2-repair-revision.js');
@@ -389,6 +393,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isNextMission || isDeleteMission) {
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
+    if (isNextMission && max2ProductionRetired(env))
+      return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     const repo = repository || new D1DevJobRepository(env.DB);
     const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
 
@@ -700,6 +706,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   if (isMax) {
     const body = signed?.body ?? await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
+    // UI clients may bind an action to the expected engine. Never launch a
+    // different generation after a stale read or deployment change.
+    if(Object.hasOwn(body||{},'expected_engine')&&(body.expected_engine!=='MAX3_ONLY'||env?.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'))
+      return Response.json({ok:false,code:'MAX_ENGINE_CHANGED'},{status:409,headers:{'cache-control':'no-store'}});
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
     const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
     const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
@@ -743,6 +753,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    // A stale browser launch cannot undo a STOP or a changed owner decision.
+    // The existing expected_updated_at CAS still fences changes during prep.
+    // A STOP request remains unbound so it cannot be trapped by stale state.
+    if(enabled&&body?.expected_engine==='MAX3_ONLY'&&!max3ObservedLaunchControlMatches(body,current))
+      return reviewRefusal('MAX3_LAUNCH_CONTROL_CHANGED');
     // A release command must never undo a STOP, overwrite the deployment
     // in progress, or consume the same signed launch twice.
     if(signed && ((current.owner_stopped && !postReleaseMax2Pause(current)) ||

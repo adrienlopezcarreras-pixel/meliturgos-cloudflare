@@ -1,3 +1,5 @@
+import { hasReceiptHistory, isMax2ReceiptMission } from './max2-job-identity.js';
+export { isMax2ReceiptMission } from './max2-job-identity.js';
 // Single-mission MAX2 pilot authorization. The owner-facing API must pass the
 // existing authenticated launch gate; this record is not a second control table.
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
@@ -46,15 +48,7 @@ export function sealMax2OwnerCutover(request,control,{approvedAt=control.updated
 }
 // A damaged MAX2 journal is not proof of an untouched legacy mission.
 // Empty arrays remain compatible with clean candidate initialization.
-const hasReceiptHistory=v=>v!=null&&(!Array.isArray(v)||v.length>0);
-export function isMax2ReceiptMission(job){
- const j=job?.result_json,dag=j?.work_dag;
- return Boolean(j?.max2_repair_revision!=null||hasReceiptHistory(j?.max2_repair_archive)||dag?.max2_authority||
- ['LOCAL_ONLY','METERED_CLOUD'].includes(dag?.max2_execution_policy)||
- (Array.isArray(dag?.nodes)&&dag.nodes.some(n=>n?.local_receipt||n?.payload?.schema==='mel.max2.receipt-step/v1'))||
- j?.implementation_proposal?.max2_receipt_proof||j?.bridge_preparation?.max2_receipt_proof||j?.max2_implementation_intent||
- hasReceiptHistory(j?.max2_local_journal)||hasReceiptHistory(j?.max2_provider_journal));
-}
+
 function jobMatches(job,grant){
  const b=job?.result_json?.teacher_bridge;
  return job?.id===grant.jobId&&job.requested_by==='mel-autonomy'&&b?.status==='ANSWERED'&&

@@ -54,6 +54,7 @@ test('full runner emits bounded real file timings without changing failure statu
  mkdirSync(join(cwd,'tests'));
  const runner=join(cwd,'runner.mjs');
  writeFileSync(runner,fs.readFileSync('scripts/run-tests.mjs','utf8'));
+ writeFileSync(join(cwd,'test-file-deadline.mjs'),fs.readFileSync('scripts/test-file-deadline.mjs','utf8'));
  writeFileSync(join(cwd,'tests/a.test.mjs'),"import test from 'node:test'; test('pass',()=>{});\n");
  writeFileSync(join(cwd,'tests/b.test.mjs'),"import test from 'node:test'; test('fail',()=>{throw Error('fixture failure')});\n");
  // Explicitly reproduce the outer node:test private IPC environment.
@@ -88,6 +89,7 @@ test('reviewed opt-in pair preserves complete ordered TAP, failures and exact-on
  source=source.replace(/const reviewedParallelPairs = \[[\s\S]*?\n\];/,'const reviewedParallelPairs = '+JSON.stringify([pair])+';');
  assert.ok(source.includes(JSON.stringify([pair])));
  writeFileSync(runner,source);
+ writeFileSync(join(cwd,'test-file-deadline.mjs'),fs.readFileSync('scripts/test-file-deadline.mjs','utf8'));
  names.forEach((name,i)=>writeFileSync(join(cwd,name),sources[i]));
  const run=patch=>spawnSync(process.execPath,[runner],{cwd,encoding:'utf8',env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',MEL_CI_TEST_PARALLEL:'2',NODE_TEST_CONTEXT:'child-v8',...patch},timeout:15000,maxBuffer:2*1024*1024});
  function verify(result,parallel){
