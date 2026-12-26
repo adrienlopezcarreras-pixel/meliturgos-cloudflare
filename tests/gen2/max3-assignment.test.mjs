@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
+import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 import { Max3MissionJournal } from '../../src/max3/mission-journal.js';
 
 function request(path, body, authenticated = true) {
@@ -32,7 +33,8 @@ async function fixture(fn, { createJob = true, roadmapId = 'MEL-LIFE-01' } = {})
   try {
     const env = { DB: db, MELITURGOS_USER: 'owner', MELITURGOS_PASSWORD: 'password',
       MEL_AUTONOMY_ENGINE: 'MAX3_ONLY', MAX3_ASSIGNMENT_ENABLED: 'true',
-      MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_GITHUB_BRANCH: 'candidate/mel-clean-autonomy' };
+      MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_GITHUB_BRANCH: 'candidate/mel-clean-autonomy',
+      MAX3_GIT_SIGNER_FINGERPRINT:'SHA256:'+'x'.repeat(43) };
     const repository = new D1DevJobRepository(db);
     await repository.init();
     await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
@@ -404,7 +406,7 @@ test('MAX3 asks Qwen for the scoped audit edit using source pinned to the approv
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 1);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-async function prepareAuditGit(context, { source, sha, beforeGit } = {}) {
+async function prepareAuditGit(context, { source, sha, beforeGit, expectNoCommand=false } = {}) {
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
@@ -422,6 +424,11 @@ async function prepareAuditGit(context, { source, sha, beforeGit } = {}) {
   await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.engine_version','1.5.52') WHERE id='pc-1'").run();
   if (beforeGit) await beforeGit();
   const gitTick = runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  if(expectNoCommand) {
+    const outcome=await gitTick;
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+    return {outcome};
+  }
   let gitCommand;
   for (let i = 0; i < 100; i++) {
     gitCommand = await db.prepare('SELECT * FROM computer_commands WHERE id<>? LIMIT 1').bind(command.id).first();
@@ -439,11 +446,13 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   assert.equal(plan.steps[0].action, 'sovereignty.source_control.max3_audit');
   assert.equal(plan.steps[0].payload.max3_base_sha, 'c'.repeat(40));
   assert.equal(plan.steps[0].payload.max3_worker_sha, 'a'.repeat(40));
+  assert.equal(plan.steps[0].payload.max3_signer_fingerprint, env.MAX3_GIT_SIGNER_FINGERPRINT);
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, gitCommand.id);
   const result = await maybeHandleComputerApi(deviceRequest('result', { command_id: gitCommand.id, ok: true, result: {
     outputs: [{ action: 'sovereignty.source_control.max3_audit', commit_sha: 'd'.repeat(40),
       base_sha: 'c'.repeat(40), worker_sha: 'a'.repeat(40), path: 'src/diagnostics/domain-audit.js',
-      tests: ['max3-audit-regression', 'domain-audit'], result_ref: `refs/max3/${gitCommand.id}` }],
+      tests: ['max3-audit-regression', 'domain-audit'], result_ref: `refs/max3/${gitCommand.id}`,
+      signature_verified:true, signer_fingerprint:env.MAX3_GIT_SIGNER_FINGERPRINT }],
   } }), env);
   assert.equal(result.status, 200);
   const finished = await gitTick;
@@ -468,6 +477,7 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   assert.equal(report.reported_parent_sha, 'c'.repeat(40));
   assert.equal(report.git_command_id, gitCommand.id);
   assert.equal(report.ci_verified, false);
+  assert.deepEqual(report.git_signature,{source:'COMPANION',reported_verified:true,signer_fingerprint:env.MAX3_GIT_SIGNER_FINGERPRINT,independently_verified:false});
   assert.equal(report.physical_qualification_verified, false);
   assert.ok(report.tests_reported.every(item => item.source === 'COMPANION' && !item.independently_verified));
   const replay = await runAutonomyRuntimeTick(env, { repository });
@@ -488,6 +498,36 @@ test('MAX3 routes the saved Qwen edit to one fenced git command and reports its 
   await assert.rejects(runAutonomyRuntimeTick(env, { repository }), { code: 'MAX3_JOURNAL_RECONCILIATION_REQUIRED' });
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 2);
 }, { roadmapId: 'MEL-AUDIT-03' }));
+
+test('MAX3 refuses to queue Git until the owner provisions an expected signer', () => fixture(async context => {
+  const {outcome}=await prepareAuditGit(context,{expectNoCommand:true,beforeGit:async ()=>{
+    delete context.env.MAX3_GIT_SIGNER_FINGERPRINT;
+  }});
+  assert.equal(outcome.status,'MAX3_GIT_SIGNER_REQUIRED');
+}, {roadmapId:'MEL-AUDIT-03'}));
+
+test('MAX3 refuses an already reserved Git command after the expected signer changes', () => fixture(async context => {
+  const {gitTick,gitCommand,deviceRequest}=await prepareAuditGit(context);
+  context.env.MAX3_GIT_SIGNER_FINGERPRINT='SHA256:'+'y'.repeat(43);
+  const claim=await (await maybeHandleComputerApi(deviceRequest('commands'),context.env)).json();
+  assert.equal(claim.command,null);
+  assert.equal(claim.blocked_command.id,gitCommand.id);
+  assert.equal((await gitTick).status,'MAX3_GIT_FAILED');
+}, {roadmapId:'MEL-AUDIT-03'}));
+
+test('MAX3 refuses a reported Git success without the pinned signature evidence', () => fixture(async context => {
+  const {env,repository}=context;
+  const {gitTick,gitCommand,deviceRequest}=await prepareAuditGit(context);
+  assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'),env)).json()).command.id,gitCommand.id);
+  const response=await maybeHandleComputerApi(deviceRequest('result',{command_id:gitCommand.id,ok:true,result:{
+    outputs:[{action:'sovereignty.source_control.max3_audit',commit_sha:'d'.repeat(40),base_sha:'c'.repeat(40),
+      worker_sha:'a'.repeat(40),path:'src/diagnostics/domain-audit.js',tests:['max3-audit-regression','domain-audit'],
+      result_ref:`refs/max3/${gitCommand.id}`,signature_verified:true,signer_fingerprint:'SHA256:'+'y'.repeat(43)}]
+  }}),env);
+  assert.equal(response.status,200);
+  assert.equal((await gitTick).status,'MAX3_GIT_RESULT_INVALID');
+  assert.equal((await repository.get('max3-assignment-test')).result_json.max3_git_result,undefined);
+}, {roadmapId:'MEL-AUDIT-03'}));
 
 test('MAX3 git admission and running authority do not depend on inference readiness', () => fixture(async context => {
   const { db, env } = context;
@@ -534,6 +574,8 @@ export function auditChat(events, { now }) {
   git(repo, 'remote', 'add', 'fixture', remote);
   git(repo, 'push', 'fixture', 'candidate/mel-clean-autonomy');
   git(repo, 'config', `url.${pathToFileURL(remote).href}.insteadOf`, 'https://github.com/owner/repo.git');
+  const signer=await makeFixtureSigner(dir,repo);
+  context.env.MAX3_GIT_SIGNER_FINGERPRINT=signer.fingerprint;
   const { gitTick, gitCommand, deviceRequest } = await prepareAuditGit(context, { source, sha,
     beforeGit: async () => {
       await context.db.prepare(`UPDATE computer_devices SET metadata=json_set(metadata,
@@ -545,6 +587,7 @@ export function auditChat(events, { now }) {
   const p = JSON.parse(gitCommand.plan_json).steps[0].payload;
   const proof = await executeMax3AuditEdit({ repoRoot: repo, repository: p.repository, branch: p.branch,
     baseSha: p.max3_base_sha, workerSha: p.max3_worker_sha, commandId: gitCommand.id, proposal: p.proposal,
+    expectedSignerFingerprint:p.max3_signer_fingerprint,
     assertAuthority: async () => {
       const state = await maybeHandleComputerApi(deviceRequest(`control-state?command_id=${gitCommand.id}`), context.env);
       return state.ok && (await state.json()).permitted === true;

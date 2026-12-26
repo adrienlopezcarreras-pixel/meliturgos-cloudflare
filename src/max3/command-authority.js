@@ -50,6 +50,11 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
     const task = await prepareRoadmapTask(new D1DevJobRepository(db), raw.id);
     if (JSON.stringify(task) !== JSON.stringify(assignment.task))
       return denied('MAX3_ASSIGNMENT_STALE');
+    if (isGit && (typeof env.MAX3_GIT_SIGNER_FINGERPRINT !== 'string' ||
+        env.MAX3_GIT_SIGNER_FINGERPRINT !== env.MAX3_GIT_SIGNER_FINGERPRINT.trim() ||
+        !/^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/.test(env.MAX3_GIT_SIGNER_FINGERPRINT) ||
+        p.max3_signer_fingerprint !== env.MAX3_GIT_SIGNER_FINGERPRINT))
+      return denied('MAX3_GIT_SIGNER_REQUIRED');
     if (isGit && (task.roadmapId !== 'MEL-AUDIT-03' ||
         p.repository !== assignment.repository || p.branch !== assignment.base_ref ||
         !result?.max3_coder_result?.proposal ||

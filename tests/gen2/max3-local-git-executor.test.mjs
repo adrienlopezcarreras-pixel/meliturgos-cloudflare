@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
+import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
 
 const originalLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
 const correctedLine = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
@@ -42,12 +43,13 @@ export function auditChat(events, { now }) {
   run(repo, 'remote', 'add', 'fixture', remote);
   run(repo, 'push', 'fixture', 'candidate/test');
   run(repo, 'config', `url.${pathToFileURL(remote).href}.insteadOf`, 'https://github.com/test/repo.git');
-  return { repo, remote, baseSha };
+  const signer=await makeFixtureSigner(root,repo);
+  return { repo, remote, baseSha, root, signer };
 }
 
 function options(f, assertAuthority = async () => true) {
   return { repoRoot: f.repo, repository: 'test/repo', branch: 'candidate/test', baseSha: f.baseSha,
-    workerSha: 'a'.repeat(40), commandId, assertAuthority,
+    workerSha: 'a'.repeat(40), commandId, assertAuthority, expectedSignerFingerprint:f.signer.fingerprint,
     proposal: { base_sha: f.baseSha, worker_sha: 'a'.repeat(40),
       path: 'src/diagnostics/domain-audit.js', before: originalLine, after: correctedLine } };
 }
@@ -58,6 +60,9 @@ test('MAX3 adapter tests the scoped edit before committing directly on the expec
   assert.equal(run(f.repo, 'rev-parse', `${result.result_ref}^`), f.baseSha);
   assert.equal(run(f.repo, 'rev-parse', result.result_ref), result.commit_sha);
   assert.deepEqual(result.tests, ['max3-audit-regression', 'domain-audit']);
+  assert.equal(result.signature_verified,true);
+  assert.equal(result.signer_fingerprint,f.signer.fingerprint);
+  assert.equal(run(f.repo,'show','-s','--format=%G?%n%GF',result.commit_sha),`G\n${f.signer.fingerprint}`);
   assert.deepEqual(run(f.repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', result.commit_sha).split('\n'),
     ['src/diagnostics/domain-audit.js']);
   assert.ok((await readFile(path.join(f.repo, 'src/diagnostics/domain-audit.js'), 'utf8')).includes(originalLine));
@@ -125,7 +130,8 @@ test('MAX3 rechecks tests before accepting a recorded commit', async t => {
   const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
   await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine));
   run(f.repo, 'add', 'src/diagnostics/domain-audit.js');
-  run(f.repo, 'commit', '-m', 'unverified');
+  run(f.repo, 'commit', '-S', '-m', 'fix(audit): exclude future chat events',
+    '-m','Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>');
   const commit = run(f.repo, 'rev-parse', 'HEAD');
   run(f.repo, 'update-ref', `refs/max3/${commandId}`, commit);
   await assert.rejects(executeMax3AuditEdit(options(f)), { code: 'MAX3_LOCAL_COMMAND_FAILED' });
@@ -137,7 +143,8 @@ test('MAX3 rejects a test that changes the recorded source during reconciliation
   const file = path.join(f.repo, 'src/diagnostics/domain-audit.js');
   await writeFile(file, (await readFile(file, 'utf8')).replace(originalLine, correctedLine));
   run(f.repo, 'add', 'src/diagnostics/domain-audit.js');
-  run(f.repo, 'commit', '-m', 'unverified');
+  run(f.repo, 'commit', '-S', '-m', 'fix(audit): exclude future chat events',
+    '-m','Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>');
   const commit = run(f.repo, 'rev-parse', 'HEAD');
   run(f.repo, 'update-ref', `refs/max3/${commandId}`, commit);
   await assert.rejects(executeMax3AuditEdit(options(f)),
@@ -285,7 +292,7 @@ test('Companion child executes through the stdin authority protocol', async t =>
   input.workerSha = workerSha;
   input.proposal.worker_sha = workerSha;
   const payload = { repository: input.repository, branch: input.branch, max3_base_sha: input.baseSha,
-    max3_worker_sha: workerSha, proposal: input.proposal };
+    max3_worker_sha: workerSha, proposal: input.proposal, max3_signer_fingerprint:f.signer.fingerprint };
   const child = spawn(process.execPath, [path.join(f.repo, 'scripts/max3-git-companion.mjs')],
     { cwd: f.repo, stdio: ['pipe', 'pipe', 'pipe'] });
   const closed = new Promise(resolve => child.once('close', resolve));
@@ -304,4 +311,113 @@ test('Companion child executes through the stdin authority protocol', async t =>
   assert.ok(checks >= 5);
   assert.equal(result.action, 'sovereignty.source_control.max3_audit');
   assert.equal(run(f.repo, 'rev-parse', `${result.result_ref}^`), f.baseSha);
+});
+
+test('MAX3 refuses missing or mismatched signer before creating any worktree or ref',async t=>{
+  const f=await fixture(t);
+  await assert.rejects(executeMax3AuditEdit({...options(f),expectedSignerFingerprint:undefined}),{code:'MAX3_GIT_SIGNER_REQUIRED'});
+  const other='SHA256:'+'x'.repeat(43);
+  await assert.rejects(executeMax3AuditEdit({...options(f),expectedSignerFingerprint:other}),{code:'MAX3_GIT_SIGNER_MISMATCH'});
+  assert.equal(run(f.repo,'worktree','list','--porcelain').match(/^worktree /gm).length,1);
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)',`refs/max3/${commandId}`),'');
+});
+
+test('MAX3 refuses an exact but unsigned recorded commit',async t=>{
+  const f=await fixture(t);
+  const file=path.join(f.repo,'src/diagnostics/domain-audit.js');
+  await writeFile(file,(await readFile(file,'utf8')).replace(originalLine,correctedLine));
+  run(f.repo,'add','src/diagnostics/domain-audit.js');
+  run(f.repo,'commit','--no-gpg-sign','-m','fix(audit): exclude future chat events',
+    '-m','Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>');
+  const sha=run(f.repo,'rev-parse','HEAD');
+  run(f.repo,'update-ref',`refs/max3/${commandId}`,sha);
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
+  assert.equal(run(f.repo,'rev-parse',`refs/max3/${commandId}`),sha);
+});
+
+test('MAX3 refuses a different signing key before attempting to sign',async t=>{
+  const f=await fixture(t), original=f.signer;
+  const other=await makeFixtureSigner(f.root,f.repo,'other-signing');
+  // Keep the approved fingerprint but select a different local key.
+  run(f.repo,'config','max3.signerFingerprint',original.fingerprint);
+  assert.notEqual(other.fingerprint,original.fingerprint);
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNER_MISMATCH'});
+  assert.equal(run(f.repo,'worktree','list','--porcelain').match(/^worktree /gm).length,1);
+});
+
+test('MAX3 refuses a valid signed exact edit without the required co-author',async t=>{
+  const f=await fixture(t);
+  const file=path.join(f.repo,'src/diagnostics/domain-audit.js');
+  await writeFile(file,(await readFile(file,'utf8')).replace(originalLine,correctedLine));
+  run(f.repo,'add','src/diagnostics/domain-audit.js');
+  run(f.repo,'commit','-S','-m','fix(audit): exclude future chat events');
+  const sha=run(f.repo,'rev-parse','HEAD');
+  assert.equal(run(f.repo,'show','-s','--format=%G?',sha),'G');
+  run(f.repo,'update-ref',`refs/max3/${commandId}`,sha);
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
+});
+
+test('MAX3 rechecks the configured signer after the last authority callback',async t=>{
+  const f=await fixture(t);
+  let checks=0;
+  await assert.rejects(executeMax3AuditEdit(options(f,async ()=>{
+    if(++checks===6)run(f.repo,'config','max3.signerFingerprint','SHA256:'+'y'.repeat(43));
+    return true;
+  })),{code:'MAX3_GIT_SIGNER_MISMATCH'});
+  assert.equal(run(path.join(f.repo,'.git','max3-worktrees',commandId),'rev-parse','HEAD'),f.baseSha);
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)',`refs/max3/${commandId}`),'');
+});
+
+test('MAX3 also creates and verifies a real OpenPGP signature with an exact disposable key', {skip:process.platform==='win32'}, async t=>{
+  const f=await fixture(t);
+  const home=path.join(f.root,'gnupg');
+  await mkdir(home,{mode:0o700});
+  const old=process.env.GNUPGHOME;
+  process.env.GNUPGHOME=home;
+  const gpg=(...args)=>execFileSync('gpg',args,{cwd:f.root,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  try {
+    try {
+      gpg('--batch','--pinentry-mode','loopback','--passphrase','','--quick-generate-key','MAX3 CI <max3@localhost>','ed25519','sign','1d');
+    } catch (error) {
+      // The local sandbox can forbid the agent socket. Hosted Linux CI
+      // must run the real fixture and cannot skip a failed key generation.
+      if(process.env.GITHUB_ACTIONS!=='true' && /No agent running/.test(String(error.stderr))) {
+        t.skip('Local environment cannot start gpg-agent; hosted CI required');
+        return;
+      }
+      throw error;
+    }
+    const fp=gpg('--batch','--with-colons','--list-secret-keys').split('\n').find(row=>row.startsWith('fpr:')).split(':')[9];
+    assert.match(fp,/^[A-F0-9]{40}$/);
+    run(f.repo,'config','gpg.format','openpgp');
+    run(f.repo,'config','user.signingkey',fp);
+    run(f.repo,'config','max3.signerFingerprint',fp);
+    const result=await executeMax3AuditEdit({...options(f),expectedSignerFingerprint:fp});
+    assert.equal(result.signer_fingerprint,fp);
+    assert.equal(run(f.repo,'show','-s','--format=%G?%n%GF',result.commit_sha),`G\n${fp}`);
+    assert.deepEqual(await executeMax3AuditEdit({...options(f),expectedSignerFingerprint:fp}),result);
+  } finally {
+    try { execFileSync('gpgconf',['--kill','gpg-agent'],{cwd:f.root,stdio:'ignore'}); } finally {
+      if(old===undefined)delete process.env.GNUPGHOME;else process.env.GNUPGHOME=old;
+    }
+  }
+});
+
+test('MAX3 rejects an exact signed edit by a different but locally trusted key',async t=>{
+  const f=await fixture(t);
+  const original=f.signer, other=await makeFixtureSigner(f.root,f.repo,'other-signing');
+  const file=path.join(f.repo,'src/diagnostics/domain-audit.js');
+  await writeFile(file,(await readFile(file,'utf8')).replace(originalLine,correctedLine));
+  run(f.repo,'add','src/diagnostics/domain-audit.js');
+  run(f.repo,'commit','-S','-m','fix(audit): exclude future chat events',
+    '-m','Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>');
+  const sha=run(f.repo,'rev-parse','HEAD');
+  await writeFile(original.allowed,(await readFile(original.allowed,'utf8'))+(await readFile(other.allowed,'utf8')));
+  run(f.repo,'config','gpg.ssh.allowedSignersFile',original.allowed);
+  run(f.repo,'config','user.signingkey',original.key);
+  run(f.repo,'config','max3.signerFingerprint',original.fingerprint);
+  assert.equal(run(f.repo,'show','-s','--format=%G?%n%GF',sha),`G\n${other.fingerprint}`);
+  run(f.repo,'update-ref',`refs/max3/${commandId}`,sha);
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_SIGNATURE_INVALID'});
+  assert.equal(run(f.repo,'rev-parse',`refs/max3/${commandId}`),sha);
 });

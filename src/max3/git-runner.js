@@ -4,6 +4,7 @@ import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { assertWritableRef } from './isolation.js';
 import { readMax3CommandFence } from './command-authority.js';
 
+const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
 const wait = status => ({ status, advanced: false });
 
 async function observe(env, receipt) {
@@ -27,13 +28,16 @@ async function observe(env, receipt) {
       !/^[a-f0-9]{40}$/.test(output.commit_sha || '') ||
       output.base_sha !== payload?.max3_base_sha || output.worker_sha !== payload?.max3_worker_sha ||
       output.path !== 'src/diagnostics/domain-audit.js' ||
+      output.signature_verified !== true || !signerPattern.test(output.signer_fingerprint || '') ||
+      output.signer_fingerprint !== payload?.max3_signer_fingerprint ||
       !refAllowed(output.result_ref, row.id) ||
       JSON.stringify(output.tests) !== JSON.stringify(['max3-audit-regression', 'domain-audit']))
     return wait('MAX3_GIT_RESULT_INVALID');
   const fence = await readMax3CommandFence({ env, row, plan, mode: 'result' });
   if (!fence.ok) return { ...wait('MAX3_GIT_RESULT_AUTHORITY_REQUIRED'), code: fence.code };
   const proof = { command_id: row.id, commit_sha: output.commit_sha, base_sha: output.base_sha,
-    worker_sha: output.worker_sha, path: output.path, tests: output.tests, result_ref: output.result_ref };
+    worker_sha: output.worker_sha, path: output.path, tests: output.tests, result_ref: output.result_ref,
+    signature_verified: true, signer_fingerprint: output.signer_fingerprint };
   const persisted = JSON.parse(fence.raw.result_json);
   const report = {
     schema: 'mel.max3.mission-report/v1', mission_id: fence.raw.id,
@@ -47,6 +51,8 @@ async function observe(env, receipt) {
     coder_command_id: persisted.max3_coder?.command_id || null,
     git_command_id: row.id, commit_sha: output.commit_sha, reported_parent_sha: output.base_sha,
     result_ref: output.result_ref, ci_verified: false, physical_qualification_verified: false,
+    git_signature: { source: 'COMPANION', reported_verified: true,
+      signer_fingerprint: output.signer_fingerprint, independently_verified: false },
     attempts: null, gpt_consultations: null, errors: null,
     started_at: fence.raw.created_at, reported_at: row.finished_at,
     elapsed_to_git_ms: Number.isSafeInteger(fence.raw.created_at) && row.finished_at >= fence.raw.created_at
@@ -96,6 +102,9 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
       (Number(version[1]) === 1 && Number(version[2]) < 5) ||
       (Number(version[1]) === 1 && Number(version[2]) === 5 && Number(version[3]) < 52))
     return wait('MAX3_GIT_ENGINE_UPDATE_REQUIRED');
+  const signer=env.MAX3_GIT_SIGNER_FINGERPRINT;
+  if (typeof signer !== 'string' || signer !== signer.trim() || !signerPattern.test(signer))
+    return wait('MAX3_GIT_SIGNER_REQUIRED');
   const execute = createCompanionSovereigntyExecutor(env, {
     deviceId: assignment.device_id, timeoutMs: 120000, originEngine: 'MAX3', bindReceiptToPlan: true,
     persistReceipt: async receipt => {
@@ -124,7 +133,7 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   const result = await execute({ capability: 'sovereignty.source_control', action: 'max3_audit', payload: {
     max3_job_id: job.id, max3_base_sha: proposal.base_sha, max3_worker_sha: workerSha,
     repository: assignment.repository, branch: assignment.base_ref,
-    proposal,
+    max3_signer_fingerprint: signer, proposal,
   } });
   const current = await env.DB.prepare('SELECT result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
   const receipt = current && JSON.parse(current.result_json)?.max3_git;

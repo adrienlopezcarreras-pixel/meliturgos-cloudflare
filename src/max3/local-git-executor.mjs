@@ -10,6 +10,9 @@ const execFileAsync = promisify(execFile);
 const target = 'src/diagnostics/domain-audit.js';
 const before = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);';
 const expected = 'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);';
+const commitTitle = 'fix(audit): exclude future chat events';
+const commitTrailer = 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>';
+const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
 const referenceTest = fileURLToPath(new URL('../../scripts/max3-audit-regression.mjs', import.meta.url));
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const ast = source => JSON.stringify(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }),
@@ -41,7 +44,7 @@ async function command(program, args, cwd, { trim = true } = {}) {
 
 // Only the Companion command handler may supply the authority callback.
 export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseSha, workerSha,
-  commandId, proposal, assertAuthority } = {}) {
+  commandId, proposal, expectedSignerFingerprint, assertAuthority } = {}) {
   if (typeof assertAuthority !== 'function') fail('MAX3_AUTHORITY_CALLBACK_REQUIRED');
   if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot) ||
       !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository || '') ||
@@ -84,7 +87,54 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       fail(code);
     return recorded;
   };
+  // The worker's pinned fingerprint is independent of the model's proposal.
+  // Local configuration must explicitly opt in to that exact key; never
+  // select the ambient default key or fall back to an unsigned commit.
+  const signer = async () => {
+    if (typeof expectedSignerFingerprint !== 'string' || expectedSignerFingerprint !== expectedSignerFingerprint.trim() || !signerPattern.test(expectedSignerFingerprint))
+      fail('MAX3_GIT_SIGNER_REQUIRED');
+    let format, key, approved;
+    try {
+      [format,key,approved] = await Promise.all(['gpg.format','user.signingkey','max3.signerFingerprint']
+        .map(name => git(['config','--local','--get-all',name])));
+    } catch { fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED'); }
+    if (approved !== expectedSignerFingerprint || !key || /[\r\n\0]/.test(key))
+      fail('MAX3_GIT_SIGNER_MISMATCH');
+    if (format === 'ssh' && expectedSignerFingerprint.startsWith('SHA256:')) {
+      // Inspect a local key's public fingerprint before signing. An absolute
+      // key path outside the editable repository is required.
+      if (!path.isAbsolute(key)) fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED');
+      let canonical, repo;
+      try { [canonical,repo] = await Promise.all([realpath(key),realpath(repoRoot)]); }
+      catch { fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED'); }
+      const relative=path.relative(repo,canonical);
+      if (relative === '' || (!relative.startsWith('..'+path.sep) && relative !== '..' && !path.isAbsolute(relative)))
+        fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED');
+      let info;
+      try { info = await command('ssh-keygen',['-E','sha256','-lf',canonical],repoRoot); }
+      catch { fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED'); }
+      if (/^[0-9]+ (SHA256:[A-Za-z0-9+/]{43}) /.exec(info)?.[1] !== expectedSignerFingerprint)
+        fail('MAX3_GIT_SIGNER_MISMATCH');
+      return {format,key:canonical};
+    }
+    if (format === 'openpgp' && /^[A-F0-9]{40,64}$/.test(expectedSignerFingerprint) &&
+        (key === expectedSignerFingerprint || key === expectedSignerFingerprint+'!'))
+      return {format,key:expectedSignerFingerprint+'!'};
+    fail('MAX3_GIT_SIGNER_CONFIGURATION_REQUIRED');
+  };
+  const verifySignature = async (sha, configuredSigner) => {
+    if (JSON.stringify(await signer()) !== JSON.stringify(configuredSigner))
+      fail('MAX3_GIT_SIGNER_MISMATCH');
+    try {
+      await git(['-c',`gpg.format=${configuredSigner.format}`,'verify-commit',sha]);
+      const summary=await git(['-c',`gpg.format=${configuredSigner.format}`,
+        'show','--no-show-signature','-s','--format=%G?%n%GF%n%B',sha]);
+      if (summary !== `G\n${expectedSignerFingerprint}\n${commitTitle}\n\n${commitTrailer}`)
+        fail('MAX3_GIT_SIGNATURE_INVALID');
+    } catch { fail('MAX3_GIT_SIGNATURE_INVALID'); }
+  };
   await authorize();
+  const configuredSigner=await signer();
   await checkHead();
   const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const root = path.join(common, 'max3-worktrees');
@@ -95,6 +145,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
         await git(['rev-list', '--parents', '-n', '1', commitSha]) !== `${commitSha} ${baseSha}`)
       fail('MAX3_GIT_RECORDED_COMMIT_INVALID');
     const committed = await verifyTree(commitSha, 'MAX3_GIT_RECORDED_COMMIT_INVALID');
+    await verifySignature(commitSha,configuredSigner);
     const checkoutMatches = text => text === committed || text === committed.replace(/\r?\n/g, '\r\n');
     await authorize();
     const verification = path.join(root, `${commandId}-verify`);
@@ -124,8 +175,10 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       await checkHead();
       if (await git(['rev-parse', '--verify', `${resultRef}^{commit}`]) !== commitSha)
         fail('MAX3_GIT_RECORDED_COMMIT_CHANGED');
+      await verifySignature(commitSha,configuredSigner);
       return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
-        path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef };
+        path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef,
+        signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
     } catch (error) {
       verificationError = error;
       throw error;
@@ -173,15 +226,18 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   const stagedTree = await git(['write-tree'], worktree);
   await verifyTree(stagedTree, 'MAX3_GIT_STAGED_TREE_INVALID');
   await authorize();
+  if (JSON.stringify(await signer()) !== JSON.stringify(configuredSigner))
+    fail('MAX3_GIT_SIGNER_MISMATCH');
   await git(['-c', 'user.name=MEL MAX3', '-c', 'user.email=max3@localhost',
-    'commit', '-m', 'fix(audit): exclude future chat events',
-    '-m', 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'], worktree);
+    '-c',`gpg.format=${configuredSigner.format}`, 'commit', `-S${configuredSigner.key}`,
+    '-m', commitTitle, '-m', commitTrailer], worktree);
   const commitSha = await git(['rev-parse', 'HEAD'], worktree);
   if (await git(['rev-list', '--parents', '-n', '1', commitSha], worktree) !== `${commitSha} ${baseSha}`)
     fail('MAX3_GIT_PARENT_MISMATCH');
   if (await git(['rev-parse', `${commitSha}^{tree}`], worktree) !== stagedTree)
     fail('MAX3_GIT_COMMITTED_TREE_INVALID');
   await verifyTree(commitSha, 'MAX3_GIT_COMMITTED_TREE_INVALID');
+  await verifySignature(commitSha,configuredSigner);
   await authorize();
   // A candidate can change while the local commit is being created. Preserve
   // the detached worktree for reconciliation rather than expose a stale result.
@@ -189,5 +245,6 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   await git(['update-ref', '--create-reflog', resultRef, commitSha, '0'.repeat(40)]);
   await git(['worktree', 'remove', '--', worktree]);
   return { commit_sha: commitSha, base_sha: baseSha, worker_sha: workerSha,
-    path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef };
+    path: target, tests: ['max3-audit-regression', 'domain-audit'], result_ref: resultRef,
+    signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
 }

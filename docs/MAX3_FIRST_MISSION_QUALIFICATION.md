@@ -82,3 +82,38 @@ Commandes et sorties ci-dessus, SHA `S`, digest MiMo, reçus Companion (coder et
 ## Limites connues
 
 Le runner Git/Companion et la validation du coder ne gèrent que MEL-AUDIT-03 ; les missions génériques exigent de nouvelles capacités Companion. Les événements REPAIRING/CONSULTING_GPT ne sont conservés que dans le checkpoint (le journal est linéaire).
+
+### Signature Git de la mission (distincte d'Authenticode)
+
+Avant toute autorisation de la première mission, le propriétaire doit
+provisionner une identité Git de qualification distincte du certificat
+Windows Authenticode. Le worker exige une empreinte publique exacte
+`MAX3_GIT_SIGNER_FINGERPRINT` ; elle est épinglée dans le plan de commande
+et revérifiée par la clôture d'autorité à l'envoi, à la prise de commande
+et au reçu. Aucun fallback de clé, aucune signature Windows physique et
+aucun changement de configuration n'est effectué par MAX3.
+
+Le dépôt local doit avoir explicitement les trois paramètres locaux
+`gpg.format`, `user.signingkey`, `max3.signerFingerprint`, cohérents
+avec cette empreinte. Pour SSH, le chemin de clé est absolu, hors dépôt,
+et l'empreinte publique vérifiée avec ssh-keygen avant le commit ; la
+liste locale des signataires autorisés doit reconnaître cette clé. Pour
+OpenPGP, la clé de signature doit être désignée par son empreinte exacte
+(majuscule, avec ou sans suffixe !), et le commit force cette clé précise.
+Le signer est revérifié après le dernier contrôle d'autorité. Le codeur ne
+peut choisir ni transmettre la clé. Cette configuration doit être
+provisionnée et attestée indépendamment avant exécution sur le poste ;
+elle ne constitue pas une instruction d'installation ou d'activation.
+
+Le runner crée le commit avec `-S`, refuse les signatures non valides
+ou non reconnues (`git verify-commit` et état `G`), exige l'empreinte
+et le message/co-auteur exacts avant de publier le ref local ; le même
+contrôle s'applique en réconciliation. Aucun ancien reçu sans preuve ne
+peut automatiquement avancer. Le rapport MEL conserve la preuve
+**déclarée par Companion**, non une vérification indépendante du worker.
+La qualification du signataire, de son magasin de confiance et de
+l'intégrité de la configuration locale reste nécessaire sur la machine
+isolée ; le certificat Authenticode de #4403 n'est ni utilisé ni modifié.
+Les fixtures Git utilisent exclusivement des clés de test jetables,
+créées dans des répertoires temporaires, sans toucher les clés du
+propriétaire. Aucun push de mission, aucune installation, aucun déploiement.
