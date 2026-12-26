@@ -24,6 +24,8 @@ const worker = http.createServer(async (request, response) => {
   if (requests.length === 2) return response.writeHead(200,{'Content-Type':'application/json'}).end('{"ok":true}');
   if (requests.length === 3) return response.writeHead(302,{Location:`http://127.0.0.1:${destination.address().port}/stolen`}).end();
   if (requests.length === 4) return response.writeHead(200,{'Content-Type':'application/json'}).end('{"data":"'+'x'.repeat(2097152)+'"}');
+  if (requests.length === 5) return response.writeHead(200,{'Content-Type':'application/json'}).end('[{"ok":true,"permitted":true}]');
+  if (requests.length === 6) return response.writeHead(200,{'Content-Type':'application/json'}).end('{"ok":true,"permitted":true}');
   response.writeHead(500).end();
 });
 try {
@@ -39,7 +41,7 @@ Add-Type -AssemblyName System.Net.Http
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:LAB_TEST_ENGINE, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'PARSE_FAILED' }
-foreach ($name in @('Assert-CompanionLabRequest','Send-CompanionLabHttp','Invoke-MelJson')) {
+foreach ($name in @('Assert-CompanionLabRequest','Convert-CompanionLabResponse','Send-CompanionLabHttp','Invoke-MelJson')) {
   $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
   if (-not $fn) { throw 'FUNCTION_MISSING' }
   . ([scriptblock]::Create($fn.Extent.Text))
@@ -60,6 +62,12 @@ $rejected = $false
 try { [void](Invoke-MelJson -Path '/api/computer/v1/commands') }
 catch { $rejected = $_.Exception.Message -ceq 'MAX3_LAB_WORKER_TRANSPORT_FAILED' }
 if (-not $rejected) { throw 'OVERSIZE_NOT_REJECTED' }
+$rejected = $false
+try { [void](Invoke-MelJson -Path '/api/computer/v1/control-state?command_id=test-command') }
+catch { $rejected = $_.Exception.Message -ceq 'MAX3_LAB_WORKER_JSON_INVALID' }
+if (-not $rejected) { throw 'ARRAY_AUTHORITY_NOT_REJECTED' }
+$authority = Invoke-MelJson -Path '/api/computer/v1/control-state?command_id=test-command'
+if ($authority.ok -isnot [bool] -or -not $authority.ok -or $authority.permitted -isnot [bool] -or -not $authority.permitted) { throw 'OBJECT_AUTHORITY_NOT_ACCEPTED' }
 exit 0
 `;
   const proxy = `http://127.0.0.1:${destination.address().port}`;
@@ -76,7 +84,12 @@ exit 0
   clearTimeout(timer);
   assert.equal(code, 0, output);
   assert.equal(leaked, false, 'redirect or proxy destination was contacted');
-  assert.equal(requests.length,4,'expected four local worker requests');
+  assert.equal(requests.length,6,'expected six local worker requests');
+  for (const request of requests.slice(4)) {
+    assert.equal(request.method,'GET');
+    assert.equal(request.url,'/api/computer/v1/control-state?command_id=test-command');
+    assert.equal(request.body,'');
+  }
   for(const request of requests) {
     assert.equal(request.authorization,`Bearer ${token}`);
     assert.equal(request.device,'max3-lab-fixture');
