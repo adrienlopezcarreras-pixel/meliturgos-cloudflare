@@ -404,6 +404,29 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
+    if (url.pathname === API + '/max3/authorization' && request.method === 'POST') {
+      if (!canEnroll) return fail('PERMISSION_JOB_ASSIGNMENT_PRIMARY_ONLY', 403);
+      let body;
+      try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+      if (!body || typeof body !== 'object' || body.confirm !== true ||
+          Object.hasOwn(body, 'owner') || Object.hasOwn(body, 'owner_id'))
+        return fail('PERMISSION_JOB_ASSIGNMENT_CONFIRMATION_REQUIRED', 400);
+      const { setMax3Authorization, revokeMax3Authorization } = await import('../max3/runtime.js');
+      try {
+        const result = body.action === 'revoke'
+          ? await revokeMax3Authorization({ env, owner, actor })
+          : body.action === 'authorize'
+            ? await setMax3Authorization({ env, owner, actor, deviceId: body.device_id, repository: body.repository,
+              baseRef: body.base_ref, roadmapIds: body.roadmap_ids })
+            : null;
+        if (!result) return fail('MAX3_AUTHORIZATION_ACTION_INVALID');
+        return json({ ok: true, ...result });
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('MAX3_'))
+          return fail(error.code, error.code === 'MAX3_ASSIGNMENT_DISABLED' ? 501 : 409);
+        throw error;
+      }
+    }
     // Dedicated, explicit mission assignment. Do not turn the general MAX
     // queue into an externally claimable work queue. The primary owner can
     // register an eligible new MEL WORK job to their own namespace only.

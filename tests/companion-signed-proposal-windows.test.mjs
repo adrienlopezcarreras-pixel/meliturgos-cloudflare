@@ -113,9 +113,10 @@ test('signed proposal polling runs inside the existing Companion supervision loo
     'continue',
     'Release-CompanionQueueBlockers',
     'Invoke-CompanionAccessRecovery',
-    '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
+    '$genericReceiptReady = Flush-CommandResult',
+    '$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }',
     'Poll-SignedProposalOnce $proposalWait',
-    'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
+    'if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
     'Invoke-MelJson -Path "/api/computer/v1/commands"',
     'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
     'finally {', '$executionCycle.Dispose()'];
@@ -132,6 +133,9 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   assert.doesNotMatch(noLease, /Invoke-MelJson -Path "\/api\/computer\/v1\/commands"/,
     'an unacquired native lane must never reach command queue read/claim');
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
+  assert.match(poll, /^function Poll-SignedProposalOnce\([^)]*\)\s*\{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ return \}\s*try \{/);
+  assert.match(loop, /if \(-not \$genericReceiptReady -or -not \$signedReceiptReady\) \{[\s\S]*?\bcontinue\b\s*\}/);
+  assert.match(loop, /if \(-not \$script:CompanionContext\.IsLaboratory -and -not \(Flush-SignedProposalReceipt\)\) \{[\s\S]*?\bcontinue\b\s*\}/);
   assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
 

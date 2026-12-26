@@ -1,0 +1,152 @@
+name: MAX3 qualification signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact reviewed HEAD of PR 4401
+        required: true
+        type: string
+      version:
+        description: Exact native Companion version in the reviewed source
+        required: true
+        type: string
+      expected_signer_thumbprint:
+        description: Independently approved Authenticode signer thumbprint
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  deployments: read
+  pull-requests: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require owner, protected main and reviewed source identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
+        run: node scripts/ci/max3-qualification-signing-preflight.mjs
+
+  sign:
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 25
+    environment: max3-qualification-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm the owner's actual approval and protections
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
+          REQUIRE_OWNER_APPROVAL: '1'
+        run: node scripts/ci/max3-qualification-signing-preflight.mjs
+      - name: Recheck source identity after owner approval
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pr = gh api "repos/$env:GITHUB_REPOSITORY/pulls/4401" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $pr.state -cne 'open' -or
+              $pr.head.sha -cne $env:SOURCE_SHA -or $pr.head.repo.full_name -cne $env:GITHUB_REPOSITORY) {
+            throw 'QUALIFICATION_SOURCE_CHANGED'
+          }
+          $main = gh api "repos/$env:GITHUB_REPOSITORY/branches/main" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $main.protected -ne $true -or $main.commit.sha -cne $env:GITHUB_SHA) {
+            throw 'QUALIFICATION_TRUST_ROOT_CHANGED'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact source and trusted signing scripts
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA -or $LASTEXITCODE -ne 0) { throw 'QUALIFICATION_SOURCE_MISMATCH' }
+          git diff --quiet "$env:GITHUB_SHA" "$env:SOURCE_SHA" -- scripts/build-windows-release.ps1 scripts/sign-windows-release.ps1 scripts/verify-windows-release.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'QUALIFICATION_SIGNING_SCRIPTS_NOT_TRUSTED' }
+          foreach ($script in @('scripts/build-windows-release.ps1','scripts/sign-windows-release.ps1','scripts/verify-windows-release.ps1')) {
+            $trusted = (git rev-parse "${env:GITHUB_SHA}:$script").Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'QUALIFICATION_TRUSTED_BLOB_MISSING' }
+            $actual = (git hash-object --no-filters -- $script).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $trusted) { throw 'QUALIFICATION_SIGNING_SCRIPT_BYTES_CHANGED' }
+          }
+          $native = Get-Content -Raw -LiteralPath 'windows-companion/MEL-Companion.cs'
+          if ($native -notmatch 'public const string Version = "([0-9]+\.[0-9]+\.[0-9]+)";' -or $Matches[1] -cne $env:VERSION) {
+            throw 'QUALIFICATION_VERSION_MISMATCH'
+          }
+      - name: Build signed qualification package
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
+          MEL_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.MAX3_QUALIFICATION_PFX_BASE64 }}
+          MEL_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.MAX3_QUALIFICATION_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_PASSWORD)) { throw 'QUALIFICATION_CERTIFICATE_UNAVAILABLE' }
+          $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+          if (-not (Test-Path -LiteralPath $git -PathType Leaf)) { throw 'QUALIFICATION_TRUSTED_GIT_MISSING' }
+          $env:PATH = (Split-Path -Parent $git) + ';' + (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+          if ((Get-Command git.exe -CommandType Application).Source -ine $git) { throw 'QUALIFICATION_GIT_PATH_INVALID' }
+          ./scripts/build-windows-release.ps1 -Version $env:VERSION -SourceSha $env:SOURCE_SHA -Sign -ExpectedSignerThumbprint $env:APPROVED_SIGNER
+      - name: Verify signatures, inventory and embedded engine
+        shell: powershell
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.version }}
+          APPROVED_SIGNER: ${{ inputs.expected_signer_thumbprint }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:VERSION"
+          $engine = Join-Path $stage 'MEL-Computer-Companion.ps1'
+          $engineHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $engine).Hash.ToLowerInvariant()
+          ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version $env:VERSION -SourceSha $env:SOURCE_SHA -ExpectedSignerThumbprint $env:APPROVED_SIGNER -ExpectedSignedEngineSha256 $engineHash
+          $exe = Join-Path $stage 'MEL-Companion.exe'
+          $assembly = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path))
+          foreach ($reference in $assembly.GetReferencedAssemblies()) { [void][Reflection.Assembly]::ReflectionOnlyLoad($reference.FullName) }
+          $type = $assembly.GetType('MelApp',$true,$false)
+          $field = $type.GetField('CompanionB64',[Reflection.BindingFlags]'Static,NonPublic')
+          if ($null -eq $field -or !$field.IsLiteral) { throw 'QUALIFICATION_EMBEDDED_ENGINE_MISSING' }
+          $embedded = [Convert]::FromBase64String([string]$field.GetRawConstantValue())
+          $sidecar = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $engine).Path)
+          if ([Convert]::ToBase64String($embedded) -cne [Convert]::ToBase64String($sidecar)) { throw 'QUALIFICATION_EMBEDDED_ENGINE_MISMATCH' }
+          $proof = [ordered]@{
+            source_sha = $env:SOURCE_SHA
+            trusted_workflow_sha = $env:GITHUB_SHA
+            version = $env:VERSION
+            signer_thumbprint = $env:APPROVED_SIGNER
+            engine_sha256 = $engineHash
+            package_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "artifacts/windows/MEL-Windows-$env:VERSION.zip").Hash.ToLowerInvariant()
+          }
+          $proof | ConvertTo-Json | Set-Content -Encoding UTF8 'artifacts/windows/qualification-proof.json'
+      - uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: MEL-MAX3-qualification-${{ inputs.version }}-${{ inputs.source_sha }}
+          path: artifacts/windows/*
+          if-no-files-found: error
+          retention-days: 7

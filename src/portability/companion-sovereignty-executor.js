@@ -173,6 +173,7 @@ export function createCompanionSovereigntyExecutor(env,{
   authorizeDispatch=null,
   dispatchReserved=null,
   bindReceiptToPlan=false,
+  originEngine=null,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
 
@@ -181,6 +182,7 @@ export function createCompanionSovereigntyExecutor(env,{
     throw new TypeError('COMPANION_DISPATCH_FENCE_INVALID');
   if(dispatchReserved!==null&&(typeof dispatchReserved!=='function'||typeof persistReceipt!=='function'||authorizeDispatch!==null))
     throw new TypeError('COMPANION_ATOMIC_DISPATCH_INVALID');
+  if(originEngine!==null&&originEngine!=='MAX3')throw new TypeError('COMPANION_ORIGIN_ENGINE_INVALID');
 
   return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={},signal}={}){
     signal?.throwIfAborted();
@@ -196,6 +198,8 @@ export function createCompanionSovereigntyExecutor(env,{
     if(!qualifiedAction.startsWith(capabilityId+'.')||!isLocalSovereigntyAction(qualifiedAction)){
       return{ok:false,code:'SOVEREIGNTY_ACTION_NOT_ALLOWED'};
     }
+    if(qualifiedAction==='sovereignty.source_control.max3_audit'&&originEngine!=='MAX3')
+      return{ok:false,code:'MAX3_GIT_AUTHORITY_REQUIRED'};
 
     await ensureCompanionSovereigntyTables(env.DB);
     signal?.throwIfAborted();
@@ -262,7 +266,7 @@ export function createCompanionSovereigntyExecutor(env,{
     // Server-authoritative deadline prevents a queued AI inference from
     // continuing long after the native chat caller has already fallen back.
     const boundedWaitMs=Math.max(1000,Math.min(120000,Number(timeoutMs)||12000));
-    if(qualifiedAction==='sovereignty.ai.invoke')
+    if(qualifiedAction==='sovereignty.ai.invoke'||(originEngine==='MAX3'&&qualifiedAction==='sovereignty.source_control.max3_audit'))
       stepPayload.owner_inference_deadline_ms=now+boundedWaitMs;
     if(repository)stepPayload.repository=clean(repository,200);
     if(namespace)stepPayload.namespace=clean(namespace,200);
@@ -273,6 +277,7 @@ export function createCompanionSovereigntyExecutor(env,{
       schema:'mel.sovereignty.local-command/v1',
       owner_authorized:true,
       internal_executor:true,
+      ...(originEngine?{origin_engine:originEngine}:{}),
       steps:[{id:'sovereignty-1',action:qualifiedAction,payload:stepPayload}],
     };
 

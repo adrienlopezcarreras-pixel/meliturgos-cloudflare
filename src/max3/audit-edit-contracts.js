@@ -1,0 +1,135 @@
+// Only source-reviewed, deterministic one-line edit contracts are admitted.
+// Roadmap text is not an executable patch or an authority to add a contract.
+const target='src/diagnostics/domain-audit.js';
+const testPath='tests/domain-audit.test.mjs';
+const definitions=[
+  {
+    roadmapId:'MEL-AUDIT-03',
+    before:'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);',
+    expected:'const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);',
+    instruction:'Corrige uniquement cette ligne de auditChat pour exclure les événements futurs.',
+    regression:`const now=Date.parse('2026-10-24T10:00:00Z');
+assert.deepEqual(auditChat([{id:'future',created_at:now+1,response_excerpt:'{"name":"d1.query","arguments":{}}'}],{now}),[]);`,
+    regressionName:'max3-audit-regression',
+    commitTitle:'fix(audit): exclude future chat events',
+  },
+  {
+    roadmapId:'MEL-AUDIT-05',
+    before:'const backup = time(lastBackupAt);',
+    expected:'const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;',
+    instruction:'Corrige uniquement cette déclaration de auditCore : une sauvegarde de date future est une preuve invalide, traite-la comme absente (0), sans modifier les sauvegardes passées.',
+    regression:`const now=Date.parse('2026-10-24T10:00:00Z');
+assert.equal(auditCore({lastBackupAt:now+1},{now})[0].code,'BACKUP_STALE');
+assert.deepEqual(auditCore({lastBackupAt:now},{now}),[]);`,
+    regressionName:'max3-audit-backup-regression',
+    commitTitle:'fix(audit): reject future backup evidence',
+  },
+  {
+    roadmapId:'MEL-AUDIT-07',
+    path:'src/diagnostics/outcome-loop.js',
+    testPath:'tests/outcome-loop.test.mjs',
+    testName:'outcome-loop',
+    contextSymbol:'validOutcomeFinding',
+    before:'const blocked = new Set(escalated.map(row => row.code));',
+    expected:'const blocked = new Set(escalated.map(row => row.code)); findings = Array.isArray(findings) ? findings.filter(validOutcomeFinding) : [];',
+    instruction:'Dans findingsForRepair, conserve la déclaration blocked puis filtre findings avec validOutcomeFinding (tableau invalide = []). Aucun constat malformé ne peut créer une réparation ; ne modifie pas les règles de délai ou d’escalade.',
+    regression:`assert.deepEqual(findingsForRepair([null,{}, {code:'__proto__'}, {code:'WATCH',detail:'ok'}]).map(row=>row.code),['WATCH']);
+assert.deepEqual(findingsForRepair(null),[]);`,
+    regressionName:'max3-audit-outcome-regression',
+    commitTitle:'fix(audit): exclude malformed repair findings',
+  },
+  {
+    roadmapId:'MEL-AUDIT-04',
+    path:'src/diagnostics/architecture-audit-store.js',
+    testPath:'tests/architecture-audit.test.mjs',
+    testPaths:['tests/architecture-audit.test.mjs','tests/ui-production-audit.test.mjs'],
+    testNames:['architecture-audit','ui-production-audit'],
+    contextSymbol:'KEY',
+    before:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first().catch(() => null);",
+    expected:"const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first();",
+    instruction:'Corrige uniquement cette déclaration de storeArchitectureReport : une lecture échouée de l’identité existante doit bloquer l’écriture, pas être assimilée à une absence de rapport. Conserve la vérification du SHA et la logique de rejeu.',
+    regression:"await assert.rejects(storeArchitectureReport(dbWithFailedIdentityRead, changedReport, {sha, now}), /fixture identity read failed/); assert.deepEqual(await readArchitectureReport(db), original);",
+    regressionName:'max3-audit-architecture-regression',
+    commitTitle:'fix(audit): refuse unverified architecture report identity',
+  },
+  {
+    roadmapId:'MEL-AUDIT-02',
+    path:'src/diagnostics/development-audit.js',
+    testPath:'tests/development-audit.test.mjs',
+    testName:'development-audit',
+    contextSymbol:'WEEK_MS',
+    before:"if (!Number.isFinite(at)) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });",
+    expected:"if (!Number.isSafeInteger(now) || now <= 0) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });",
+    instruction:'Dans persistWeeklyDevelopmentAudit, corrige uniquement la garde de temps : now doit être un entier sûr strictement positif, pas une chaîne, un booléen, null, une fraction ou une date négative. Préserve le code erreur et les écritures transactionnelles existantes.',
+    regression:"for (const now of [null,false,'123',0,-1,1.5,Number.MAX_SAFE_INTEGER+1]) await assert.rejects(persistWeeklyDevelopmentAudit(db,report,{now}), {code:'DEVELOPMENT_AUDIT_TIME_INVALID'});",
+    regressionName:'max3-audit-development-regression',
+    commitTitle:'fix(audit): reject invalid weekly report timestamps',
+  },
+  {
+    roadmapId:'MEL-AUDIT-06',
+    path:'scripts/workers-ai-catalog-diff.mjs',
+    testPath:'tests/development-audit.test.mjs',
+    testPaths:['tests/development-audit.test.mjs','tests/workers-ai-catalog-proposals.test.mjs'],
+    testNames:['development-audit','workers-ai-catalog-proposals'],
+    contextSymbol:'catalogCandidates',
+    before:'if (/^text generation$/i.test(row.task?.name)) candidates.add(name);',
+    expected:'if (/^text generation$/i.test(row.task?.name)) candidates.add(name); else excluded.add(name);',
+    instruction:'Dans catalogCandidates, corrige uniquement cette ligne : une ligne contradictoire du même modèle dont le type de tâche n’est pas Text Generation doit exclure le modèle entier, quel que soit l’ordre. Ne change pas les critères de prix, de retrait ou d’autorisation.',
+    regression:"assert.deepEqual(benchmarkProposals({result:[freeText,conflictingTask]}),[]); assert.deepEqual(benchmarkProposals({result:[conflictingTask,freeText]}),[]);",
+    regressionName:'max3-audit-catalog-regression',
+    commitTitle:'fix(audit): veto conflicting catalog task declarations',
+  },
+  {
+    roadmapId:'MEL-LIFE-01',
+    path:'src/continuity/life-contingency.js',
+    testPath:'tests/life-contingency.test.mjs',
+    testName:'life-contingency',
+    contextSymbol:'dueLifeEvents',
+    before:'const due = [];',
+    expected:"const due = []; facts = facts && typeof facts === 'object' && !Array.isArray(facts) ? Object.assign(Object.create(null), facts) : Object.create(null);",
+    instruction:'Dans dueLifeEvents, conserve le tableau due puis copie uniquement les propriétés propres des faits non-tableaux vers un objet sans prototype ; transforme les entrées invalides en objet vide sans prototype. Aucun changement de priorité ni des règles de pause de sécurité.',
+    regression:"assert.deepEqual(dueLifeEvents(Object.create({pausedByMistake:true,ownerAbsent:true,detected:['EVOLUTION_IDLE']})),[]); assert.deepEqual(dueLifeEvents(null),[]);",
+    regressionName:'max3-life-own-facts-regression',
+    commitTitle:'fix(survival): ignore inherited recovery signals',
+  },
+  {
+    roadmapId:'MEL-MANIFEST-04',
+    path:'src/backup/system-backup-runtime.js',
+    testPath:'tests/predeploy-d1-restore-proof.test.mjs',
+    testName:'predeploy-d1-restore-proof',
+    contextSymbol:'riskyChangeBackupGate',
+    before:"const tables = Object.values(restoreProof.tables || {});",
+    expected:"const tables = ['evolution_ledger','conversations','dev_jobs'].every(name => Object.hasOwn(restoreProof.tables || {}, name)) ? Object.values(restoreProof.tables).map(row => Number.isSafeInteger(row?.before) && row.before >= 0 && row.before === row.after ? row : {}) : [];",
+    instruction:'Dans riskyChangeBackupGate, corrige uniquement la déclaration tables : tableau vide si une des trois tables obligatoires evolution_ledger, conversations ou dev_jobs manque comme propriété propre. Sinon mappe chaque ligne : conserve-la si before est un entier sûr non négatif égal à after, sinon remplace-la par un objet vide (y compris null). La garde suivante conserve ses vérifications same et fingerprint_match.',
+    regression:"assert.equal(gate({tables:{other:validRow}}).promotion_allowed,false); assert.equal(gate({tables:{...validTables,dev_jobs:{...validRow,after:3}}}).promotion_allowed,false); assert.equal(gate({tables:validTables}).promotion_allowed,true);",
+    regressionName:'max3-backup-proof-regression',
+    commitTitle:'fix(backup): require complete matching restore table evidence',
+  },
+];
+const contracts=new Map(definitions.map(row=>[row.roadmapId,Object.freeze({
+  path:target,testPath,contextSymbol:'time',...row,
+  testPaths:Object.freeze(row.testPaths||[row.testPath||testPath]),
+  tests:Object.freeze([row.regressionName,...(row.testNames||[row.testName||'domain-audit'])]),
+})]));
+
+export function auditEditContract(id) { return contracts.get(id) || null; }
+export function auditContractForTask(task) {
+  const c=auditEditContract(task?.roadmapId);
+  return c && Array.isArray(task.files) && task.files.includes(c.path) &&
+    Array.isArray(task.tests) && c.testPaths.every(file=>task.files.includes(file) && task.tests.includes(file)) ? c : null;
+}
+export async function validAuditReplacement(contract,after) {
+  if(!contract || typeof after!=='string' || after.length>500) return false;
+  try {
+    // Read-only routes can load contract metadata without Node dependencies;
+    // a write proposal cannot be admitted without the actual parser.
+    const {parse}=await import('acorn');
+    const ast=source=>JSON.stringify(parse(source,{ecmaVersion:'latest',sourceType:'module'}),
+      (key,value)=>['start','end','raw'].includes(key)?undefined:value);
+    return ast(after)===ast(contract.expected);
+  } catch { return false; }
+}
+export async function auditProposalMatches(contract,proposal) {
+  return !!contract && proposal?.path===contract.path && proposal?.before===contract.before &&
+    validAuditReplacement(contract,proposal.after);
+}

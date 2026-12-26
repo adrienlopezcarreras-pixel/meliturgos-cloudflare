@@ -247,9 +247,10 @@ export class D1DevJobRepository {
   // Create an independent view, never mutate the original/shared repository.
   // This is a D1-only capability: the caller must supply the acquired lease
   // owner and the persisted owner-control version from that invocation.
-  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null, chatPreflight = null } = {}) {
+  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null, chatPreflight = null, max3Authorization = null } = {}) {
     if (!this.db || typeof owner !== 'string' || !owner.trim()
-      || !Number.isSafeInteger(controlVersion) || controlVersion <= 0) {
+      || !Number.isSafeInteger(controlVersion) || controlVersion <= 0 ||
+      (max3Authorization !== null && (!max3Authorization.owner || !max3Authorization.id || !max3Authorization.device))) {
       throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED'), {
         code: 'AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED',
       });
@@ -262,7 +263,8 @@ export class D1DevJobRepository {
     const scoped = Object.create(this);
     Object.defineProperty(scoped, runtimeWriteAuthority, {
       value: Object.freeze({ owner, controlVersion, signal,
-        chatPreflight: chatPreflight && Object.freeze({...chatPreflight}) }),
+        chatPreflight: chatPreflight && Object.freeze({...chatPreflight}),
+        max3Authorization: max3Authorization && Object.freeze({...max3Authorization}) }),
     });
     return scoped;
   }
@@ -285,11 +287,19 @@ export class D1DevJobRepository {
         AND json_extract(c.metadata_json,'$.repair') IS NULL
         AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
         AND COALESCE(json_extract(c.metadata_json,'$.max2_release_reauthorization_required'),0)=0)` : '';
-    const stmt = this.db.prepare(sql + chatFence + RUNTIME_WRITE_FENCE_SQL);
+    const max3 = authority.max3Authorization;
+    const max3Fence = max3 ? ` AND EXISTS (SELECT 1 FROM max3_authorizations a
+      JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+      JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+      WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+        AND b.revoked_at IS NULL AND d.halted=0)` : '';
+    const stmt = this.db.prepare(sql + chatFence + max3Fence + RUNTIME_WRITE_FENCE_SQL);
     return {
       bind: (...params) => {
         authority.signal?.throwIfAborted();
-        const bound = stmt.bind(...params, ...(chat?[chat.id,chat.goal,chat.context,chat.sha]:[]), `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
+        const bound = stmt.bind(...params, ...(chat?[chat.id,chat.goal,chat.context,chat.sha]:[]),
+          ...(max3?[max3.owner,max3.id,max3.device]:[]),
+          `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
         return { run: () => { authority.signal?.throwIfAborted(); return bound.run(); } };
       },
     };

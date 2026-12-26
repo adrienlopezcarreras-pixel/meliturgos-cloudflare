@@ -1,0 +1,258 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
+import { D1DevJobRepository } from '../../src/dev/d1-dev-job-repository.js';
+import { driveMax3Mission } from '../../src/max3/mission-driver.js';
+
+const task = { roadmapId: 'MEL-X', goal: 'Corriger le filtre', acceptance: ['tests verts'], files: ['src/a.js'] };
+const FILE = [{ path: 'src/a.js', content: 'const a = 1;\n' }];
+
+async function fixture(fn) {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    await repository.init();
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
+      .bind(JSON.stringify({ max_autonomy: true, paused: false, owner_control_version: 1 })).run();
+    const job = await repository.create({ id: 'drv-1', requested_by: 'mel-autonomy', goal: 'g', optional_context: {} });
+    await db.prepare("UPDATE dev_jobs SET status='MAX3_ASSIGNED',result_json=? WHERE id='drv-1'")
+      .bind(JSON.stringify({ max3_assignment: { device_id: 'pc-1' } })).run();
+    await fn({ db, env: { DB: db }, job });
+  } finally { db.close(); }
+}
+
+const state = async db => JSON.parse((await db.prepare("SELECT result_json FROM dev_jobs WHERE id='drv-1'").first()).result_json);
+
+// Fake Companion/MiMo: results are keyed on the receipt stored in D1 like the real adapters.
+function executors(script) {
+  const calls = { coder: 0, git: 0, prompts: [] };
+  const runCoder = async (env, job, t, { promptOverride }) => {
+    calls.coder += 1; calls.prompts.push(promptOverride);
+    const step = script.coder.shift();
+    if (step.status !== 'MAX3_CODER_ANSWERED') {
+      if (step.status === 'MAX3_CODER_EDIT_INVALID')
+        await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?)) WHERE id=?`)
+          .bind(JSON.stringify({ command_id: `c${calls.coder}` }), job.id).run();
+      return step;
+    }
+    await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?`)
+      .bind(JSON.stringify({ command_id: `c${calls.coder}` }), JSON.stringify({ command_id: `c${calls.coder}`, proposal: { path: 'src/a.js' } }), job.id).run();
+    return step;
+  };
+  const runGit = async (env, job) => {
+    calls.git += 1;
+    const step = script.git.shift();
+    if (['MAX3_GIT_COMMITTED', 'MAX3_GIT_FAILED', 'MAX3_GIT_RESULT_INVALID'].includes(step.status))
+      await env.DB.prepare(`UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_git',json(?)) WHERE id=?`)
+        .bind(JSON.stringify({ command_id: `g${calls.git}` }), job.id).run();
+    return step;
+  };
+  return { calls, runCoder, runGit };
+}
+const common = ex => ({ workerSha: 'a'.repeat(40), readFile: async () => FILE, runCoder: ex.runCoder, runGit: ex.runGit });
+
+test('the driver stops on a pending Companion step, resumes the same attempt and never double-dispatches', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_QUEUED' }, { status: 'MAX3_CODER_ANSWERED', response: 'const a = 2;' }],
+    git: [{ status: 'MAX3_GIT_COMMITTED', commit_sha: 'b'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/x' }] });
+  const first = await driveMax3Mission(env, job, task, common(ex));
+  assert.equal(first.status, 'MAX3_WAITING');
+  assert.equal(first.waiting_on, 'MAX3_CODER_QUEUED');
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 1);
+  const second = await driveMax3Mission(env, job, task, common(ex));
+  assert.equal(second.status, 'MAX3_GIT_COMMITTED');
+  const saved = await state(db);
+  assert.equal(saved.max3_checkpoint.attempts.length, 1, 'the interrupted attempt was resumed, not duplicated');
+  assert.equal(ex.calls.git, 1);
+  assert.equal(saved.max3_mission_report.outcome, 'COMMITTED');
+  assert.equal(saved.max3_mission_report.done, false);
+  assert.equal(saved.max3_mission_report.model, 'mimo-v2.6:9b-q4_K_M');
+  assert.match(ex.calls.prompts[0], /FICHIER src\/a\.js/);
+  const third = await driveMax3Mission(env, job, task, common(ex));
+  assert.deepEqual(third, second);
+  assert.deepEqual(await state(db), saved);
+  assert.equal(ex.calls.coder, 2);
+  assert.equal(ex.calls.git, 1);
+
+}));
+
+test('a rejected coder proposal is archived atomically with the checkpoint and the new attempt commits', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_EDIT_INVALID', code: 'AssertionError: expected 2' }, { status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_COMMITTED', commit_sha: 'c'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/y' }] });
+  const result = await driveMax3Mission(env, job, task, common(ex));
+  assert.equal(result.status, 'MAX3_GIT_COMMITTED');
+  const saved = await state(db);
+  assert.equal(saved.max3_attempt_archive.length, 1);
+  assert.equal(saved.max3_checkpoint.attempts[0].result, 'FAILED');
+  assert.equal(saved.max3_checkpoint.attempts[0].failure_kind, 'ASSERTION');
+  assert.match(ex.calls.prompts[1], /ERREURS À CORRIGER/);
+  assert.equal(saved.max3_mission_report.attempts.length, 2);
+}));
+
+test('an unverified Companion result blocks instead of retrying, and the owner stop prevents any dispatch', () => fixture(async ({ db, env, job }) => {
+  const blocked = executors({ coder: [{ status: 'MAX3_CODER_RESULT_UNVERIFIED' }], git: [] });
+  const result = await driveMax3Mission(env, job, task, common(blocked));
+  assert.equal(result.status, 'MAX3_BLOCKED');
+  assert.equal(blocked.calls.git, 0);
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+    .bind(JSON.stringify({ max_autonomy: true, paused: false, owner_stopped: true, owner_control_version: 1 })).run();
+  const stopped = executors({ coder: [], git: [] });
+  const after = await driveMax3Mission(env, await db.prepare("SELECT * FROM dev_jobs WHERE id='drv-1'").first(), task, common(stopped));
+  assert.equal(after.status, 'MAX3_STOPPED');
+  assert.equal(stopped.calls.coder, 0);
+}));
+
+
+test('uncertain Git outcomes preserve the receipt and block repeated commands across ticks', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_RESULT_INVALID' }] });
+  const result = await driveMax3Mission(env, job, task, common(ex));
+  assert.equal(result.status, 'MAX3_BLOCKED');
+  assert.equal(result.waiting_on, 'MAX3_GIT_RESULT_INVALID');
+  const saved = await state(db);
+  assert.equal(saved.max3_git.command_id, 'g1');
+  assert.equal(saved.max3_attempt_archive, undefined);
+  assert.deepEqual(await driveMax3Mission(env, job, task, common(ex)), result);
+  assert.deepEqual(await state(db), saved);
+  assert.equal(ex.calls.git, 1);
+  assert.equal(ex.calls.coder, 1);
+}));
+
+test('the persisted checkpoint retires a rejected coder receipt before a new attempt can dispatch', () => fixture(async ({ db, env, job }) => {
+  const ex = executors({ coder: [{ status: 'MAX3_CODER_EDIT_INVALID', code: 'SyntaxError' }], git: [] });
+  let calls = 0;
+  const interrupted = { ...common(ex), runCoder: async (...args) => {
+    if (++calls === 1) return ex.runCoder(...args);
+    const saved = await state(db);
+    assert.equal(saved.max3_coder, undefined);
+    assert.equal(saved.max3_attempt_archive[0].max3_coder.command_id, 'c1');
+    assert.equal(saved.max3_checkpoint.attempts[0].result, 'FAILED');
+    assert.equal(saved.max3_checkpoint.attempts[1].result, 'PENDING');
+    throw new Error('simulated restart');
+  } };
+  await assert.rejects(driveMax3Mission(env, job, task, interrupted), /simulated restart/);
+  const resumed = executors({ coder: [{ status: 'MAX3_CODER_ANSWERED', response: 'good' }],
+    git: [{ status: 'MAX3_GIT_COMMITTED', commit_sha: 'd'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/z' }] });
+  const result = await driveMax3Mission(env, job, task, common(resumed));
+  assert.equal(result.status, 'MAX3_GIT_COMMITTED');
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 2);
+  assert.equal(resumed.calls.coder, 1);
+  assert.equal(resumed.calls.git, 1);
+}));
+
+
+test('reserved coder receipt resumes while source is unavailable, observes only and respects STOP', () => fixture(async ({ db, env, job }) => {
+  let dispatches = 0, polls = 0, reads = 0, git = 0;
+  const receipt = { command_id: 'reserved-coder' };
+  const options = { workerSha: 'a'.repeat(40),
+    readFile: async () => { if (++reads !== 1) throw Error('GitHub offline'); return FILE; },
+    runCoder: async (env, current, task, opts) => {
+      if (opts.observeOnly) {
+        polls++;
+        assert.deepEqual(current.result_json.max3_coder, receipt);
+        assert.equal(opts.promptOverride, undefined);
+        await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder_result',json(?)) WHERE id=?")
+          .bind(JSON.stringify({ command_id: receipt.command_id, proposal: { path: 'src/a.js' } }), current.id).run();
+        return { status: 'MAX3_CODER_ANSWERED', response: 'const a = 2;' };
+      }
+      dispatches++;
+      assert.match(opts.promptOverride, /FICHIER src\/a\.js/);
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?)) WHERE id=?")
+        .bind(JSON.stringify(receipt), current.id).run();
+      return { status: 'MAX3_CODER_QUEUED' };
+    },
+    runGit: async () => ++git === 1 ? { status: 'MAX3_GIT_BASE_UNAVAILABLE' } :
+      { status: 'MAX3_GIT_COMMITTED', commit_sha: 'b'.repeat(40), path: 'src/a.js', result_ref: 'refs/max3/x' },
+  };
+  const first = await driveMax3Mission(env, job, task, options);
+  assert.equal(first.waiting_on, 'MAX3_CODER_QUEUED');
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+  assert.equal((await driveMax3Mission(env, job, task, options)).status, 'MAX3_STOPPED');
+  assert.equal(polls, 0);
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('false')) WHERE bridge_id='mel-autonomy-control'").run();
+  const resumed = await driveMax3Mission(env, job, task, options);
+  assert.equal(resumed.status, 'MAX3_WAITING');
+  assert.equal(resumed.waiting_on, 'MAX3_GIT_BASE_UNAVAILABLE');
+  assert.deepEqual(await state(db).then(s=>s.max3_coder), receipt);
+  assert.deepEqual({ dispatches, polls, reads, git }, {dispatches:1,polls:1,reads:1,git:1});
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 1);
+  assert.equal((await driveMax3Mission(env, job, task, options)).status, 'MAX3_GIT_COMMITTED');
+  assert.deepEqual({ dispatches, polls, reads, git }, {dispatches:1,polls:2,reads:1,git:2});
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 1);
+}));
+
+test('source outage before command reservation leaves a retryable checkpoint and no dispatch', () => fixture(async ({ db, env, job }) => {
+  let calls = 0;
+  const options = { workerSha: 'a'.repeat(40), readFile: async () => { throw Error('GitHub offline'); },
+    runCoder: async () => { calls++; assert.fail('must not dispatch without source'); },
+    runGit: async () => assert.fail('must not run Git without source') };
+  const first = await driveMax3Mission(env, job, task, options);
+  assert.equal(first.status, 'MAX3_WAITING');
+  assert.equal(first.waiting_on, 'MAX3_CONTEXT_SOURCE_UNAVAILABLE');
+  assert.equal((await state(db)).max3_checkpoint.attempts.length, 0);
+  assert.equal((await state(db)).max3_coder, undefined);
+  assert.equal(calls, 0);
+  const saved = await state(db);
+  const second = await driveMax3Mission(env, job, task, options);
+  assert.equal(second.status, first.status);
+  assert.equal(second.waiting_on, first.waiting_on);
+  assert.deepEqual(await state(db), saved);
+}));
+
+for (const variant of ['missing','other-command']) test('a coder answer without an exact persisted proposal receipt blocks Git: '+variant, () => fixture(async ({db,env,job})=>{
+  let coder=0;
+  const options={workerSha:'a'.repeat(40),readFile:async()=>FILE,
+    runCoder:async()=>{
+      coder++;
+      const receipt={command_id:'reserved-coder'};
+      const result=variant==='missing'?{command_id:receipt.command_id,text:'advice only'}:
+        {command_id:'other',proposal:{path:'src/a.js'}};
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?),'$.max3_coder_result',json(?)) WHERE id=?")
+        .bind(JSON.stringify(receipt),JSON.stringify(result),job.id).run();
+      return {status:'MAX3_CODER_ANSWERED',response:'const a = 2;'};
+    },
+    runGit:async()=>assert.fail('never dispatch Git without the exact coder proposal receipt')};
+  const first=await driveMax3Mission(env,job,task,options);
+  assert.equal(first.status,'MAX3_BLOCKED');
+  assert.equal(first.waiting_on,'MAX3_CODER_PROPOSAL_RECEIPT_REQUIRED');
+  const persisted=await state(db);
+  assert.equal(persisted.max3_checkpoint.terminal.outcome,'BLOCKED');
+  assert.equal(persisted.max3_git,undefined);
+  assert.equal(persisted.max3_mission_report,undefined);
+  assert.deepEqual(await driveMax3Mission(env,job,task,options),first);
+  assert.equal(coder,1);
+}));
+
+test('revocation while a coder result arrives preserves original D1 receipt and pending checkpoint',()=>fixture(async({db,env,job})=>{
+  let active=true,reads=0,calls=0;
+  const receipt={command_id:'inflight-coder'};
+  const options={workerSha:'a'.repeat(40),checkAuthority:async()=>active,
+    readFile:async()=>{reads++;return FILE;},
+    runCoder:async()=>{
+      calls++;
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?)) WHERE id=?")
+        .bind(JSON.stringify(receipt),job.id).run();
+      active=false;
+      return {status:'MAX3_CODER_EDIT_INVALID'};
+    },
+    runGit:async()=>assert.fail('Git after authority revoked')};
+  const result=await driveMax3Mission(env,job,task,options);
+  assert.equal(result.status,'MAX3_STOPPED');
+  const persisted=await state(db);
+  assert.deepEqual(persisted.max3_coder,receipt);
+  assert.equal(persisted.max3_attempt_archive,undefined);
+  assert.equal(persisted.max3_checkpoint.attempts[0].result,'PENDING');
+  assert.equal(persisted.max3_mission_report,undefined);
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_STOPPED');
+  assert.deepEqual(await state(db),persisted);
+  assert.deepEqual({reads,calls},{reads:1,calls:1});
+}));
+
+test('a malformed repair lane or an unavailable authority check prevents any source or command operation',()=>fixture(async({db,env,job})=>{
+  const options={workerSha:'a'.repeat(40),readFile:async()=>assert.fail('source read after STOP'),
+    runCoder:async()=>assert.fail('coder after STOP'),runGit:async()=>assert.fail('Git after STOP')};
+  assert.equal((await driveMax3Mission(env,job,task,{...options,checkAuthority:async()=>{throw Error('authority unavailable');}})).status,'MAX3_STOPPED');
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.repair',json('{}')) WHERE bridge_id='mel-autonomy-control'").run();
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_STOPPED');
+  assert.equal((await state(db)).max3_checkpoint,undefined);
+}));
