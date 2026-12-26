@@ -117,8 +117,7 @@ test('correlated MEL proposal plus exact successful full-candidate-ci evidence c
   assert.equal(stored.result_json.autonomy_completion.mel_implementation.selected_model, 'a');
 });
 
-// Council-approved completion: no hand-written Teacher record exists, the
-// Council approved the exact candidate SHA and full-candidate-ci is green on it.
+// Historical Council decisions are preserved for audit but cannot be replayed as current completion authority.
 async function councilDb(decision, extra = {}) {
   const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
   const db = sqliteD1();
@@ -139,19 +138,24 @@ function councilFetch({ green = true } = {}) {
   };
 }
 
-test('a Council-approved SHA with green full-candidate-ci completes the job without a manual Teacher record', async () => {
+test('a historical Council-approved SHA cannot complete a job even with green full-candidate-ci', async () => {
   const repository = await approvedRepository();
   const DB = await councilDb('APPROVED');
   try {
+    const original = await DB.prepare('SELECT * FROM dev_bridge_state').all();
+    const calls = [];
     const result = await reconcileRuntimeCompletions({
       repository,
       env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH, DB },
-      fetchImpl: councilFetch(),
+      fetchImpl: async url => { calls.push(String(url)); return councilFetch()(url); },
     });
-    assert.equal(result.completed.length, 1, JSON.stringify(result.rejected));
+    assert.deepEqual(result, { ok: true, records: 0, completed: [], rejected: [] });
+    assert.equal(calls.length, 1, 'no candidate CI lookup from a retired receipt');
+    assert.ok(calls[0].includes('teacher-bridge/completions.jsonl'));
     const stored = await repository.get(JOB);
-    assert.equal(stored.status, 'COMPLETED');
-    assert.equal(stored.result_json.autonomy_completion.ci.run_id, 4242);
+    assert.equal(stored.status, 'TEACHER_APPROVED');
+    assert.equal(stored.result_json.autonomy_completion, undefined);
+    assert.deepEqual(await DB.prepare('SELECT * FROM dev_bridge_state').all(), original, 'historical rows are not changed');
   } finally { DB.close(); }
 });
 
@@ -194,7 +198,7 @@ test('VERIFY_EXISTING is not completed after Council removal', async () => {
   } finally { DB.close(); }
 });
 
-test('an external completion cannot certify VERIFY_EXISTING without its real persisted Council decision', async () => {
+test('an external completion cannot certify VERIFY_EXISTING without independent functional acceptance', async () => {
   const repository = await approvedRepository();
   const job = await repository.get(JOB);
   await repository.update(JOB, { result_json: { ...job.result_json, implementation_proposal: {
@@ -204,7 +208,7 @@ test('an external completion cannot certify VERIFY_EXISTING without its real per
     env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH }, fetchImpl: fetchImplFor(),
   });
   assert.equal(result.completed.length, 0);
-  assert.equal(result.rejected[0].code, 'COMPLETION_VERIFICATION_COUNCIL_REQUIRED');
+  assert.equal(result.rejected[0].code, 'COMPLETION_INDEPENDENT_VERIFICATION_REQUIRED');
   assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
 });
 
@@ -561,7 +565,7 @@ test('MAX does not suppress valid completion evidence after an earlier failed wr
   assert.equal((await repository.get(JOB)).status, 'COMPLETED');
 });
 
-test('MAX deduplicates Teacher and Council completion of the same persisted SHA', async () => {
+test('MAX accepts the independent Teacher record once and never loads historical Council completion', async () => {
   const repository = await approvedRepository();
   const DB = await councilDb('APPROVED');
   try {
@@ -570,12 +574,12 @@ test('MAX deduplicates Teacher and Council completion of the same persisted SHA'
       repository, env:{MEL_GITHUB_REPOSITORY:'owner/repo',MEL_TEACHER_BRANCH:BRANCH,DB},
       fetchImpl: async url => {
         const target = String(url);
-        if (target.includes('/actions/workflows/')) return councilFetch()(url);
+        assert.ok(!target.includes('/actions/workflows/'), 'historical Council must not cause CI discovery');
         if (target.includes('/actions/runs/')) verifications++;
         return fetchImplFor()(url);
       },
     });
-    assert.equal(result.records, 2);
+    assert.equal(result.records, 1);
     assert.equal(result.completed.length, 1);
     assert.equal(result.rejected.length, 0);
     assert.equal(verifications, 1);
