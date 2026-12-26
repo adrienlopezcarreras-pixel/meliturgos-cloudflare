@@ -115,13 +115,17 @@ export class Max3MissionJournal {
     return mission;
   }
 
-  async get(id) {
+  async #snapshot(id) {
     if (!identifier(id)) fail('MAX3_MISSION_ID_INVALID');
     const row = await this.db.prepare('SELECT version,document FROM max3_missions WHERE id=?').bind(id).first();
     if (!row) return null;
     let mission;
     try { mission = JSON.parse(row.document); } catch { fail('MAX3_JOURNAL_CORRUPT'); }
-    return validatePersistedMission(mission,id,row.version);
+    return { mission: validatePersistedMission(mission,id,row.version), document: row.document };
+  }
+
+  async get(id) {
+    return (await this.#snapshot(id))?.mission ?? null;
   }
 
   async transition({ id, expectedVersion, eventId, to, reason, evidence = null, result = null, at = Date.now() } = {}) {
@@ -129,8 +133,9 @@ export class Max3MissionJournal {
         !Object.hasOwn(transitions, to) || !nonempty(reason) || !Number.isSafeInteger(at) || at < 1 ||
         (evidence !== null && !nonempty(evidence)) || (result !== null && !nonempty(result)))
       fail('MAX3_TRANSITION_INVALID');
-    const mission = await this.get(id);
-    if (!mission) fail('MAX3_MISSION_NOT_FOUND');
+    const snapshot = await this.#snapshot(id);
+    if (!snapshot) fail('MAX3_MISSION_NOT_FOUND');
+    const { mission, document } = snapshot;
     const previous = mission.history.find(event => event.id === eventId);
     if (previous) {
       if (previous.version !== expectedVersion + 1 || previous.to !== to || previous.reason !== reason ||
@@ -143,9 +148,11 @@ export class Max3MissionJournal {
       ...mission, ...projectEvent(mission,event), history:[...mission.history,event],
       evidence:evidence ? [...mission.evidence,evidence] : mission.evidence
     };
+    // Compare the exact validated document as well as its version. A
+    // concurrent same-version mutation must not be erased by a stale writer.
     const written = await this.db.prepare(
-      'UPDATE max3_missions SET version=?,document=? WHERE id=? AND version=?'
-    ).bind(updated.version, JSON.stringify(updated), id, expectedVersion).run();
+      'UPDATE max3_missions SET version=?,document=? WHERE id=? AND version=? AND document=?'
+    ).bind(updated.version, JSON.stringify(updated), id, expectedVersion, document).run();
     if (written?.meta?.changes !== 1) fail('MAX3_VERSION_CONFLICT');
     return { mission: updated, replayed: false };
   }

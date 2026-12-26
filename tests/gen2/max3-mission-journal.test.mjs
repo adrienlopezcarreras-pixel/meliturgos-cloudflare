@@ -121,3 +121,39 @@ test('persisted history and derived resume state must agree before reads, replay
   assert.equal(resumed.mission.state,'PLANNING');
   assert.deepEqual(resumed.mission.evidence,['plan-receipt']);
 }));
+
+test('a same-version corruption between the journal read and CAS cannot be silently overwritten', () => fixture(async (journal, db) => {
+  await journal.create(request);
+  const corrupted = '{"state":"forged"}';
+  let raced = false;
+  const racingDb = {
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!/^UPDATE max3_missions SET version=/.test(sql)) return statement;
+      const run = statement.run.bind(statement);
+      statement.run = async () => {
+        raced = true;
+        await db.prepare('UPDATE max3_missions SET document=? WHERE id=?').bind(corrupted, request.id).run();
+        return run();
+      };
+      return statement;
+    }
+  };
+  await assert.rejects(new Max3MissionJournal(racingDb).transition({
+    id: request.id, expectedVersion: 0, eventId: 'validate', to: 'VALIDATING', reason: 'Validate mission'
+  }), { code: 'MAX3_VERSION_CONFLICT' });
+  assert.equal(raced, true);
+  assert.deepEqual({ ...(await db.prepare('SELECT version,document FROM max3_missions WHERE id=?').bind(request.id).first()) },
+    { version: 0, document: corrupted });
+  await assert.rejects(journal.get(request.id), { code: 'MAX3_JOURNAL_CORRUPT' });
+}));
+
+test('CAS uses the exact persisted bytes, not a reserialized document', () => fixture(async (journal, db) => {
+  const mission = await journal.create(request);
+  await db.prepare('UPDATE max3_missions SET document=? WHERE id=?').bind(JSON.stringify(mission, null, 2), request.id).run();
+  const next = await journal.transition({
+    id: request.id, expectedVersion: 0, eventId: 'validate', to: 'VALIDATING', reason: 'Validate mission'
+  });
+  assert.equal(next.mission.version, 1);
+  assert.equal(next.mission.state, 'VALIDATING');
+}));
