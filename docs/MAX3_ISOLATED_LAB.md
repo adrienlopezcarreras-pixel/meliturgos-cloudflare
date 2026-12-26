@@ -854,8 +854,8 @@ doit réussir, et les deux lectures authentifiées après redémarrage
 doivent conserver la base et le record d'inscription à l'identique.
 Les processus de client sont distincts et le compte jetable est
 supprimé à la fin. Le scénario négatif précédent reste exécuté.
-Le marqueur final MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK est requis
-pour valider ce parcours ; aucun succès n'est revendiqué avant la CI.
+Le marqueur final `MAX3_LAB_SPLIT_AUTHORIZED_PAIR_RESTART_OK` a été
+observé dans le journal du job Windows 160678361082, [CI 51968698328](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/51968698328), avec les marqueurs DPAPI, ACL et redémarrage natif. Le même job confirme le probe PowerShell 5.1 sous compte non administrateur et la protection native des chemins (`MAX3_NATIVE_POWERSHELL51_CONTEXT_OK` et `MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK`).
 Il s'agit d'une qualification hébergée de la paire listener/client,
 pas du superviseur complet, d'une autorisation de commandes, d'une
 activation ni d'une installation physique.
@@ -873,6 +873,22 @@ Une ligne étrangère ajoutée après démarrage bloque également la lecture
 authentifiée ; le listener ne supprime et ne répare aucune donnée. Ce contrôle
 complète, sans remplacer, la protection des droits/identités et des secrets
 sur le poste isolé. Il ne rend pas les commandes ou l'activation disponibles.
+
+Au démarrage, l'association doit également respecter les champs HALTED
+exacts : nom et plateforme, métadonnées canoniques, capacités et
+applications vides, dates de création/confirmation corrélées, formats du
+nonce, de l'identifiant de tentative et des deux empreintes non nulles.
+Chaque transaction vérifie ces invariants. Le processus conserve uniquement
+l'empreinte de la génération observée au démarrage ou effectivement
+committée par son propre appairage. Une modification, une suppression
+complète des trois lignes ou l'apparition d'une génération étrangère après
+démarrage fait échouer la transaction sans réassociation. La génération
+n'est mémorisée qu'après COMMIT, pas après un INSERT annulé.
+Les tests utilisent une vraie base SQLite et le listener HTTP local ;
+ils altèrent puis restaurent les lignes dans une fixture jetable. Cette
+protection en mémoire ne détecte pas un effacement/rollback complet du
+fichier réalisé hors ligne avant le démarrage suivant. Elle ne prouve
+ni l'intégrité de l'hôte ni la provenance physique des identités.
 
 ### Arrêt borné du listener HALTED
 

@@ -2,10 +2,11 @@
 // Wrangler config, model, command transport or activation is loaded here.
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import worker, { LAB_DATABASE_IDENTITY_SQL, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
+import worker, { LAB_DATABASE_IDENTITY_SQL, LAB_PAIRING_TABLE_SQL, haltedMetadata } from '../src/max3/lab-pairing.js';
 import { LAB_DEVICE_ID } from '../src/max3/lab-device-identity.js';
 
 const HOST='127.0.0.1', PORT=17693, ORIGIN='http://127.0.0.1:17693';
@@ -103,17 +104,31 @@ function assertAssociation(sqlite,config,pairing,complete){
   if(marker?.lab_id!==config.MAX3_LAB_DB_ID||marker.scope!=='MAX3_LAB_PAIRING_ONLY'||
     marker.source_sha!==config.MAX3_LAB_PAIRING_SOURCE_SHA)
     refuse('MAX3_LAB_LOCAL_DB_IDENTITY_INVALID');
-  if(!complete)return; // assertSchema already proved that partial tables are empty.
+  if(!complete)return null; // assertSchema already proved that partial tables are empty.
   const counts=['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys']
     .map(name=>sqlite.prepare('SELECT COUNT(*) AS n FROM '+name).get().n);
-  if(pairing&&counts.every(n=>n===0))return;
+  if(pairing&&counts.every(n=>n===0))return null;
   if(!counts.every(n=>n===1))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
-  const association=sqlite.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
+  const scope={pairing_id:config.MAX3_LAB_PAIRING_ID,device_id:config.MAX3_LAB_PAIRING_DEVICE_ID,
+    source_sha:config.MAX3_LAB_PAIRING_SOURCE_SHA};
+  const association=sqlite.prepare(`SELECT r.pairing_id,r.device_id,r.source_sha,r.token_hash,
+    r.nonce,r.confirmed_at,r.attempt_id,k.credential FROM max3_lab_pairing_receipts r
     JOIN computer_devices d ON d.id=r.device_id AND d.token_hash=r.token_hash
     JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id
-    WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND d.halted=1 AND d.last_seen_at=0`)
-    .get(config.MAX3_LAB_PAIRING_ID,config.MAX3_LAB_PAIRING_DEVICE_ID,config.MAX3_LAB_PAIRING_SOURCE_SHA);
-  if(!association)refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+    WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND d.halted=1 AND d.last_seen_at=0
+      AND d.created_at=r.confirmed_at AND d.name='MAX3 Lab' AND d.platform='windows'
+      AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=?`)
+    .get(scope.pairing_id,scope.device_id,scope.source_sha,haltedMetadata(scope));
+  if(!association || !nonzero(association.token_hash) || !nonzero(association.credential) ||
+      typeof association.nonce!=='string' || !HEX64.test(association.nonce) ||
+      !Number.isSafeInteger(association.confirmed_at) || association.confirmed_at<=0 ||
+      association.confirmed_at>Date.now() ||
+      (pairing&&association.confirmed_at>=Number(config.MAX3_LAB_PAIRING_EXPIRES_AT)) ||
+      typeof association.attempt_id!=='string' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(association.attempt_id))
+    refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+  // Retain only the generation digest, not a second plaintext credential.
+  return createHash('sha256').update(JSON.stringify(association)).digest('hex');
 }
 
 // The file and marker must already exist and have independently qualified
@@ -133,7 +148,18 @@ function openDatabase(path,config,pairing,isStopping){
     guardFile();
     sqlite.exec('PRAGMA trusted_schema=OFF');
     const expected=expectedSchema();
-    const guard=()=>{guardFile();assertAssociation(sqlite,config,pairing,assertSchema(sqlite,expected,pairing));};
+    // undefined: initial startup only; null: known empty; digest: immutable
+    // enrolled generation. A fresh process still needs its independently
+    // provisioned database; this cannot establish rollback-proof storage.
+    let pinnedAssociation;
+    const guard=({allowEnrollment=false}={})=>{
+      guardFile();
+      const association=assertAssociation(sqlite,config,pairing,assertSchema(sqlite,expected,pairing));
+      if(pinnedAssociation!==undefined && association!==pinnedAssociation &&
+          !(allowEnrollment && pinnedAssociation===null && association!==null))
+        refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+      return association;
+    };
     // Guard reads/writes within their own transaction: an external schema
     // change after startup cannot interleave with a guarded SQL operation.
     function guardWriteTicket(){
@@ -151,17 +177,20 @@ function openDatabase(path,config,pairing,isStopping){
       guardFile();
       sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
       try{
-        guard();
+        let association=guard();
         const result=operation();
         // Recheck identity even on read-only status before returning data.
         if(write){
-          guard();
+          association=guard({allowEnrollment:true});
           // Admission before HMAC/SQL is insufficient: an enrollment
           // ticket may expire while the transaction is in progress.
           // Refuse before COMMIT so all attempted association rows roll back.
           guardWriteTicket();
         }else guardFile();
         sqlite.exec('COMMIT');
+        // Never pin an uncommitted generation. After a successful commit,
+        // neither a changed receipt nor a newly empty inventory can be used.
+        pinnedAssociation=association;
         return result;
       }catch(error){sqlite.exec('ROLLBACK');throw error;}
     }

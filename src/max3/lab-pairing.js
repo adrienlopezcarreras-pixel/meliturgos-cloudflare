@@ -103,7 +103,7 @@ function ticketFrom(body,configured,now,extra) {
   return body;
 }
 
-function haltedMetadata(t) {
+export function haltedMetadata(t) {
   return JSON.stringify({scope:'MAX3_LAB',pairing_id:t.pairing_id,source_sha:t.source_sha,
     allowed_paths:[],remote_access_enabled:false,local_compute_enabled:false});
 }
