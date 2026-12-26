@@ -105,6 +105,12 @@ test('real loopback listener retains exact halted association after database clo
     const status=await post('status',statusRequest);
     assert.equal(status.status,200);
     assert.equal(await verifyLabHaltedStatus({token:local.token,request:statusRequest,response:status.body}),true);
+    // Public scope and fresh challenge alone do not authenticate a peer;
+    // the Windows hosted test repeats this using a genuinely different SID.
+    assert.deepEqual(await post('status',{...statusRequest,proof:'00'.repeat(32)}),
+      {status:403,body:{ok:false,code:'MAX3_LAB_PAIRING_STATUS_UNCONFIRMED'}});
+    assert.deepEqual(await post('commands/next',{}),
+      {status:403,body:{ok:false,code:'MAX3_LAB_LOCAL_HTTP_REFUSED'}});
     assert.equal((await post('pairing/confirm',confirmation)).status,503);
     assert.equal((await post('commands/next',{})).status,403);
     assert.equal((await post('status',statusRequest,{authorization:'Bearer fixture'})).status,403);

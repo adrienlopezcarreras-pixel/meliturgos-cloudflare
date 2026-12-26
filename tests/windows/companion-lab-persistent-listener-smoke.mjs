@@ -49,7 +49,7 @@ async function start(mode){
   const env={...systemEnv,...scope,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
     MAX3_LAB_PAIRING_ENABLED:String(pairing),MAX3_LAB_STATUS_ENABLED:String(!pairing),
     ...(pairing?{MAX3_LAB_PAIRING_EXPIRES_AT:String(expiry),MAX3_LAB_PAIRING_SECRET:'ab'.repeat(32)}:{})};
-  const process=run(processExec,[cli],env,120000);
+  const process=run(processExec,[cli],env,180000);
   let readyTimer;
   try{
     await Promise.race([new Promise((ok,fail)=>{
@@ -66,12 +66,17 @@ const processExec=process.execPath;
 async function stage(name){
   const env={...systemEnv,...nativeGuard,MAX3_LAB_PERSISTENT_FIXTURE_ROOT:client,
     ...(name==='Pair'?{MAX3_LAB_PERSISTENT_FIXTURE_EXPIRES:String(expiry)}:{})};
-  const child=run(process.argv[2]||'powershell.exe',['-NoProfile','-NonInteractive','-File',ps,'-Stage',name],env,60000);
+  const child=run(process.argv[2]||'powershell.exe',['-NoProfile','-NonInteractive','-File',ps,'-Stage',name],env,100000);
   try{
     const result=await child.exited;
     // The test reports stage names only, never receipt/token contents.
     assert.equal(result.code,0,'native stage '+name+' failed: '+result.stderr.slice(0,2000));
-    const marker=name==='Pair'?'MAX3_LAB_PERSISTENT_NATIVE_PAIR_DPAPI_OK':'MAX3_LAB_PERSISTENT_NATIVE_RESTART_DPAPI_STATUS_OK';
+    const marker=name==='Protect'?'MAX3_LAB_PERSISTENT_WORKER_ACL_OK':
+      name==='Pair'?'MAX3_LAB_PERSISTENT_NATIVE_PAIR_DPAPI_OK':'MAX3_LAB_PERSISTENT_NATIVE_RESTART_DPAPI_STATUS_OK';
+    if(name==='Status'){
+      assert.match(result.stdout,/^MAX3_LAB_PERSISTENT_FOREIGN_SID_STORAGE_HTTP_REFUSED\s*$/m);
+      console.log('MAX3_LAB_PERSISTENT_FOREIGN_SID_STORAGE_HTTP_REFUSED');
+    }
     assert.match(result.stdout,new RegExp('^'+marker+'\\s*$','m'));
     console.log(marker);
   }finally{await child.stop().catch(()=>{});}
@@ -94,6 +99,7 @@ function checkDatabase(){
 let listener;
 try{
   mkdirSync(client);mkdirSync(worker);
+  await stage('Protect');
   const db=new DatabaseSync(databasePath);
   try{
     db.exec('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)');

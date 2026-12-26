@@ -1,7 +1,7 @@
 # Hosted-runner test only. Never invoke on the owner's physical PC or a
 # self-hosted runner. Creates a disposable non-admin local account to prove a
 # different real SID cannot read/write the laboratory file or decrypt DPAPI.
-function Test-LabCrossAccountOnHostedRunner([byte[]]$EnvelopeBytes, $Enrollment, $Ticket, $Envelope) {
+function Test-LabCrossAccountOnHostedRunner([byte[]]$EnvelopeBytes, $Enrollment, $Ticket, $Envelope, $LiveProbe=$null) {
   if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
     throw 'MAX3_LAB_CROSS_ACCOUNT_HOSTED_RUNNER_REQUIRED'
   }
@@ -48,6 +48,14 @@ function Test-LabCrossAccountOnHostedRunner([byte[]]$EnvelopeBytes, $Enrollment,
     $entropy=[Convert]::ToBase64String((Get-Max3LabEnrolledCredentialEntropy $Ticket))
     $leaf64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($leaf))
     $control64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($control))
+    $live64=''
+    if ($null -ne $LiveProbe) {
+      # The actual persistent credential/DB paths and public ticket scope;
+      # no token, pairing secret or status key is given to the other user.
+      $live=@{database_path=$LiveProbe.database_path;credential_path=$LiveProbe.credential_path
+        pairing_id=$Ticket.pairing_id;device_id=$Ticket.device_id;source_sha=$Ticket.source_sha}
+      $live64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $live -Compress)))
+    }
     $child=@'
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -88,10 +96,57 @@ try {
   if ($null -ne $plain) { [Array]::Clear($plain,0,$plain.Length) }
 }
 if (-not $denied) { throw 'CROSS_ACCOUNT_DPAPI_ACCEPTED' }
+if ('__LIVE__' -cne '') {
+  $live=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__LIVE__')))
+  foreach ($target in @($live.database_path,$live.credential_path)) {
+    $denied=$false
+    try { $null=[IO.File]::ReadAllBytes($target) } catch {
+      if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied=$true } else { throw }
+    }
+    if (-not $denied) { throw 'CROSS_ACCOUNT_LIVE_READ_ACCEPTED' }
+    $denied=$false
+    try {
+      $handle=[IO.File]::Open($target,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+      $handle.Dispose()
+    } catch {
+      if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied=$true } else { throw }
+    }
+    if (-not $denied) { throw 'CROSS_ACCOUNT_LIVE_WRITE_ACCEPTED' }
+  }
+  # The unprivileged user can reach loopback, but must not be able to
+  # authenticate as the enrolled user, or reach a command dispatch route.
+  Add-Type -AssemblyName System.Net.Http
+  $handler=[System.Net.Http.HttpClientHandler]::new()
+  $handler.UseProxy=$false;$handler.AllowAutoRedirect=$false
+  $handler.UseCookies=$false;$handler.UseDefaultCredentials=$false;$handler.Credentials=$null
+  $client=[System.Net.Http.HttpClient]::new($handler)
+  $client.Timeout=[TimeSpan]::FromSeconds(10);$client.MaxResponseContentBufferSize=4096
+  try {
+    $body=@{pairing_id=$live.pairing_id;device_id=$live.device_id;source_sha=$live.source_sha
+      challenge=('42'*32);requested_at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();proof=('00'*32)}
+    $routes=@(
+      @{path='/api/max3/lab/status';body=$body;code='MAX3_LAB_PAIRING_STATUS_UNCONFIRMED'},
+      @{path='/api/max3/lab/commands/next';body=@{};code='MAX3_LAB_LOCAL_HTTP_REFUSED'}
+    )
+    foreach ($route in $routes) {
+      $content=[System.Net.Http.StringContent]::new((ConvertTo-Json -InputObject $route.body -Compress),[Text.Encoding]::UTF8,'application/json')
+      try {
+        $response=$client.PostAsync(('http://127.0.0.1:17693'+$route.path),$content).GetAwaiter().GetResult()
+        try {
+          $json=ConvertFrom-Json ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+          if ([int]$response.StatusCode -ne 403 -or $json.ok -isnot [bool] -or $json.ok -or
+              $json.code -cne $route.code -or $json.PSObject.Properties.Name -contains 'proof' -or
+              $json.PSObject.Properties.Name -contains 'token') { throw 'CROSS_ACCOUNT_LIVE_HTTP_NOT_REFUSED' }
+        } finally { $response.Dispose() }
+      } finally { $content.Dispose() }
+    }
+  } finally { $client.Dispose() }
+  Write-Output 'MAX3_LAB_LIVE_FOREIGN_SID_CHILD_OK'
+}
 Write-Output 'MAX3_LAB_CROSS_ACCOUNT_CHILD_OK'
 '@
     $child=$child.Replace('__SID__',$other.Value).Replace('__LEAF__',$leaf64).Replace('__CONTROL__',$control64)
-    $child=$child.Replace('__CIPHER__',$cipher).Replace('__ENTROPY__',$entropy)
+    $child=$child.Replace('__CIPHER__',$cipher).Replace('__ENTROPY__',$entropy).Replace('__LIVE__',$live64)
     # A long encoded script exceeds the credentialed Windows launch boundary.
     # Store only synthetic fixture code in the parent directory whose ACL
     # grants the secondary SID read/execute, never write.
@@ -109,6 +164,10 @@ Write-Output 'MAX3_LAB_CROSS_ACCOUNT_CHILD_OK'
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0 -or $stdout -notmatch '(?m)^MAX3_LAB_CROSS_ACCOUNT_CHILD_OK\s*$') {
       throw ('MAX3_LAB_CROSS_ACCOUNT_CHILD_FAILED '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
+    }
+    if ($null -ne $LiveProbe) {
+      if ($stdout -notmatch '(?m)^MAX3_LAB_LIVE_FOREIGN_SID_CHILD_OK\s*$') { throw 'MAX3_LAB_LIVE_FOREIGN_SID_MARKER_MISSING' }
+      Write-Output 'MAX3_LAB_PERSISTENT_FOREIGN_SID_STORAGE_HTTP_REFUSED'
     }
     $reopened=Read-Max3LabEnrolledCredentialAtRoot $base $record
     if ($reopened.storage_verified -ne $true -or $reopened.token_sha256 -cne $record.token_sha256) {

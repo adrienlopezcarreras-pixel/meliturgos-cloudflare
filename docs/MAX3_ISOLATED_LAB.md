@@ -800,3 +800,23 @@ renommage d'un fichier SQLite ouvert est pris en charge.
 Ce contrôle complète les ACL, sans remplacer la qualification physique
 des permissions ni prétendre rendre le système de fichiers inviolable
 face à un administrateur concurrent.
+
+### Contrôle natif du second SID contre le listener persistant
+
+Le test Windows hébergé protège le répertoire de la base SQLite jetable
+avant sa création (DACL du compte exécutant et SYSTEM). Après inscription
+et redémarrage en mode lecture seule, il ouvre une session de test sous un
+second utilisateur local non administrateur. Celui-ci doit pouvoir lire
+son fichier témoin et utiliser son propre DPAPI, mais ne doit pouvoir
+ni lire ni ouvrir en écriture la base active et le fichier de credential
+réel du client. L'enveloppe chiffrée synthétique et son entropie ne doivent
+pas pouvoir être déchiffrées sous le second SID.
+
+Depuis ce même compte, une requête locale de statut de scope exact mais
+sans preuve HMAC valable doit recevoir le refus applicatif attendu ; une
+route de commande doit également être refusée. Deux lectures authentifiées
+du client réel encadrent ces refus. Les hash SQLite et credential doivent
+rester identiques après arrêt. Le test ne transmet aucune clé de statut
+au second utilisateur ; il ne prouve pas une installation autorisée avec
+le moteur et le client chacun sous son propre compte. Il ne concerne
+que des comptes jetables sur runners Windows hébergés.
