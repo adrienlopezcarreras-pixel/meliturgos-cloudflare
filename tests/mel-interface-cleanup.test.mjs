@@ -233,3 +233,10 @@ test('Professor Plus disclosure closes from trigger or menu on Escape; outside c
   handlers.click({target:{closest:()=>null}});assert.equal(menu.hidden,true);assert.equal(trigger.focusCount,2);
   assert.equal(attributes['aria-expanded'],'false');
 });
+
+
+test('Code mode displays the exact MiMo pin without restoring the retired Council panel',()=>{
+  assert.ok(source.includes('id="melRoleStatus" aria-live="polite">mimo-v2.6:9b-q4_K_M · PC uniquement</small>'));
+  assert.doesNotMatch(source,/id="melRoleStatus"[^>]*>qwen/);
+  assert.doesNotMatch(source,/id="councilOwner"/);
+});
