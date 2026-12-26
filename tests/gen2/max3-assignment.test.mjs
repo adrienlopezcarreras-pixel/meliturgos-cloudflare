@@ -656,6 +656,36 @@ test('MAX3 does not dispatch when the candidate branch advances during source pr
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
+test('MAX3 correction loop refuses an override read from an older remote revision', () => fixture(async ({ db, env, repository, authorize }) => {
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
+    .bind('a'.repeat(40)).run();
+  await db.prepare("UPDATE computer_devices SET metadata=? WHERE id='pc-1'")
+    .bind(JSON.stringify({ local_compute_profile: 'light' })).run();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED = 'true';
+  env.MAX3_ORCHESTRATOR_ENABLED = 'true';
+  env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
+  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  let headReads = 0;
+  const fetchImpl = async url => {
+    const requested = new URL(url);
+    if (requested.pathname.includes('/git/ref/heads/'))
+      return Response.json({ object: { sha: (++headReads === 1 ? 'c' : 'd').repeat(40) } });
+    const path = requested.pathname.split('/contents/')[1];
+    assert.ok(path);
+    const ref = requested.searchParams.get('ref');
+    assert.match(ref, /^[cd]{40}$/);
+    const content = path === 'src/diagnostics/domain-audit.js' ? source : '/* fixture context */';
+    return Response.json({ type: 'file', path, encoding: 'base64',
+      content: Buffer.from(content).toString('base64'), size: Buffer.byteLength(content) });
+  };
+  const result = await runAutonomyRuntimeTick(env, { repository, fetchImpl });
+  assert.equal(result.status, 'MAX3_BLOCKED');
+  assert.equal(result.waiting_on, 'MAX3_CODER_CONTEXT_BASE_MISMATCH');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n, 0);
+}, { roadmapId: 'MEL-AUDIT-03' }));
+
 test('MAX3 rejects a Qwen edit containing extra code', () => fixture(async context => {
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")

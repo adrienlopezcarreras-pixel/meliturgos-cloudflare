@@ -44,14 +44,16 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
   if (!job || job.status !== 'MAX3_ASSIGNED') return { status: 'MAX3_DRIVER_JOB_REQUIRED', advanced: false };
   const refresh = async () => { job = await loadJob(db, job.id); };
   const stored = () => job.result_json.max3_checkpoint || null;
-  let committed = null, blocked = null;
+  let committed = null, blocked = null, contextBaseSha = null;
 
   const read = readFile || (async paths => {
-    const options = { repository: env.MEL_GITHUB_REPOSITORY, branch: env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy',
+    const assignment = job.result_json.max3_assignment;
+    const options = { repository: assignment.repository, branch: assignment.base_ref,
       token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl };
     const head = await createGitHubCodeReader(options).head();
-    if (!head.remote_verified) throw Object.assign(new Error('MAX3_CONTEXT_SOURCE_UNVERIFIED'), { code: 'MAX3_CONTEXT_SOURCE_UNVERIFIED' });
-    const reader = createGitHubCodeReader({ ...options, pinnedSha: head.sha });
+    if (!head.remote_verified || !/^[a-f0-9]{40}$/.test(head.sha || '')) throw Object.assign(new Error('MAX3_CONTEXT_SOURCE_UNVERIFIED'), { code: 'MAX3_CONTEXT_SOURCE_UNVERIFIED' });
+    contextBaseSha = head.sha;
+    const reader = createGitHubCodeReader({ ...options, pinnedSha: contextBaseSha });
     return Promise.all(paths.map(async path => {
       const content = (await reader.read(path)).content;
       const focus = content.split('\n').findIndex(line => FOCUS.test(line));
@@ -95,7 +97,7 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     journal: async () => {},
     consult: typeof consult === 'function' ? consult : undefined,
     generate: async ({ content }) => {
-      const result = await executeCoder(env, job, task, { workerSha, fetchImpl, promptOverride: content });
+      const result = await executeCoder(env, job, task, { workerSha, fetchImpl, promptOverride: content, contextBaseSha });
       await refresh();
       if (result.status !== 'MAX3_CODER_ANSWERED') return classify(result);
       return result.response;

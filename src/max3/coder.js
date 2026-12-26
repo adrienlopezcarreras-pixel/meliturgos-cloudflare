@@ -92,7 +92,7 @@ async function observe(env, receipt) {
   }
 }
 
-export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch, promptOverride = null } = {}) {
+export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch, promptOverride = null, contextBaseSha = null } = {}) {
   if (env.MAX3_CODER_ENABLED !== 'true') return wait('MAX3_ASSIGNED');
   if (job.result_json?.max3_coder) return observe(env, job.result_json.max3_coder);
   const digest = String(env.MAX3_MIMO_MODEL_DIGEST || '');
@@ -108,6 +108,12 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   if (task.roadmapId === 'MEL-AUDIT-03') {
     const prepared = await prepareAuditPrompt(env, task, workerSha, fetchImpl);
     if (!prepared.content) return prepared;
+    // The correction-loop prompt must describe the very same remote revision
+    // as the edit plan. A branch can advance between the driver's read and
+    // this independently fenced preparation. Never bind stale context to it.
+    if (typeof promptOverride === 'string' && promptOverride.trim() &&
+        contextBaseSha !== prepared.baseSha)
+      return wait('MAX3_CODER_CONTEXT_BASE_MISMATCH');
     content = prepared.content;
     editBaseSha = prepared.baseSha;
     editWorkerSha = prepared.workerSha;
