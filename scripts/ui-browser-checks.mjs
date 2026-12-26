@@ -177,3 +177,21 @@ export function finalizeUiAudit(observations, summary, releaseAuditReport, { bef
     && !summary.blocked_calls && !summary.blocked_stuck && !observations.some(o => o.aborted.length);
   return { ...summary, release, controls, findings };
 }
+
+// The registry exposes this read through the capability dispatcher. Only this
+// exact method, unqualified path and input are recognized as a navigation read.
+// All other non-read methods remain command-risk, even if they return an error.
+// The classifier is for local audit evidence, never runtime authorization.
+export function classifyNavigationRequest(method, path, body) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return 'HTTP_READ';
+  if (method === 'POST' && path === '/api/gen2/capabilities/execute') {
+    try {
+      const payload = JSON.parse(String(body));
+      if (payload && Object.keys(payload).length === 2 &&
+          payload.id === 'skill.list' &&
+          payload.input && Object.keys(payload.input).length === 1 &&
+          payload.input.active_only === true) return 'SKILL_LIST_READ';
+    } catch { /* malformed requests must not be exempted */ }
+  }
+  return 'COMMAND_OR_UNKNOWN';
+}

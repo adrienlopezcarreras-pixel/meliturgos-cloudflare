@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -16,19 +16,24 @@ const env={MELITURGOS_USER:'local-audit',MELITURGOS_PASSWORD:'local-audit-fixtur
  if(!/^\/assets\/[a-zA-Z0-9/_\-.]+$/.test(path)||path.split('/').includes('..'))return new Response('NOT_FOUND',{status:404});
  try{const bytes=await readFile(new URL('../dist'+path,import.meta.url));return new Response(bytes,{headers:{'content-type':path.endsWith('.webp')?'image/webp':path.endsWith('.png')?'image/png':'application/octet-stream'}});}catch{return new Response('NOT_FOUND',{status:404});}
 }}};
-const requests=[],errors=[],matrix=[],inventories=[];
+const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
  server=createServer(async(req,res)=>{
+  // Observe before dispatch so pending requests cannot evade navigation checks.
+  const path=new URL(req.url,'http://127.0.0.1').pathname;
+  const traffic={method:req.method,path,operation_class:'COMMAND_OR_UNKNOWN'};
+  navigationTraffic.push(traffic);
   try{
    const bytes=[];for await(const chunk of req)bytes.push(chunk);
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
+   traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
-   requests.push({method:req.method,path:new URL(url).pathname,status:result.status});
+   requests.push({...traffic,status:result.status});
    res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
-  }catch(error){requests.push({method:req.method,path:req.url,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
+  }catch(error){requests.push({...traffic,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=spawn(process.env.MEL_TEST_BROWSER_PATH||'chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-first-run','--disable-background-networking','--disable-component-update','--remote-debugging-port=0','--user-data-dir='+join(directory,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe']});
@@ -229,22 +234,33 @@ try{
    }
    // Exercise actual secondary navigation controls rather than treating an
    // inventory entry as a failed or untested live operation.
-   const beforeNav=requests.filter(r=>r.method==='POST').length;
+   const beforeNav=navigationTraffic.length;
+   const navigationEffects=()=>{
+    const traffic=navigationTraffic.slice(beforeNav);
+    return {
+     commandRisk:traffic.filter(r=>r.operation_class==='COMMAND_OR_UNKNOWN').length,
+     registryReads:traffic.filter(r=>r.operation_class==='SKILL_LIST_READ').length
+    };
+   };
    const openMore=await pointerClick('#mobileMoreNav');
    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
    const closedMore=await evaluate("document.querySelector('#mobileMoreMenu').hidden&&document.querySelector('#mobileMoreNav').getAttribute('aria-expanded')==='false'&&document.activeElement?.id==='mobileMoreNav'");
-   const morePassed=openMore&&closedMore&&requests.filter(r=>r.method==='POST').length===beforeNav;
-   record(path,'cleanup:more-keyboard','open Plus and press Escape','Menu closes, focus stays on trigger, no mutation',closedMore,morePassed?'PASS':'FAIL','browser-results.json');
+   const escapeEffects=navigationEffects();
+   const morePassed=openMore&&closedMore&&escapeEffects.commandRisk===0;
+   record(path,'cleanup:more-keyboard','open Plus and press Escape','Menu closes, focus stays on trigger, no command-risk request',JSON.stringify({closedMore,...escapeEffects}),morePassed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(snapshot.controls.find(c=>c.id==='mobileMoreNav'),morePassed,'Local menu opens and dismisses by keyboard',String(closedMore));
    for(const [view,label] of [['skills','Compétences'],['roadmap','Feuille de route'],['connections','Connexions'],['diagnostics','Diagnostic'],['lora','Entraînement']]){
     const opened=await pointerClick('#mobileMoreNav');
     const clicked=opened&&await pointerClick('#mobileMoreMenu [data-jump="'+view+'"]');
     const result=await evaluate(`({active:document.querySelector('.view.active')?.dataset.panel,
       closed:document.querySelector('#mobileMoreMenu').hidden,focus:document.activeElement?.id==='mobileMoreNav'})`);
-    const passed=clicked&&result.active===view&&result.closed&&result.focus&&requests.filter(r=>r.method==='POST').length===beforeNav;
-    record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed and focus restored without mutation',JSON.stringify(result),passed?'PASS':'FAIL','browser-results.json');
-    linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(result));
+    await pause(100);
+    const effects=navigationEffects();
+    const receipt={...result,...effects};
+    const passed=clicked&&result.active===view&&result.closed&&result.focus&&effects.commandRisk===0;
+    record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed, focus restored; no command-risk request (exact registry read allowed)',JSON.stringify(receipt),passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(receipt));
    }
    await pointerClick('#nav [data-view="chat"]');await pointerClick('#melRoleCode');await pause(100);
    const codeAlone=await evaluate("document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleStatus').getClientRects().length>0&&document.querySelector('#chatLoraMode').getClientRects().length===0&&document.querySelector('#melLocalChat').getClientRects().length===0");
@@ -327,7 +343,7 @@ try{
  }
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
  for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
- await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));
+ await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));await writeFile(join(output,'navigation-traffic.json'),JSON.stringify(navigationTraffic,null,2));
  const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,external_network_blocked:true,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
