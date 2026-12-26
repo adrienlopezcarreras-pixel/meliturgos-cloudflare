@@ -251,7 +251,7 @@ test('mentor falls back after invalid code and stores the first valid proposal a
   } finally { DB.close(); }
 });
 
-test('mentor engine performs one bounded structured repair pass when every initial proposal is invalid', async () => {
+test('mentor engine repairs the first invalid proposal and stops before another coder', async () => {
   const calls = [];
   const valid = {
     summary: 'Répare la structure sans élargir le périmètre.',
@@ -282,8 +282,11 @@ test('mentor engine performs one bounded structured repair pass when every initi
   assert.equal(result.council.structured_repair_attempted, true);
   assert.equal(result.council.structured_repair_valid_proposals, 1);
   assert.equal(result.council.selected_from_repair, true);
-  assert.equal(calls.length, 4);
-  assert.match(String(calls[2].input?.input || ''), /RÉPONSE_INVALIDE_À_RÉPARER/);
+  assert.deepEqual(calls.map(call => call.id), ['coder-a', 'coder-a']);
+  assert.match(String(calls[1].input?.input || ''), /RÉPONSE_INVALIDE_À_RÉPARER/);
+  assert.deepEqual(result.council.providers_attempted, ['coder-a']);
+  assert.equal(result.code_council.triggered, false);
+  assert.equal(result.code_council.removed, true);
 });
 
 test('mentor engine rejects sensitive and outside-repository paths', async () => {
