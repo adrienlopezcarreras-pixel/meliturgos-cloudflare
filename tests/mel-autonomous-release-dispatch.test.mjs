@@ -26,7 +26,7 @@ test('MEL automation fast-forwards the release pointer then preserves owner-disa
     if (path.endsWith('/dispatches')) return { ok: true, status: 204, json: async () => null };
     throw new Error('Unexpected endpoint: ' + path);
   };
-  const result = await requestAutonomousRelease({ token: 'TEST_ONLY', fetchImpl: fakeFetch, fullR2Backup });
+  const result = await requestAutonomousRelease({ token: 'TEST_ONLY', fetchImpl: fakeFetch, fullR2Backup, expectedMainSha:fullR2Backup?MAIN_SHA:'' });
   assert.equal(result.main_sha, MAIN_SHA);
   const patch = operations.find(x => x.method === 'PATCH');
   assert.deepEqual(patch.body, { sha: MAIN_SHA, force: false });
@@ -39,6 +39,25 @@ test('MEL automation fast-forwards the release pointer then preserves owner-disa
   assert.ok(!operations.some(x => x.path.includes('branches/release%2F')), 'run preflight must not filter away main-ref dispatches');
   assert.equal(dispatch.body.inputs.full_r2_backup, fullR2Backup ? 'true' : undefined);
   }
+});
+
+test('candidate promotion pin refuses an advanced or malformed main before any release write', async()=>{
+  const wrapper=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+  assert.match(wrapper,/expected_main_sha:\s+description:/);
+  assert.match(wrapper,/MEL_EXPECTED_MAIN_SHA:.*inputs.expected_main_sha/);
+  const calls=[];
+  const fetchImpl=async(url,request)=>{
+    calls.push({path:new URL(url).pathname,method:request.method});
+    assert.ok(url.endsWith('/branches/main'));
+    return {ok:true,status:200,json:async()=>({commit:{sha:MAIN_SHA}})};
+  };
+  await assert.rejects(requestAutonomousRelease({token:'TEST_ONLY',fetchImpl,expectedMainSha:OLD_SHA}),/EXPECTED_MAIN_SHA_MISMATCH/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].method,'GET');
+  for(const value of ['main',' ',null,42]){
+    await assert.rejects(requestAutonomousRelease({token:'TEST_ONLY',fetchImpl,expectedMainSha:value}),/EXPECTED_MAIN_SHA_INVALID/);
+  }
+  assert.equal(calls.length,1,'malformed pin never reaches GitHub');
 });
 
 test('MEL automation refuses to overlap active deployment', () => {
@@ -176,7 +195,7 @@ test('production releases are batched across hourly and main push triggers', () 
   assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}"));
   assert.ok(!on.includes('*/15'), 'no 15-minute release polling');
   assert.ok(yaml.includes("github.ref == 'refs/heads/main'"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true || inputs.expected_main_sha) && 'true' || 'false' }}"));
 });
 
 test('hourly promotion uses protected refs and deduplicates failed exact SHAs', () => {
@@ -184,7 +203,7 @@ test('hourly promotion uses protected refs and deduplicates failed exact SHAs', 
   assert.ok(yaml.includes("  schedule:\n    - cron: '7 * * * *'"));
   assert.ok(yaml.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
   assert.ok(yaml.includes("MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true || inputs.expected_main_sha) && 'true' || 'false' }}"));
   assert.ok(!yaml.includes('owner_max_autorelease: true'));
 });
 

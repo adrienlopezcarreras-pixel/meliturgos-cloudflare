@@ -374,8 +374,13 @@ test('promotion coalesces only an exact fresh consolidated main-push run and pre
  for(const status of ['queued','in_progress','pending','requested','waiting']){
   const r=run(page({...row,status}));assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PRODUCTION_RELEASE_DEFERRED_TO_ACTIVE_MAIN_PUSH/);assert.doesNotMatch(r.stdout,/PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED/);
  }
- for(const [data,opts] of [[page(),{live:other}],[page(),{apiFail:true}],[page({...row,head_sha:other}),{}],[page({...row,status:'completed'}),{}],[page({...row,event:'workflow_dispatch'}),{}],[page({...row,actor:{login:'foreign-actor'}}),{}],[page({...row,actor:null}),{}],[page({...row,path:'.github/workflows/other.yml'}),{}],[page({...row,head_repository:{full_name:'foreign/repo'}}),{}],[page({...row,created_at:'2020-01-01T00:00:00Z'}),{}],[{total_count:2,workflow_runs:[row]},{}],[{total_count:0,workflow_runs:[]},{}]]){
+ for(const [data,opts] of [[page(),{apiFail:true}],[page({...row,head_sha:other}),{}],[page({...row,status:'completed'}),{}],[page({...row,event:'workflow_dispatch'}),{}],[page({...row,actor:{login:'foreign-actor'}}),{}],[page({...row,actor:null}),{}],[page({...row,path:'.github/workflows/other.yml'}),{}],[page({...row,head_repository:{full_name:'foreign/repo'}}),{}],[page({...row,created_at:'2020-01-01T00:00:00Z'}),{}],[{total_count:2,workflow_runs:[row]},{}],[{total_count:0,workflow_runs:[]},{}]]){
   const r=run(data,opts);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED http=204/);assert.doesNotMatch(r.stdout,/PRODUCTION_RELEASE_DEFERRED/);
  }
+ const stale=run(page(),{live:other});
+ assert.equal(stale.status,1,stale.stderr);assert.match(stale.stderr,/PROMOTED_SHA_NO_LONGER_MAIN/);
+ assert.doesNotMatch(stale.stdout,/PRODUCTION_RELEASE_DISPATCH_ACKNOWLEDGED/);
+ assert.match(block,/expected_main_sha/);
+ assert.match(block,/MEL_EXPECTED_MAIN_SHA="\$CAND"/);
  assert.ok(block.indexOf('PRODUCTION_RELEASE_DEFERRED_TO_ACTIVE_MAIN_PUSH')<block.indexOf('/dispatches'));
 });

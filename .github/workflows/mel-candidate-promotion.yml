@@ -75,12 +75,17 @@ jobs:
           }
           dispatch_release() {
             local code curl_exit=0 release_runs live_main
+            # A request produced by this promotion must never authorize a
+            # different main SHA, even if the wrapper starts much later.
+            if ! live_main="$(git ls-remote --refs origin refs/heads/main)" ||
+               [ "$live_main" != "$(printf '%s\trefs/heads/main' "$CAND")" ]; then
+              echo "::error title=MEL release::PROMOTED_SHA_NO_LONGER_MAIN" >&2
+              return 1
+            fi
             # A PAT push can already have launched the consolidated main
             # synchronizer, which owns the automatic release request. Avoid the second workflow_dispatch only on exact fresh
             # same-repository proof; absent or ambiguous evidence uses fallback.
-            if live_main="$(git ls-remote --refs origin refs/heads/main)" &&
-               [ "$live_main" = "$(printf '%s\trefs/heads/main' "$CAND")" ] &&
-               release_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/candidate-fast-forward.yml/runs?branch=main&event=push&head_sha=$CAND&per_page=100")" &&
+            if release_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/candidate-fast-forward.yml/runs?branch=main&event=push&head_sha=$CAND&per_page=100")" &&
                jq -e --arg sha "$CAND" --arg repo "$GITHUB_REPOSITORY" '
                  (.workflow_runs|type=="array") and (.total_count==(.workflow_runs|length)) and
                  any(.workflow_runs[]; .head_sha==$sha and .head_branch=="main" and .event=="push" and
@@ -98,7 +103,7 @@ jobs:
             # main SHA again before touching the release pointer.
             code="$(curl --fail-with-body --silent --show-error --max-time 30 --request POST \
               --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" \
-              --data '{"ref":"main"}' --output "$RUNNER_TEMP/mel-release-trigger-response.json" --write-out '%{http_code}' \
+              --data "{\"ref\":\"main\",\"inputs\":{\"expected_main_sha\":\"$CAND\"}}" --output "$RUNNER_TEMP/mel-release-trigger-response.json" --write-out '%{http_code}' \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/mel-autonomous-production-release.yml/dispatches")" || curl_exit=$?
             if [ "$code" = "422" ]; then
               echo "::warning title=MEL release::RELEASE_WRAPPER_DISPATCH_422_SAFE_FALLBACK_TO_PROTECTED_DISPATCHER"
@@ -106,7 +111,7 @@ jobs:
                 echo "::notice title=MEL release::OWNER_STOP_BEFORE_RECOVERY - no production dispatch"
                 return 0
               fi
-              MEL_REQUIRE_PROTECTED_REFS=true MEL_RELEASE_BATCH_WINDOW_MS=0 GH_TOKEN="$GH_TOKEN" \
+              MEL_EXPECTED_MAIN_SHA="$CAND" MEL_REQUIRE_PROTECTED_REFS=true MEL_RELEASE_BATCH_WINDOW_MS=0 GH_TOKEN="$GH_TOKEN" \
                 node scripts/mel-autonomous-release-dispatch.mjs
               return
             fi
