@@ -4,7 +4,7 @@ import argparse,pathlib,json,subprocess,os
 from test_firefox_session_lifecycle import Marionette,port
 from qualify_mozilla_428_runtime import verified_firefox,no_native_registration
 from prepare_via_simple_home_613 import SIMPLE
-HTML='''<!doctype html><html><head><meta charset="utf-8"></head><body><aside><nav><button>Accueil</button></nav></aside><main><article id="view"><header><h1>Accueil</h1><p></p><span class="badge">Session Companion</span></header><section id="queue">File MEL <button id="start">Démarrer</button></section><section class="banner">Bienvenue</section><h2>Mes outils</h2><section class="tools"><button id="oldtool">Outil existant</button></section><div role="alert" id="critical">Signature non valide</div></article><section id="mel608"><button id="toggle608" aria-expanded="false">Ouvrir</button><textarea hidden></textarea></section></main><script>'''
+HTML='''<!doctype html><html><head><meta charset="utf-8"><style>small{color:#566470}</style></head><body><aside><nav><button>Accueil</button></nav></aside><main><article id="view"><header><h1>Accueil</h1><p></p><span class="badge">Session Companion</span></header><section id="queue">File MEL <button id="start">Démarrer</button></section><section class="banner">Bienvenue</section><h2>Mes outils</h2><section class="tools"><button id="oldtool">Outil existant</button></section><div role="alert" id="critical">Signature non valide</div></article><section id="mel608"><button id="toggle608" aria-expanded="false">Ouvrir</button><textarea hidden></textarea></section></main><script>'''
 TEST=r'''
 const result={};const q=s=>document.querySelector(s);const visible=e=>!!e&&e.getClientRects().length>0;
 let routes=[],sends=0;function has(){return true}function show(i){routes.push(i)}function hub608(){routes.push('projects')}
@@ -13,6 +13,7 @@ function check(name,condition){result[name]=!!condition;if(!condition)throw Erro
 try{
  simpleHome613(0);
  check('four-actions',document.querySelectorAll('#via613-home-actions button').length===4);
+ check('primary-description-contrast',getComputedStyle(q('#via613-home-actions button:first-child small')).color==='rgb(255, 255, 255)'&&getComputedStyle(q('#via613-home-actions button:first-child small')).opacity==='1');
  check('critical-status-visible',visible(q('#critical'))&&visible(q('header .badge')));
  check('mel-hidden',!visible(q('#mel608')));
  check('queue-collapsed',!visible(q('#queue')));
@@ -55,7 +56,7 @@ def main():
   result=client.call('WebDriver:ExecuteScript',{'script':'return JSON.parse(document.documentElement.dataset.result);','args':[],'newSandbox':True})
   result=result.get('value') if isinstance(result,dict) and 'value' in result else result
   print(json.dumps(result,ensure_ascii=True))
-  if not result.get('pass') or len(result)!=12:raise RuntimeError('HOME_FIXTURE_FAILED')
+  if not result.get('pass') or len(result)!=13:raise RuntimeError('HOME_FIXTURE_FAILED')
   (a.out/'receipt.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
   client.call('Marionette:Quit',{'flags':['eAttemptQuit']});client.close();client=None;proc.wait(timeout=20)
   if proc.returncode!=0:raise RuntimeError('FIREFOX_EXIT_NONZERO')
