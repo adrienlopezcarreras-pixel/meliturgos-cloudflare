@@ -755,25 +755,8 @@ jobs:
           import {readFileSync,writeFileSync} from 'node:fs';
           import {createInterface} from 'node:readline';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
-          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit',env:cmd==='npm'&&args.length===1&&args[0]==='test'?{...process.env,MEL_CI_TEST_PARALLEL:'2'}:process.env});
-          if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
-          if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
-          if(plan.check)run('npm',['run','check','--',...plan.syntax]);
-          else for(const file of plan.syntax)run(process.execPath,['--check',file]);
-          if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
-          if(!plan.tests.length&&!plan.max2Lab&&!plan.oauth&&!plan.families.includes('historical-release-recovery-proof'))throw Error('empty selected test suite');
-          if(plan.tests.length)run(process.execPath,['--test',...plan.tests]);
-          // Keep the mock-provider flag confined to its original test environment.
-          if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
-          if(plan.families.includes('mel-autonomy-contracts-ci'))console.log('MEL autonomy qualification: unit/integration only. Independent live gates remain mandatory.');
-          if(plan.professorBrowser){
-            execFileSync(process.execPath,['scripts/verify-interface-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome',MEL_UI_AUDIT_OUTPUT:process.env.RUNNER_TEMP+'/mel-interface-browser-proof'}});
-          }
-          if(plan.mediaBrowser){
-            execFileSync(process.execPath,['scripts/verify-chat-media-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome'}});
-          }
-          if(plan.full){
-            run('git',['switch','-c','candidate/linux-contracts-ci']);
+          const run=(cmd,args)=>cmd==='npm'&&args.length===1&&args[0]==='test'?runFullRegression():execFileSync(cmd,args,{stdio:'inherit',env:process.env});
+          async function runFullRegression(){
             // Retain only structured per-file outcomes, not raw TAP output
             // (which may contain sensitive fixture values). The original
             // output and exit status still go to the GitHub job log.
@@ -801,6 +784,26 @@ jobs:
               exit_code:result.code,signal:result.signal,files:[...rows.values()]
             },null,2));
             if(result.code!==0||result.signal)throw Error('LINUX_FULL_REGRESSION_FAILED');
+          }
+          if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
+          if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
+          if(plan.check)run('npm',['run','check','--',...plan.syntax]);
+          else for(const file of plan.syntax)run(process.execPath,['--check',file]);
+          if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
+          if(!plan.tests.length&&!plan.max2Lab&&!plan.oauth&&!plan.families.includes('historical-release-recovery-proof'))throw Error('empty selected test suite');
+          if(plan.tests.length)run(process.execPath,['--test',...plan.tests]);
+          // Keep the mock-provider flag confined to its original test environment.
+          if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
+          if(plan.families.includes('mel-autonomy-contracts-ci'))console.log('MEL autonomy qualification: unit/integration only. Independent live gates remain mandatory.');
+          if(plan.professorBrowser){
+            execFileSync(process.execPath,['scripts/verify-interface-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome',MEL_UI_AUDIT_OUTPUT:process.env.RUNNER_TEMP+'/mel-interface-browser-proof'}});
+          }
+          if(plan.mediaBrowser){
+            execFileSync(process.execPath,['scripts/verify-chat-media-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome'}});
+          }
+          if(plan.full){
+            run('git',['switch','-c','candidate/linux-contracts-ci']);
+            await run('npm',['test']);
           }
           JS
       - name: Retain full-regression file outcomes on failure
