@@ -90,3 +90,33 @@ test('laboratory transport pins the peer, methods, identity and disables ambient
   const production=transport.slice(transport.indexOf('  $h = Headers'));
   assert.match(production,/Invoke-RestMethod -Uri \$uri -Method \$Method -Headers \$h/);
 });
+
+test('lab child lifetime primitive assigns a suspended process to a bounded job before any execution', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const start = job.slice(job.indexOf('internal Child Start('), job.indexOf('internal bool Contains('));
+  assert.ok(job.length > 1000 && start.length > 500);
+  assert.match(job,/JOB_OBJECT_LIMIT_ACTIVE_PROCESS \| JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+  assert.match(job,/ActiveProcessLimit = 16/);
+  assert.doesNotMatch(job,/BREAKAWAY_OK|SILENT_BREAKAWAY|Process\.Start\(/);
+  const create = start.indexOf('CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, false,');
+  const assign = start.indexOf('AssignProcessToJobObject(job, process)');
+  const membership = start.indexOf('IsProcessInJob(process.DangerousGetHandle(), job, out belongs)');
+  const resume = start.indexOf('ResumeThread(thread)');
+  assert.ok(create >= 0 && assign > create && membership > assign && resume > membership);
+  assert.match(start,/CREATE_SUSPENDED \| CREATE_UNICODE_ENVIRONMENT \| CREATE_NO_WINDOW/);
+  assert.match(start,/context\.InspectIsolatedStorage\(labSid, productionSid\)/);
+  assert.match(start,/MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE/);
+  assert.match(start,/if \(!started\)[\s\S]*TerminateProcess\(process, 2\)/);
+  const env = job.slice(job.indexOf('internal static SortedDictionary'),job.indexOf('static string QuoteArg'));
+  assert.doesNotMatch(env,/GetEnvironmentVariable|GetEnvironmentVariables|EnvironmentVariables\[/);
+  for (const key of ['TEMP','TMP','HOME','USERPROFILE','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT','MEL_LAB_MODE','MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY'])
+    assert.ok(env.includes('env["'+key+'"]'), key);
+  // A tested primitive is not a launch authorization. No production caller
+  // or alternate CLI path may instantiate it before the lab gate is qualified.
+  const desktop = source.slice(source.indexOf('static class MelApp'));
+  assert.doesNotMatch(desktop,/new CompanionLabChildJob\(/);
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  assert.match(fixture,/job\.Contains\(direct\) && job\.Contains\(grandchild\)/);
+  assert.match(fixture,/job\.Dispose\(\);\s*Check\(child\.WaitForExit\(10000\) && grandchild\.WaitForExit\(10000\)/);
+});

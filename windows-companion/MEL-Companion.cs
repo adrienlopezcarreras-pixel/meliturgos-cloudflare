@@ -213,6 +213,247 @@ internal sealed class CompanionExecutionContext
     }
 }
 
+// Native lifetime boundary for isolated lab children. It deliberately has no
+// startup/CLI caller: qualification of the signed engine, separate account,
+// pairing and race-free storage is still required before wiring a real launch.
+// A Windows job controls descendants and lifetime, not their filesystem ACLs,
+// token, UI session or network access.
+internal sealed class CompanionLabChildJob : IDisposable
+{
+    const uint CREATE_SUSPENDED = 0x00000004, CREATE_UNICODE_ENVIRONMENT = 0x00000400, CREATE_NO_WINDOW = 0x08000000;
+    const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    const uint WAIT_OBJECT_0 = 0, WAIT_TIMEOUT = 258;
+    readonly CompanionExecutionContext context;
+    readonly string labSid, productionSid;
+    readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
+    readonly object gate = new object();
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount,
+            ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public BasicLimits BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct StartupInfo {
+        public uint cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public ushort wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo {
+        public IntPtr Process, Thread;
+        public uint ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, int informationClass, ref ExtendedLimits limits, uint length);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateProcess(string application, StringBuilder commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags,
+        IntPtr environment, string currentDirectory, ref StartupInfo startup, out ProcessInfo process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool AssignProcessToJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job,
+        Microsoft.Win32.SafeHandles.SafeFileHandle process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool IsProcessInJob(IntPtr process, Microsoft.Win32.SafeHandles.SafeFileHandle job,
+        [MarshalAs(UnmanagedType.Bool)] out bool result);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint ResumeThread(Microsoft.Win32.SafeHandles.SafeFileHandle thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint timeout);
+
+    static Exception NativeFailure(string code) {
+        // Do not surface the command line, credentials or local path.
+        return new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), code);
+    }
+
+    internal CompanionLabChildJob(CompanionExecutionContext context, string approvedLabSid, string productionSid)
+    {
+        if (context == null || !context.IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
+        context.InspectIsolatedStorage(approvedLabSid, productionSid);
+        // No named job, no inheritable handle and no breakaway flags.
+        var handle = CreateJobObject(IntPtr.Zero, null);
+        if (handle == null || handle.IsInvalid) {
+            var error = NativeFailure("MAX3_LAB_CHILD_JOB_CREATE_FAILED");
+            if (handle != null) handle.Dispose();
+            throw error;
+        }
+        try {
+            var limits = new ExtendedLimits();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.ActiveProcessLimit = 16;
+            if (!SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
+                throw NativeFailure("MAX3_LAB_CHILD_JOB_LIMIT_FAILED");
+        } catch { handle.Dispose(); throw; }
+        this.context = context;
+        this.labSid = approvedLabSid;
+        this.productionSid = productionSid;
+        this.job = handle;
+    }
+
+    internal static SortedDictionary<string,string> BuildEnvironment(CompanionExecutionContext context)
+    {
+        if (context == null || !context.IsLaboratory)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+        string profile = Path.Combine(context.DataDirectory, "profile");
+        string roaming = Path.Combine(profile, "Roaming");
+        string temp = Path.Combine(context.DataDirectory, "tmp");
+        if (!Directory.Exists(profile) || !Directory.Exists(roaming) || !Directory.Exists(temp))
+            throw new IOException("MAX3_LAB_CHILD_DIRECTORIES_REQUIRED");
+        string system = Environment.SystemDirectory, windows = Path.GetDirectoryName(system);
+        if (String.IsNullOrEmpty(windows) || !Path.IsPathRooted(system))
+            throw new IOException("MAX3_LAB_CHILD_SYSTEM_PATH_INVALID");
+        // Construct a fresh allowlist; never copy the parent's environment.
+        // System/profile paths are distinct from any inherited secrets, Git
+        // credential configuration, proxy, plugin or production pipe variables.
+        var env = new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        env["SystemRoot"] = windows; env["WINDIR"] = windows;
+        env["ComSpec"] = Path.Combine(system, "cmd.exe");
+        env["PATH"] = system;
+        env["USERPROFILE"] = profile; env["HOME"] = profile; env["APPDATA"] = roaming;
+        env["LOCALAPPDATA"] = Path.GetDirectoryName(context.DataDirectory);
+        env["TEMP"] = temp; env["TMP"] = temp;
+        env["GIT_CONFIG_NOSYSTEM"] = "1";
+        env["GIT_CONFIG_GLOBAL"] = Path.Combine(profile, ".gitconfig");
+        env["GIT_TERMINAL_PROMPT"] = "0";
+        env["GCM_INTERACTIVE"] = "Never";
+        env["MEL_LAB_MODE"] = "1"; env["MEL_COMPANION_HEADLESS"] = "1"; env["MEL_COMPANION_NO_TRAY"] = "1";
+        using (var self = Process.GetCurrentProcess())
+            env["MEL_COMPANION_PARENT_PID"] = self.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return env;
+    }
+
+    // Windows argv escaping: double backslashes preceding a quote or the
+    // closing quote. No use of shell execution or command-search PATH.
+    static string QuoteArg(string value)
+    {
+        if (value == null || value.IndexOf('\0') >= 0) throw new ArgumentException("MAX3_LAB_CHILD_ARG_INVALID");
+        var result = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in value) {
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"') result.Append('\\', slashes * 2 + 1);
+            else result.Append('\\', slashes);
+            slashes = 0;
+            result.Append(c);
+        }
+        result.Append('\\', slashes * 2).Append('"');
+        return result.ToString();
+    }
+
+    internal Child Start(string executable, string[] arguments)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
+            // Point-in-time check only. No real launch until path substitution
+            // and independently approved image/account provenance are solved.
+            context.InspectIsolatedStorage(labSid, productionSid);
+            string image = Path.GetFullPath(executable);
+            string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!String.Equals(executable, image, StringComparison.OrdinalIgnoreCase) ||
+                (!image.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+                 !String.Equals(image, powershell, StringComparison.OrdinalIgnoreCase)) ||
+                !File.Exists(image) || !String.Equals(Path.GetExtension(image), ".exe", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+            var command = new StringBuilder(QuoteArg(image));
+            foreach (string value in arguments ?? new string[0]) command.Append(' ').Append(QuoteArg(value));
+            if (command.Length >= 32767) throw new ArgumentException("MAX3_LAB_CHILD_COMMAND_TOO_LONG");
+            var env = BuildEnvironment(context);
+            string block = String.Join("\0", env.Select(pair => pair.Key + "=" + pair.Value).ToArray()) + "\0\0";
+            IntPtr buffer = Marshal.StringToHGlobalUni(block);
+            ProcessInfo launched;
+            try {
+                var startup = new StartupInfo();
+                startup.cb = (uint)Marshal.SizeOf(typeof(StartupInfo));
+                // Only resume after job membership is confirmed; no child
+                // code can run in the assignment race or with inherited handles.
+                if (!CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, false,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                    buffer, context.DataDirectory, ref startup, out launched))
+                    throw NativeFailure("MAX3_LAB_CHILD_CREATE_FAILED");
+            } finally { Marshal.FreeHGlobal(buffer); }
+            var process = new Microsoft.Win32.SafeHandles.SafeFileHandle(launched.Process, true);
+            using (var thread = new Microsoft.Win32.SafeHandles.SafeFileHandle(launched.Thread, true)) {
+                bool started = false;
+                try {
+                    int childId = checked((int)launched.ProcessId);
+                    bool belongs;
+                    if (!AssignProcessToJobObject(job, process) ||
+                        !IsProcessInJob(process.DangerousGetHandle(), job, out belongs) || !belongs)
+                        throw NativeFailure("MAX3_LAB_CHILD_ASSIGN_FAILED");
+                    if (ResumeThread(thread) != 1) throw NativeFailure("MAX3_LAB_CHILD_RESUME_FAILED");
+                    started = true;
+                    return new Child(process, childId);
+                } finally {
+                    if (!started) {
+                        // A failed assignment has not resumed. Terminate before
+                        // releasing the only process handle; do not retry outside the job.
+                        TerminateProcess(process, 2);
+                        if (WaitForSingleObject(process, 5000) != WAIT_OBJECT_0) {
+                            process.Dispose();
+                            job.Dispose();
+                            throw NativeFailure("MAX3_LAB_CHILD_TERMINATION_UNCONFIRMED");
+                        }
+                        process.Dispose();
+                    }
+                }
+            }
+        }
+    }
+
+    internal bool Contains(Process process)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid || process == null) return false;
+            bool belongs;
+            return IsProcessInJob(process.Handle, job, out belongs) && belongs;
+        }
+    }
+    public void Dispose() { lock (gate) { job.Dispose(); } }
+
+    internal sealed class Child : IDisposable
+    {
+        readonly Microsoft.Win32.SafeHandles.SafeFileHandle process;
+        internal readonly int Id;
+        internal Child(Microsoft.Win32.SafeHandles.SafeFileHandle process, int id) { this.process = process; Id = id; }
+        internal bool WaitForExit(uint timeout) {
+            uint result = WaitForSingleObject(process, timeout);
+            if (result == WAIT_OBJECT_0) return true;
+            if (result == WAIT_TIMEOUT) return false;
+            throw NativeFailure("MAX3_LAB_CHILD_WAIT_FAILED");
+        }
+        public void Dispose() { process.Dispose(); }
+    }
+}
+
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";

@@ -110,8 +110,110 @@ public static class CompanionExecutionContextSmoke
         } finally { Directory.Delete(context.DataDirectory, true); }
     }
 
-    public static void Main()
+    // An inert child of the compiled test fixture, never the Companion
+    // engine. The grandchild must inherit the same isolated environment.
+    static void CheckProbeEnvironment()
     {
+        string temp = Environment.GetEnvironmentVariable("TEMP");
+        Check(!String.IsNullOrEmpty(temp) && temp == Environment.GetEnvironmentVariable("TMP"), "isolated temporary directory");
+        Check(Path.GetFileName(temp) == "tmp" && Path.GetFileName(Path.GetDirectoryName(temp)) == "MEL-Max3-Lab", "temporary scope");
+        Check(Environment.GetEnvironmentVariable("MEL_LAB_MODE") == "1", "lab context inherited");
+        Check(Environment.GetEnvironmentVariable("MEL_COMPANION_HEADLESS") == "1", "headless context inherited");
+        Check(Environment.GetEnvironmentVariable("GIT_CONFIG_NOSYSTEM") == "1" &&
+            Environment.GetEnvironmentVariable("GIT_TERMINAL_PROMPT") == "0", "inherited Git fence");
+        foreach (string key in new[] { "MEL_JOB_PROBE_SECRET", "GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT",
+            "HTTP_PROXY", "HTTPS_PROXY", "SSH_AUTH_SOCK", "MEL_VIA_OBSERVATION_ENGINE_PIPE" })
+            Check(Environment.GetEnvironmentVariable(key) == null, "ambient variable leaked: " + key);
+        Check(Environment.GetEnvironmentVariable("PATH") == Environment.SystemDirectory, "no inherited PATH");
+    }
+
+    static void RunProbeChild(string[] args)
+    {
+        CheckProbeEnvironment();
+        string temp = Environment.GetEnvironmentVariable("TEMP");
+        if (args[0] == "--job-grandchild") {
+            Check(args.Length == 1, "grandchild arguments");
+            File.WriteAllText(Path.Combine(temp, "grandchild.ready"), "ready");
+            System.Threading.Thread.Sleep(60000);
+            return;
+        }
+        Check(args.Length == 3 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
+        string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+        var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild");
+        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+        using (var grandchild = System.Diagnostics.Process.Start(psi)) {
+            File.WriteAllText(Path.Combine(temp, "child.ready"), grandchild.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // Bounded fallback if the test host aborts before the job closes.
+            System.Threading.Thread.Sleep(60000);
+        }
+    }
+
+    static void InspectChildJobFixture(string parent)
+    {
+        var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
+        System.Security.Principal.SecurityIdentifier current;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) current = identity.User;
+        // Same synthetic distinct identity as the NTFS fixture, not evidence
+        // of a separate real production account.
+        var other = new System.Security.Principal.SecurityIdentifier("S-1-5-21-555055501-555055502-555055503-55505");
+        string previous = Environment.GetEnvironmentVariable("MEL_JOB_PROBE_SECRET");
+        Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", "fixture-only-never-inherit");
+        Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(current));
+        try {
+            File.WriteAllText(context.ConfigPath, "{}");
+            File.WriteAllText(context.EnginePath, "# fixture only");
+            string temp = Path.Combine(context.DataDirectory, "tmp");
+            string profile = Path.Combine(context.DataDirectory, "profile");
+            foreach(string path in new[]{temp, profile, Path.Combine(profile,"Roaming")})
+                Directory.CreateDirectory(path, PrivateDirectoryAcl(current));
+            string source = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+            string image = Path.Combine(context.DataDirectory, "job probe.exe");
+            File.Copy(source, image);
+            foreach(string path in new[]{context.ConfigPath,context.EnginePath,image})
+                File.SetAccessControl(path, PrivateFileAcl(current));
+            Check(context.InspectIsolatedStorage(current.Value, other.Value) == 7, "prelaunch fixture tree");
+            var env = CompanionLabChildJob.BuildEnvironment(context);
+            Check(env["TEMP"] == temp && env["HOME"] == profile && !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
+            var production = CompanionExecutionContext.FromArguments(new string[0], parent);
+            Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+            using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
+                Reject(() => job.Start(Path.Combine(Environment.SystemDirectory,"cmd.exe"), new string[0]), "MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\" })) {
+                    string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    int grandchildId=0;
+                    while (clock.ElapsedMilliseconds < 10000) {
+                        if (File.Exists(ready) && File.Exists(second) &&
+                            Int32.TryParse(File.ReadAllText(ready), out grandchildId) && grandchildId > 0) break;
+                        if (child.WaitForExit(0)) throw new Exception("inert child exited before readiness");
+                        System.Threading.Thread.Sleep(100);
+                    }
+                    Check(grandchildId > 0 && File.Exists(second), "both probes ready");
+                    using (var direct = System.Diagnostics.Process.GetProcessById(child.Id))
+                    using (var grandchild = System.Diagnostics.Process.GetProcessById(grandchildId)) {
+                        Check(job.Contains(direct) && job.Contains(grandchild), "both processes are in the same job");
+                        Check(!direct.HasExited && !grandchild.HasExited, "both children are active");
+                        job.Dispose();
+                        Check(child.WaitForExit(10000) && grandchild.WaitForExit(10000), "closing job terminates all descendants");
+                    }
+                    bool rejected = false;
+                    try { job.Start(image, new[] {"--job-child"}); }
+                    catch (ObjectDisposedException) { rejected=true; }
+                    Check(rejected, "closed job cannot create new child");
+                }
+            }
+            Check(!Directory.Exists(Path.Combine(parent, "MEL")), "production root untouched");
+            Console.WriteLine("COMPANION_LAB_CHILD_JOB_FIXTURE_OK");
+        } finally {
+            Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", previous);
+            Directory.Delete(context.DataDirectory, true);
+        }
+    }
+
+    public static void Main(string[] args)
+    {
+        if (args.Length != 0 && (args[0] == "--job-child" || args[0] == "--job-grandchild")) { RunProbeChild(args); return; }
+        Check(args.Length == 0, "unexpected fixture arguments");
         string previousLabMode = Environment.GetEnvironmentVariable("MEL_LAB_MODE");
         try {
         Environment.SetEnvironmentVariable("MEL_LAB_MODE", null);
@@ -185,6 +287,7 @@ public static class CompanionExecutionContextSmoke
                     Check(rejected, "laboratory junction is rejected");
                 } finally { Directory.Delete(clean.DataDirectory); }
                 InspectStorageFixture(fixture);
+                InspectChildJobFixture(fixture);
             }
         } finally { Directory.Delete(fixture, true); }
         Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");

@@ -18,7 +18,28 @@ Le moteur PowerShell utilise lui aussi un contexte de chemins et de
 configuration ; son bridge historique est interdit en contexte laboratoire.
 Les propositions signées, le pipe d'observation, l'actualisation automatique
 et le moteur d'image sont également désactivés dans ce contexte.
-La transmission de ce contexte aux enfants n'est pas encore implémentée.
+Une primitive native de confinement des enfants est proposée ci-dessous ;
+elle n'est pas raccordée au démarrage réel.
+
+### Confinement des enfants : primitive non activée
+
+Le job Windows anonyme impose la fin de tous ses descendants à la fermeture
+du dernier handle et limite le nombre de processus actifs à 16, sans option
+breakaway. Le processus est créé suspendu et sans héritage de handles ; son
+association au job est contrôlée avant la reprise. En cas d'échec, l'enfant
+est terminé, sans démarrage hors job. L'environnement est reconstruit par
+liste positive, sans copier les secrets du parent, avec un PATH système,
+un répertoire temporaire, HOME/APPDATA et une configuration Git dédiés.
+Les dossiers doivent déjà exister dans un arbre NTFS contrôlé. L'image doit
+être dans cet arbre ou être exactement Windows PowerShell du système.
+Le test Windows emploie uniquement un EXE de fixture, un enfant et un
+petit-enfant, vérifie les valeurs de contexte et les arguments, l'absence
+de variables ambiantes, leur appartenance au même job puis leur fin à la
+fermeture du job. Il n'exécute ni moteur Companion ni commande de production.
+Un job est un mécanisme de durée de vie, **pas** un sandbox d'accès :
+il ne prouve pas l'isolement de jeton/compte, des chemins face à une course,
+des clés, du réseau, ni l'absence de services externes. Le code de démarrage
+réel reste fermé, la preuve de signature et d'appairage reste requise.
 
 Le transport HTTP laboratoire n'utilise plus le proxy système ni les
 redirections, cookies ou identifiants Windows ambiants. L'adresse est
