@@ -11,7 +11,7 @@ $proofPath = Join-Path $root 'external-signing-stage.json'
 $signer = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'scripts/sign-windows-release.ps1'
 # Disposable fixture approvals: the signer refuses local key use without one single-use approval.
 $approvalRoot = Join-Path $env:RUNNER_TEMP ('local-sign-approval-' + [Guid]::NewGuid().ToString('N'))
-function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$EngineHash='', [string]$SourceSha=('c'*40)) {
+function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$EngineHash='', [string]$SourceSha=('c'*40),[int]$TtlMs=600000) {
   $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
   New-Item -ItemType Directory -Path $approvalRoot -Force | Out-Null
   $id = [Guid]::NewGuid().ToString('N')
@@ -19,7 +19,7 @@ function New-FixtureApproval([string]$Proof,[string]$Pin,[string]$Mode,[string]$
   $mod = ([Uri](Join-Path $repo 'scripts/ci/windows-signing-approval.mjs')).AbsoluteUri
   # The disposable approver's private key exists only in this short-lived Node
   # process. Neither the key file nor the returned JSON contains it.
-  $code = "import {generateKeyPairSync} from 'node:crypto';import {issueOwnerApproval,publicKeyFingerprint} from '$mod';const {privateKey,publicKey}=generateKeyPairSync('ed25519');console.log(JSON.stringify({approval:issueOwnerApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$SourceSha',nonce:'$id',operation:'$Mode',signedEngineSha256:'$EngineHash'},privateKey),publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}))"
+  $code = "import {generateKeyPairSync} from 'node:crypto';import {issueOwnerApproval,publicKeyFingerprint} from '$mod';const {privateKey,publicKey}=generateKeyPairSync('ed25519');console.log(JSON.stringify({approval:issueOwnerApproval({artifactSha256:'$Proof',signerThumbprint:'$Pin',sourceSha:'$SourceSha',nonce:'$id',operation:'$Mode',signedEngineSha256:'$EngineHash',ttlMs:$TtlMs},privateKey),publicKey:publicKey.export({type:'spki',format:'pem'}),pin:publicKeyFingerprint(publicKey)}))"
   $json = & node --input-type=module -e $code
   if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_APPROVAL_FAILED' }
   $issued = $json | ConvertFrom-Json
@@ -101,6 +101,41 @@ try {
     throw 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_NOT_REFUSED'
   }
   Write-Host 'WINDOWS_LOCAL_SIGN_OWNER_OPERATION_REFUSED=PASS'
+  # Native expiry regression: the real gate consumes a real signed fixture
+  # approval. Delay ONLY its return to the real signer until the signed
+  # deadline passes. No signature command or clock is mocked.
+  $expiring = New-FixtureApproval $proofHash $pin 'PRESERVE_SIGNED_ENGINE' $engineHash ('c'*40) 30000
+  $expiringRecord = Get-Content -LiteralPath $expiring.OperationApprovalFile -Raw | ConvertFrom-Json
+  $expiryMs = ([DateTimeOffset]::Parse($expiringRecord.expires_at)).ToUnixTimeMilliseconds()
+  $consumedPath = Join-Path (Join-Path $expiring.OperationApprovalLedgerDir 'consumed') $expiringRecord.nonce
+  $nativeNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+  $caught = $null
+  try {
+    & {
+      function node {
+        $gateResult = & $nativeNode @args
+        $nodeExit = $LASTEXITCODE
+        if ($nodeExit -eq 0) {
+          if (-not (Test-Path -LiteralPath $consumedPath -PathType Leaf)) { throw 'WINDOWS_LOCAL_SIGN_EXPIRY_NOT_CONSUMED' }
+          $remaining = $expiryMs - ([DateTimeOffset]::UtcNow).ToUnixTimeMilliseconds()
+          if ($remaining -le 0 -or $remaining -gt 30000) { throw 'WINDOWS_LOCAL_SIGN_EXPIRY_FIXTURE_TIMING' }
+          Start-Sleep -Milliseconds ([int]($remaining + 200))
+        }
+        $global:LASTEXITCODE = $nodeExit
+        $gateResult
+      }
+      & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash @expiring
+    }
+  } catch { $caught=$_.Exception.Message }
+  $afterExpiry = @($engine,$updater,$exe,$data,$proofPath | ForEach-Object {
+    (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+  }) -join ';'
+  if ($caught -cne 'WINDOWS_SIGN_OPERATION_APPROVAL_EXPIRED' -or
+      $beforeWrongOperation -cne $afterExpiry -or -not (Test-Path -LiteralPath $consumedPath -PathType Leaf) -or
+      ([DateTimeOffset]::UtcNow).ToUnixTimeMilliseconds() -lt $expiryMs) {
+    throw "WINDOWS_LOCAL_SIGN_EXPIRED_CONSUMED_APPROVAL_ACCEPTED:$caught"
+  }
+  Write-Host 'WINDOWS_LOCAL_SIGN_EXPIRED_CONSUMED_APPROVAL_REFUSED=PASS'
   # The positive full-package operation must use approval issued under
   # the distinct non-admin SID that was denied the exact CNG key.
   $issuedByOther=Test-HostedSigningKeyIsolation $cert $proofHash $engineHash $isolatedKeyName

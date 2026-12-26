@@ -37,13 +37,15 @@ function readInput(path,limit,code){
 }
 const args = new Map();
 try {
-  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256']);
+  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256','--receipt-format']);
   for (let i = 2; i < process.argv.length; i += 2) {
     const name=process.argv[i],value=process.argv[i+1];
     if (!allowed.has(name) || args.has(name) || !value) throw new Error('SIGNING_GATE_ARGS_INVALID');
     args.set(name,value);
   }
   const need = name => { const v = args.get(name); if (!v) throw new Error(`SIGNING_GATE_ARG_REQUIRED:${name}`); return v; };
+  const receiptFormat=args.get('--receipt-format');
+  if(receiptFormat!==undefined&&receiptFormat!=='validity-v1')throw Error('SIGNING_GATE_ARGS_INVALID');
   const rawKey=readInput(need('--key-file'),1024,'SIGNING_GATE_KEY_INVALID').trim();
   // createPublicKey can derive a public key from private PEM. Never accept
   // private material or an old symmetric HMAC key in the signing gate.
@@ -60,7 +62,10 @@ try {
     operation:need('--operation'),signedEngineSha256:args.get('--signed-engine-sha256')||'',
     reviewApprovalSha256:args.get('--review-approval-sha256')||'',
   });
-  process.stdout.write(`${digest}\n`);
+  // Only report the window from the verified and durably consumed object,
+  // never from a second read of the caller-controlled approval file.
+  process.stdout.write(receiptFormat==='validity-v1'?
+    `${digest}|${Date.parse(approval.issued_at)}|${Date.parse(approval.expires_at)}\n`:`${digest}\n`);
 } catch (error) {
   const code=error?.message;
   const safe=typeof code==='string'&&/^SIGNING_(?:GATE|APPROVAL)_[A-Z_]+(?::--[a-z0-9-]+)?$/.test(code);
