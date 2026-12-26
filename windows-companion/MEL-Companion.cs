@@ -189,6 +189,105 @@ internal sealed class CompanionExecutionContext
         }
     }
 
+    // Hold each existing parent directory without delete sharing, root to
+    // leaf, then open the final image itself without following a reparse
+    // point or allowing write/delete sharing. Hash that exact file handle.
+    // This closes ordinary rename/substitution of the selected image while
+    // CreateProcess is called; it is not an Authenticode or account grant.
+    // Do not infer sandbox security for DLLs, scripts, or other child paths.
+    internal sealed class LabImageLease : IDisposable
+    {
+        const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, OPEN_EXISTING = 3;
+        const uint GENERIC_READ = 0x80000000, FILE_LIST_DIRECTORY = 1, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000,
+            FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+
+        readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> directories =
+            new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        FileStream imageStream;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+            string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        static LabFileInformation Information(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            LabFileInformation info;
+            if (handle == null || handle.IsInvalid || !GetFileInformationByHandle(handle, out info))
+                throw new IOException("MAX3_LAB_IMAGE_HANDLE_UNAVAILABLE");
+            return info;
+        }
+
+        static bool HasAttribute(LabFileInformation info, FileAttributes attribute)
+        {
+            return (info.FileAttributes & (uint)attribute) != 0;
+        }
+
+        internal LabImageLease(string image, string expectedSha256, bool requireSingleLink)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new InvalidOperationException("MAX3_LAB_IMAGE_WINDOWS_ONLY");
+            if (String.IsNullOrEmpty(expectedSha256) || expectedSha256.Length != 64 ||
+                expectedSha256.Any(c => !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))))
+                throw new ArgumentException("MAX3_LAB_IMAGE_SHA_REQUIRED");
+            // Caller supplies the canonical drive-local absolute image.
+            // Reject namespace paths and alternate data streams independently.
+            if (String.IsNullOrEmpty(image) || image.Length < 4 || image[1] != ':' ||
+                image[2] != '\' || image.IndexOf(':', 2) >= 0 ||
+                !String.Equals(image, Path.GetFullPath(image), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+
+            try {
+                var ancestry = new Stack<string>();
+                for (DirectoryInfo d = new DirectoryInfo(Path.GetDirectoryName(image)); d != null; d = d.Parent) {
+                    if (ancestry.Count >= 64) throw new IOException("MAX3_LAB_IMAGE_ANCESTRY_LIMIT");
+                    ancestry.Push(d.FullName);
+                }
+                while (ancestry.Count != 0) {
+                    var handle = CreateFile(ancestry.Pop(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                    directories.Add(handle);
+                    var info = Information(handle);
+                    if (!HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint))
+                        throw new IOException("MAX3_LAB_IMAGE_ANCESTRY_INVALID");
+                }
+                var file = CreateFile(image, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                try {
+                    var info = Information(file);
+                    if (HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint) ||
+                        (requireSingleLink && info.NumberOfLinks != 1))
+                        throw new IOException("MAX3_LAB_IMAGE_FILE_ALIAS");
+                    // Bound the digest work; this primitive is for the small
+                    // native launcher/engine image, never arbitrary giant data.
+                    ulong length = ((ulong)info.FileSizeHigh << 32) | info.FileSizeLow;
+                    if (length == 0 || length > 128UL * 1024UL * 1024UL)
+                        throw new IOException("MAX3_LAB_IMAGE_SIZE_INVALID");
+                    imageStream = new FileStream(file, FileAccess.Read);
+                    file = null; // ownership transferred to the stream
+                    using (var digest = SHA256.Create()) {
+                        string actual = BitConverter.ToString(digest.ComputeHash(imageStream)).Replace("-", "").ToLowerInvariant();
+                        if (!String.Equals(actual, expectedSha256, StringComparison.Ordinal))
+                            throw new IOException("MAX3_LAB_IMAGE_SHA_MISMATCH");
+                    }
+                } finally { if (file != null) file.Dispose(); }
+            } catch {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            try {
+                if (imageStream != null) { imageStream.Dispose(); imageStream = null; }
+            } finally {
+                for (int i = directories.Count - 1; i >= 0; i--)
+                    if (directories[i] != null) directories[i].Dispose();
+                directories.Clear();
+            }
+        }
+    }
+
     public static bool IsLaboratoryRequested(string[] args)
     {
         return String.Equals(Environment.GetEnvironmentVariable("MEL_LAB_MODE"), "1", StringComparison.Ordinal) ||
@@ -368,12 +467,13 @@ internal sealed class CompanionLabChildJob : IDisposable
         return result.ToString();
     }
 
-    internal Child Start(string executable, string[] arguments)
+    internal Child Start(string executable, string[] arguments, string expectedImageSha256)
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
-            // Point-in-time check only. No real launch until path substitution
-            // and independently approved image/account provenance are solved.
+            // Storage inspection remains point-in-time. A separate image
+            // lease pins and hashes the executable during suspended creation.
+            // Real launch still requires independently approved provenance.
             context.InspectIsolatedStorage(labSid, productionSid);
             string image = Path.GetFullPath(executable);
             string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -383,6 +483,8 @@ internal sealed class CompanionLabChildJob : IDisposable
                  !String.Equals(image, powershell, StringComparison.OrdinalIgnoreCase)) ||
                 !File.Exists(image) || !String.Equals(Path.GetExtension(image), ".exe", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+            using (var imageLease = new CompanionExecutionContext.LabImageLease(
+                image, expectedImageSha256, image.StartsWith(root, StringComparison.OrdinalIgnoreCase))) {
             var command = new StringBuilder(QuoteArg(image));
             foreach (string value in arguments ?? new string[0]) command.Append(' ').Append(QuoteArg(value));
             if (command.Length >= 32767) throw new ArgumentException("MAX3_LAB_CHILD_COMMAND_TOO_LONG");
@@ -426,6 +528,7 @@ internal sealed class CompanionLabChildJob : IDisposable
                     }
                 }
             }
+            } // keep image and ancestor handles through assignment and resume
         }
     }
 

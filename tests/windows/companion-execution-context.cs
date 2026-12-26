@@ -168,6 +168,10 @@ public static class CompanionExecutionContextSmoke
                 Directory.CreateDirectory(path, PrivateDirectoryAcl(current));
             string source = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             string image = Path.Combine(context.DataDirectory, "job probe.exe");
+            string expectedImageSha;
+            using (var stream = File.OpenRead(source))
+            using (var digest = System.Security.Cryptography.SHA256.Create())
+                expectedImageSha = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
             File.Copy(source, image);
             foreach(string path in new[]{context.ConfigPath,context.EnginePath,image})
                 File.SetAccessControl(path, PrivateFileAcl(current));
@@ -176,9 +180,36 @@ public static class CompanionExecutionContextSmoke
             Check(env["TEMP"] == temp && env["HOME"] == profile && !env.ContainsKey("MEL_JOB_PROBE_SECRET"), "fresh environment");
             var production = CompanionExecutionContext.FromArguments(new string[0], parent);
             Reject(() => CompanionLabChildJob.BuildEnvironment(production), "MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+            // Exercise the same lease used by suspended creation, using only
+            // this fixture image; no real engine/production path is involved.
+            using (var lease = new CompanionExecutionContext.LabImageLease(image, expectedImageSha, true)) {
+                bool blockedWrite = false;
+                try { using (var unexpected = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
+                catch (IOException) { blockedWrite = true; }
+                Check(blockedWrite, "image write denied while leased");
+                bool blockedRename = false;
+                string moved = image + ".moved";
+                try { File.Move(image, moved); }
+                catch (IOException) { blockedRename = true; }
+                finally { if (File.Exists(moved)) File.Move(moved, image); }
+                Check(blockedRename, "image rename denied while leased");
+                bool blockedParentRename = false;
+                string movedRoot = context.DataDirectory + ".moved";
+                try { Directory.Move(context.DataDirectory, movedRoot); }
+                catch (IOException) { blockedParentRename = true; }
+                catch (UnauthorizedAccessException) { blockedParentRename = true; }
+                finally { if (Directory.Exists(movedRoot)) Directory.Move(movedRoot, context.DataDirectory); }
+                Check(blockedParentRename, "parent directory rename denied while leased");
+            }
+            // The handles were released; the inert file is accessible again.
+            using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
+            Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
             using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
-                Reject(() => job.Start(Path.Combine(Environment.SystemDirectory,"cmd.exe"), new string[0]), "MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
-                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\" })) {
+                Reject(() => job.Start(Path.Combine(Environment.SystemDirectory,"cmd.exe"), new string[0], expectedImageSha), "MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+                Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, ""), "MAX3_LAB_IMAGE_SHA_REQUIRED");
+                Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Check(!File.Exists(Path.Combine(temp, "child.ready")), "invalid digest started no child");
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\" }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     int grandchildId=0;
@@ -197,7 +228,7 @@ public static class CompanionExecutionContextSmoke
                         Check(child.WaitForExit(10000) && grandchild.WaitForExit(10000), "closing job terminates all descendants");
                     }
                     bool rejected = false;
-                    try { job.Start(image, new[] {"--job-child"}); }
+                    try { job.Start(image, new[] {"--job-child"}, expectedImageSha); }
                     catch (ObjectDisposedException) { rejected=true; }
                     Check(rejected, "closed job cannot create new child");
                 }

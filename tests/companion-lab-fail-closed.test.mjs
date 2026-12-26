@@ -120,3 +120,28 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
   assert.match(fixture,/job\.Contains\(direct\) && job\.Contains\(grandchild\)/);
   assert.match(fixture,/job\.Dispose\(\);\s*Check\(child\.WaitForExit\(10000\) && grandchild\.WaitForExit\(10000\)/);
 });
+
+test('lab child image proof uses explicit expected digest and keeps non-following handles through suspended creation', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const lease = source.slice(source.indexOf('internal sealed class LabImageLease'),source.indexOf('public static bool IsLaboratoryRequested'));
+  for (const needle of ['MAX3_LAB_IMAGE_SHA_REQUIRED','MAX3_LAB_IMAGE_ANCESTRY_LIMIT','MAX3_LAB_IMAGE_ANCESTRY_INVALID',
+    'MAX3_LAB_IMAGE_FILE_ALIAS','MAX3_LAB_IMAGE_SIZE_INVALID','MAX3_LAB_IMAGE_SHA_MISMATCH',
+    'FILE_FLAG_OPEN_REPARSE_POINT','FILE_LIST_DIRECTORY','FILE_SHARE_READ | FILE_SHARE_WRITE',
+    'CreateFile(image, GENERIC_READ, FILE_SHARE_READ','GetFileInformationByHandle',
+    'info.NumberOfLinks != 1','SHA256.Create()','digest.ComputeHash(imageStream)','expectedSha256',
+    'directories[i].Dispose()','imageStream.Dispose()'])
+    assert.ok(lease.includes(needle), needle);
+  assert.doesNotMatch(lease,/FILE_SHARE_DELETE|File\.Write|Process\.Start/);
+  const start = source.slice(source.indexOf('internal Child Start('),source.indexOf('internal bool Contains('));
+  assert.match(start,/string expectedImageSha256/);
+  assert.ok(start.indexOf('using (var imageLease') < start.indexOf('CreateProcess(image, command'));
+  assert.ok(start.indexOf('ResumeThread(thread)') < start.indexOf('// keep image and ancestor handles through assignment and resume'));
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  assert.match(fixture,/digest\.ComputeHash\(stream\)/);
+  assert.match(fixture,/MAX3_LAB_IMAGE_SHA_REQUIRED/);
+  assert.match(fixture,/MAX3_LAB_IMAGE_SHA_MISMATCH/);
+  assert.match(fixture,/image write denied while leased/);
+  assert.match(fixture,/image rename denied while leased/);
+  assert.match(fixture,/parent directory rename denied while leased/);
+  assert.match(fixture,/COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK/);
+});

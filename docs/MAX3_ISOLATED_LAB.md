@@ -41,6 +41,23 @@ il ne prouve pas l'isolement de jeton/compte, des chemins face à une course,
 des clés, du réseau, ni l'absence de services externes. Le code de démarrage
 réel reste fermé, la preuve de signature et d'appairage reste requise.
 
+Le lancement interne d'un enfant exige désormais une empreinte SHA-256
+attendue explicite (64 hexadécimaux minuscules), issue à terme d'une preuve
+indépendante. L'image est ouverte sans suivre les points de réanalyse, sans
+partage écriture/suppression, et ses ancêtres sont ouverts de la racine vers
+la feuille sans partage suppression. Le hash est calculé sur ce handle
+(128 Mio maximum) ; dans le laboratoire un seul lien physique est permis.
+Les handles restent ouverts jusqu'à l'assignation du processus suspendu et
+sa reprise, puis sont libérés. La fixture calcule l'empreinte du binaire
+inert original avant copie, refuse l'absence ou la discordance de SHA,
+vérifie l'échec de l'ouverture en écriture et des renommages image/parent
+pendant le lease, puis la libération des handles. C'est une mitigation
+ciblée de substitution ordinaire, pas une preuve de signature, d'identité
+du signataire, de protection contre un compte privilégié ou un mapping
+mémoire existant, ni d'intégrité des DLL/scripts/espaces Git chargés après
+le lancement. La provenance de l'empreinte n'est pas encore raccordée à
+un registre d'approbation et le démarrage du laboratoire reste refusé.
+
 Le transport HTTP laboratoire n'utilise plus le proxy système ni les
 redirections, cookies ou identifiants Windows ambiants. L'adresse est
 strictement `http://127.0.0.1:17693` même si le contexte est modifié ;
