@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyNavigationRequest } from '../scripts/ui-browser-checks.mjs';
+import { classifyNavigationRequest, localControlReceipt } from '../scripts/ui-browser-checks.mjs';
 
 const path='/api/gen2/capabilities/execute';
 const body=JSON.stringify({id:'skill.list',input:{active_only:true}});
@@ -21,4 +21,17 @@ test('navigation audit admits only the exact existing skill-registry read over P
     JSON.stringify({id:'skill.list',input:null}),
     JSON.stringify({id:'skill.list',input:{active_only:'true'}})
   ])assert.equal(classifyNavigationRequest('POST',path,invalid),'COMMAND_OR_UNKNOWN',invalid);
+});
+
+
+test('local control receipt requires exact unique enabled button, effect and non-mutating traffic',()=>{
+  const control={id:'melRoleCode',tag:'BUTTON',disabled:false};
+  const params={controls:[control],id:control.id,clicked:true,observed:true,traffic:[{operation_class:'HTTP_READ'},{operation_class:'SKILL_LIST_READ'}]};
+  assert.deepEqual(localControlReceipt(params),{control,commandRisk:0,passed:true});
+  for(const delta of [
+    {controls:[]},{controls:[control,control]},{controls:[{...control,tag:'INPUT'}]},
+    {controls:[{...control,disabled:true}]},{controls:[{...control,disabled:undefined}]},
+    {id:'other'},{id:''},{clicked:false},{clicked:undefined},{observed:false},{traffic:undefined},
+    {traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},{traffic:[{}]},{traffic:[null]}
+  ]) assert.equal(localControlReceipt({...params,...delta}).passed,false,JSON.stringify(delta));
 });

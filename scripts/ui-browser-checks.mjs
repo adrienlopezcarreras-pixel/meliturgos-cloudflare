@@ -220,3 +220,13 @@ export function directNavigationReceipt({ controls, view, directClicked, active,
     active === view && observed && commandRisk === 0
   ) };
 }
+
+// Credit a local disclosure/mode selector only after its own exact interaction.
+// A duplicate ID, disabled control, absent observation or unknown traffic
+// cannot qualify an inventory row. No runtime permission is inferred.
+export function localControlReceipt({controls,id,clicked,observed,traffic}={}) {
+  const matches=Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+  const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].disabled===false?matches[0]:null;
+  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r?.operation_class)).length:null;
+  return {control,commandRisk,passed:Boolean(typeof id==='string'&&id&&control&&clicked===true&&observed===true&&commandRisk===0)};
+}
