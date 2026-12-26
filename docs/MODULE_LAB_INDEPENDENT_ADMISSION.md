@@ -118,7 +118,7 @@ pipeline remain read-only/closed; there is no public generation endpoint.
   adapter call. Direct/replayed calls and changed bytes fail closed.
 - The coordinator re-reads both controls after the claim and after service
   return. The service does the same before the local adapter invocation.
-  Both DBs are distinct; a STOP racing an already started inference
+  During a pending inference the service re-reads both controls and the exact\n  dispatch claim once per second, with no overlapping polls. STOP, changed\n  identity, unreadable/disabled control or grant expiry abort the local\n  adapter's signal and discard its result; the durable claim remains consumed.\n  The poll interval is not a guaranteed STOP latency (reads may be delayed),\n  and physical adapter cancellation, D1 quota/cost and isolation still require\n  qualification. No production binding or flag is enabled.\n  Both DBs are distinct; a STOP racing an already started inference
   cannot be made atomic across them. Stop detected after dispatch discards
   the result, does not replay, and never authorizes code application.
 - Candidate output is accepted only as bounded UTF-8 bytes for the exact

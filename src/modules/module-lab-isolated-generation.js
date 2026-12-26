@@ -40,20 +40,41 @@ function checkTime(proof,signal){
 
 // The qualified local adapter must honor the signal. A timeout is a consumed
 // attempt, not permission to retry; the coordinator discards any late result.
-async function localGenerationWithDeadline(generateLocal,request){
+const CONTROL_POLL_MS = 1000;
+
+// A single in-flight read at a time; a failed/unknown control read is a veto.
+// The timer and monitor are cancelled on every exit. Abort is a best-effort
+// signal to the qualified adapter, never proof that its remote work stopped.
+async function localGenerationWithDeadline(generateLocal,request,requireCurrent){
   const remaining=request.expires_at-Date.now();
   if(remaining<=0)fail('MODULE_LAB_GRANT_TIME_INVALID');
   const controller=new AbortController();
-  let timer;
+  let deadlineTimer,pollTimer,finished=false;
   try{
-    const expired=new Promise((_,reject)=>{
-      timer=setTimeout(()=>{
-        controller.abort();
-        reject(Object.assign(new Error('MODULE_LAB_GENERATION_DEADLINE'),{code:'MODULE_LAB_GENERATION_DEADLINE'}));
-      },remaining);
+    const veto=new Promise((_,reject)=>{
+      const rejectAndAbort=error=>{
+        if(finished)return;
+        reject(error);
+        controller.abort(error);
+      };
+      deadlineTimer=setTimeout(()=>rejectAndAbort(Object.assign(
+        new Error('MODULE_LAB_GENERATION_DEADLINE'),{code:'MODULE_LAB_GENERATION_DEADLINE'}
+      )),remaining);
+      const poll=async()=>{
+        if(finished||controller.signal.aborted)return;
+        try{
+          await requireCurrent();
+          if(!finished&&!controller.signal.aborted)pollTimer=setTimeout(poll,CONTROL_POLL_MS);
+        }catch(error){rejectAndAbort(error);}
+      };
+      pollTimer=setTimeout(poll,CONTROL_POLL_MS);
     });
-    return await Promise.race([Promise.resolve().then(()=>generateLocal({...request,signal:controller.signal})),expired]);
-  }finally{clearTimeout(timer);}
+    return await Promise.race([Promise.resolve().then(()=>generateLocal({...request,signal:controller.signal})),veto]);
+  }finally{
+    finished=true;
+    clearTimeout(deadlineTimer);
+    clearTimeout(pollTimer);
+  }
 }
 
 // Trusted runtime composition only. No public route, arbitrary shell, fallback
@@ -241,18 +262,25 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
     if(result?.success!==true||![0,1].includes(result?.meta?.changes))
       fail('MODULE_LAB_ISOLATED_SERVICE_DISPATCH_UNCONFIRMED_DO_NOT_RETRY');
     if(result.meta.changes!==1)fail('MODULE_LAB_ISOLATED_SERVICE_DISPATCH_REFUSED');
-    const final=await ownerControlIdentity(ownerDb);
-    if(!same(final,current))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
-    const control=await db.prepare(`SELECT id FROM module_lab_admission_control
-      WHERE id=1 AND owner=? AND source_sha=? AND owner_control_version=? AND owner_control_sha256=?
-        AND enabled=1 AND paused=0 AND owner_stopped=0`)
-      .bind(request.owner,request.source_sha,current.version,current.sha256).first();
-    if(control?.id!==1)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
-    checkTime(proof);
+    const requireDispatchCurrent=async()=>{
+      const final=await ownerControlIdentity(ownerDb);
+      if(!same(final,current))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
+      const control=await db.prepare(`SELECT c.id FROM module_lab_admission_control c
+        JOIN module_lab_generation_claims g ON g.grant_id=?
+        WHERE c.id=1 AND c.owner=? AND c.source_sha=? AND c.owner_control_version=? AND c.owner_control_sha256=?
+          AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0
+          AND g.proof_sha256=? AND g.plan_sha256=? AND g.owner_control_sha256=?
+          AND g.state='DISPATCHED_NON_REPLAYABLE'`)
+        .bind(proof.grant_id,request.owner,request.source_sha,current.version,current.sha256,
+          proof.proof_sha256,proof.test_plan_sha256,current.sha256).first();
+      if(control?.id!==1)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
+      checkTime(proof);
+    };
+    await requireDispatchCurrent();
     // Exact read content from this service, not caller-provided source bytes.
     // Adapter executes only generation; it must not apply code or run tests.
     return localGenerationWithDeadline(generateLocal,{goal:preflight.goal,plan:proof.reviewed_plan,sources,
       source_sha:proof.source_sha,grant_id:proof.grant_id,expires_at:proof.expires_at,
-      execution_policy:request.execution_policy,cloud_fallback_allowed:false});
+      execution_policy:request.execution_policy,cloud_fallback_allowed:false},requireDispatchCurrent);
   }});
 }

@@ -379,3 +379,57 @@ test('coordinator cancellation during inference discards late output and consume
   await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
   assert.equal(f.providerCalls.length,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
 });
+
+test('private service signals abort during a pending inference on owner or ledger STOP; claim remains consumed', {timeout:10000}, async t=>{
+  for(const stopKind of ['owner','ledger']){
+    const f=await generationFixture(t);await f.reserve();
+    let started,aborted;
+    const running=new Promise(resolve=>{started=resolve;});
+    const abortSeen=new Promise(resolve=>{aborted=resolve;});
+    f.generator.generateCandidate=async request=>{
+      request.signal.addEventListener('abort',()=>aborted(request.signal.reason),{once:true});
+      started();
+      // Even if the adapter ignores the abort, no candidate may be accepted.
+      return new Promise(()=>{});
+    };
+    const generation=f.generate();
+    const rejection=assert.rejects(generation,{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+    await running;
+    if(stopKind==='owner')await f.stop();
+    else await f.ledgerDb.prepare('UPDATE module_lab_admission_control SET owner_stopped=1 WHERE id=1').run();
+    const reason=await abortSeen;
+    assert.equal(reason.code,stopKind==='owner'?'MODULE_LAB_ADMISSION_OWNER_CONTROL_BLOCKED':'MODULE_LAB_GENERATION_CONTROL_BLOCKED');
+    await rejection;
+    assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+    await assert.rejects(f.generate());
+    assert.equal(f.providerCalls.length,1);
+  }
+});
+
+test('private service aborts a pending adapter when ledger control becomes unreadable', {timeout:10000}, async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let unreadable=false,started,aborted,resolveLate;
+  const running=new Promise(resolve=>{started=resolve;});
+  const abortSeen=new Promise(resolve=>{aborted=resolve;});
+  const wrapped={prepare(sql){
+    if(unreadable&&sql.includes('SELECT c.id FROM module_lab_admission_control c'))
+      throw Error('control read unavailable');
+    return f.ledgerDb.prepare(sql);
+  }};
+  const service=createModuleLabIsolatedGenerator({env:{...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true',MODULE_LAB_ADMISSION_DB:wrapped},
+    reader,generateLocal:async request=>{
+      request.signal.addEventListener('abort',()=>aborted(request.signal.reason),{once:true});
+      unreadable=true;
+      started();
+      return new Promise(resolve=>{resolveLate=resolve;});
+    }});
+  const result=f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:service}});
+  const rejected=assert.rejects(result,{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  await running;
+  assert.equal((await abortSeen).message,'control read unavailable');
+  resolveLate({status:'GENERATED',files:[{path,content:'late candidate'}]});
+  await rejected;
+  const [claim]=await f.claims();
+  assert.equal(claim.state,'DISPATCHED_NON_REPLAYABLE');
+  assert.equal(claim.candidate_digest,null);
+});
