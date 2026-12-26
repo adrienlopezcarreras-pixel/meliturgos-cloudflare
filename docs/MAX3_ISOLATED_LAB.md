@@ -1002,3 +1002,10 @@ fichier et de répertoires ne constituent pas une garantie contre les
 courses malveillantes : les ACL NTFS du compte worker restent une
 condition externe. Le mode listener reste distinct et ne démarre pas
 MAX3. Aucun usage sur le Companion de production n'est autorisé.
+
+La fixture Windows persistante utilise également ce CLI après la pose
+de son ACL worker, au lieu de créer directement le marqueur SQLite.
+Elle exige le marqueur `MAX3_LAB_PERSISTENT_NATIVE_PROVISION_OK` avant
+l'appairage et le redémarrage en lecture seule, y compris dans le
+scénario à deux identités Windows distinctes. La nouvelle exécution
+native reste à qualifier en CI ; cela ne vérifie pas un poste physique.

@@ -15,7 +15,7 @@ if ($Stage -ceq 'Broker') {
   $fixture=[IO.Path]::GetDirectoryName($base)
   $programData=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
   if ([IO.Path]::GetDirectoryName($fixture) -ine $programData) { throw 'MAX3_SPLIT_FIXTURE_ROOT_INVALID' }
-  $worker=Join-Path $fixture 'worker'
+  $worker=Join-Path (Join-Path $fixture 'MEL-Max3-Lab') 'worker'
   if (-not [IO.Directory]::Exists($worker) -or [IO.Directory]::GetFileSystemEntries($worker).Length -ne 0 -or
       [IO.Directory]::GetFileSystemEntries($base).Length -ne 0) { throw 'MAX3_SPLIT_FIXTURE_NOT_FRESH' }
   $id=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -137,7 +137,7 @@ if ($split) {
     Write-Output 'MAX3_LAB_SPLIT_CLEANUP_OK'
     return
   }
-  $database=Join-Path (Join-Path $fixture 'worker') 'max3-lab-pairing.sqlite'
+  $database=Join-Path (Join-Path (Join-Path $fixture 'MEL-Max3-Lab') 'worker') 'max3-lab-pairing.sqlite'
   foreach($access in @([IO.FileAccess]::Read,[IO.FileAccess]::Write)) {
     $denied=$false
     try { $h=[IO.File]::Open($database,[IO.FileMode]::Open,$access,[IO.FileShare]::ReadWrite);$h.Dispose() }
@@ -150,7 +150,7 @@ if ($split) {
 if ($Stage -ceq 'Protect') {
   # Fixture-only database ACL, before SQLite is created. The worker owner
   # and SYSTEM are the only allowed principals; journal files inherit it.
-  $worker=Join-Path ([IO.Path]::GetDirectoryName($base)) 'worker'
+  $worker=Join-Path (Join-Path ([IO.Path]::GetDirectoryName($base)) 'MEL-Max3-Lab') 'worker'
   if (-not [IO.Directory]::Exists($worker) -or [IO.Directory]::GetFileSystemEntries($worker).Length -ne 0) {
     throw 'MAX3_LAB_PERSISTENT_WORKER_NOT_FRESH'
   }
@@ -238,7 +238,7 @@ if ($Stage -ceq 'Pair') {
       # reads against the same restarted, status-only Node/SQLite listener.
       . (Join-Path $PSScriptRoot 'companion-lab-cross-account.ps1')
       $leaf=Join-Path $root 'lab-credential-v1.json'
-      $worker=Join-Path ([IO.Path]::GetDirectoryName($base)) 'worker'
+      $worker=Join-Path (Join-Path ([IO.Path]::GetDirectoryName($base)) 'MEL-Max3-Lab') 'worker'
       $ticket=@{pairing_id=$record.pairing_id;device_id=$record.computer_id;source_sha=$record.source_sha
         expires_at=[long]$record.pairing_expires_at;nonce=$record.pairing_nonce}
       [byte[]]$bytes=[IO.File]::ReadAllBytes($leaf)
