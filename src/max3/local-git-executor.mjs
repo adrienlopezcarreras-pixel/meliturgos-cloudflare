@@ -73,8 +73,11 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   if (!await validAuditReplacement(contract,proposal.after)) fail('MAX3_GIT_EDIT_INVALID');
 
   const git = (args, cwd = repoRoot, options) => command('git', ['-c', `core.hooksPath=${devNull}`, ...args], cwd, options);
+  let checkWorktreeRoot = null;
   const authorize = async () => {
     if (await assertAuthority() !== true) fail('MAX3_AUTHORITY_REQUIRED');
+    // Authority callbacks may suspend while the filesystem changes.
+    if (checkWorktreeRoot) await checkWorktreeRoot();
   };
   const remote = `https://github.com/${repository}.git`;
   const ref = `refs/heads/${branch}`;
@@ -150,8 +153,37 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
   const configuredSigner=await signer();
   await checkHead();
   const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!path.isAbsolute(common)) fail('MAX3_GIT_WORKTREE_ROOT_INVALID');
   const root = path.join(common, 'max3-worktrees');
-  await mkdir(root, { recursive: true });
+  const comparable = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+  // Never follow a redirected worktree root into another directory. Check
+  // both the real Git common directory and its direct child, and remember
+  // their filesystem identities. This is a point-in-time fence, not a
+  // substitute for a native directory lease or an isolated account.
+  const directoryIdentity = async directory => {
+    try {
+      const first = await lstat(directory, { bigint: true });
+      if (!first.isDirectory() || first.isSymbolicLink() ||
+          comparable(await realpath(directory)) !== comparable(directory))
+        fail('MAX3_GIT_WORKTREE_ROOT_INVALID');
+      const last = await lstat(directory, { bigint: true });
+      if (!last.isDirectory() || last.isSymbolicLink() || first.dev !== last.dev || first.ino !== last.ino)
+        fail('MAX3_GIT_WORKTREE_ROOT_INVALID');
+      return { dev:last.dev, ino:last.ino };
+    } catch { fail('MAX3_GIT_WORKTREE_ROOT_INVALID'); }
+  };
+  const commonIdentity = await directoryIdentity(common);
+  try { await mkdir(root); }
+  catch (error) { if (error?.code !== 'EEXIST') throw error; }
+  const rootIdentity = await directoryIdentity(root);
+  checkWorktreeRoot = async () => {
+    for (const [directory, expected] of [[common,commonIdentity],[root,rootIdentity]]) {
+      const actual = await directoryIdentity(directory);
+      if (actual.dev !== expected.dev || actual.ino !== expected.ino)
+        fail('MAX3_GIT_WORKTREE_ROOT_INVALID');
+    }
+  };
+  await checkWorktreeRoot();
   if (await git(['for-each-ref', '--format=%(refname)', resultRef])) {
     const commitSha = await git(['rev-parse', '--verify', `${resultRef}^{commit}`]);
     if (!/^[a-f0-9]{40}$/.test(commitSha) ||
@@ -167,7 +199,9 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       if (error?.code === 'EEXIST') fail('MAX3_GIT_RECONCILIATION_WORKTREE_EXISTS');
       throw error;
     }
+    await checkWorktreeRoot();
     await git(['worktree', 'add', '--detach', '--', verification, commitSha]);
+    await checkWorktreeRoot();
     let verificationError;
     try {
       const verifiedFile = path.join(verification, ...target.split('/'));
@@ -199,7 +233,7 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
       verificationError = error;
       throw error;
     } finally {
-      try { await git(['worktree', 'remove', '--', verification]); }
+      try { await checkWorktreeRoot(); await git(['worktree', 'remove', '--', verification]); }
       catch (error) {
         if (!verificationError) throw error;
         throw Object.assign(new Error(String(verificationError?.message || 'MAX3_GIT_RECONCILIATION_FAILED'),
@@ -217,8 +251,11 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
     if (error?.code === 'EEXIST') fail('MAX3_GIT_WORKTREE_RECONCILIATION_REQUIRED');
     throw error;
   }
+  await checkWorktreeRoot();
   await git(['fetch', '--no-tags', '--no-write-fetch-head', remote, ref]);
+  await checkWorktreeRoot();
   await git(['worktree', 'add', '--detach', '--', worktree, baseSha]);
+  await checkWorktreeRoot();
   const file = path.join(worktree, ...target.split('/'));
   const rootPath = await realpath(worktree);
   if (!(await lstat(file)).isFile() || !(await realpath(file)).startsWith(rootPath + path.sep))

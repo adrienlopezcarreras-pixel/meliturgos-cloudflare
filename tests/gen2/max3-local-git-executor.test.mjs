@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -725,4 +725,43 @@ test('MAX3 MEL-MANIFEST-01 refuses software proof as physical acceptance in sign
   assert.equal(await readFile(path.join(f.repo,contract.path),'utf8'),original);
   assert.equal(run(f.repo,'rev-parse',result.result_ref+'^'),f.baseSha);
   assert.deepEqual(await executeMax3AuditEdit(input),result);
+});
+
+test('MAX3 rejects a linked worktree root before creating a checkout or result', async t => {
+  const f=await fixture(t);
+  const external=path.join(f.root,'outside-worktrees');
+  await mkdir(external);
+  await symlink(external,path.join(f.repo,'.git','max3-worktrees'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_WORKTREE_ROOT_INVALID'});
+  assert.deepEqual(await readdir(external),[]);
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)',`refs/max3/${commandId}`),'');
+});
+
+test('MAX3 rejects a substituted worktree root during reconciliation', async t => {
+  const f=await fixture(t);
+  const result=await executeMax3AuditEdit(options(f));
+  const root=path.join(f.repo,'.git','max3-worktrees');
+  const external=path.join(f.root,'outside-reconcile');
+  await mkdir(external);
+  await rename(root,root+'.original');
+  await symlink(external,root,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(executeMax3AuditEdit(options(f)),{code:'MAX3_GIT_WORKTREE_ROOT_INVALID'});
+  assert.deepEqual(await readdir(external),[]);
+  assert.equal(run(f.repo,'rev-parse',result.result_ref),result.commit_sha);
+});
+
+test('MAX3 rejects a different directory substituted during an authority callback', async t => {
+  const f=await fixture(t);
+  const root=path.join(f.repo,'.git','max3-worktrees');
+  let calls=0;
+  await assert.rejects(executeMax3AuditEdit(options(f,async()=>{
+    if(++calls===2){
+      await rename(root,root+'.original');
+      await mkdir(root);
+    }
+    return true;
+  })),{code:'MAX3_GIT_WORKTREE_ROOT_INVALID'});
+  assert.deepEqual(await readdir(root),[]);
+  assert.ok((await readFile(path.join(root+'.original',commandId,'src/diagnostics/domain-audit.js'),'utf8')).includes(originalLine));
+  assert.equal(run(f.repo,'for-each-ref','--format=%(refname)',`refs/max3/${commandId}`),'');
 });
