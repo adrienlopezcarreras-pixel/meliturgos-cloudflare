@@ -169,3 +169,66 @@ test('Companion indicator and Activity panel share one bounded fresh snapshot; i
   assert.doesNotMatch(source.slice(source.indexOf('async function boot(){'),source.indexOf('function toggleLearningDetails(')),/refreshPcMode\(/);
   assert.doesNotMatch(source,/objectiveVisible|melLastActivityRead/);
 });
+
+test('Normal theme disclosure has selected semantics, keyboard dismissal and focus return without a server action',async()=>{
+  const {NORMAL_RUNTIME_SOURCE}=await import('../src/pages/mvp-runtime.js');
+  const {onRequestGet}=await import('../src/pages/mvp-interface-v3.js');
+  const {runInNewContext}=await import('node:vm');
+  const html=await (await onRequestGet()).text();
+  assert.match(html,/id="themeTrigger"[^>]*aria-controls="themePanelV3"/);
+  assert.match(html,/data-mel-theme-choice="classic"[^>]*aria-pressed="true"/);
+  const node=()=>{
+    const classes=new Set(),attributes={},handlers={};
+    return {classes,attributes,handlers,focusCount:0,classList:{
+      toggle:(name,on)=>on?classes.add(name):classes.delete(name),contains:name=>classes.has(name),remove:name=>classes.delete(name)
+    },setAttribute:(name,value)=>attributes[name]=value,addEventListener:(name,fn)=>handlers[name]=fn,
+      focus(){this.focusCount++;}};
+  };
+  const themeTrigger=node(),themePanel=node(),classic={...node(),dataset:{melThemeChoice:'classic'}},other={...node(),dataset:{melThemeChoice:'guadix'}};
+  const storage=new Map(),events={},avatarImage={};
+  const document={documentElement:{dataset:{}},addEventListener:(name,fn)=>events[name]=fn};
+  const begin=NORMAL_RUNTIME_SOURCE.indexOf('function normalizeTheme('),end=NORMAL_RUNTIME_SOURCE.indexOf('function updateCount(',begin);
+  assert.ok(begin>=0&&end>begin);
+  runInNewContext(NORMAL_RUNTIME_SOURCE.slice(begin,end),{
+    document,themeTrigger,themePanel,themeButtons:[classic,other],THEMES:['classic','guadix'],
+    AVATARS:{classic:'classic.webp',guadix:'guadix.webp'},avatarImage,
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
+  });
+  assert.equal(themeTrigger.focusCount,0,'boot must not steal focus');
+  assert.equal(classic.attributes['aria-pressed'],'true');assert.equal(other.attributes['aria-pressed'],'false');
+  themeTrigger.handlers.click();assert.equal(themeTrigger.attributes['aria-expanded'],'true');
+  other.handlers.click();assert.equal(document.documentElement.dataset.theme,'guadix');
+  assert.equal(avatarImage.src,'guadix.webp');assert.equal(storage.get('mel.theme.v4'),'guadix');
+  assert.equal(other.attributes['aria-pressed'],'true');assert.equal(classic.attributes['aria-pressed'],'false');
+  assert.equal(themeTrigger.attributes['aria-expanded'],'false');assert.equal(themeTrigger.focusCount,1);
+  themeTrigger.handlers.click();
+  let prevented=0;
+  events.keydown({key:'Escape',target:{closest:()=>true},preventDefault:()=>prevented++});
+  assert.equal(prevented,1);assert.equal(themeTrigger.attributes['aria-expanded'],'false');assert.equal(themeTrigger.focusCount,2);
+  themeTrigger.handlers.click();
+  events.click({target:{closest:()=>null}});assert.equal(themeTrigger.attributes['aria-expanded'],'false');assert.equal(themeTrigger.focusCount,2);
+});
+
+test('Professor Plus disclosure closes from trigger or menu on Escape; outside click does not steal focus',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const {runInNewContext}=await import('node:vm');
+  const html=await (await onRequestGet()).text(),client=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const handlers={},triggerHandlers={},menuHandlers={},attributes={};
+  const menu={hidden:true,addEventListener:(name,fn)=>menuHandlers[name]=fn};
+  const trigger={focusCount:0,setAttribute:(name,value)=>attributes[name]=value,
+    addEventListener:(name,fn)=>triggerHandlers[name]=fn,focus(){this.focusCount++;}};
+  const document={getElementById:id=>id==='mobileMoreMenu'?menu:null,addEventListener:(name,fn)=>handlers[name]=fn};
+  const start=client.indexOf("const mobileMoreNav=qs('#mobileMoreNav')"),end=client.indexOf('function stableId(',start);
+  assert.ok(start>=0&&end>start);
+  runInNewContext(client.slice(start,end),{document,window:{matchMedia:()=>({matches:false})},
+    qs:s=>s==='#mobileMoreNav'?trigger:s==='#mobileMoreMenu'?menu:null});
+  const press=()=>trigger.onclick();let prevented=0;
+  const escape={key:'Escape',preventDefault:()=>prevented++};
+  press();assert.equal(menu.hidden,false);assert.equal(attributes['aria-expanded'],'true');
+  triggerHandlers.keydown(escape);assert.equal(menu.hidden,true);assert.equal(trigger.focusCount,1);
+  press();menuHandlers.keydown(escape);assert.equal(menu.hidden,true);assert.equal(trigger.focusCount,2);
+  triggerHandlers.keydown(escape);assert.equal(prevented,2);
+  press();handlers.click({target:{closest:()=>true}});assert.equal(menu.hidden,false);
+  handlers.click({target:{closest:()=>null}});assert.equal(menu.hidden,true);assert.equal(trigger.focusCount,2);
+  assert.equal(attributes['aria-expanded'],'false');
+});

@@ -496,12 +496,21 @@ function bindOverviewNavigation(doc, narrow){
   narrow.addEventListener?.('change',placeOverview);
 }
 bindOverviewNavigation(document,window.matchMedia?.('(max-width:1200px)'));
-qs('#mobileMoreMenu')?.addEventListener('keydown',event=>{
-  if(event.key!=='Escape')return;
-  event.preventDefault();
-  event.currentTarget.hidden=true;
+const mobileMoreMenu=qs('#mobileMoreMenu');
+function dismissMoreMenu(restore=false){
+  if(!mobileMoreMenu||mobileMoreMenu.hidden)return false;
+  mobileMoreMenu.hidden=true;
   mobileMoreNav?.setAttribute('aria-expanded','false');
-  mobileMoreNav?.focus({preventScroll:true});
+  if(restore)mobileMoreNav?.focus({preventScroll:true});
+  return true;
+}
+function dismissMoreOnEscape(event){
+  if(event.key==='Escape'&&dismissMoreMenu(true))event.preventDefault();
+}
+mobileMoreMenu?.addEventListener('keydown',dismissMoreOnEscape);
+mobileMoreNav?.addEventListener('keydown',dismissMoreOnEscape);
+document.addEventListener('click',event=>{
+  if(!event.target?.closest('#mobileMoreMenu,#mobileMoreNav'))dismissMoreMenu();
 });
 function stableId(key){try{let v=localStorage.getItem(key);if(!v){v=crypto.randomUUID();localStorage.setItem(key,v)}return v}catch{return crypto.randomUUID()}}
 ${CHAT_SESSION_SOURCE}

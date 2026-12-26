@@ -78,6 +78,16 @@ try{
   inventories.push({page:path,...snapshot});
   for(const c of snapshot.controls.filter(c=>!c.accessibleName&&['INPUT','SELECT','TEXTAREA','BUTTON'].includes(c.tag)))record(path,c.id||c.tag+'['+c.index+']','accessible name','Programmatic label available','Missing accessible name','FAIL','inventory.json');record(path,'page','navigate','HTML rendered by production entrypoint',snapshot.heading||snapshot.title,snapshot.title&&snapshot.bodyLength>30&&requests.some(r=>r.path===path&&r.method==='GET'&&r.status===200)?'PASS':'FAIL','inventory.json');
   for(const c of snapshot.controls)record(path,c.id||c.tag+'['+c.index+'] '+c.label,'inventory / functional execution','Function and durable outcome verified',c.disabled?'Disabled; live prerequisites unverified':'Requires functional scenario and live prerequisites','BLOCKED','inventory.json');
+  // Only a control with an observed local effect can replace its inventory
+  // placeholder. Never certify a live/durable command from a UI-only test.
+  const linkLocalReceipt=(control,passed,expected,obtained)=>{
+   if(!control||!passed)return;
+   const name=control.id||control.tag+'['+control.index+'] '+control.label;
+   const row=matrix.find(r=>r.page===path&&r.element===name&&r.action==='inventory / functional execution');
+   if(!row)throw Error('UI_LOCAL_RECEIPT_INVENTORY_MISSING');
+   Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
+  };
+
   if(path==='/'||path==='/professor'){
    const attachmentSelector=path==='/'?'#attachments':'#chatAttachments';
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
@@ -95,6 +105,37 @@ try{
   if(path==='/'){
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
+   const originalTheme=await evaluate('document.documentElement.dataset.theme');
+   const beforeTheme=requests.filter(r=>r.method==='POST').length;
+   const choices=await evaluate(`(()=>{const all=[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')];
+    return [...document.querySelectorAll('[data-mel-theme-choice]')].map(e=>({theme:e.dataset.melThemeChoice,index:all.indexOf(e)}))})()`);
+   for(const choice of choices){
+    const opened=await pointerClick('#themeTrigger');
+    const expanded=await evaluate("document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='true'");
+    const clicked=opened&&expanded&&await pointerClick('[data-mel-theme-choice="'+choice.theme+'"]');
+    const result=await evaluate(`(()=>{const chosen=${JSON.stringify(choice.theme)},buttons=[...document.querySelectorAll('[data-mel-theme-choice]')];
+     return {applied:document.documentElement.dataset.theme===chosen,persisted:localStorage.getItem('mel.theme.v4')===chosen,
+       selected:buttons.filter(e=>e.getAttribute('aria-pressed')==='true').map(e=>e.dataset.melThemeChoice).join()===chosen,
+       closed:document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='false',
+       focus:document.activeElement?.id==='themeTrigger'};})()`);
+    const passed=clicked&&Object.values(result).every(Boolean)&&requests.filter(r=>r.method==='POST').length===beforeTheme;
+    record(path,'theme:'+choice.theme,'real pointer selection','Apply only local theme; selected state, focus and persistence agree',JSON.stringify(result),passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(snapshot.controls.find(c=>c.index===choice.index),passed,'Local theme selection, no server mutation',JSON.stringify(result));
+   }
+   const openTheme=await pointerClick('#themeTrigger');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const escapeTheme=await evaluate("document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='false'&&document.activeElement?.id==='themeTrigger'&&!document.querySelector('#themePanelV3').classList.contains('open')");
+   const noThemePost=requests.filter(r=>r.method==='POST').length===beforeTheme;
+   record(path,'theme:keyboard-dismissal','open and press Escape','Disclosure closes and returns focus without mutation',escapeTheme,openTheme&&escapeTheme&&noThemePost?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(snapshot.controls.find(c=>c.id==='themeTrigger'),openTheme&&escapeTheme&&noThemePost,'Open and dismiss local theme menu',String(escapeTheme));
+   const last=await evaluate('document.documentElement.dataset.theme');
+   await navigateAuditDocument({send,evaluate,pause});
+   const restored=await evaluate('document.documentElement.dataset.theme');
+   record(path,'theme:reload','reload Normal page','Selected theme remains after reload',restored,restored===last?'PASS':'FAIL','browser-results.json');
+   if(choices.some(c=>c.theme===originalTheme)){
+    await pointerClick('#themeTrigger');await pointerClick('[data-mel-theme-choice="'+originalTheme+'"]');
+   }
   }
   if(path==='/professor'){
    // Removed controls are intentionally absent, not a browser exception.
@@ -185,6 +226,25 @@ try{
     if(!clicked){await pointerClick('#mobileMoreNav');clicked=await pointerClick('#mobileMoreMenu [data-jump="'+view+'"]');}
     const result=await evaluate(`({active:document.querySelector('.view.active')?.dataset.panel,title:document.querySelector('#viewTitle')?.textContent})`);
     record(path,'navigation:'+view,'visible browser pointer click','Requested section visible',result.active,clicked&&result.active===view?'PASS':'FAIL','browser-results.json');
+   }
+   // Exercise actual secondary navigation controls rather than treating an
+   // inventory entry as a failed or untested live operation.
+   const beforeNav=requests.filter(r=>r.method==='POST').length;
+   const openMore=await pointerClick('#mobileMoreNav');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const closedMore=await evaluate("document.querySelector('#mobileMoreMenu').hidden&&document.querySelector('#mobileMoreNav').getAttribute('aria-expanded')==='false'&&document.activeElement?.id==='mobileMoreNav'");
+   const morePassed=openMore&&closedMore&&requests.filter(r=>r.method==='POST').length===beforeNav;
+   record(path,'cleanup:more-keyboard','open Plus and press Escape','Menu closes, focus stays on trigger, no mutation',closedMore,morePassed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(snapshot.controls.find(c=>c.id==='mobileMoreNav'),morePassed,'Local menu opens and dismisses by keyboard',String(closedMore));
+   for(const [view,label] of [['skills','Compétences'],['roadmap','Feuille de route'],['connections','Connexions'],['diagnostics','Diagnostic'],['lora','Entraînement']]){
+    const opened=await pointerClick('#mobileMoreNav');
+    const clicked=opened&&await pointerClick('#mobileMoreMenu [data-jump="'+view+'"]');
+    const result=await evaluate(`({active:document.querySelector('.view.active')?.dataset.panel,
+      closed:document.querySelector('#mobileMoreMenu').hidden,focus:document.activeElement?.id==='mobileMoreNav'})`);
+    const passed=clicked&&result.active===view&&result.closed&&result.focus&&requests.filter(r=>r.method==='POST').length===beforeNav;
+    record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed and focus restored without mutation',JSON.stringify(result),passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(result));
    }
    await pointerClick('#nav [data-view="chat"]');await pointerClick('#melRoleCode');await pause(100);
    const codeAlone=await evaluate("document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleStatus').getClientRects().length>0&&document.querySelector('#chatLoraMode').getClientRects().length===0&&document.querySelector('#melLocalChat').getClientRects().length===0");
