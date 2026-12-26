@@ -34,6 +34,7 @@ import { registerMelWorkKickoffCapabilities } from '../work/mel-work-kickoff.js'
 import { registerPresentationCapabilities } from '../presentation/presentation-skill.js';
 import { registerOpenLoopCapabilities } from './open-loop-capabilities.js';
 import { registerPlanningCapabilities } from './planning-capabilities.js';
+import { registerChatGPTConsultationCapabilities } from './chatgpt-consultation.js';
 import { registerEvolutionCapabilities } from './evolution-capabilities.js';
 import { registerEventBusCapabilities } from './event-bus-capabilities.js';
 import { registerD1ConsoleCapabilities } from './d1-console-capabilities.js';
@@ -1437,6 +1438,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   registerMelWorkKickoffCapabilities(bus, { fetchImpl: platformFetch });
   registerOpenLoopCapabilities(bus, { env: runtimeEnv });
   registerPlanningCapabilities(bus, { db: runtimeEnv.DB });
+  registerChatGPTConsultationCapabilities(bus, { env: runtimeEnv });
   registerEvolutionCapabilities(bus, { db: runtimeEnv.DB });
   registerEventBusCapabilities(bus, { db: runtimeEnv.DB });
   registerSkillRegistryCapabilities(bus, { env: runtimeEnv });

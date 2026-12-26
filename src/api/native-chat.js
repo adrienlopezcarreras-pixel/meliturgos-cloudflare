@@ -1,3 +1,5 @@
+import { compactInferenceMessages } from './native-chat-context.js';
+export { compactInferenceMessages } from './native-chat-context.js';
 import {
   CHAT_CAPABILITIES,
   inferNativeComputerCapability,
@@ -104,7 +106,10 @@ import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference,
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
 import { explainCitedMax2Diagnostic, maintenanceDiagnostic } from '../evolution/max2-chat-diagnostic.js';
-import { isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
+import { createChatGPTConsultationService, shouldRequestChatGPTConsultation } from '../capabilities/chatgpt-consultation.js';
+import { stripRawHtmlFromReply } from './plain-text.js';
+import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability, isExplicitChatGPTConsultRequest } from '../evolution/turn-intent.js';
+import { isEvolutionDevelopmentIntent, isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import {
@@ -634,47 +639,6 @@ export function inferenceGenerationOptions(settings = null) {
   return out;
 }
 
-
-function compactInferenceText(value, limit) {
-  const text = String(value || '');
-  if (text.length <= limit) return text;
-  const marker = '\n[CONTEXTE COMPACTÉ POUR REPRISE INFERENCE]\n';
-  const room = Math.max(0, limit - marker.length);
-  const head = Math.ceil(room * 0.55);
-  const tail = Math.max(0, room - head);
-  return `${text.slice(0, head)}${marker}${tail ? text.slice(-tail) : ''}`;
-}
-
-export function compactInferenceMessages(messages = [], {
-  systemChars = 24000,
-  historyChars = 12000,
-  maxHistoryMessages = 8,
-} = {}) {
-  const rows = Array.isArray(messages) ? messages : [];
-  const system = rows.find(row => String(row?.role || '') === 'system');
-  const nonSystem = rows.filter(row => String(row?.role || '') !== 'system');
-  const current = nonSystem.length ? nonSystem.at(-1) : null;
-  const history = current ? nonSystem.slice(0, -1) : nonSystem.slice();
-  const selected = history.slice(-Math.max(0, Math.min(12, Number(maxHistoryMessages) || 8)));
-  let remaining = Math.max(2000, Math.min(30000, Number(historyChars) || 12000));
-  const compactHistory = [];
-
-  for (let i = selected.length - 1; i >= 0; i -= 1) {
-    const row = selected[i];
-    const content = String(row?.content || '');
-    if (!remaining) break;
-    const bounded = compactInferenceText(content, Math.min(content.length || 0, remaining));
-    compactHistory.push({ role: String(row?.role || 'user'), content: bounded });
-    remaining = Math.max(0, remaining - bounded.length);
-  }
-  compactHistory.reverse();
-
-  return [
-    ...(system ? [{ role: 'system', content: compactInferenceText(system.content, Math.max(8000, Math.min(40000, Number(systemChars) || 24000))) }] : []),
-    ...compactHistory,
-    ...(current ? [{ role: String(current.role || 'user'), content: String(current.content || '') }] : []),
-  ];
-}
 
 async function activePromotedInferenceSettings(env) {
   if (!env?.DB) return null;
@@ -1372,7 +1336,12 @@ export async function handleNativeChat(request, env, options = {}) {
   const melWorkReadiness = !releaseSmoke && isMelWorkReadinessQuestion(activeTaskText);
   const inferredExecutionCapability = releaseSmoke ? null : inferNativeExecutionCapability(activeTaskText, recent);
   const inferredSelfActivityCapability = releaseSmoke ? null : inferNativeSelfActivityCapability(activeTaskText);
-  const ordinaryInferredCapability = releaseSmoke
+  // A conversation that forbids execution (or is only social/opinion) never selects a tool.
+  const conversationOnlyTurn = !releaseSmoke && !body.capability?.id && !instructionPrompt && isConversationOnlyTurn(activeTaskText);
+  const executionForbidden = !releaseSmoke && !body.capability?.id && ownerForbidsExecution(activeTaskText);
+  const rawOrdinaryCapability = conversationOnlyTurn
+    ? null
+    : releaseSmoke
     ? inferNativeCodeCapability(text, [])
     : instructionPrompt
     ? (() => {
@@ -1394,6 +1363,8 @@ export async function handleNativeChat(request, env, options = {}) {
         || inferDirectCurrentWebCapability(activeTaskText, body.intent_context || {})
         || inferKnowledgeCapability(activeTaskText)))
       || inferNativeCodeCapability(activeTaskText, recent);
+  const ordinaryInferredCapability = executionForbidden && rawOrdinaryCapability?.id && !isObservationOnlyCapability(rawOrdinaryCapability.id)
+    ? null : rawOrdinaryCapability;
   const inferredCapability = negativeFeedbackRecovery
     ? {
         id: 'model.council',
@@ -1581,7 +1552,8 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
-  if (!releaseSmoke && !approvalReplay && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
+  // A tool miss creates a job only when the owner actually ordered development.
+  if (!releaseSmoke && !approvalReplay && !conversationOnlyTurn && !executionForbidden && isEvolutionDevelopmentIntent(activeTaskText) && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
     try {
       const learned = await enqueueOwnerDevelopmentRequest({
         env,
@@ -2565,7 +2537,9 @@ export async function handleNativeChat(request, env, options = {}) {
     const leaked = await executeLeakedReads({ bus: runtime.bus, text: rawModelText, already: toolResults, deadlineAt: chatDeadlineAt, context: nativeCapabilityContext(env, request, options) });
     for (const row of leaked) toolResults.push(row);
   }
-  const visibleModelText = toolExampleRequest ? rawModelText : stripLeakedToolCalls(rawModelText);
+  const webToolUsed = toolResults.some(row => /^(?:web|knowledge)\./.test(String(row?.capability || '')));
+  const visibleModelText = toolExampleRequest ? rawModelText
+    : (webToolUsed || /^\s*(?:<!doctype|<html)/i.test(rawModelText) ? stripRawHtmlFromReply(stripLeakedToolCalls(rawModelText)) : stripLeakedToolCalls(rawModelText));
   const modelResponseText = !visibleModelText || (!toolExampleRequest && responseIsBareToolCall(rawModelText))
     ? (connectorReadsFactualAnswer(toolResults) || 'Je n’ai pas obtenu de résultat exploitable pour répondre à cette demande. Aucun appel d’outil non exécuté ne sera présenté comme un résultat.')
     : visibleModelText;
@@ -2709,6 +2683,41 @@ export async function handleNativeChat(request, env, options = {}) {
   const mediaEvidence=mediaRequest ? toolResults.find(row=>row.capability===mediaRequest.id) : null;
   const visualResponse = withOfficialVisual(qualityGuardedResponseText, activeTaskText, toolResults);
   let responseText = toolExampleRequest ? visualResponse : stripTextToolCalls(visualResponse);
+  // Companion advice is archived atomically after final response formatting.
+  if (!releaseSmoke && !approvalReplay && env?.DB && env?.MELITURGOS_USER) {
+    const consultations = createChatGPTConsultationService({ db: env.DB, owner: String(env.MELITURGOS_USER) });
+    const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
+    const consultationAllowed = shouldRequestChatGPTConsultation({
+      explicit:explicitConsult,
+      localOnly:localRequired || professorCodeChat,
+      privateData:privateConnectedDataRequest(activeTaskText),
+      developmentQueued,
+      executionForbidden,
+      excludedScope:initialQualityAssessment?.issues?.some(issue => issue?.code === 'EXCLUDED_SCOPE_ACTION') === true,
+      unusableAnswer:initialQualityAssessment?.issues?.some(issue => UNUSABLE_RESPONSE_CODES.includes(String(issue?.code || ''))) === true,
+      failedTool:toolResults.some(row => row?.status === 'FAILED'),
+      uncertain:responseAdmitsUncertainty(evidenceAlignedResponseText),
+      actionWithoutAnswer:actionLikeRequest(activeTaskText) && !String(evidenceAlignedResponseText || '').trim(),
+    });
+    if (consultationAllowed) {
+      try {
+        const failures = toolResults.filter(row => row?.status === 'FAILED').map(row => `${row.capability}: ${row.error || row.code || 'FAILED'}`).slice(0, 5).join('\n');
+        const consult = await consultations.request({
+          question: activeTaskText,
+          context: explicitConsult ? 'Le propriétaire a explicitement demandé de consulter ChatGPT.' + (failures ? `\n${failures}` : '') : failures ? `Échecs d'outils observés :\n${failures}` : 'MEL n’a pas pu répondre avec certitude.',
+          conversationId,
+          requestKey: String(body.client_message_id ?? body.message_id ?? body.request_id ?? ''),
+        });
+        toolResults.push({ capability: 'chatgpt.consult.request', status: 'SUCCEEDED', result: { id: consult.id, status: consult.status, reused: consult.reused === true } });
+        capabilitiesUsed.push('chatgpt.consult.request');
+        if (!consult.reused) responseText += `\n\nJ’ai soumis ${explicitConsult ? 'ta question' : 'cette difficulté'} à ChatGPT via Companion (consultation ${consult.id}) ; son avis sera ajouté ici dès qu’il sera reçu.`;
+      } catch (error) {
+        const code = error?.code === 'CONSULTATION_REQUEST_KEY_CONFLICT' ? error.code : 'CHATGPT_CONSULTATION_FAILED';
+        toolResults.push({ capability:'chatgpt.consult.request', status:'FAILED', error:code });
+        if (explicitConsult) responseText += '\n\nLa consultation de ChatGPT n’a pas été confirmée. Aucun renvoi automatique.';
+      }
+    }
+  }
   if (!toolResults.length && !ai.inference_unavailable && !ai.truncated && !isTruncationFinishReason(ai.finish_reason))
     responseText = formatIntegerAnswer(responseText, requestedIntegerResult(text));
   if(mediaEvidence?.status==='FAILED')responseText='Le média demandé n’a pas été obtenu : '+String(mediaEvidence.error||'MEDIA_FAILED')+'. Aucun résultat terminé n’est disponible.';
@@ -2793,6 +2802,12 @@ export async function handleNativeChat(request, env, options = {}) {
     } catch { archiveSaved = false; }
   }
 
+  if (archiveSaved && !approvalReplay && env.MELITURGOS_USER) {
+    try {
+      const advice = await createChatGPTConsultationService({db:env.DB,owner:String(env.MELITURGOS_USER)}).archiveAnswered({conversationId});
+      responseText += advice.map(item => '\n\n'+item.text).join('');
+    } catch {}
+  }
   return chatResult({
     ok: true,
     text: responseText,

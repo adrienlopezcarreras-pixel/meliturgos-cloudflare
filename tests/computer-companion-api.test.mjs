@@ -1364,6 +1364,23 @@ test('terminal receipt quarantine is explicit, device-bound, immutable and never
  }finally{DB.close();}
 });
 
+// Frozen pre-MiMo background wire format (main d97e2ba0): historical
+// review must not follow the current localPcCommand generator. Test data only;
+// these PowerShell strings are never executed.
+function legacyLocalPcPayload(model,content){
+ const payload=Buffer.from(JSON.stringify({model,messages:[{role:'user',content}],stream:false,think:false,
+  options:{num_ctx:32768,num_predict:4096}}),'utf8').toString('base64');
+ return {timeout_ms:210000,command:[
+  "$ErrorActionPreference='Stop'",
+  "$body=[Convert]::FromBase64String('"+payload+"')",
+  "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\"+(model.includes('coder')?'local-coder.txt':'local-model.txt')+"'",
+  "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
+  "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 200",
+  "$t=[string]$r.message.content",
+  "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress"
+ ].join('\n')};
+}
+
 test('historical plan review recognizes only the exact loopback template and never returns authority or prompt',async()=>{
  const {localPcCommand}=await import('../src/models/local-pc-model.js');
  const {classifyHistoricalLocalModelPlan}=await import('../src/devices/computer-companion-api.js');
@@ -1374,7 +1391,7 @@ test('historical plan review recognizes only the exact loopback template and nev
   const id='00000000-0000-0000-0000-000000000001',device='review-fixture';
   const at=Date.now()-10000;
   const plan={schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,
-   steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({model:'qwen2.5-coder:7b',messages:[{role:'user',content:'PRIVATE_PROMPT_FIXTURE'}]})}]};
+   steps:[{id:'pc-control-1',action:'system.exec',payload:legacyLocalPcPayload('qwen2.5-coder:7b','PRIVATE_PROMPT_FIXTURE')}]};
   const row={id,device_id:device,session_id:'local-model-'+id,status:'FAILED',created_at:at,claimed_at:at+1,finished_at:at+10,error_code:'PERMISSION_GRANT_ID_MISSING',plan_json:JSON.stringify(plan)};
   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,?,?,?,?,?)')
    .bind(id,device,row.session_id,row.plan_json,row.status,at,at+1,at+10,row.error_code).run();
@@ -1382,6 +1399,7 @@ test('historical plan review recognizes only the exact loopback template and nev
   for(const altered of [
    {...row,session_id:'another-session'},
    {...row,error_code:'OTHER'},
+   ...['qwen3:8b','mimo-v2.6:9b-q4_K_M'].map(model=>({...row,plan_json:JSON.stringify({...plan,steps:[{...plan.steps[0],payload:localPcCommand({model,messages:[{role:'user',content:'PRIVATE_PROMPT_FIXTURE'}]})}]})})),
    {...row,plan_json:JSON.stringify({...plan,steps:[...plan.steps,...plan.steps]})},
    {...row,plan_json:JSON.stringify({...plan,steps:[{...plan.steps[0],payload:{...plan.steps[0].payload,command:plan.steps[0].payload.command.replace('127.0.0.1','example.org')}}]})},
    {...row,plan_json:JSON.stringify({...plan,steps:[{...plan.steps[0],payload:{...plan.steps[0].payload,command:plan.steps[0].payload.command+'\nWrite-Output changed'}}]})}
@@ -1409,7 +1427,6 @@ test('historical plan review recognizes only the exact loopback template and nev
 });
 
 test('historical server replay fence is explicit, immutable, survives row deletion and cannot authorize native recovery',async()=>{
- const {localPcCommand}=await import('../src/models/local-pc-model.js');
  const DB=sqliteD1();
  try{
   const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
@@ -1424,7 +1441,7 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   env.COMPANION_HISTORICAL_FENCE_REGISTRY=namespace;
   await DB.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
   const id='00000000-0000-0000-0000-0000000000ab',device='fence-fixture',at=Date.now()-10000;
-  const raw=JSON.stringify({schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({messages:[{role:'user',content:'synthetic only'}]})}]});
+  const raw=JSON.stringify({schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,steps:[{id:'pc-control-1',action:'system.exec',payload:legacyLocalPcPayload('qwen3:8b','synthetic only')}]});
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
   const insert=(key=id)=>DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,'FAILED',?,?,?,'PERMISSION_GRANT_ID_MISSING')").bind(key,device,'local-model-'+key,raw,at,at+1,at+2).run();
   await insert();

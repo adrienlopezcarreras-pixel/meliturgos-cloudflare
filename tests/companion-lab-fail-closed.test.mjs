@@ -1,0 +1,350 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+test('laboratory desktop switches refuse before any production startup', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('static void Main(string[] args)'));
+  const gate = main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)');
+  const exit = main.indexOf('return;', gate);
+  assert.ok(gate >= 0 && exit > gate);
+  assert.match(source, /String\.Equals\(a, "--lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /String\.Equals\(a, "--max3-lab", StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /String\.Equals\(Environment\.GetEnvironmentVariable\("MEL_LAB_MODE"\), "1", StringComparison\.Ordinal\)/);
+  assert.match(main.slice(gate, exit), /Environment\.ExitCode = 2/);
+  for (const action of ['MelApp.EnableDpiAwareness()', 'MelApp.LoadConfig()', 'new Mutex(', 'MelApp.InstallFiles(']) {
+    assert.ok(main.indexOf(action) > exit, action);
+  }
+});
+
+test('native laboratory cannot use production startup, helpers or updater', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  for (const [method, refusal] of [
+    ['public static void InstallFiles(bool startup)', 'MAX3_LAB_INSTALL_NOT_READY'],
+    ['public static void StartCompanion()', 'MAX3_LAB_ENGINE_NOT_READY'],
+    ['public static void StartAdbWifiMonitor()', 'MAX3_LAB_ADB_DISABLED'],
+    ['public static void StartBackgroundSupervisor()', 'MAX3_LAB_SUPERVISOR_NOT_READY'],
+    ['public static bool MaybeRefreshCompanionEngine(bool force)', 'MAX3_LAB_ENGINE_UPDATE_DISABLED'],
+  ]) {
+    const start = source.indexOf(method);
+    const guard = source.indexOf('if (ExecutionContext.IsLaboratory)', start);
+    assert.ok(start >= 0 && guard > start && guard - start < 160, method);
+    const error = source.indexOf(refusal, guard);
+    assert.ok(error > guard && error - guard < 130, method);
+  }
+  const startup = source.slice(source.indexOf('public static void ConfigureStartup(bool enabled)'), source.indexOf('public static bool StartupEnabled()'));
+  assert.ok(startup.indexOf('if (ExecutionContext.IsLaboratory) return;') < startup.indexOf('File.WriteAllText'));
+});
+
+test('PowerShell laboratory opt-in refuses before reading production credentials', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets, dist);
+  const gate = assets.indexOf('if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1")');
+  const refusal = assets.indexOf('throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"', gate);
+  assert.ok(gate >= 0 && refusal > gate);
+  for (const action of ['Add-Type -AssemblyName', '$MelDir =', '$config =', '$Token =']) {
+    assert.ok(assets.indexOf(action) > refusal, action);
+  }
+  assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
+  assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
+  assert.match(assets, /function Ensure-DevExecutor \{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ \$script:DevExecutorCode = "DISABLED_LAB"; return \}/);
+  const command = assets.slice(assets.indexOf('function Process-Command($command)'));
+  const planCheck = command.indexOf('Assert-CompanionLabPlan $command.plan');
+  assert.ok(planCheck >= 0 && planCheck < command.indexOf("mel.companion.desktop-view-request/v1"));
+  assert.ok(planCheck < command.indexOf('Perform-Step $step'));
+});
+
+test('the native storage check is read-only and exits before production setup', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const main = source.slice(source.indexOf('static void Main(string[] args)'));
+  const check = main.indexOf('"--max3-lab-storage-check"');
+  const gate = main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)');
+  const region = main.slice(check,gate);
+  assert.ok(check >= 0 && check < gate);
+  assert.match(region,/Environment\.ExitCode = 2/);
+  assert.match(region,/context\.InspectIsolatedStorageForAdmission\(args\[1\], args\[2\]\)/);
+  assert.match(region,/return;/);
+  assert.doesNotMatch(region,/MelApp\.|Process\.Start|Directory\.CreateDirectory|File\.Write/);
+  const storage = source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
+  for(const marker of ['identity.User.Equals(lab)','lab.Equals(production)','DriveType.Fixed','"NTFS"',
+    'DiscretionaryAclProtected','AceType.AccessAllowed','NumberOfLinks != 1','GetSecurityInfo(handle, 1, 5','LabImageLease.OpenStorageEntry(path)',
+    'MAX3_LAB_STORAGE_ENTRY_LIMIT','MAX3_LAB_STORAGE_REQUIRED_FILE_MISSING'])
+    assert.ok(storage.includes(marker),marker);
+  assert.doesNotMatch(storage,/Directory\.CreateDirectory|File\.Write|SetAccessControl|Process\.Start/);
+});
+
+test('laboratory transport pins the peer, methods, identity and disables ambient HTTP authority', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets,dist);
+  const transport=assets.slice(assets.indexOf('function Assert-CompanionLabRequest'),assets.indexOf('# Signed proposals:'));
+  for(const marker of ["$Server -cne 'http://127.0.0.1:17693'",'MAX3_LAB_WORKER_METHOD_INVALID',
+    'MAX3_LAB_WORKER_IDENTITY_INVALID','$handler.UseProxy = $false','$handler.AllowAutoRedirect = $false',
+    '$handler.UseCookies = $false','$handler.UseDefaultCredentials = $false','$handler.Credentials = $null',
+    '$client.MaxResponseContentBufferSize = 2097152','[TimeSpan]::FromSeconds($TimeoutSec)',
+    '[System.Net.Http.HttpCompletionOption]::ResponseContentRead','MAX3_LAB_WORKER_TRANSPORT_FAILED'])
+    assert.ok(transport.includes(marker),marker);
+  const lab=transport.slice(0,transport.indexOf('function Invoke-MelJson'));
+  assert.doesNotMatch(lab,/Invoke-RestMethod|Invoke-WebRequest @/);
+  const production=transport.slice(transport.indexOf('  $h = Headers'));
+  assert.match(production,/Invoke-RestMethod -Uri \$uri -Method \$Method -Headers \$h/);
+});
+
+test('lab child lifetime primitive assigns a suspended process to a bounded job before any execution', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const start = job.slice(job.indexOf('internal Child Start('), job.indexOf('internal bool Contains('));
+  assert.ok(job.length > 1000 && start.length > 500);
+  assert.match(job,/JOB_OBJECT_LIMIT_ACTIVE_PROCESS \| JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+  assert.match(job,/ActiveProcessLimit = 16/);
+  assert.doesNotMatch(job,/BREAKAWAY_OK|SILENT_BREAKAWAY|Process\.Start\(/);
+  const create = start.indexOf('CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, false,');
+  const assign = start.indexOf('AssignProcessToJobObject(job, process)');
+  const membership = start.indexOf('IsProcessInJob(process.DangerousGetHandle(), job, out belongs)');
+  const resume = start.indexOf('ResumeThread(thread)');
+  assert.ok(create >= 0 && assign > create && membership > assign && resume > membership);
+  assert.match(start,/CREATE_SUSPENDED \| CREATE_UNICODE_ENVIRONMENT \| CREATE_NO_WINDOW/);
+  assert.match(start,/context\.InspectIsolatedStorage\(labSid, productionSid\)/);
+  assert.match(start,/MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE/);
+  assert.match(start,/if \(!started\)[\s\S]*TerminateProcess\(process, 2\)/);
+  const env = job.slice(job.indexOf('internal static SortedDictionary'),job.indexOf('static string QuoteArg'));
+  assert.doesNotMatch(env,/GetEnvironmentVariable|GetEnvironmentVariables|EnvironmentVariables\[/);
+  for (const key of ['TEMP','TMP','HOME','USERPROFILE','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT','MEL_LAB_MODE','MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY'])
+    assert.ok(env.includes('env["'+key+'"]'), key);
+  // A tested primitive is not a launch authorization. No production caller
+  // or alternate CLI path may instantiate it before the lab gate is qualified.
+  const desktop = source.slice(source.indexOf('static class MelApp'));
+  assert.doesNotMatch(desktop,/new CompanionLabChildJob\(/);
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  assert.match(fixture,/job\.Contains\(direct\) && job\.Contains\(grandchild\)/);
+  assert.match(fixture,/job\.Dispose\(\);\s*Check\(child\.WaitForExit\(10000\) && grandchild\.WaitForExit\(10000\)/);
+});
+
+test('lab job distinguishes confirmed descendant termination from handle-close fallback', async () => {
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const job=source.slice(source.indexOf('internal sealed class CompanionLabChildJob'),source.indexOf('static class MelApp'));
+  const stop=job.slice(job.indexOf('internal void StopAndConfirm()'),job.indexOf('public void Dispose()'));
+  assert.ok(stop.length>100);
+  assert.match(stop,/lock \(gate\)/);
+  assert.match(stop,/TerminateJobObject\(job, 2\)/);
+  assert.match(stop,/QueryInformationJobObject\(job, 1,/);
+  assert.match(stop,/accounting.ActiveProcesses == 0/);
+  assert.match(stop,/stopConfirmed = true/);
+  assert.match(stop,/MAX3_LAB_CHILD_STOP_UNCONFIRMED/);
+  assert.match(stop,/finally \{ job.Dispose\(\); \}/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/job.StopAndConfirm\(\);/);
+  assert.match(fixture,/MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  assert.match(harness,/'MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK'/);
+});
+
+test('lab child image proof uses explicit expected digest and keeps non-following handles through suspended creation', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const lease = source.slice(source.indexOf('internal sealed class LabImageLease'),source.indexOf('public static bool IsLaboratoryRequested'));
+  for (const needle of ['MAX3_LAB_IMAGE_SHA_REQUIRED',
+    'MAX3_LAB_IMAGE_FILE_ALIAS','MAX3_LAB_IMAGE_SIZE_INVALID','MAX3_LAB_IMAGE_SHA_MISMATCH',
+    'FILE_FLAG_OPEN_REPARSE_POINT','FILE_LIST_DIRECTORY','FILE_SHARE_READ | FILE_SHARE_WRITE',
+    'CreateFile(image, GENERIC_READ, FILE_SHARE_READ','GetFileInformationByHandle',
+    'info.NumberOfLinks != 1','SHA256.Create()','digest.ComputeHash(imageStream)','expectedSha256',
+    'directories[i].Dispose()','imageStream.Dispose()'])
+    assert.ok(lease.includes(needle), needle);
+  // The refactor shares the exact ancestor traversal between image and
+  // working-directory leases; error identities are assembled from the prefix.
+  const pin = lease.slice(lease.indexOf('internal static void PinDirectoryChain'),lease.indexOf('internal LabImageLease('));
+  assert.ok(pin.includes('ancestry.Count >= 64'));
+  for (const suffix of ['_ANCESTRY_LIMIT','_HANDLE_UNAVAILABLE','_ANCESTRY_INVALID'])
+    assert.ok(pin.includes('errorPrefix + "'+suffix+'"'),suffix);
+  assert.match(pin,/CreateFile\(ancestry\.Pop\(\), FILE_LIST_DIRECTORY, FILE_SHARE_READ \| FILE_SHARE_WRITE/);
+  assert.match(pin,/FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT/);
+  assert.match(pin,/!HasAttribute\(info, FileAttributes.Directory\) \|\| HasAttribute\(info, FileAttributes.ReparsePoint\)/);
+  assert.match(lease,/PinDirectoryChain\(Path.GetDirectoryName\(image\), directories, "MAX3_LAB_IMAGE"\)/);
+  const working=lease.slice(lease.indexOf('internal sealed class LabWorkingDirectoryLease'));
+  for (const folder of ['Path.Combine(root,"tmp")','Path.Combine(profile,"Roaming")','Path.Combine(profile,"Local")'])
+    assert.ok(working.includes(folder),folder);
+  assert.match(working,/LabImageLease.PinDirectoryChain\(path, handles, "MAX3_LAB_DIRECTORY"\)/);
+  assert.match(working,/catch \{ Dispose\(\); throw; \}/);
+  assert.match(working,/handles\[i\]\.Dispose\(\)/);
+  assert.doesNotMatch(lease,/FILE_SHARE_DELETE|File\.Write|Process\.Start/);
+  const start = source.slice(source.indexOf('internal Child Start('),source.indexOf('internal bool Contains('));
+  assert.match(start,/string expectedImageSha256/);
+  const workingStart=start.indexOf('using (var workingLease');
+  assert.ok(workingStart>=0 && workingStart<start.indexOf('context.InspectIsolatedStorage'));
+  assert.ok(workingStart<start.indexOf('CreateProcess(image, command'));
+  assert.ok(start.indexOf('// keep image and ancestor handles through assignment and resume')<
+    start.indexOf('// keep environment directory handles through assignment and resume'));
+  assert.ok(start.indexOf('using (var imageLease') < start.indexOf('CreateProcess(image, command'));
+  assert.ok(start.indexOf('ResumeThread(thread)') < start.indexOf('// keep image and ancestor handles through assignment and resume'));
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  assert.match(fixture,/digest\.ComputeHash\(stream\)/);
+  assert.match(fixture,/MAX3_LAB_IMAGE_SHA_REQUIRED/);
+  assert.match(fixture,/MAX3_LAB_IMAGE_SHA_MISMATCH/);
+  assert.match(fixture,/image write denied while leased/);
+  assert.match(fixture,/image rename denied while leased/);
+  assert.match(fixture,/parent directory rename denied while leased/);
+  assert.match(fixture,/COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK/);
+  assert.match(fixture,/working directory rename denied while leased/);
+  assert.match(fixture,/MAX3_LAB_DIRECTORY_ANCESTRY_INVALID/);
+  assert.match(fixture,/MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK/);
+  assert.match(fixture,/MAX3_NATIVE_POWERSHELL51_CONTEXT_OK/);
+});
+
+test('credential storage is create-once, handle-checked, ACL-bound, profile-scoped and never starts the lab', async()=>{
+  const native=await readFile(new URL('../scripts/max3-lab-credential-store.cs',import.meta.url),'utf8');
+  const ps=await readFile(new URL('../scripts/max3-lab-pairing-client.ps1',import.meta.url),'utf8');
+  for(const marker of ['lab-credential-v1.json','Path.Combine(localAppData, "MEL-Max3-Lab")',
+    'FileMode.CreateNew','FileShare.None','FileOptions.WriteThrough','stream.Flush(true)',
+    'OpenReparsePoint','OpenExisting','ShareRead | ShareWrite','GetFileInformationByHandle',
+    'GetSecurityInfo(handle','DiscretionaryAclProtected','AceType.AccessAllowed','info.Links != 1',
+    'lab.Equals(production)','identity.User.Equals(lab)','DriveType.Fixed','"NTFS"',
+    'CheckDigest(bytes, expected)','Limit = 8192','PrivateFileSecurity(lab)'])
+    assert.ok(native.includes(marker),marker);
+  assert.doesNotMatch(native,/FileMode\.(?:Create\b|OpenOrCreate|Truncate|Append)|File\.Delete|File\.Move|Directory\.CreateDirectory|Process\.Start|ShareDelete/);
+  const save=ps.slice(ps.indexOf('function Save-Max3LabEnrolledCredentialAtRoot'),ps.indexOf('function Read-Max3LabEnrolledCredentialAtRoot'));
+  assert.ok(save.indexOf('Test-Max3LabEnrolledCredential')<save.indexOf('::Create('));
+  assert.ok(save.indexOf('::Create(')<save.indexOf('Read-Max3LabEnrolledCredentialAtRoot'));
+  const read=ps.slice(ps.indexOf('function Read-Max3LabEnrolledCredentialAtRoot'),ps.indexOf('function Save-Max3LabEnrolledCredential('));
+  assert.match(read,/::Read\(/);
+  assert.match(read,/Test-Max3LabEnrolledCredential \$bytes \$Enrollment/);
+  assert.match(read,/\[Array\]::Clear\(\$bytes,0,\$bytes\.Length\)/);
+  assert.match(ps,/GetFolderPath\(\[Environment\+SpecialFolder\]::LocalApplicationData\)/);
+  assert.doesNotMatch(save+read,/Invoke-Max3LabPairingClient|Resolve-Max3LabPairingClient|Start-Process|computer\.json/);
+  const fixture=await readFile(new URL('./windows/companion-lab-pairing-smoke.ps1',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK/);
+  assert.match(fixture,/ItemType HardLink/);
+  assert.match(fixture,/ItemType Junction/);
+  assert.match(fixture,/MAX3_LAB_FIXTURE_PARTIAL_OVERWRITTEN/);
+  const harness=await readFile(new URL('./windows/companion-lab-pairing-smoke.mjs',import.meta.url),'utf8');
+  assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK/);
+});
+
+test('actual second-account fixture is confined to disposable hosted Windows CI, checks identity, ACL and DPAPI',async()=>{
+  const script=await readFile(new URL('./windows/companion-lab-cross-account.ps1',import.meta.url),'utf8');
+  const ps=await readFile(new URL('./windows/companion-lab-pairing-smoke.ps1',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-lab-pairing-smoke.mjs',import.meta.url),'utf8');
+  assert.ok(script.indexOf("RUNNER_ENVIRONMENT -cne 'github-hosted'")<script.indexOf('New-LocalUser'));
+  for(const marker of ['Remove-LocalUser -SID $created.SID','CROSS_ACCOUNT_WRONG_EFFECTIVE_SID','CROSS_ACCOUNT_ADMIN_REFUSED',
+    'CROSS_ACCOUNT_CONTROL_FILE_UNREADABLE','CROSS_ACCOUNT_READ_ACCEPTED','CROSS_ACCOUNT_WRITE_ACCEPTED',
+    'CROSS_ACCOUNT_DPAPI_CONTROL_FAILED','CROSS_ACCOUNT_DPAPI_ACCEPTED','$psi.Password=$password',
+    '$psi.LoadUserProfile=$true','MAX3_LAB_CROSS_ACCOUNT_LAB_REOPEN_FAILED'])
+    assert.ok(script.includes(marker),marker);
+  assert.match(ps,/RUNNER_ENVIRONMENT -ceq 'github-hosted'/);
+  assert.match(harness,/if\(hosted&&!recovery\)/);
+  assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CROSS_ACCOUNT_WINDOWS_ACL_DPAPI_OK/);
+  assert.match(script,/Arguments.Length -gt 700/);
+  assert.ok(script.includes(`$psi.Arguments=('-NoProfile -NonInteractive -File "{0}"' -f $childFile)`),'credentialed process must receive a quoted path, not a literal variable');
+  assert.match(script,/WriteAllText\(\$childFile,\$child/);
+  assert.doesNotMatch(script,/EncodedCommand|Add-LocalGroupMember|Set-ExecutionPolicy|Set-Service|Restart-Computer/);
+});
+
+test('public storage admission refuses privileged and impersonated tokens even if ACL inspection would pass',async()=>{
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const main=source.slice(source.indexOf('static void Main(string[] args)'));
+  const check=main.slice(main.indexOf('"--max3-lab-storage-check"'),main.indexOf('CompanionExecutionContext.IsLaboratoryRequested(args)'));
+  assert.match(check,/context\.InspectIsolatedStorageForAdmission\(args\[1\], args\[2\]\)/);
+  assert.doesNotMatch(check,/context\.InspectIsolatedStorage\(/);
+  const admission=source.slice(source.indexOf('internal int InspectIsolatedStorageForAdmission'),source.indexOf('static void CheckLabAcl'));
+  assert.match(admission,/CompanionLabChildJob\.AssertLaunchIdentity\(approvedLabSid, productionSid\);[\s\S]*InspectIsolatedStorage\(approvedLabSid, productionSid\);/);
+  assert.doesNotMatch(admission,/Process\.Start|Directory\.CreateDirectory|File\.Write/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED/);
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED/);
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  for(const marker of ['MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_STORAGE_NONADMIN_ADMISSION_OK'])
+    assert.ok(harness.includes(marker),marker);
+});
+
+
+test('native child supervisor holds a distinct exclusive lifetime lease until job disposal', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const ctor = job.slice(job.indexOf('internal CompanionLabChildJob('), job.indexOf('internal static SortedDictionary'));
+  assert.match(ctor, /new Mutex\(false, context\.DesktopMutexName \+ "\.Supervisor", out created\)/);
+  assert.match(ctor, /if \(!created\) \{[\s\S]*lease\.Dispose\(\);[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
+  assert.ok(ctor.indexOf('MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE') < ctor.indexOf('var handle = CreateJobObject'));
+  assert.match(ctor, /this\.supervisorLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}\s*finally \{[\s\S]*finally \{ supervisorLease\.Dispose\(\); \}/);
+  assert.match(fixture, /using \(var duplicate = new CompanionLabChildJob[\s\S]*MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE/);
+  assert.match(fixture, /MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK/);
+});
+
+
+test('dedicated PowerShell entry pins its exact script and permits only one launch per native job', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const entry = job.slice(job.indexOf('internal Child StartPowerShellEngine'), job.indexOf('internal Child Start('));
+  assert.match(entry, /lock \(gate\)/);
+  assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
+  assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
+  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256, true/);
+  assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
+  assert.match(entry, /engineLease = lease;[\s\S]*catch \{ lease\.Dispose\(\); throw; \}/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
+  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\)\)/);
+  assert.match(fixture, /script remained pinned after child exit/);
+  assert.match(fixture, /MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK/);
+  assert.match(harness, /'MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK'/);
+});
+
+
+test('native job holds private directory ancestry until supervisor disposal, including after confirmed stop', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const ctor = job.slice(job.indexOf('internal CompanionLabChildJob('), job.indexOf('internal static SortedDictionary'));
+  const acquire = ctor.indexOf('var lifetime = new CompanionExecutionContext.LabWorkingDirectoryLease(context)');
+  const recheck = ctor.indexOf('context.InspectIsolatedStorageForAdmission(approvedLabSid, productionSid)');
+  const create = ctor.indexOf('var handle = CreateJobObject');
+  assert.ok(acquire >= 0 && recheck > acquire && create > recheck);
+  assert.match(ctor, /this\.directoryLease = lifetime;[\s\S]*catch \{ lifetime\.Dispose\(\); throw; \}/);
+  const stop = job.slice(job.indexOf('internal void StopAndConfirm()'), job.indexOf('public void Dispose()'));
+  assert.doesNotMatch(stop, /directoryLease\.Dispose/);
+  assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*directoryLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
+  assert.match(fixture, /active job directory rename denied/);
+  assert.match(fixture, /directory lease retained until supervisor disposal/);
+  assert.match(fixture, /Directory\.Move\(path,path\+"\.released"\)/);
+  assert.match(harness, /'MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK'/);
+});
+
+test('system PowerShell can only enter through the dedicated pinned-script launch', async () => {
+  const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
+  const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
+  const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
+  const entry = job.slice(job.indexOf('internal Child StartPowerShellEngine'), job.indexOf('internal Child Start('));
+  const generic = job.slice(job.indexOf('internal Child Start('), job.indexOf('private Child StartCore'));
+  const core = job.slice(job.indexOf('private Child StartCore'), job.indexOf('internal bool Contains('));
+  assert.match(entry, /StartCore\(powershell,[\s\S]*expectedPowerShellSha256, true\)/);
+  assert.match(generic, /StartCore\(executable, arguments, expectedImageSha256, false\)/);
+  assert.match(core, /if \(isSystemPowerShell && !dedicatedPowerShell\)[\s\S]*MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED/);
+  assert.match(core, /dedicatedPowerShell \? !isSystemPowerShell : !image\.StartsWith\(root,/);
+  assert.ok(core.indexOf('MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED') < core.indexOf('CreateProcess(image, command'));
+  assert.match(fixture, /job\.Start\(ps, new\[\] \{"-NoProfile","-NonInteractive","-Command","exit 0"\}, psHash\)/);
+  assert.match(harness, /'MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED'/);
+});
+
+
+test('storage admission uses the same non-following handle for metadata and owner/DACL and pins ancestor directories',async()=>{
+  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const storage=source.slice(source.indexOf('public int InspectIsolatedStorage'),source.indexOf('public static bool IsLaboratoryRequested'));
+  const entry=storage.slice(storage.indexOf('void InspectLabEntry'),storage.indexOf('internal int InspectIsolatedStorageForAdmission'));
+  assert.match(entry,/using \(var handle = LabImageLease.OpenStorageEntry\(path\)\)/);
+  assert.match(entry,/GetFileInformationByHandle\(handle, out info\)/);
+  assert.match(entry,/CheckLabAcl\(handle, depth == 0, lab, system\)/);
+  assert.match(entry,/InspectLabEntry\(entry, depth \+ 1/);
+  assert.match(storage,/GetSecurityInfo\(handle, 1, 5/);
+  assert.match(storage,/finally \{ if \(descriptor != IntPtr.Zero\) LocalFree\(descriptor\); \}/);
+  assert.match(storage,/FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT/);
+  assert.doesNotMatch(storage,/File.GetAccessControl|Directory.GetAccessControl|CheckSingleFileLink/);
+  assert.match(storage,/CreateFile\(path, GENERIC_READ, FILE_SHARE_READ,/);
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_NATIVE_STORAGE_HANDLE_DACL_OK/);
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  assert.match(harness,/MAX3_NATIVE_STORAGE_HANDLE_DACL_MISSING/);
+});

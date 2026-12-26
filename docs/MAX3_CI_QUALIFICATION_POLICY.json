@@ -1,0 +1,9 @@
+[
+  {"workflow_id":385350818,"job":"owner-pc-selection","step":"Run node --test tests/gen2/companion-ready-device-selection.test.mjs tests/native-chat-companion-fallback.test.mjs"},
+  {"workflow_id":385217292,"job":"contract","step":"Run node --test tests/gen2/companion-sovereignty-timeout-cancel.test.mjs"},
+  {"workflow_id":385346713,"job":"d1-init","step":"Run node --test tests/gen2/companion-sovereignty-d1-init-cache.test.mjs tests/gen2/companion-sovereignty-timeout-cancel.test.mjs"},
+  {"workflow_id":367098535,"job":"validate","step":"Full test suite"},
+  {"workflow_id":438087004,"job":"runtime","step":"Compile isolated durable journal and qualify Windows fixtures"},
+  {"workflow_id":438117777,"job":"contracts","step":"Run selected security, syntax, business tests and at most one full regression"},
+  {"workflow_id":367098099,"job":"package","step":"Verify local-store signing with disposable CI certificate"}
+]

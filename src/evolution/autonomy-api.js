@@ -103,6 +103,11 @@ function safeRoadmapItem(item) {
 }
 
 // Configuration observation only; neither a readiness receipt nor an owner grant.
+const max3Runtime = env => env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY';
+const runtimeDisabledReason = env => max3Runtime(env)
+  ? (env?.MAX3_ASSIGNMENT_ENABLED === 'true' ? null : 'MAX3_ASSIGNMENT_DISABLED')
+  : max2OnlyDisabledReason(env);
+
 function readRuntimeConfiguration(env, control) {
   const validSha = value => {
     const sha = String(value || '').trim().toLowerCase();
@@ -113,10 +118,10 @@ function readRuntimeConfiguration(env, control) {
   const approved = validSha(control?.launch_approved_sha);
   const retired = max2ProductionRetired(env);
   return {
-    engine: retired ? MAX2_RETIRED : max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
-    runtime_enabled: !retired && env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
-    local_runtime_enabled: !retired && env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
-    disabled_reason: retired ? MAX2_RETIRED : max2OnlyDisabledReason(env),
+    engine: max3Runtime(env) ? 'MAX3_ONLY' : retired ? MAX2_RETIRED : max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
+    runtime_enabled: max3Runtime(env) ? env?.MAX3_ASSIGNMENT_ENABLED === 'true' : !retired && env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
+    local_runtime_enabled: !max3Runtime(env) && !retired && env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
+    disabled_reason: runtimeDisabledReason(env),
     deployed_sha: deployed,
     launch_approved_sha: approved,
     sha_match: deployed && approved ? deployed === approved : null,
@@ -422,7 +427,12 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const bridgeHandoffStarted = current.result_json?.bridge_preparation?.status === 'READY'
       || current.result_json?.dev_bridge != null;
     const hasMax2Receipt = isMax2ReceiptMission(current);
-    if (!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status)
+    const emptyMax3Reservation = status === 'MAX3_ASSIGNED' && isDeleteMission
+      && Object.keys(current.result_json || {}).length === 1 && !!current.result_json?.max3_assignment
+      && current.plan_json == null && current.patch_json == null && current.candidate_branch == null
+      && Array.isArray(current.files_json) && current.files_json.length === 0
+      && Array.isArray(current.tests_json) && current.tests_json.length === 0;
+    if ((!['PLANNING', 'COUNCIL_COMPLETE', 'TEACHER_APPROVED', 'REPAIR_REQUIRED'].includes(status) && !emptyMax3Reservation)
         || (hasMax2Receipt && status !== 'TEACHER_APPROVED')
         || ['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridgeStatus)
         || ['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacherStatus)
@@ -684,7 +694,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isResume) {
-    const disabled=max2OnlyDisabledReason(env);
+    const disabled=runtimeDisabledReason(env);
     if(disabled)return Response.json({ok:false,code:disabled},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
     const prepared = await prepareLaunch(env, repo);
@@ -723,7 +733,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
     if(oneClickRequested&&(!enabled||body.max2_one_click!==true||max2Requested||!oneClickPolicy))
       return Response.json({ok:false,code:'MAX2_ONE_CLICK_POLICY_UNAVAILABLE'},{status:409,headers:{'cache-control':'no-store'}});
-    const disabled=max2OnlyDisabledReason(env);
+    if(max3Runtime(env)&&(max2Requested||oneClickRequested))
+      return Response.json({ok:false,code:'MAX2_CUTOVER_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    const disabled=runtimeDisabledReason(env);
     if(enabled&&disabled)return Response.json({ok:false,code:disabled},{status:409,headers:{'cache-control':'no-store'}});
     if(enabled&&max2OnlyRuntime(env)&&max2Requested&&body.max2_cutover?.executionPolicy!=='LOCAL_ONLY')
       return Response.json({ok:false,code:'MAX2_LOCAL_ONLY_REQUIRED'},{status:409,headers:{'cache-control':'no-store'}});

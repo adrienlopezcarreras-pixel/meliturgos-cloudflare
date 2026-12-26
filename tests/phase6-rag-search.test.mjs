@@ -271,3 +271,46 @@ test('semantic candidate budget remains source-diverse when archives are large',
     assert.equal(result.results.find(row=>row.id==='mem-semantic')?.authority,'memory_record');
   } finally { db.close(); }
 });
+
+test('literal RAG retrieval supports Workerd SQL pattern limits without losing long queries or owner scope', async () => {
+  const db = await makeHybridDb();
+  try {
+    const phrase = 'A precise historical conversation with 100% literal_underlines and no truncation';
+    const longToken = 'a'.repeat(65);
+    const content = phrase + ' ' + longToken;
+    await db.prepare('INSERT INTO conversations VALUES (?,?,?,?,?)').bind('own','adrien',content,'{}',100).run();
+    await db.prepare('INSERT INTO conversations VALUES (?,?,?,?,?)').bind('foreign','other',content,'{}',200).run();
+    await db.prepare('INSERT INTO archive_messages VALUES (?,?,?,?,?,?,?,?)').bind('own-message','own','user',content,null,100,'chatgpt_export','{}').run();
+    await db.prepare('INSERT INTO archive_messages VALUES (?,?,?,?,?,?,?,?)').bind('foreign-message','foreign','user',content,null,200,'chatgpt_export','{}').run();
+    await db.prepare('INSERT INTO memories VALUES (?,?,?,?,?,?)').bind('memory',content,100,null,'test','{}').run();
+    await db.prepare('INSERT INTO knowledge_artifacts VALUES (?,?,?,?,?,?,?,?)').bind('artifact','adrien','note.txt',content,content,'UNVERIFIED','',100).run();
+    await db.prepare('INSERT INTO knowledge_artifacts VALUES (?,?,?,?,?,?,?,?)').bind('foreign-artifact','other','note.txt',content,content,'UNVERIFIED','',200).run();
+
+    // Enforce Workerd's 50-byte LIKE/GLOB limit on bound search patterns.
+    // The SQL itself still runs on real disposable SQLite.
+    const rejectedPatterns = [];
+    const limitedDb = {
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => {
+          if (/\b(?:LIKE|GLOB)\s+\?/i.test(sql) && values.some(value => typeof value === 'string' && Buffer.byteLength(value) > 50)) {
+            rejectedPatterns.push(sql);
+            throw Error('LIKE or GLOB pattern too complex');
+          }
+          return bind(...values);
+        };
+        return statement;
+      }
+    };
+    const exact = await RAGService.searchHybrid(limitedDb,'adrien',phrase);
+    assert.deepEqual(rejectedPatterns, [], 'no silently skipped exact SQL lane');
+    assert.deepEqual(exact.results.map(row => row.id).sort(), ['artifact','memory','own','own-message']);
+    assert.ok(exact.results.every(row => row.exact_score >= 0.85));
+    const lexical = await RAGService.search(limitedDb,'adrien',longToken);
+    assert.deepEqual(lexical.results.map(row => row.id).sort(), ['artifact','memory','own','own-message']);
+    const collector = await RAGService.searchCollector(limitedDb,'adrien',longToken);
+    assert.deepEqual(collector.results.map(row => row.id), ['own-message']);
+    assert.deepEqual(rejectedPatterns, []);
+  } finally { db.close(); }
+});
