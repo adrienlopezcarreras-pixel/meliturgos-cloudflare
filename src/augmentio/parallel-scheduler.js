@@ -152,7 +152,7 @@ export class ParallelScheduler {
         // Parent cancellation is not a provider fault, must not poison its
         // circuit breaker, and must never enter the retry loop.
         if (signal?.aborted) throw schedulerAborted();
-        if (error?.code === 'SCHEDULER_ABORTED') throw error;
+        if (error?.code === 'SCHEDULER_ABORTED' || error?.code === 'COUNCIL_REMOVED') throw error;
         lastError = error;
         this.markFailure(provider);
         // 401/403 need new credentials, 429 needs its quota cooldown, and
