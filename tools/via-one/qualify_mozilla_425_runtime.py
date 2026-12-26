@@ -52,9 +52,14 @@ def qualify(firefox,unsigned,returned,out):
         if p.returncode!=0:raise RuntimeError("BROWSER_EXIT_NONZERO")
     try:
         proc=launch(1);client=Marionette(mp,proc)
-        client.call("Addon:Install",{"path":str(returned.resolve()),"temporary":False})
-        result["normal_install"]=inspect();result["normal_install_verified"]=True
+        result["install_response"]=client.call("Addon:Install",{"path":str(returned.resolve()),"temporary":False})
+        stored=profile/"extensions"/(ADDON_ID+".xpi")
+        if not stored.is_file() or sha(stored.read_bytes())!=digest:
+            raise RuntimeError("INSTALL_XPI_BYTES_MISMATCH")
+        # Firefox persists extensions.json on a clean shutdown. Read that
+        # authoritative index only after the first process has exited normally.
         finish(proc,client);proc=None;client=None
+        result["normal_install"]=inspect();result["normal_install_verified"]=True
         no_native_registration()
         proc=launch(2);client=Marionette(mp,proc)
         result["after_restart"]=inspect();result["normal_restart_verified"]=True
