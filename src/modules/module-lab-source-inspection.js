@@ -1,4 +1,5 @@
 import { inspectModuleLabRequest } from './module-development-pipeline.js';
+import { validateModuleLabGrantId, verifyModuleLabAdmissionProof } from './module-lab-authorization-proof.js';
 
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_FILES = 8;
@@ -23,9 +24,10 @@ async function gitBlobIdentity(bytes) {
  * proof of a repository-wide inspection or authorization to mutate anything.
  * The reader and deployed SHA come exclusively from the server composition.
  */
-export async function inspectModuleLabSourcePreflight({ env, goal, paths, reader, deployedSha, actor, signal } = {}) {
+export async function inspectModuleLabSourcePreflight({ env, goal, paths, reader, deployedSha, actor, signal, authorizationId } = {}) {
   const owner = String(env?.MELITURGOS_USER || '');
   if (!owner || actor !== owner) fail('MODULE_LAB_INSPECTION_OWNER_REQUIRED');
+  if (authorizationId !== undefined) validateModuleLabGrantId(authorizationId);
   if (!Array.isArray(paths) || !paths.length || paths.length > MAX_FILES ||
       paths.some(path => !validPath(path)) || new Set(paths).size !== paths.length)
     fail('MODULE_LAB_INSPECTION_SCOPE_INVALID');
@@ -63,6 +65,11 @@ export async function inspectModuleLabSourcePreflight({ env, goal, paths, reader
   } });
   // Keep the existing negative preflight top-level verdict: legacy callers
   // must never mistake a completed read for an affirmative development gate.
+  const authorization = authorizationId === undefined ? undefined : await verifyModuleLabAdmissionProof({
+    env, grantId: authorizationId, owner: actor, goal: result.goal, inspection: result.inspection,
+    executionPolicy: result.preflight.execution_policy || 'DEFAULT', signal
+  });
   return { ...result.preflight, read_inspection_status: result.status,
-    inspection: result.inspection, activation_allowed: false, release_gate_required: true };
+    inspection: result.inspection, ...(authorization ? { authorization_proof: authorization } : {}),
+    activation_allowed: false, release_gate_required: true };
 }

@@ -111,7 +111,8 @@ const developmentPreflightInputSchema = {
     goal: { type: 'string', minLength: 0, maxLength: 4000 },
     context: { type: 'object', additionalProperties: true },
     minResponses: { type: 'integer', minimum: 2, maximum: 12 },
-    inspection_paths: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 500 } }
+    inspection_paths: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 500 } },
+    authorization_id: { type: 'string', minLength: 1, maxLength: 80 }
   },
   additionalProperties: false
 };
@@ -1104,14 +1105,17 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
 
   bus.discover({
     id: 'evolution.preflight', name: 'Préflight de nouvelle compétence', category: 'evolution', version: '1.1.0', provider: 'mel',
-    description: 'Reports the independent authorization required before generation; optional inspection_paths reads selected source files at the server-pinned SHA for the owner. No model is called or generation authorized.',
+    description: 'Reports the independent authorization required before generation; optional inspection_paths reads selected source files at the server-pinned SHA for the owner; authorization_id verifies a server-stored signed grant without consuming it. No model is called or generation authorized.',
     input_schema: developmentPreflightInputSchema,
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
   }, async (input, context = {}) => {
+    if (input.authorization_id !== undefined && !input.inspection_paths)
+      throw capabilityError('MODULE_LAB_GRANT_INSPECTION_REQUIRED', 'MODULE_LAB_GRANT_INSPECTION_REQUIRED', 409);
     if (input.inspection_paths) return inspectModuleLabSourcePreflight({
       env: runtimeEnv, goal: input.goal, paths: input.inspection_paths,
-      reader: deployedCodeReader, deployedSha: deployedSha.toLowerCase(), actor: context.owner, signal: context.signal
+      reader: deployedCodeReader, deployedSha: deployedSha.toLowerCase(), actor: context.owner, signal: context.signal,
+      authorizationId: input.authorization_id
     });
     return prepareDevelopmentRequest({ goal: input.goal });
   });
