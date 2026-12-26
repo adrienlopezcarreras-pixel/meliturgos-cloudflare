@@ -134,3 +134,38 @@ test('Work prepares a job with only screen references and never shares the scree
   assert.match(source,/Consultation manuelle de plusieurs modèles, indépendante du développement/);
   assert.match(source,/\/api\/gen2\/augmentio\/fanout/,'independent manual consultation still available');
 });
+
+test('Companion indicator and Activity panel share one bounded fresh snapshot; invalid states remain unknown',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const begin=source.indexOf('function renderPcMode(pc)');
+  const end=source.indexOf('function activityTime(',begin);
+  assert.ok(begin>=0&&end>begin);
+  const elements={'#pcMode':{classList:{toggle(){}},setAttribute(){}},'#pcModeDot':{},'#pcModeLabel':{}};
+  const calls=[];
+  let resolve,reject;
+  const ctx={qs:key=>elements[key],fetchJsonWithTimeout:(url,opts,deadline)=>{
+    calls.push({url,cache:opts.cache,deadline});
+    return new Promise((ok,bad)=>{resolve=ok;reject=bad});
+  }};
+  const {readPcActivitySnapshot:read,refreshPcMode:refresh}=runInNewContext(
+    source.slice(begin,end)+';({readPcActivitySnapshot,refreshPcMode})',ctx);
+  const indicator=refresh(),panel=read();
+  assert.equal(panel,read());assert.equal(calls.length,1);
+  assert.deepEqual(calls[0],{url:'/api/gen2/autonomy/activity',cache:'no-store',deadline:12000});
+  resolve({ok:true,pc_executor:{online:true}});await indicator;await panel;
+  assert.equal(elements['#pcModeLabel'].textContent,'Companion : connecté');
+  const invalid=refresh();resolve({ok:true,pc_executor:{online:'false'}});await invalid;
+  assert.equal(elements['#pcModeLabel'].textContent,'Companion : vérification en cours');
+  const offline=refresh();resolve({ok:true,pc_executor:{online:false}});await offline;
+  assert.equal(elements['#pcModeLabel'].textContent,'Companion : hors ligne');
+  const failed=refresh();reject(Error('private'));await failed;
+  assert.equal(elements['#pcModeLabel'].textContent,'Companion : vérification en cours');
+  const malformed=read();resolve({ok:false,pc_executor:{online:true}});
+  await assert.rejects(malformed,/ACTIVITY_UNAVAILABLE/);
+  assert.equal(elements['#pcModeLabel'].textContent,'Companion : vérification en cours');
+  assert.equal(calls.length,5,'a settled read is never a cached permission');
+  assert.match(source,/async function loadAutonomy\(\)\{\s*if\(autonomyRefreshFlight\)return autonomyRefreshFlight;\s*void refreshPcMode\(\)/);
+  assert.match(source,/async function refreshActivity\(\)[\s\S]*?const d=await readPcActivitySnapshot\(\)/);
+  assert.doesNotMatch(source.slice(source.indexOf('async function boot(){'),source.indexOf('function toggleLearningDetails(')),/refreshPcMode\(/);
+  assert.doesNotMatch(source,/objectiveVisible|melLastActivityRead/);
+});

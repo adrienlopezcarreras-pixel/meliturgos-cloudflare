@@ -7,7 +7,7 @@ import { OBJECTIVE_TRACKING_SOURCE } from '../src/pages/objective-tracking-runti
 test('live Professor bundle does not ship retired objective controls, layout, reads or polling',async()=>{
   const html=await (await onRequestGet()).text();
   assert.ok(html.includes(OBJECTIVE_TRACKING_SOURCE));
-  for (const retired of ['objectiveDrag','objectiveLayoutKey','objectiveSaveLayout','objectiveUpdateControls','objectiveAdd','function readObjective(', '/api/chat/objective/step','objectiveKeepInViewport'])
+  for (const retired of ['objectiveDrag','objectiveLayoutKey','objectiveSaveLayout','objectiveUpdateControls','objectiveAdd','function readObjective(', '/api/chat/objective/step','objectiveKeepInViewport','objectiveVisible','melLastActivityRead'])
     assert.ok(!html.includes(retired),retired);
 });
 
@@ -25,7 +25,7 @@ test('headless objective tracking preserves explicit writes and skips queued wor
     },
   });
   vm.runInContext(OBJECTIVE_TRACKING_SOURCE,context);
-  assert.equal(vm.runInContext('objectiveVisible()',context),false);
+  assert.equal(vm.runInContext('typeof objectiveVisible',context),'undefined');
   vm.runInContext("maybeTrackObjective('Bonjour MEL, comment vas-tu ?')",context);
   await vm.runInContext('objectiveTail',context);
   assert.deepEqual(requests,[]);

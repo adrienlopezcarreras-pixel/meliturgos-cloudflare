@@ -3,7 +3,6 @@
 export const OBJECTIVE_TRACKING_SOURCE = `
 let objectiveTail=Promise.resolve(),objectiveEpoch=0;
 function objectiveChat(){return typeof conversationId==='string'?conversationId:''}
-function objectiveVisible(){return false}
 function switchObjectiveChat(){
   objectiveEpoch++;
   objectiveTail=Promise.resolve();

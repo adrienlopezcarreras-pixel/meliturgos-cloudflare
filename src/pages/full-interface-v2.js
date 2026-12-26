@@ -654,7 +654,7 @@ function melCodeSafeDetail(value){
     .replace(/(gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})/g,'[MASQUÉ]');
   return raw.slice(0,18000);
 }
-let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null,melLastActivityRead=0;
+let melCodeActivitySeen=new Map(),melCodeActivityPolling=false,melCodeActivityTimer=null;
 function melCodeActivityTime(value){
   const n=Number(value);
   const date=Number.isFinite(n)?new Date(n>0?n:NaN):new Date(typeof value==='string'?value:NaN);
@@ -678,7 +678,6 @@ function melSyncMaxActivity(control){
   // progress untouched while replacing only the shared MAX summary.
   melActivityReadGeneration++;
   melCodeActivityPolling=false;
-  melLastActivityRead=0;
   if(control?.paused===true||control?.max_autonomy===false){
     melDisplayMax({control});
   }else if(control?.paused===false&&control?.max_autonomy===true){
@@ -690,10 +689,9 @@ function melSyncMaxActivity(control){
 async function melCodeRefreshActivity(){
   if(melCodeActivityPolling||document.hidden||!qs('[data-panel="chat"].active'))return;
   const expanded=()=>melChatRole==='code'&&!qs('#melCodeLivePanel')?.hidden&&!qs('#melCodeLivePanel')?.classList.contains('is-collapsed');
-  if(!expanded()&&(!objectiveVisible()||Date.now()-melLastActivityRead<15000))return;
+  if(!expanded())return;
   const generation=melActivityReadGeneration;
   melCodeActivityPolling=true;
-  melLastActivityRead=Date.now();
   try{
     const data=await jfetch('/api/gen2/autonomy/activity',{cache:'no-store'});
     if(generation!==melActivityReadGeneration)return;
@@ -868,7 +866,7 @@ function melCodeSetupWindow(){
   }
   if(melCodeActivityTimer===null){
     melCodeActivityTimer=setInterval(melCodeRefreshActivity,5000);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden){melLastActivityRead=0;melCodeRefreshActivity()}});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)melCodeRefreshActivity()});
   }
   qs('#melCodeLiveClear').onclick=()=>{qs('#melCodeLiveEvents').textContent='';qs('#melCodeLiveStatus').textContent='Historique affiché effacé.'};
   const applyCollapsed=collapsed=>{
@@ -1549,6 +1547,7 @@ async function reloadAutonomyAfterAction(){
 }
 async function loadAutonomy(){
   if(autonomyRefreshFlight)return autonomyRefreshFlight;
+  void refreshPcMode();
   const generation=autonomyReadGeneration;
   const current=()=>generation===autonomyReadGeneration;
   autonomyRefreshFlight=(async()=>{
@@ -1572,7 +1571,6 @@ async function loadAutonomy(){
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).map(autonomyReasonText).join(' · ')
             :'Boucle prête · candidate uniquement · production verrouillée.');
     qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
-    refreshPcMode();
     return d;
   }catch(e){
     if(!current())return null;
@@ -1679,15 +1677,26 @@ function renderPcMode(pc){
   const button=qs('#pcMode');
   if(!button)return;
   const on=pc?.online===true;
-  const waiting=!pc||pc.online==null;
+  const waiting=typeof pc?.online!=='boolean';
   button.classList.toggle('pc-on',on);
   button.setAttribute('aria-pressed',on?'true':'false');
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':waiting?'warn':'bad');
   const label=qs('#pcModeLabel');if(label)label.textContent=on?'Companion : connecté':waiting?'Companion : vérification en cours':'Companion : hors ligne';
   button.title=on?'État du PC communiqué par Companion.':waiting?'État de Companion en attente.':'Companion hors ligne.';
 }
+// The global Companion indicator and open Activity panel consume the same
+// bounded read. No persisted cache; a new observation begins after settlement.
+let pcActivityFlight=null;
+function readPcActivitySnapshot(){
+  if(pcActivityFlight)return pcActivityFlight;
+  pcActivityFlight=fetchJsonWithTimeout('/api/gen2/autonomy/activity',{cache:'no-store'},12000)
+    .then(d=>{if(d?.ok!==true)throw Error('ACTIVITY_UNAVAILABLE');renderPcMode(d.pc_executor);return d;})
+    .catch(error=>{renderPcMode(null);throw error;})
+    .finally(()=>{pcActivityFlight=null});
+  return pcActivityFlight;
+}
 async function refreshPcMode(){
-  try{const d=await jfetch('/api/gen2/autonomy/activity');renderPcMode(d?.pc_executor)}catch{renderPcMode(null)}
+  try{await readPcActivitySnapshot()}catch{}
 }
 function activityTime(ms){const n=Number(ms||0);if(!n)return '—';const d=new Date(n),now=Date.now(),min=Math.round((now-n)/60000);const hm=d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});return min<1?hm+' (à l’instant)':min<60?hm+' (il y a '+min+' min)':min<1440?hm+' (il y a '+Math.round(min/60)+' h)':d.toLocaleDateString('fr-FR')+' '+hm}
 function activitySection(title,body){return '<div class="act-sec"><div class="act-title">'+esc(title)+'</div>'+body+'</div>'}
@@ -1873,14 +1882,13 @@ async function showActivity(panel){
     if(busy)return;
     busy=true;
     try{
-      const d=await fetchJsonWithTimeout('/api/gen2/autonomy/activity',{},12000);
+      const d=await readPcActivitySnapshot();
       if(generation!==activityRequest)return;
       if(!d?.ok)throw Error('ACTIVITY_UNAVAILABLE');
       if(typeof syncCycleFeedback==='function')syncCycleFeedback(d.watchdog,d.control,d.activity_list_epoch);
-      for(const panel of panels()){renderPcMode(d?.pc_executor);renderActivityPanel(panel,d)}
+      for(const panel of panels())renderActivityPanel(panel,d);
     }catch{
       if(generation!==activityRequest)return;
-      renderPcMode(null);
       for(const target of panels()){
         if(!target.querySelector('.act-sec'))target.textContent='Activité indisponible. Nouvelle tentative dans 15 secondes.';
         else if(!target.querySelector('.act-stale'))target.insertAdjacentHTML('afterbegin','<div class="act-stale act-bad" role="status">Actualisation impossible. Dernier état connu affiché.</div>');
@@ -3016,7 +3024,6 @@ setInterval(()=>{if(!document.hidden)loadAutonomy().catch(()=>{})},30000);
 }
 async function boot(){
   qs('#pcMode')?.addEventListener('click',()=>document.querySelector('.nav button[data-view="computer"]')?.click());
-  refreshPcMode();
   qs('#codeMetric').textContent='MANUEL';
   qs('#codeSummary').textContent='Test à la demande pour accélérer l’ouverture.';
   const tasks=await Promise.allSettled([loadDashboardSummary(false),loadAutonomy()]);
