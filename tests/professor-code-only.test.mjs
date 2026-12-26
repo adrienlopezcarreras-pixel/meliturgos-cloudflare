@@ -26,13 +26,14 @@ test('Professor Code pins the local coder on NDJSON and JSON including a follow-
   const response=await ask(env,{...body,text:stream?'Explique la récursivité en Python.':'Et maintenant ?'});
   const data=await response.text();
   assert.match(data,/somme\(a,b\)/,data.slice(-300));
-  assert.match(data,/pc:qwen2\.5-coder:7b/);
+  const terminal = stream ? data.trim().split('\n').map(JSON.parse).find(event => event.type === 'done') : JSON.parse(data);
+  assert.equal(terminal?.model,'pc:mimo-v2.6:9b-q4_K_M');
  }
  assert.equal((await reads()).length,2);
  assert.deepEqual(other,[]);
  assert.equal(env.AI,env.MEL_CLOUD_AI);
 });
-for(const model of ['qwen2.5:1.5b',undefined,''])test('Code rejects missing or different model proof '+String(model),async t=>{
+for(const model of ['qwen2.5:1.5b','qwen2.5-coder:7b',undefined,''])test('Code rejects missing or different model proof '+String(model),async t=>{
  const {env,other}=fixture(t);
  const reads=await codeChatTransport(env,'UNCONFIRMED_RESPONSE',model===undefined?null:model);
  const response=await ask(env,{stream:false,text:'Explique la récursivité.'});
