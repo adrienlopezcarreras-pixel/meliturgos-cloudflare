@@ -134,3 +134,24 @@ test('a proof recipe loads its exact package without accepting the parent packag
   assert.equal(await preparedMissionPackage({}, code, job, [], fetchImpl), null);
   assert.ok(requested.every(path => !path.endsWith('/prepared/GEN2-21.json')));
 });
+
+test('retired Council cannot be replayed by the delivered MEL-CHAT-08 package', async () => {
+  const pkg = JSON.parse(fs.readFileSync('prepared/MEL-CHAT-08.json', 'utf8'));
+  const byPath = new Map(pkg.changes.map(change => [change.path, change]));
+  const agent = byPath.get('src/api/agent-tools.js');
+  const regression = byPath.get('tests/expanded-capability-bus.test.mjs');
+  assert.ok(agent && regression);
+  assert.doesNotMatch(agent.content, /['"]model\.council['"]/);
+  assert.match(regression.content, /assert\.equal\(ids\.has\('council\.state-of-play'\),false\)/);
+  assert.doesNotMatch(regression.content, /bus\.execute\('council\.state-of-play'/);
+  const { preparedMissionPackage } = await import('../src/evolution/autonomy-bridge-preparer.js');
+  const code = { repository:'o/r', branch:'candidate/x', candidate_sha:'c'.repeat(40) };
+  const fetchImpl = async () => {
+    const body = JSON.stringify(pkg);
+    return Response.json({type:'file',sha:'a'.repeat(40),size:Buffer.byteLength(body),content:Buffer.from(body).toString('base64')});
+  };
+  const files = pkg.changes.map(change => ({path:change.path,content:fs.readFileSync(change.path,'utf8')}));
+  const loaded = await preparedMissionPackage({}, code, {optional_context:{roadmap_id:pkg.roadmap_id}}, files, fetchImpl);
+  assert.ok(loaded);
+  assert.equal(loaded.all_already_applied,true, 'delivered snapshots must not schedule a rollback');
+});
