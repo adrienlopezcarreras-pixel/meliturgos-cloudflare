@@ -500,3 +500,30 @@ DPAPI et l'unicité de la ligne HALTED. Aucun test de cette fixture ne
 démarre un Companion ou une instance réelle ni ne valide la persistance
 de son stockage. La réconciliation après expiration exige un processus
 opérateur distinct non encore qualifié.
+
+
+## Lecture de qualification de l'enveloppe après expiration
+
+La bibliothèque peut valider une enveloppe DPAPI déjà établie, sans
+refaire l'appairage. `Test-Max3LabEnrolledCredential` exige les octets
+exacts et un enregistrement **fourni par une autorité indépendante**
+(schéma mel.max3.lab-enrollment-evidence/v1 : empreintes de l'enveloppe
+et du token, reçu, identité, SHA, nonce, expiration, SID laboratoire et
+SID production distincts). Le compte Windows effectif doit correspondre
+au SID lab. La fonction refuse les propriétés inattendues, les droits
+ajoutés, l'origine non conforme, une empreinte erronée et tout token
+ne correspondant pas au hash attendu. Elle déprotège les octets en
+mémoire avec DPAPI CurrentUser ; les efface, ne renvoie que le hash,
+et ne délivre jamais une autorisation d'activation.
+
+L'expiration n'est contournée pour aucun HMAC, endpoint ou appairage :
+la lecture locale utilise seulement le transcript historique pour
+retrouver l'entropie DPAPI. Le test Windows emploie le vecteur expiré
+dès 1970, vérifie que le ticket reste invalide pour l'appairage, puis
+valide sa seule enveloppe exacte ; il tente des SID, SHA, droits et
+octets modifiés. Le second SID est synthétique dans cette fixture.
+La provenance indépendante de l'enregistrement opérateur, sa
+persistance protégée, le confinement des handles de fichiers, la
+lecture runtime du token et la qualification à deux comptes réels
+restent NO_GO. Le résultat porte explicitement
+`independent_authority_verified=false`.

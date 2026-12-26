@@ -1,7 +1,7 @@
 # Functions only. No startup hook, filesystem writes, secret loading or implicit
 # provisioning. The qualified isolated runtime must supply the ticket/secret
 # from an independent operator record, never production computer.json.
-function Assert-Max3LabPairingTicket($Ticket, [long]$Now) {
+function Assert-Max3LabPairingTicketShape($Ticket) {
   $fields = @('pairing_id','device_id','source_sha','expires_at','nonce')
   if ($Ticket -isnot [System.Collections.IDictionary] -or $Ticket.Count -ne $fields.Count) {
     throw 'MAX3_LAB_PAIRING_TICKET_INVALID'
@@ -17,13 +17,20 @@ function Assert-Max3LabPairingTicket($Ticket, [long]$Now) {
       $Ticket.source_sha -cnotmatch '\A[a-f0-9]{40}\z' -or
       $Ticket.nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
       ($Ticket.expires_at -isnot [int] -and $Ticket.expires_at -isnot [long]) -or
-      [long]$Ticket.expires_at -le $Now -or [long]$Ticket.expires_at -gt ($Now + 600000)) {
+      [long]$Ticket.expires_at -le 0 -or [long]$Ticket.expires_at -gt 9007199254740991) {
     throw 'MAX3_LAB_PAIRING_TICKET_INVALID'
   }
 }
 
-function Get-Max3LabPairingTranscript($Ticket, [string]$Purpose, [long]$Now, [string]$Challenge='') {
-  Assert-Max3LabPairingTicket $Ticket $Now
+function Assert-Max3LabPairingTicket($Ticket, [long]$Now) {
+  Assert-Max3LabPairingTicketShape $Ticket
+  if ([long]$Ticket.expires_at -le $Now -or [long]$Ticket.expires_at -gt ($Now + 600000)) {
+    throw 'MAX3_LAB_PAIRING_TICKET_INVALID'
+  }
+}
+
+function Get-Max3LabPairingTranscriptBytes($Ticket, [string]$Purpose, [string]$Challenge='') {
+  Assert-Max3LabPairingTicketShape $Ticket
   if ($Purpose -cnotin @('worker-proof','device-confirmation','device-reconcile','device-token','worker-confirmed-halted','worker-reconciled-halted','dpapi-token-envelope')) {
     throw 'MAX3_LAB_PAIRING_PURPOSE_INVALID'
   }
@@ -39,6 +46,13 @@ function Get-Max3LabPairingTranscript($Ticket, [string]$Purpose, [long]$Now, [st
   if ($Challenge -cne '') { $transcript += ',"'+$Challenge+'"' }
   $transcript += ']'
   return ,([Text.Encoding]::UTF8.GetBytes($transcript))
+}
+
+# All network HMAC operations still require a fresh ticket. Historical
+# shape-only transcript bytes are used exclusively for local DPAPI entropy.
+function Get-Max3LabPairingTranscript($Ticket, [string]$Purpose, [long]$Now, [string]$Challenge='') {
+  Assert-Max3LabPairingTicket $Ticket $Now
+  return ,(Get-Max3LabPairingTranscriptBytes $Ticket $Purpose $Challenge)
 }
 
 function Get-Max3LabPairingHmac($Ticket, [byte[]]$Secret, [string]$Purpose, [long]$Now, [string]$Challenge='') {
@@ -88,6 +102,111 @@ function Get-Max3LabCredentialEntropy($Ticket, [long]$Now) {
   $sha=[Security.Cryptography.SHA256]::Create()
   try { return ,($sha.ComputeHash((Get-Max3LabPairingTranscript $Ticket 'dpapi-token-envelope' $Now))) }
   finally { $sha.Dispose() }
+}
+
+function Get-Max3LabEnrolledCredentialEntropy($Ticket) {
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return ,($sha.ComputeHash((Get-Max3LabPairingTranscriptBytes $Ticket 'dpapi-token-envelope'))) }
+  finally { $sha.Dispose() }
+}
+
+# Pure read/validation primitive. Enrollment MUST be supplied by an independently
+# trusted operator record, not from the credential file, HTTP caller or current
+# account self-attestation. This function validates bindings, not the authority
+# of that record. No file IO, token output, network call, or activation.
+function Test-Max3LabEnrolledCredential([byte[]]$EnvelopeBytes, $Enrollment) {
+  $required=@('schema','status','activation_allowed','lab_sid','production_sid','envelope_sha256','token_sha256',
+    'pairing_id','computer_id','source_sha','pairing_nonce','pairing_expires_at','receipt_proof','reconciliation_nonce')
+  if ($Enrollment -isnot [System.Collections.IDictionary] -or $Enrollment.Count -ne $required.Count) {
+    throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_REQUIRED'
+  }
+  foreach ($name in $required) {
+    if (-not ($Enrollment.Keys -ccontains $name)) { throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_REQUIRED' }
+  }
+  if ($Enrollment.schema -cne 'mel.max3.lab-enrollment-evidence/v1' -or
+      $Enrollment.status -cne 'PAIRED_HALTED' -or $Enrollment.activation_allowed -isnot [bool] -or
+      $Enrollment.activation_allowed) { throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_REQUIRED' }
+  foreach ($name in @('envelope_sha256','token_sha256','receipt_proof')) {
+    if ($Enrollment[$name] -isnot [string] -or $Enrollment[$name] -cnotmatch '\A[a-f0-9]{64}\z') {
+      throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_INVALID'
+    }
+  }
+  if ($Enrollment.reconciliation_nonce -isnot [string] -or
+      ($Enrollment.reconciliation_nonce -cne '' -and $Enrollment.reconciliation_nonce -cnotmatch '\A[a-f0-9]{64}\z')) {
+    throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_INVALID'
+  }
+  $ticket=@{pairing_id=$Enrollment.pairing_id;device_id=$Enrollment.computer_id;source_sha=$Enrollment.source_sha
+    expires_at=$Enrollment.pairing_expires_at;nonce=$Enrollment.pairing_nonce}
+  Assert-Max3LabPairingTicketShape $ticket
+  if ($Enrollment.lab_sid -isnot [string] -or $Enrollment.production_sid -isnot [string]) {
+    throw 'MAX3_LAB_ENROLLMENT_ACCOUNT_MISMATCH'
+  }
+  $lab=[Security.Principal.SecurityIdentifier]::new($Enrollment.lab_sid)
+  $production=[Security.Principal.SecurityIdentifier]::new($Enrollment.production_sid)
+  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    if ($lab.Value -cne $Enrollment.lab_sid -or $production.Value -cne $Enrollment.production_sid -or
+        $lab.Equals($production) -or -not $lab.Equals($identity.User)) {
+      throw 'MAX3_LAB_ENROLLMENT_ACCOUNT_MISMATCH'
+    }
+  } finally { $identity.Dispose() }
+
+  if ($null -eq $EnvelopeBytes -or $EnvelopeBytes.Length -lt 1 -or $EnvelopeBytes.Length -gt 8192) {
+    throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_INVALID'
+  }
+  $sha=[Security.Cryptography.SHA256]::Create()
+  $plain=$null
+  try {
+    if ((ConvertTo-Max3LabHex ($sha.ComputeHash($EnvelopeBytes))) -cne $Enrollment.envelope_sha256) {
+      throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_SHA_MISMATCH'
+    }
+    $json=[Text.UTF8Encoding]::new($false,$true).GetString($EnvelopeBytes)
+    $row=ConvertFrom-Json -InputObject $json -ErrorAction Stop
+    $fields=@('schema','scope','server_url','pairing_id','computer_id','source_sha','pairing_nonce',
+      'pairing_expires_at','receipt_proof','reconciliation_nonce','token_protected','remote_access_enabled',
+      'local_compute_enabled','allowed_apps','allowed_paths','activation_allowed')
+    if ($row -isnot [pscustomobject] -or @($row.PSObject.Properties).Count -ne $fields.Count) {
+      throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_INVALID'
+    }
+    foreach ($name in $fields) {
+      if (-not ($row.PSObject.Properties.Name -ccontains $name)) { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_INVALID' }
+    }
+    if ($row.schema -cne 'mel.max3.lab-credential/v1' -or $row.scope -cne 'MAX3_LAB' -or
+        $row.server_url -cne 'http://127.0.0.1:17693') { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_INVALID' }
+    foreach ($name in @('pairing_id','computer_id','source_sha','pairing_nonce','receipt_proof','reconciliation_nonce')) {
+      if ($row.$name -isnot [string] -or $row.$name -cne $Enrollment[$name]) {
+        throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_SCOPE_MISMATCH'
+      }
+    }
+    if (($row.pairing_expires_at -isnot [long] -and $row.pairing_expires_at -isnot [int]) -or
+        $row.pairing_expires_at -ne $ticket.expires_at) { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_SCOPE_MISMATCH' }
+    foreach ($name in @('remote_access_enabled','local_compute_enabled','activation_allowed')) {
+      if ($row.$name -isnot [bool] -or $row.$name) { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_AUTHORITY_REFUSED' }
+    }
+    foreach ($name in @('allowed_apps','allowed_paths')) {
+      if ($row.$name -isnot [array] -or $row.$name.Count -ne 0) { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_AUTHORITY_REFUSED' }
+    }
+    if ($row.token_protected -isnot [string] -or $row.token_protected.Length -gt 4096 -or
+        $row.token_protected -cnotmatch '\A[A-Za-z0-9+/]+={0,2}\z') { throw 'MAX3_LAB_CREDENTIAL_ENVELOPE_INVALID' }
+    Add-Type -AssemblyName System.Security
+    $cipher=[Convert]::FromBase64String($row.token_protected)
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect(
+      $cipher,(Get-Max3LabEnrolledCredentialEntropy $ticket),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    if ($plain.Length -ne 43) { throw 'MAX3_LAB_CREDENTIAL_TOKEN_INVALID' }
+    foreach ($b in $plain) {
+      if (-not (($b -ge 65 -and $b -le 90) -or ($b -ge 97 -and $b -le 122) -or
+          ($b -ge 48 -and $b -le 57) -or $b -eq 45 -or $b -eq 95)) { throw 'MAX3_LAB_CREDENTIAL_TOKEN_INVALID' }
+    }
+    if ((ConvertTo-Max3LabHex ($sha.ComputeHash($plain))) -cne $Enrollment.token_sha256) {
+      throw 'MAX3_LAB_CREDENTIAL_TOKEN_HASH_MISMATCH'
+    }
+    return [pscustomobject]@{ok=$true;schema='mel.max3.lab-credential-validation/v1';scope='MAX3_LAB'
+      computer_id=$ticket.device_id;source_sha=$ticket.source_sha;token_sha256=$Enrollment.token_sha256
+      activation_allowed=$false;independent_authority_verified=$false}
+  } finally {
+    if ($null -ne $plain) { [Array]::Clear($plain,0,$plain.Length) }
+    $sha.Dispose()
+  }
 }
 
 function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long]$Now, [string]$Challenge='') {
