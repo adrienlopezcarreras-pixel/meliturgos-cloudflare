@@ -50,7 +50,7 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
     if(stopped||performance.now()>=deadline){stopped=true;return false;}
     const nonce=randomBytes(32);
     return new Promise(resolve=>{
-      let socket,settled=false,received=Buffer.alloc(0);
+      let socket,settled=false,received=Buffer.alloc(0),verified=false,receiptWritten=false;
       const done=ok=>{
         if(settled)return;
         settled=true;clearTimeout(timer);socket?.destroy();
@@ -66,13 +66,22 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
         socket.on('data',chunk=>{
           if(received.length+chunk.length>384){done(false);return;}
           received=Buffer.concat([received,chunk]);
-          if(received.length===384)socket.write(Buffer.from([0x06]));
+          if(received.length===384){
+            try{verified=verify('sha256',nativeAdmissionTranscript(scope,nonce),
+              {key,padding:constants.RSA_PKCS1_PADDING},received);}catch{done(false);return;}
+            if(!verified||performance.now()>=deadline){done(false);return;}
+            socket.write(Buffer.from([0x06]),error=>{
+              if(error){done(false);return;}
+              receiptWritten=true;
+            });
+          }
         });
-        socket.once('error',()=>done(false));
-        socket.once('end',()=>{
-          try{done(received.length===384&&verify('sha256',nativeAdmissionTranscript(scope,nonce),
-            {key,padding:constants.RSA_PKCS1_PADDING},received));}catch{done(false);}
-        });
+        // DisconnectNamedPipe on the native server can surface as EPIPE
+        // rather than EOF in libuv after the receipt. Neither event is a
+        // proof: only a complete pinned fresh signature and a successful
+        // receipt write can admit. All other errors remain fatal.
+        socket.once('error',error=>done(error.code==='EPIPE'&&verified&&receiptWritten));
+        socket.once('end',()=>done(verified&&receiptWritten));
         socket.once('close',()=>done(false));
       }catch{done(false);}
     });

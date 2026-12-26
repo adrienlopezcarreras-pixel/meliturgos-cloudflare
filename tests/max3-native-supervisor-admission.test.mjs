@@ -89,3 +89,35 @@ test('Windows native proof arriving after the absolute deadline fails closed', {
   assert.equal(receivedRequests,1);
  }finally{await new Promise(ok=>server.close(ok));}
 });
+
+
+test('Windows rejects early disconnect, malformed full proof and oversized response; invalid signatures receive no receipt', {skip:process.platform!=='win32'},async()=>{
+ for(const mode of ['early','bad-proof','oversized']){
+  const scopeBinding={...binding,lab_id:randomBytes(32).toString('hex')};
+  const scope=nativeAdmissionScope(scopeBinding);
+  const pipe='\\\\.\\pipe\\MEL-Max3-Admission-v1-'+scope.toString('hex');
+  let receipts=0,requests=0;
+  const server=createServer(socket=>{
+   let bytes=Buffer.alloc(0);
+   socket.on('error',()=>{});
+   socket.on('data',chunk=>{
+    bytes=Buffer.concat([bytes,chunk]);
+    if(bytes.length===64){
+     requests++;
+     if(mode==='early'){socket.destroy();return;}
+     const proof=sign('sha256',nativeAdmissionTranscript(scope,bytes.subarray(32)),privateKey);
+     if(mode==='bad-proof'){proof[0]^=1;socket.write(proof);}
+     else socket.write(Buffer.concat([proof,Buffer.from([1])]));
+    }else if(bytes.length>=65){receipts++;socket.destroy();}
+   });
+  });
+  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(pipe,ok);});
+  const check=createNativeSupervisorAdmission({...options,binding:scopeBinding});
+  try{
+   assert.equal(await check(),false,mode);
+   assert.equal(await check(),false,mode);
+   assert.equal(requests,1,mode);
+   if(mode!=='oversized')assert.equal(receipts,0,mode);
+  }finally{await new Promise(ok=>server.close(ok));}
+ }
+});
