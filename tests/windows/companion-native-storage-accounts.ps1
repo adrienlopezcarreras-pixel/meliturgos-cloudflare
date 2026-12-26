@@ -40,9 +40,18 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
   try {
     $process=[Diagnostics.Process]::Start($psi)
     $outTask=$process.StandardOutput.ReadToEndAsync();$errTask=$process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill();$process.WaitForExit();throw 'MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT' }
+    # The child-job phase includes a cold Windows PowerShell launch (45s)
+    # as well as native descendant start/termination checks. Other phases
+    # retain their original bounds.
+    $timeout=30000
+    if ($phase -ceq 'child-job') { $timeout=90000 }
+    if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+[Regex]::Escape($marker)+'\s*$')) {
+      # Print only fixed fixture markers, not credentials or arbitrary
+      # stdout, so a failed run identifies the last proven milestone.
+      $markers=[Regex]::Matches($stdout,'(?m)^(?:MAX3_NATIVE_[A-Z0-9_]+|COMPANION_LAB_[A-Z0-9_]+)\s*$')
+      foreach ($m in $markers) { Write-Output $m.Value.Trim() }
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {

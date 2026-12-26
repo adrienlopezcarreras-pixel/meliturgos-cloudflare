@@ -275,10 +275,10 @@ public static class CompanionExecutionContextSmoke
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
                     "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
-                    "if(($i.Groups | ForEach-Object {$_.Value}) -contains 'S-1-5-32-544'){exit 13}" +
+                    "foreach($group in $i.Groups){if($group.Value -ceq 'S-1-5-32-544'){exit 13}}" +
                     "}finally{$i.Dispose()};" +
                     "$r=[IO.Path]::GetDirectoryName($env:TEMP);$p=[IO.Path]::Combine($r,'profile');" +
-                    "if((Get-Location).Path -cne $r -or $env:TMP -cne $env:TEMP -or $env:HOME -cne $p -or " +
+                    "if($PWD.Path -cne $r -or $env:TMP -cne $env:TEMP -or $env:HOME -cne $p -or " +
                     "$env:USERPROFILE -cne $p -or $env:LOCALAPPDATA -cne [IO.Path]::Combine($p,'Local') -or " +
                     "$env:APPDATA -cne [IO.Path]::Combine($p,'Roaming') -or " +
                     "$env:GIT_CONFIG_GLOBAL -cne [IO.Path]::Combine($p,'.gitconfig') -or " +
@@ -286,8 +286,15 @@ public static class CompanionExecutionContextSmoke
                     "$env:MEL_LAB_MODE -cne '1' -or $env:MEL_JOB_PROBE_SECRET -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){exit 14};" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');exit 0";
-                using (var shell = job.Start(ps, new[] {"-NoLogo","-NoProfile","-NonInteractive","-Command",command}, psHash)) {
-                    Check(shell.WaitForExit(10000), "native PowerShell context probe completed");
+                // A cold Windows PowerShell/.NET startup on a fresh profile can
+                // exceed the inert child budget. Still fail closed at a bounded
+                // deadline; the enclosing job kills every descendant on failure.
+                // EncodedCommand avoids Windows PowerShell's additional command
+                // line parsing layer; the decoded script is exactly the above.
+                string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
+                using (var shell = job.Start(ps, new[] {"-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand",encoded}, psHash)) {
+                    Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
+                    Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
                     uint exitCode = shell.ExitCode();
                     Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
                 }
