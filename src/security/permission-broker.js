@@ -463,9 +463,12 @@ export async function maybeHandlePermissionBroker(request, env) {
       return json({ok:true,device_id:deviceId},201);
     }
     // Revocation is owner-scoped and idempotent; never expose credential hashes.
-    const bindingRevoke = url.pathname.match(/^\/api\/permissions\/v1\/devices\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/revoke$/);
+    // Native VIA uses Uri.EscapeDataString for the device path segment.
+    // Colon is the only allowed device-ID character it percent-encodes.
+    // Accept exactly that escape once; do not decode separators, spaces or arbitrary bytes.
+    const bindingRevoke = url.pathname.match(/^\/api\/permissions\/v1\/devices\/([A-Za-z0-9](?:[A-Za-z0-9._:-]|%3[Aa]){0,127})\/revoke$/);
     if (bindingRevoke && request.method === 'POST') {
-      const deviceId = bindingRevoke[1];
+      const deviceId = bindingRevoke[1].replace(/%3a/gi, ':');
       const row = await env.DB.prepare('SELECT device_id FROM permission_device_bindings WHERE device_id=? AND owner_id=?').bind(deviceId, owner).first();
       if (!row) return fail('PERMISSION_DEVICE_BINDING_NOT_FOUND', 404);
       const now = Date.now();

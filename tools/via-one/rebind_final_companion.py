@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Prepare a private VIA source package with the final approved Companion.
+
+Run only after the integrated checkout passes preflight_final_companion.
+The old input is exactly the private CI review 51863522267. This operation
+never compiles, signs, installs, launches or approves a host or release.
+"""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import unittest
+
+ENGINE = "MEL-Computer-Companion.ps1"
+SOURCE = "VIA.6013.mimo.review.cs"
+REVIEW_RUN = 51863522267
+REVIEW_SOURCE = "e7e65a267c0d58c9b81f6d533f05931f07c4f20af2b694e1708bc0044d83d310"
+REVIEW_ENGINE = "c307b4bf00b20fb6f016c22f7357c8f47305666edc45a3fd4f49db6d64dbc3d7"
+REVIEW_COMPONENT = "6eea7791805d0362"
+# Canonical JSON digest of the complete manifest printed by the successful
+# private Windows review job 160344047244 (all 33 resources, not just C#).
+REVIEW_MANIFEST = "9c1714f5befbe2cf72bc15363f284462707da2a227eacf143ebf5a8314a805ae"
+LIMIT = 64 * 1024 * 1024
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def require(condition, code):
+    if not condition:
+        raise ValueError(code)
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def unique(pairs):
+    out = {}
+    for key, value in pairs:
+        require(key not in out, "VIA_REBIND_DUPLICATE_JSON")
+        out[key] = value
+    return out
+
+
+def replace_exact(raw, old, new, count):
+    require(bool(old) and raw.count(old) == count, "VIA_REBIND_SOURCE_SHAPE")
+    return raw.replace(old, new)
+
+
+def harden_classic_receipts(cs):
+    """Bind ClassicTabs confirmations to delivered commands and exact targets.
+
+    Apply only to the independently pinned review source (verify_review).
+    The addon sends total=c.targets.length after processing every target.
+    No change to addon, named pipe, UI, permissions or STOP.
+    """
+    begin = b"internal sealed class ClassicTabs\n{"
+    end = b"internal static class MelApp"
+    require(cs.count(begin) == 1 and cs.count(end) == 1, "VIA_CLASSIC_SOURCE_SHAPE")
+    start = cs.index(begin)
+    stop = cs.index(end, start)
+    old = cs[start:stop]
+    new = old
+    edits = (
+        (b"\tprivate object pending;", b"\tprivate object pending;\n\n\tprivate int expectedTotal;"),
+        (b"\t\t\tpending = null;\n\t\t\tmessage = ", b"\t\t\tpending = null;\n\t\t\texpectedTotal = 0;\n\t\t\tmessage = "),
+        (b"\t\t\tpending = null;\n\t\t\treceipt = ", b"\t\t\tpending = null;\n\t\t\texpectedTotal = 0;\n\t\t\treceipt = "),
+        (b"\t\t\treceipt = Guid.NewGuid().ToString(\"N\");", b"\t\t\texpectedTotal = array.Length;\n\t\t\treceipt = Guid.NewGuid().ToString(\"N\");"),
+        (b'if (receipt == "" || receipt != MissionHub.Str(d, "receipt"))', b'if (receipt == "" || pending != null || receipt != MissionHub.Str(d, "receipt"))'),
+        (b"if (num < 1 || num > 30 || num2 < 0 || num2 > num)", b"if (num != expectedTotal || num < 1 || num > 30 || num2 < 0 || num2 > num)"),
+        (b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;", b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;\n\t\t\t\texpectedTotal = 0;"),
+    )
+    for before, after in edits:
+        require(new.count(before) == 1, "VIA_CLASSIC_SOURCE_SHAPE")
+        new = new.replace(before, after)
+    require(new.count(b"expectedTotal") == 6 and
+            new.count(b"pending != null || receipt !=") == 1,
+            "VIA_CLASSIC_READBACK")
+    return cs[:start] + new + cs[stop:]
+
+
+def persistent_firefox_install_help(cs):
+    """Update only verified native install guidance for the signed XPI."""
+    changes = (
+        ('Dans Firefox, ouvre about:debugging#/runtime/this-firefox puis charge VIA-Firefox.xpi comme module complémentaire temporaire.',
+         'Dans Firefox, ouvre about:addons, puis le menu engrenage et « Installer un module depuis un fichier… ». Sélectionne VIA-Firefox.xpi.'),
+        ('Passerelle prête. Charge VIA-Firefox.xpi dans Firefox.',
+         'Passerelle prête. Installe le VIA-Firefox.xpi signé depuis about:addons si nécessaire.'),
+        ('Clipboard.SetText("about:debugging#/runtime/this-firefox");',
+         'Clipboard.SetText("about:addons");'),
+    )
+    for before, after in changes:
+        cs = replace_exact(cs, before.encode("utf-8"), after.encode("utf-8"), 1)
+    return cs
+
+
+def replace_embedded(cs, old_engine, new_engine, old_id):
+    """Pure byte transformation. Caller must independently verify inputs."""
+    old_sha, new_sha = digest(old_engine).encode(), digest(new_engine).encode()
+    require(old_sha != new_sha and bool(new_engine), "VIA_REBIND_ENGINE_UNCHANGED")
+    require(re.fullmatch(rb"[0-9a-f]{16}", old_id) is not None, "VIA_REBIND_COMPONENT_INVALID")
+    old64, new64 = base64.b64encode(old_engine), base64.b64encode(new_engine)
+    require(cs.count(new64) == 0 and cs.count(new_sha) == 0, "VIA_REBIND_ENGINE_ALREADY_PRESENT")
+    changed = replace_exact(cs, old64, new64, 2)
+    changed = replace_exact(changed, old_sha, new_sha, 1)
+    blank = replace_exact(changed, old_id, b"0"*16, 2)
+    component = digest(blank + b"\n" + new_sha)[:16].encode()
+    require(component != old_id and changed.count(component) == 0, "VIA_REBIND_COMPONENT_COLLISION")
+    changed = replace_exact(changed, old_id, component, 2)
+    require(changed.count(new64) == 2 and changed.count(new_sha) == 1 and
+            changed.count(component) == 2 and old_sha not in changed and
+            old64 not in changed and old_id not in changed, "VIA_REBIND_READBACK")
+    return changed, component.decode()
+
+
+def verify_review(root, read_plain):
+    require(root.is_dir() and not root.is_symlink(), "VIA_REBIND_INPUT_INVALID")
+    manifest = json.loads(read_plain(root / "input-proof.json", 1024*1024).decode("utf-8"),
+                          object_pairs_hook=unique)
+    require(digest(canonical(manifest)) == REVIEW_MANIFEST, "VIA_REBIND_REVIEW_MANIFEST_MISMATCH")
+    require(manifest["source_sha256"] == REVIEW_SOURCE and
+            manifest["engine_sha256"] == REVIEW_ENGINE and
+            manifest["component_id"] == REVIEW_COMPONENT, "VIA_REBIND_REVIEW_IDENTITY_MISMATCH")
+    cs = read_plain(root / SOURCE, LIMIT)
+    require(digest(cs) == REVIEW_SOURCE, "VIA_REBIND_REVIEW_SOURCE_MISMATCH")
+    resources = root / "resources"
+    require(resources.is_dir() and not resources.is_symlink(), "VIA_REBIND_RESOURCES_INVALID")
+    expected = manifest["resources"]
+    require(len(expected) == 33 and set(expected) == {"via."+p.name for p in resources.iterdir()},
+            "VIA_REBIND_INVENTORY_MISMATCH")
+    data = {}
+    for name in sorted(expected):
+        require(name.startswith("via.") and re.fullmatch(r"[A-Za-z0-9_.-]+", name[4:]) is not None
+                and name[4:] not in {".", ".."}, "VIA_REBIND_RESOURCE_PATH")
+        data[name] = read_plain(resources / name[4:], LIMIT)
+        require(digest(data[name]) == expected[name], "VIA_REBIND_RESOURCE_MISMATCH:"+name)
+    require(digest(data["via."+ENGINE]) == REVIEW_ENGINE, "VIA_REBIND_REVIEW_ENGINE_MISMATCH")
+    return manifest, cs, data
+
+
+def prepare(target, release, root, output, mozilla_xpi):
+    # No externally supplied proof or pin can replace the existing gate.
+    sys.dont_write_bytecode = True
+    import preflight_final_companion as gate
+    proof = gate.preflight(target, release)
+    require(proof["status"] == "VIA_FINAL_ENGINE_INPUT_VERIFIED"
+            and proof["target_sha"] == target, "VIA_REBIND_PREFLIGHT_MISMATCH")
+    manifest, cs, resources = verify_review(root, gate.read_plain)
+    signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
+    require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
+    cs = harden_classic_receipts(cs)
+    # Bundle the exact qualified suggestion contract in both host and Firefox resource.
+    import integrate_via_firefox as firefox
+    cs, resources = firefox.integrate(cs, resources)
+    import stage_mozilla_firefox as mozilla
+    mozilla_sha = "775d09d1adca3e96a1a138555df06990035a63f6ec0ff4ef5b87ce1962805bfe"
+    moz_raw = gate.read_plain(mozilla_xpi, mozilla.MAX_XPI)
+    unsigned = resources[firefox.XPI]
+    require(digest(unsigned) == mozilla.UNSIGNED_SHA, "VIA_REBIND_UNSIGNED_XPI_MISMATCH")
+    metadata = mozilla.verify_payload(unsigned, moz_raw, mozilla_sha)
+    cs = firefox.swap(cs, mozilla.UNSIGNED_SHA.encode(), mozilla_sha.encode())
+    resources[firefox.XPI] = moz_raw
+    cs = persistent_firefox_install_help(cs)
+    changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
+                                          REVIEW_COMPONENT.encode())
+    resources["via."+ENGINE] = signed
+    manifest = dict(manifest, source_sha256=digest(changed), engine_sha256=digest(signed),
+                    component_id=component, resources={k:digest(v) for k,v in resources.items()},
+                    prior_review_run=REVIEW_RUN, companion_release=proof,
+                    firefox_release={"version": firefox.NEW_VERSION,
+                                     "xpi_sha256": digest(resources[firefox.XPI]),
+                                     "unsigned_xpi_sha256": mozilla.UNSIGNED_SHA,
+                                     "payload_matches_qualified": True, "signature_metadata": metadata,
+                                     "mozilla_signature_verified": False,
+                                     "signed": False, "live_via_qualified": False})
+    # A generated input proof is never an authorization to build/release.
+    require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
+                "release_approved", "installed")), "VIA_REBIND_APPROVAL_FLAGS")
+    out = output.resolve()
+    require(not output.is_symlink() and not output.exists(), "VIA_REBIND_OUTPUT_EXISTS")
+    for protected in (root.resolve(), release.resolve(), gate.REPO.resolve()):
+        require(out != protected and protected not in out.parents and out not in protected.parents,
+                "VIA_REBIND_OUTPUT_OVERLAP")
+    output.mkdir()
+    try:
+        (output / "resources").mkdir()
+        for name, raw in resources.items():
+            (output / "resources" / name[4:]).write_bytes(raw)
+        (output / SOURCE).write_bytes(changed)
+        (output / "input-proof.json").write_text(json.dumps(manifest, indent=2)+"\n", encoding="utf-8")
+        require(gate.read_plain(output / SOURCE, LIMIT) == changed, "VIA_REBIND_OUTPUT_SOURCE_MISMATCH")
+        for name, raw in resources.items():
+            require(gate.read_plain(output / "resources" / name[4:], LIMIT) == raw,
+                    "VIA_REBIND_OUTPUT_RESOURCE_MISMATCH:"+name)
+    except Exception:
+        shutil.rmtree(output)
+        raise
+    return manifest
+
+
+class RebindTests(unittest.TestCase):
+    def setUp(self):
+        self.old = b"fixture old engine only"
+        self.new = b"fixture replacement only"
+        self.ident = b"0123456789abcdef"
+        self.cs = b"|".join((base64.b64encode(self.old), digest(self.old).encode(),
+                            self.ident, b"unrelated", base64.b64encode(self.old), self.ident))
+
+    def test_persistent_firefox_install_help(self):
+        original = ('Dans Firefox, ouvre about:debugging#/runtime/this-firefox puis charge VIA-Firefox.xpi comme module complémentaire temporaire.\\n'
+                    'Passerelle prête. Charge VIA-Firefox.xpi dans Firefox.\\n'
+                    'Clipboard.SetText("about:debugging#/runtime/this-firefox");').encode("utf-8")
+        out = persistent_firefox_install_help(original)
+        self.assertIn(b'Clipboard.SetText("about:addons");', out)
+        self.assertNotIn(b'about:debugging', out)
+        self.assertNotIn(b'temporaire', out)
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            persistent_firefox_install_help(out)
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            persistent_firefox_install_help(original + original)
+
+    def test_exact(self):
+        out, ident = replace_embedded(self.cs, self.old, self.new, self.ident)
+        self.assertEqual(out, b"|".join((base64.b64encode(self.new), digest(self.new).encode(),
+            ident.encode(), b"unrelated", base64.b64encode(self.new), ident.encode())))
+        self.assertNotEqual(ident.encode(), self.ident)
+
+    def test_deterministic(self):
+        self.assertEqual(replace_embedded(self.cs,self.old,self.new,self.ident),
+                         replace_embedded(self.cs,self.old,self.new,self.ident))
+
+    def test_missing_copy(self):
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            replace_embedded(self.cs.replace(base64.b64encode(self.old),b"missing",1),self.old,self.new,self.ident)
+
+    def test_extra_copy(self):
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            replace_embedded(self.cs+base64.b64encode(self.old),self.old,self.new,self.ident)
+
+    def test_missing_digest(self):
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            replace_embedded(self.cs.replace(digest(self.old).encode(),b"missing"),self.old,self.new,self.ident)
+
+    def test_extra_component(self):
+        with self.assertRaisesRegex(ValueError, "SOURCE_SHAPE"):
+            replace_embedded(self.cs+self.ident,self.old,self.new,self.ident)
+
+    def test_unchanged(self):
+        with self.assertRaisesRegex(ValueError, "ENGINE_UNCHANGED"):
+            replace_embedded(self.cs,self.old,self.old,self.ident)
+
+    def test_already_present(self):
+        with self.assertRaisesRegex(ValueError, "ALREADY_PRESENT"):
+            replace_embedded(self.cs+base64.b64encode(self.new),self.old,self.new,self.ident)
+
+    def classic_fixture(self):
+        return (b"prefix\ninternal sealed class ClassicTabs\n{\n"
+                b"\tprivate object pending;\n"
+                b"\t\t\tpending = null;\n\t\t\tmessage = \"expired\";\n"
+                b"\t\t\tpending = null;\n\t\t\treceipt = \"\";\n"
+                b"\t\t\treceipt = Guid.NewGuid().ToString(\"N\");\n"
+                b'if (receipt == "" || receipt != MissionHub.Str(d, "receipt"))\n'
+                b"if (num < 1 || num > 30 || num2 < 0 || num2 > num)\n"
+                b"\t\t\t\treceipt = \"\";\n\t\t\t\tpending = null;\n"
+                b"}\ninternal static class MelApp\nsuffix")
+
+    def test_classic_receipt_constraints(self):
+        raw = self.classic_fixture()
+        changed = harden_classic_receipts(raw)
+        self.assertIn(b"expectedTotal = array.Length;", changed)
+        self.assertIn(b"pending != null || receipt !=", changed)
+        self.assertIn(b"num != expectedTotal ||", changed)
+        self.assertEqual(changed.count(b"expectedTotal = 0;"), 3)
+        self.assertTrue(changed.startswith(b"prefix"))
+        self.assertTrue(changed.endswith(b"suffix"))
+
+    def test_classic_wrong_shape_and_reapplication_refused(self):
+        raw = self.classic_fixture()
+        for bad in (raw.replace(b"private object pending;", b"private object changed;"),
+                    raw + b"internal static class MelApp", harden_classic_receipts(raw)):
+            with self.assertRaisesRegex(ValueError, "CLASSIC_SOURCE_SHAPE"):
+                harden_classic_receipts(bad)
+
+    def test_duplicate_json(self):
+        with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON"):
+            json.loads('{"a":1,"a":2}',object_pairs_hook=unique)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target")
+    parser.add_argument("--release", type=Path)
+    parser.add_argument("--review", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--mozilla-xpi", type=Path)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    values = (args.target,args.release,args.review,args.output,args.mozilla_xpi)
+    if args.self_test:
+        if any(values):
+            parser.error("--self-test is isolated")
+        unittest.main(argv=[__file__],verbosity=2)
+    else:
+        if not all(values):
+            parser.error("--target, --release, --review, --output and --mozilla-xpi are required")
+        print(json.dumps(prepare(*values),indent=2))
