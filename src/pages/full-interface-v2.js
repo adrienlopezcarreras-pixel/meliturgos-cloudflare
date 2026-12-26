@@ -1364,7 +1364,10 @@ function renderAutonomy(state){
   // Only a complete, observed snapshot can arm launch controls. Never merge
   // missing authority fields with an older control for this decision.
   autonomyLaunchControl=state?.ok===false?null:state?.control||null;
-  autonomyRuntimeConfiguration=state?.ok===false?null:state?.runtime_configuration||null;
+  // A bare control update cannot erase a previously observed runtime veto.
+  // It still cannot arm launch controls: autonomyLaunchControl stays null.
+  if(state?.ok===false)autonomyRuntimeConfiguration=null;
+  else if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
   autonomyControl={...autonomyControl,...control};
   const watchdog=state?.progress_watchdog||state?.watchdog||{};
