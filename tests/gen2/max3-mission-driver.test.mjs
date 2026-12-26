@@ -399,3 +399,103 @@ for (const stage of ['checkpoint UPDATE','GitHub HEAD','first GitHub file','GitH
     assert.equal(reads,previousReads);
   }finally{db.close();}
 });
+
+// Real adapter reservation/dispatch on SQLite. The Git case starts from a
+// scoped proposal fixture, never from a physical or substituted model run.
+for (const kind of ['coder','git']) for (const denial of ['revocation','owner STOP','device binding revoked',null]) test(
+  'MAX3 '+kind+' reservation '+(denial?'refuses '+denial+' at the exact UPDATE':'admits a valid owner and dispatches exactly once'), async t => {
+  const {runMax3RuntimeTick,setMax3Authorization,revokeMax3Authorization}=await import('../../src/max3/runtime.js');
+  const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
+  const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
+  const {runMax3Coder}=await import('../../src/max3/coder.js');
+  const {runMax3Git}=await import('../../src/max3/git-runner.js');
+  const {auditEditContract}=await import('../../src/max3/audit-edit-contracts.js');
+  const {readFile}=await import('node:fs/promises');
+  const db=sqliteD1();
+  try {
+    const repository=new D1DevJobRepository(db); await repository.init();
+    const worker='a'.repeat(40),base='b'.repeat(40),now=Date.now();
+    const env={DB:db,MELITURGOS_USER:'owner',MELITURGOS_PASSWORD:'test-only',
+      MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',
+      MEL_GITHUB_REPOSITORY:'owner/repo',MEL_GITHUB_BRANCH:'main',
+      MAX3_GIT_SIGNER_FINGERPRINT:'SHA256:'+'x'.repeat(43)};
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES('mel-autonomy-control',1,'MAX_AUTONOMY',?)`)
+      .bind(JSON.stringify({max_autonomy:true,paused:false,owner_control_version:1,launch_approved_sha:worker})).run();
+    await db.prepare('CREATE TABLE permission_device_bindings(owner_id TEXT,device_id TEXT,token_hash TEXT,revoked_at INTEGER)').run();
+    await db.prepare('CREATE TABLE permission_audit(event_id TEXT PRIMARY KEY,owner_id TEXT,actor_id TEXT,grant_id TEXT,action TEXT,event_at INTEGER,details_json TEXT)').run();
+    await db.prepare("INSERT INTO permission_device_bindings VALUES('owner','pc-1','hash',NULL)").run();
+    const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
+      engine_version:'1.5.52',engine_heartbeat_at:now,local_only_ollama_contract:'v1',
+      local_only_model_digest_contract:'v1',max2_observed_cpu_guard_contract:'v3',
+      local_compute_telemetry:{observed_at:now,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+    await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES('pc-1','hash','PC','windows','[]','[]',0,1,?,?)").bind(now,JSON.stringify(metadata)).run();
+    const item=flattenRoadmap().find(row=>row.id==='MEL-AUDIT-03');
+    const job=await repository.create({id:'reservation-'+kind,requested_by:'mel-autonomy',
+      goal:roadmapCodeMissionGoal(item),optional_context:{roadmap_id:item.id,
+        ...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof,source:'autonomy-supervisor'}});
+    await setMax3Authorization({env,owner:'owner',actor:'owner',deviceId:'pc-1',repository:'owner/repo',baseRef:'main',roadmapIds:[item.id]});
+    assert.equal((await runMax3RuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+    if(kind==='git'){
+      const contract=auditEditContract(item.id);
+      const proposal={base_sha:base,worker_sha:worker,path:contract.path,before:contract.before,after:contract.expected};
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder_result',json(?)) WHERE id=?")
+        .bind(JSON.stringify({command_id:'fixture-coder',proposal}),job.id).run();
+    }
+    const current=await repository.get(job.id),before=current.result_json;
+    env.MAX3_CODER_ENABLED='true';env.MAX3_MIMO_MODEL_DIGEST='a'.repeat(64);
+    const prepare=db.prepare.bind(db);
+    let atReservation=0,dispatches=0,advance=false;
+    const realNow=Date.now.bind(Date);
+    // Bound a red test: if the previous implementation persisted a denied
+    // receipt, expire its deadline before it can enter the polling loop.
+    t.mock.method(Date,'now',()=>realNow()+(advance?121000:0));
+    db.prepare=sql=>{
+      const statement=prepare(sql);
+      if(sql.includes("UPDATE dev_jobs") && sql.includes("'$.max3_"+kind+"'") && sql.includes('json_type(result_json')){
+        const run=statement.run.bind(statement);
+        statement.run=async()=>{
+          atReservation++;
+          if(denial==='revocation')assert.equal((await revokeMax3Authorization({env,owner:'owner',actor:'owner'})).changed,true);
+          if(denial==='owner STOP')await prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+          if(denial==='device binding revoked')await prepare("UPDATE permission_device_bindings SET revoked_at=1 WHERE device_id='pc-1'").run();
+          const result=await run();
+          if(denial && Number(result.meta.changes)===1)advance=true;
+          return result;
+        };
+      }
+      if(sql.includes('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)')){
+        const run=statement.run.bind(statement);
+        statement.run=async()=>{
+          dispatches++;
+          const result=await run();
+          if(Number(result.meta.changes)===1){
+            // A real queued row is marked failed in the fixture; no Companion runs.
+            await prepare("UPDATE computer_commands SET status='FAILED',error_code='FIXTURE_NO_PHYSICAL_EXECUTION'").run();
+          }else advance=true;
+          return result;
+        };
+      }
+      return statement;
+    };
+    const source=await readFile(new URL('../../src/diagnostics/domain-audit.js',import.meta.url),'utf8');
+    const fetchImpl=async url=>new URL(url).pathname.endsWith('/git/ref/heads/main')
+      ? Response.json({object:{sha:base}})
+      : Response.json({type:'file',content:Buffer.from(source).toString('base64'),encoding:'base64',size:Buffer.byteLength(source)});
+    const result=kind==='coder'
+      ? await runMax3Coder(env,current,current.result_json.max3_assignment.task,{workerSha:worker,fetchImpl})
+      : await runMax3Git(env,current,{workerSha:worker,fetchImpl});
+    assert.equal(atReservation,1);
+    const after=(await repository.get(job.id)).result_json;
+    const commands=await db.prepare('SELECT * FROM computer_commands').all();
+    if(denial){
+      assert.deepEqual(after,before,'denied authority must not acquire an orphan receipt');
+      assert.equal(dispatches,0); assert.equal(commands.results.length,0);
+      assert.equal(result.status,kind==='coder'?'MAX3_CODER_NOT_SUBMITTED':'MAX3_GIT_NOT_SUBMITTED');
+    }else{
+      assert.equal(dispatches,1); assert.equal(commands.results.length,1);
+      assert.equal(after['max3_'+kind].command_id,commands.results[0].id);
+      assert.equal(result.status,kind==='coder'?'MAX3_CODER_FAILED':'MAX3_GIT_FAILED');
+    }
+  }finally{db.close();}
+});

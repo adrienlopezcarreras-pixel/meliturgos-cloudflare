@@ -295,7 +295,7 @@ export function createCompanionSovereigntyExecutor(env,{
       });
       durableReceipt=receipt;
       try{
-        if(await persistReceipt(receipt,signal)!==true)throw Error('receipt not confirmed');
+        if(await persistReceipt(receipt,signal,Object.freeze({sessionId,planJson}))!==true)throw Error('receipt not confirmed');
       }catch(error){
         if(error?.code==='MAX2_CONTENTION_RETRY_EXHAUSTED'){
           return{ok:false,code:'MAX2_CONTENTION_RETRY_EXHAUSTED',

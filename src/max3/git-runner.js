@@ -2,7 +2,7 @@ import { createCompanionSovereigntyExecutor } from '../portability/companion-sov
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { assertWritableRef } from './isolation.js';
-import { readMax3CommandFence } from './command-authority.js';
+import { readMax3CommandFence, persistMax3CommandReceipt } from './command-authority.js';
 import { auditEditContract, auditContractForTask, auditProposalMatches } from './audit-edit-contracts.js';
 
 const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
@@ -111,19 +111,8 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
     return wait('MAX3_GIT_SIGNER_REQUIRED');
   const execute = createCompanionSovereigntyExecutor(env, {
     deviceId: assignment.device_id, timeoutMs: 120000, originEngine: 'MAX3', bindReceiptToPlan: true,
-    persistReceipt: async receipt => {
-      const current = await env.DB.prepare('SELECT result_json,updated_at FROM dev_jobs WHERE id=? AND status=?')
-        .bind(job.id, 'MAX3_ASSIGNED').first();
-      if (!current || current.result_json !== JSON.stringify(job.result_json) ||
-          current.updated_at !== job.updated_at) return false;
-      const saved = await env.DB.prepare(`UPDATE dev_jobs
-        SET result_json=json_set(result_json,'$.max3_git',json(?)),updated_at=?
-        WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=? AND result_json=?
-          AND json_type(result_json,'$.max3_git') IS NULL`)
-        .bind(JSON.stringify(receipt), Math.max(Date.now(), Number(current.updated_at) + 1),
-          job.id, current.updated_at, current.result_json).run();
-      return Number(saved?.meta?.changes) === 1;
-    },
+    persistReceipt: (receipt, _signal, { sessionId, planJson }) =>
+      persistMax3CommandReceipt({ env, job, receipt, sessionId, planJson }),
     dispatchReserved: async (receipt, { sessionId, planJson }) => {
       const row = { id: receipt.command_id, device_id: receipt.device_id, session_id: sessionId, plan_json: planJson };
       const fence = await readMax3CommandFence({ env, row, plan: JSON.parse(planJson) });

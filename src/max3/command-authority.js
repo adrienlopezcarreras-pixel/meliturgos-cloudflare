@@ -12,7 +12,7 @@ export const isMax3Command = plan => plan?.origin_engine === 'MAX3';
 
 // The declaration selects this fence; the persisted assignment and exact
 // command receipt, not the declaration, establish its authority.
-export async function readMax3CommandFence({ env, row, plan, mode = 'running' } = {}) {
+export async function readMax3CommandFence({ env, row, plan, mode = 'running', reservation = null } = {}) {
   try {
     if (env?.MEL_AUTONOMY_ENGINE !== 'MAX3_ONLY' || env?.MAX3_ASSIGNMENT_ENABLED !== 'true' ||
         env?.MAX3_CODER_ENABLED !== 'true') return denied('MAX3_CODER_DISABLED');
@@ -33,14 +33,21 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
         !Number.isSafeInteger(p.owner_inference_deadline_ms) ||
         (mode === 'result' ? row.status !== 'SUCCEEDED' || !Number.isSafeInteger(row.finished_at) ||
           row.finished_at > p.owner_inference_deadline_ms : p.owner_inference_deadline_ms <= Date.now()) ||
-        !['running', 'result'].includes(mode))
+        !['running', 'result', 'reserve'].includes(mode) || (mode !== 'reserve' && reservation !== null))
       return denied('MAX3_COMMAND_INVALID');
     const db = env.DB;
     const raw = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(p.max3_job_id).first();
     if (!raw || raw.status !== 'MAX3_ASSIGNED' || raw.requested_by !== 'mel-autonomy')
       return denied('MAX3_ASSIGNMENT_REQUIRED');
     const result = JSON.parse(raw.result_json), assignment = result?.max3_assignment;
-    const receipt = isGit ? result?.max3_git : result?.max3_coder;
+    const receiptKey = isGit ? 'max3_git' : 'max3_coder';
+    // Reservation uses the same plan/authority fence as dispatch but checks
+    // the proposed receipt before it exists. An occupied slot is immutable.
+    if (mode === 'reserve' && (!reservation || Object.hasOwn(result || {}, receiptKey) ||
+        reservation.action !== action || !Number.isSafeInteger(reservation.prepared_at) ||
+        reservation.prepared_at > Date.now() || reservation.prepared_at >= reservation.deadline_at))
+      return denied('MAX3_COMMAND_RESERVATION_INVALID');
+    const receipt = mode === 'reserve' ? reservation : result?.[receiptKey];
     const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
     if (!assignment || assignment.owner !== owner || assignment.device_id !== row.device_id ||
         assignment.repository !== String(env.MEL_GITHUB_REPOSITORY || '') ||
@@ -117,4 +124,25 @@ export async function readMax3CommandFence({ env, row, plan, mode = 'running' } 
   } catch {
     return denied('MAX3_COMMAND_AUTHORITY_UNAVAILABLE');
   }
+}
+
+
+// The SQL fence is evaluated against the pre-reservation snapshot in the
+// very UPDATE that records the receipt, not only in the later INSERT.
+export async function persistMax3CommandReceipt({ env, job, receipt, sessionId, planJson } = {}) {
+  try {
+    const plan = JSON.parse(planJson);
+    const row = { id: receipt.command_id, device_id: receipt.device_id, session_id: sessionId, plan_json: planJson };
+    const fence = await readMax3CommandFence({ env, row, plan, mode: 'reserve', reservation: receipt });
+    if (!fence.ok || fence.raw.id !== job.id || fence.raw.updated_at !== job.updated_at ||
+        fence.raw.result_json !== JSON.stringify(job.result_json)) return false;
+    const slot = plan.steps[0].action === 'sovereignty.source_control.max3_audit' ? 'max3_git' : 'max3_coder';
+    const result = await env.DB.prepare(`UPDATE dev_jobs
+      SET result_json=json_set(result_json,'$.${slot}',json(?)),updated_at=?
+      WHERE id=? AND status='MAX3_ASSIGNED' AND updated_at=? AND result_json=?
+        AND json_type(result_json,'$.${slot}') IS NULL ${fence.sql}`)
+      .bind(JSON.stringify(receipt), Math.max(Date.now(), Number(fence.raw.updated_at) + 1),
+        job.id, fence.raw.updated_at, fence.raw.result_json, ...fence.bindings).run();
+    return Number(result?.meta?.changes) === 1;
+  } catch { return false; }
 }
