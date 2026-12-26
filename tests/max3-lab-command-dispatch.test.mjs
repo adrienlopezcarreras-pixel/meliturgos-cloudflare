@@ -7,7 +7,7 @@ import {roadmapCodeMissionContext,roadmapCodeMissionGoal} from '../src/evolution
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
 import {planSha256} from '../src/portability/atomic-dispatch.mjs';
 import {createLabCommandDispatcher,LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
-import {createAuthorizedLabCommandServer} from '../scripts/max3-lab-command-server.mjs';
+import {createAuthorizedLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {randomBytes} from 'node:crypto';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-fixture',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
@@ -122,9 +122,9 @@ test('negative local heartbeat latches STOP, positive heartbeat cannot undo it',
 // path runs only in its dedicated sequential CI step, never a parallel glob.
 test('actual HTTP authenticates and claims canonical MiMo command then records result',{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>fixture(async({db,commandId,run})=>{
  const secret='e5'.repeat(32);
- const server=createAuthorizedLabCommandServer({binding,secret,db,configuration,supervisorAdmitted:async()=>true});
+ const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>true});
  try{
-  await new Promise((ok,fail)=>{server.once('error',fail);server.listen({host:'127.0.0.1',port:17693,exclusive:true},ok);});
+  await listener.start();
   async function send(method,path,bytes=new Uint8Array()){
    const request=await makeLabCommandRequest({binding,secret,nonce:randomBytes(32).toString('hex'),method,path,body:bytes});
    const headers={'x-max3-lab-nonce':request.nonce,'x-max3-lab-issued-at':String(request.issued_at),
@@ -141,5 +141,73 @@ test('actual HTTP authenticates and claims canonical MiMo command then records r
   assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'SUCCEEDED');
   await run('UPDATE max3_lab_command_admission SET enabled=0');
   await assert.rejects(send('GET','/api/computer/v1/commands'));
- }finally{server.closeAllConnections();await new Promise(ok=>server.close(ok));}
+ }finally{await listener.stop();}
+ await assert.rejects(listener.start(),/ONE_SHOT/);
+}));
+
+test('listener refuses startup without independent admission and cannot be rearmed',()=>fixture(async({db})=>{
+ const secret='e5'.repeat(32);
+ let admitted=false;
+ const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>admitted});
+ await assert.rejects(listener.start(),/NOT_ADMITTED/);
+ admitted=true;
+ await await assert.rejects(listener.start(),/ONE_SHOT/);
+ await listener.stop();
+}));
+test('STOP while initial admission is unresolved permanently refuses binding',()=>fixture(async({db})=>{
+ const secret='e5'.repeat(32);
+ let release;
+ const admitted=new Promise(ok=>{release=ok;});
+ const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:()=>admitted});
+ const starting=listener.start();
+ await listener.stop();
+ release(true);
+ await assert.rejects(starting,/NOT_ADMITTED/);
+ await await assert.rejects(listener.start(),/ONE_SHOT/);
+}));
+test('native admission loss closes fixed listener and forbids restart',{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>fixture(async({db})=>{
+ const secret='e5'.repeat(32);
+ let admitted=true;
+ const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>admitted});
+ try{
+  await listener.start();
+  admitted=false;
+  const method='GET',path='/api/computer/v1/commands';
+  const req=await makeLabCommandRequest({binding,secret,nonce:randomBytes(32).toString('hex'),method,path,body:new Uint8Array()});
+  const headers={'x-max3-lab-nonce':req.nonce,'x-max3-lab-issued-at':String(req.issued_at),
+    'x-max3-lab-body-sha256':req.body_sha256,'x-max3-lab-proof':req.proof};
+  await assert.rejects(fetch('http://127.0.0.1:17693'+path,{headers,signal:AbortSignal.timeout(3000)}));
+  await listener.stop();
+  assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+  admitted=true;
+  await await assert.rejects(listener.start(),/ONE_SHOT/);
+  // A fresh TCP connection must fail once the close has been confirmed.
+  await assert.rejects(fetch('http://127.0.0.1:17693'+path,{headers,signal:AbortSignal.timeout(3000)}));
+ }finally{await listener.stop();}
+}));
+
+// An incomplete request cannot extend the lifetime of the admitted listener.
+test('explicit STOP closes an incomplete real HTTP request without consuming a nonce',{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>fixture(async({db})=>{
+ const {createConnection}=await import('node:net');
+ const secret='e5'.repeat(32);
+ let admissionCalls=0,seen; const requestSeen=new Promise(ok=>{seen=ok;});
+ const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>{if(++admissionCalls===3)seen();return true;}});
+ let socket;
+ try{
+  await listener.start();
+  const method='POST',path='/api/computer/v1/heartbeat',bytes=body({remote_access_enabled:true,local_compute_enabled:true});
+  const req=await makeLabCommandRequest({binding,secret,nonce:randomBytes(32).toString('hex'),method,path,body:bytes});
+  socket=createConnection({host:'127.0.0.1',port:17693});
+  await new Promise((ok,fail)=>{socket.once('connect',ok);socket.once('error',fail);});
+  const disconnected=new Promise(ok=>socket.once('close',ok));
+  socket.on('error',()=>{});
+  socket.write([method+' '+path+' HTTP/1.1','Host: 127.0.0.1:17693','Content-Type: application/json; charset=utf-8','Content-Length: '+bytes.length,'X-Max3-Lab-Nonce: '+req.nonce,'X-Max3-Lab-Issued-At: '+req.issued_at,'X-Max3-Lab-Body-Sha256: '+req.body_sha256,'X-Max3-Lab-Proof: '+req.proof,'','{'].join('\r\n'));
+  let timer;
+  try{await Promise.race([requestSeen,new Promise((_,fail)=>{timer=setTimeout(()=>fail(new Error('request not received')),3000);})]);}
+  finally{clearTimeout(timer);}
+  await listener.stop();
+  await disconnected;
+  assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM max3_lab_command_nonces').first()).count,0);
+ }finally{socket?.destroy();await listener.stop();}
 }));
