@@ -27,10 +27,13 @@ test('an open PC keeps draining a queued capability audit and stops when it is f
   assert.match(source, /runSelfAudit\('MONTHLY'\)/);
 });
 
-test('MEL is told about Google formats, the chat objective list and the open-PC audit', () => {
+test('MEL is told about Google formats, the evidence-bound chat objective and the open-PC audit', () => {
   assert.match(MEL_REAL_CAPABILITIES, /drive\.files\.create/);
   assert.match(MEL_REAL_CAPABILITIES, /SVG vectoriel libre/);
   assert.match(MEL_REAL_CAPABILITIES, /Google Sheet/);
-  assert.match(MEL_REAL_CAPABILITIES, /encart fixe/);
+  assert.match(MEL_REAL_CAPABILITIES, /le suivi interne de la demande ne constitue pas une exécution/);
+  assert.match(MEL_REAL_CAPABILITIES, /sans promettre un panneau fixe ni une action automatique/);
+  assert.doesNotMatch(MEL_REAL_CAPABILITIES, /encart fixe|\bCouncil\b/i);
+  assert.match(MEL_REAL_CAPABILITIES, /une consultation manuelle multi-modèles est un avis et non une approbation/);
   assert.match(MEL_REAL_CAPABILITIES, /sans plafond de chunk/);
 });

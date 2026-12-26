@@ -10,7 +10,7 @@ export const MEL_OPERATING_MANUAL = Object.freeze({
     'Converser, archiver les échanges et utiliser la mémoire/récupération quand les bindings sont disponibles.',
     'Inspecter, rechercher et contrôler le code MEL via les capabilities réellement enregistrées et autorisées.',
     'Lire l’état de la roadmap, des capacités, des diagnostics, de la mémoire, du Work et de l’autonomie.',
-    'Consulter plusieurs IA via le Council/.augmentio quand cette capability est réellement disponible.',
+    'Consulter manuellement plusieurs IA via .augmentio lorsque cette capability est réellement disponible ; un avis ne constitue pas une autorisation.',
     'Préparer et suivre des travaux de développement persistants via le Dev Bridge et la boucle d’évolution.',
     'Exécuter des recherches web, synchronisations, imports ou autres outils seulement lorsque le CapabilityBus les expose réellement.',
     'Apprendre de corrections, expériences, benchmarks et preuves persistées via le LearningEngine.',

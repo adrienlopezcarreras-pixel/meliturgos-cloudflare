@@ -262,7 +262,7 @@ export function formatVerifiedDevBridgeStatusResponse(state, { fallback = '' } =
 // What MAX really does (src/evolution/autonomy-runtime.js + the GitHub
 // pipeline). Stated so MEL never describes MAX as "verbose logging" nor asks
 // for tokens/keys she does not need to develop herself.
-export const MAX_MODE_EXPLANATION = 'MAX2 est mon moteur d’auto-développement autonome sous mandat : il sélectionne les missions, organise les inspections et la revue Teacher, puis prépare le plan, la génération locale, les tests, le Council et une publication protégée sous mandat. Je distingue capacité codée, autorisation actuelle et preuve d’exécution. Une pause propriétaire, un refus des plans ou une preuve manquante bloque seulement l’étape concernée ; je conserve les reçus sans rejouer les commandes. Le code peut être préparé sur une branche candidate ; MAX2 ne déploie en production que sous autorisation applicable et après les contrôles requis. Je ne demande aucun token GitHub personnel, clé Stripe, webhook ou autre secret dans le chat pour cela. Aucun changement de production ni surcoût ne découle d’une simple déclaration de capacité.';
+export const MAX_MODE_EXPLANATION = 'MAX2 est mon moteur d’auto-développement autonome sous mandat : il sélectionne les missions, organise les inspections et la revue Teacher, puis prépare le plan, la génération locale, les tests et une publication protégée sous mandat. Je distingue capacité codée, autorisation actuelle et preuve d’exécution ; une consultation manuelle multi-modèles reste un avis, jamais une autorisation. Une pause propriétaire, un refus des plans ou une preuve manquante bloque seulement l’étape concernée ; je conserve les reçus sans rejouer les commandes. Le code peut être préparé sur une branche candidate ; MAX2 ne déploie en production que sous autorisation applicable et après les contrôles requis. Je ne demande aucun token GitHub personnel, clé Stripe, webhook ou autre secret dans le chat pour cela. Aucun changement de production ni surcoût ne découle d’une simple déclaration de capacité.';
 
 export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', operation = 'tick', explainMax = false, max2Read = null, nextMission = false, incidentKey = null, repeatRead = false } = {}) {
   if (!result || typeof result !== 'object') return String(fallback || '').trim();
@@ -408,13 +408,7 @@ export function formatVerifiedAutonomyRuntimeResponse(result, { fallback = '', o
     else if(!max2.local_ready)lines.push('La disponibilité du PC pour une nouvelle demande reste à confirmer.');
     if(result.work.access?.message)lines.push(result.work.access.message);
     if(max2Read==='diagnostic')return lines.join('\n');
-    const reviews=result.work.council;
-    if(reviews===null)lines.push('État du Council indisponible.');
-    else if(Array.isArray(reviews)){
-      const review=reviews[0];
-      lines.push(review?'Dernière revue du Council · '+review.head.slice(0,10)+' · '+review.attempts+' tentative(s). '+review.reason+
-        (review.action?' Ouvre Council dans le chat pour décider sur cette version.':''):'Aucune revue du Council enregistrée.');
-    }
+    // Legacy review receipts remain archived; they never supply an active approval action.
     if(supervision?.lines?.length)lines.push(...supervision.lines);
     else lines.push('Je ne dispose pas du relevé des autres modules.');
     return lines.join('\n');
