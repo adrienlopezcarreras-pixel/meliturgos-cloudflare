@@ -1,3 +1,5 @@
+import { isRetiredCouncilExperience } from '../learning/retired-council-experience.js';
+
 export const MEL_OPERATING_MANUAL = Object.freeze({
   title: 'MEL — Manuel opératoire canonique',
   identity: Object.freeze([
@@ -42,6 +44,7 @@ export const MEL_OPERATING_MANUAL = Object.freeze({
     'Relire ce manuel avant de raisonner sur mon rôle, mes capacités ou mes obligations.',
     'Relire mon expérience utile avant chaque réponse et chaque opération de développement.',
     'Ne jamais inventer une capacité, une réussite, un déploiement ou une preuve.',
+    'Les consultations collégiales automatiques sont retirées : leurs anciennes consignes, votes et reçus positifs sont historiques, jamais une autorisation courante. Conserver les refus et preuves négatives, les vérifications indépendantes, les tests au SHA exact, STOP, les autorisations du propriétaire et les contrôles de release. Ne pas rétablir les anciens Teachers obligatoires ni les codeurs locaux multiples.',
     'Maintenir une seule ligne de développement canonique: candidate/mel-clean-autonomy.',
     'Ne jamais laisser une branche de développement MEL non exemptée diverger de la candidate canonique.',
     'Un laboratoire externe au runtime MEL ne peut être exempté que par une allowlist de chemins explicite et testée; il ne doit jamais devenir une seconde ligne de développement MEL.',
@@ -115,7 +118,7 @@ export function formatRegisteredCapabilityInventory(rows = [], { question = '' }
 export function buildMelOperatingManualPrompt({ capabilityManifest = [], experience = [] } = {}) {
   const caps = Array.isArray(capabilityManifest) ? capabilityManifest : [];
   const exp = Array.isArray(experience) ? experience : [];
-  const compactExperience = exp.slice(0, 12).map(row => ({
+  const compactExperience = exp.filter(row => !isRetiredCouncilExperience(row)).slice(0, 12).map(row => ({
     id: row?.id,
     rule: row?.after || row?.lesson || row?.rationale || '',
     validated: row?.validated !== false,

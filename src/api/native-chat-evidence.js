@@ -4,6 +4,7 @@ import { createToolLeakFilter } from './chat-stream.js';
 import { codeObservation, currentCodeObservations } from './response-quality.js';
 import { MentorMemoryRepository } from '../learning/mentor-memory.js';
 import { LearningEngine } from '../learning/learning-engine.js';
+import { isRetiredCouncilExperience } from '../learning/retired-council-experience.js';
 import { MEL_RUNTIME_OPERATING_EXPERIENCE } from '../learning/runtime-operating-experience.js';
 import { inferChatMediaCapability } from './chat-media-intent.js';
 import { stripLeakedToolCalls } from './agent-tools.js';
@@ -143,7 +144,7 @@ export function selectRelevantOperationalExperience(goal, corrections = [], cont
   const merged = [];
   for (const row of [...(Array.isArray(contextual) ? contextual : []), ...(Array.isArray(corrections) ? corrections : [])]) {
     const id = String(row?.id || '');
-    if (!id || merged.some(x => String(x?.id || '') === id)) continue;
+    if (!id || isRetiredCouncilExperience(row) || merged.some(x => String(x?.id || '') === id)) continue;
     merged.push(row);
   }
   const scored = merged.map(row => {

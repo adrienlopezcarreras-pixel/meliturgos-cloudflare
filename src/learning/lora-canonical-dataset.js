@@ -1,7 +1,8 @@
 import { BOOTSTRAP_CORRECTIONS } from './bootstrap-corrections.js';
+import { isRetiredCouncilExperience } from './retired-council-experience.js';
 
 export const CANONICAL_LORA_LESSON_COUNT = 50; // minimum floor; no upper limit
-export const CANONICAL_LORA_DATASET_VERSION = 'mel-canonical-lora-50-v1';
+export const CANONICAL_LORA_DATASET_VERSION = 'mel-canonical-lora-50-v2';
 
 function clean(value, max = 12000) {
   const text = String(value ?? '').trim();
@@ -9,7 +10,7 @@ function clean(value, max = 12000) {
 }
 
 export function canonicalLoraLessons() {
-  const lessons = BOOTSTRAP_CORRECTIONS.filter((row) => row?.validated === true && Number(row?.quality || 0) >= 0.65);
+  const lessons = BOOTSTRAP_CORRECTIONS.filter((row) => row?.validated === true && Number(row?.quality || 0) >= 0.65 && !isRetiredCouncilExperience(row));
   if (lessons.length < CANONICAL_LORA_LESSON_COUNT) {
     const error = new Error(`CANONICAL_LORA_LESSON_COUNT_BELOW_MINIMUM:${lessons.length}:${CANONICAL_LORA_LESSON_COUNT}`);
     error.code = 'CANONICAL_LORA_LESSON_COUNT_BELOW_MINIMUM';

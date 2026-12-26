@@ -8,7 +8,7 @@ import { request } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { startLabPairingListener, LAB_WINDOWS_UNUSED_ENV } from '../scripts/max3-lab-local-runtime.mjs';
+import { startLabPairingListener, provisionLabDatabase, LAB_WINDOWS_UNUSED_ENV } from '../scripts/max3-lab-local-runtime.mjs';
 import { acceptLabPairingProof, verifyLabPairingReceipt, makeLabPairingReconciliation,
   makeLabHaltedStatusRequest, verifyLabHaltedStatus, LAB_PAIRING_TABLE_SQL } from '../src/max3/lab-pairing.js';
 
@@ -630,4 +630,38 @@ test('provisioning refuses an aliased laboratory root without writing into its t
     MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_SOURCE_SHA:f.ticket.source_sha},encoding:'utf8',timeout:10000});
   assert.equal(result.status,1);
   assert.deepEqual(readdirSync(join(target,'worker')),[]);
+});
+
+
+test('offline provisioning rolls back if an ancestor directory is replaced before commit',
+  {skip:process.platform==='win32'?'open SQLite directory rename is platform-dependent':false}, t=>{
+  const f=fixture(t);
+  const ancestor=join(f.dir,'ancestor'), previous=join(f.dir,'previous');
+  const root=join(ancestor,'MEL-Max3-Lab'),worker=join(root,'worker');
+  mkdirSync(worker,{recursive:true});
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  let swapped=false;
+  const prepare=DatabaseSync.prototype.prepare;
+  t.mock.method(DatabaseSync.prototype,'prepare',function(sql){
+    const statement=prepare.call(this,sql);
+    if(sql.startsWith('INSERT INTO max3_lab_database_identity(singleton')){
+      const run=statement.run.bind(statement);
+      statement.run=(...args)=>{
+        const result=run(...args);
+        renameSync(ancestor,previous);
+        mkdirSync(ancestor);
+        renameSync(join(previous,'MEL-Max3-Lab'),root);
+        swapped=true;
+        return result;
+      };
+    }
+    return statement;
+  });
+  assert.throws(()=>provisionLabDatabase({databasePath,labId,sourceSha:f.ticket.source_sha}),
+    /MAX3_LAB_LOCAL_PROVISION_PATH_INVALID/);
+  assert.equal(swapped,true);
+  t.mock.restoreAll();
+  const db=new DatabaseSync(databasePath,{readOnly:true});
+  try{assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all(),[]);}
+  finally{db.close();}
 });
