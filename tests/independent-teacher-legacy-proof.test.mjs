@@ -13,7 +13,7 @@ const request={type:'MEL_TEACHER_REVIEW_REQUEST',version:2,request_id:'req-1',ta
 function teacher(transform=x=>x){
  let calls=0;
  const env={MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED:'true',MEL_INDEPENDENT_TEACHER_PUBLIC_JWK:JSON.stringify(jwk),MEL_INDEPENDENT_TEACHER_KEY_SHA256:keySha256,MEL_INDEPENDENT_TEACHER_SERVICE:{async fetch(url,opt){
-  calls++;assert.equal(url,'https://teacher.internal/v1/review');assert.equal(opt.redirect,'error'); const digest=await receiptSha256(new TextEncoder().encode(opt.body));
+  calls++;assert.equal(url,'https://teacher.internal/v1/review');assert.equal(opt.redirect,'manual'); const digest=await receiptSha256(new TextEncoder().encode(opt.body));
   assert.equal(opt.headers['x-mel-request-sha256'],digest);
   let p=transform({schema:'mel.teacher.independent-exchange/v1',key_sha256:keySha256,request_id:'req-1',target_sha:sha,request_sha256:digest,verdict:'APPROVE_PLAN',feedback:'reviewed',evidence_sha256:hex,issued_at:now,expires_at:now+60_000});
   p.signature=await sign(independentTeacherSigningTuple(p));return Response.json(p);
@@ -66,4 +66,10 @@ test('offline legacy CLI verifies supplied evidence but never authorizes promoti
   run=spawnSync(process.execPath,[cli,evidence,anchor],{encoding:'utf8'});
   assert.equal(run.status,1);assert.equal(JSON.parse(run.stderr).promotion_allowed,false);
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('teacher redirects are never followed or accepted',async()=>{
+ const t=teacher();let calls=0;
+ t.env.MEL_INDEPENDENT_TEACHER_SERVICE.fetch=async (url,opt)=>{calls++;assert.equal(opt.redirect,'manual');return new Response(null,{status:302,headers:{location:'https://untrusted.invalid'}});};
+ await assert.rejects(requestIndependentTeacherReview({env:t.env,request}),{code:'TEACHER_EXCHANGE_RESPONSE_INVALID'});
+ assert.equal(calls,1);
 });

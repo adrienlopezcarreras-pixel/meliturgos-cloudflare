@@ -66,7 +66,7 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
       controller.signal.throwIfAborted();
       const response=await service.fetch('https://teacher.internal/v1/review',{
         method:'POST',headers:{'content-type':'application/json','x-mel-request-sha256':digest},body,
-        signal:controller.signal,redirect:'error'
+        signal:controller.signal,redirect:'manual'
       });
       const r=await boundedResponse(response,controller.signal);
       if(!sameReceiptKeys(r,FIELDS)||r.schema!==DOMAIN||r.key_sha256!==keySha256||
