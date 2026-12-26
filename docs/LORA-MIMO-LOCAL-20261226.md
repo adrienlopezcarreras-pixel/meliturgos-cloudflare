@@ -1,0 +1,38 @@
+# MEL — adaptation du module LoRA au modèle MiMo (lot 1)
+
+**IN_PROGRESS — entraînement et activation non qualifiés.** Directive obligatoire :
+[WORKERS_AI_DEPRECATION_20261106.md](WORKERS_AI_DEPRECATION_20261106.md).
+
+## Identité du modèle et transition
+
+- Runtime Windows observé le 26/12/2026 : `mimo-v2.6:9b-q4_K_M`, manifest SHA-256 `cc58eacf0e3e4a96556657fe6f29c80ca38401bf242eec83f4eee074dd02bc86`, format GGUF, famille qwen35. Reçu Companion `d30edd1f-a05d-4169-89e4-1d52c892271f` (déclaré par le poste, non attesté indépendamment).
+- Le [tag Ollama](https://ollama.com/library/mimo-v2.6:9b-q4_K_M) indique le [checkpoint source épinglé](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B/tree/1f09ddcc1a0ea45751ae0dfe2af20d533168c46f) dans [son blob de licence](https://ollama.com/library/mimo-v2.6:9b-q4_K_M/blobs/607f82dcb20b). Le [modèle Xiaomi](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B) est distillé de Qwen3.5-9B (MIT).
+- Le GGUF est réservé à l'inférence. Le prochain entraînement utilise les poids safetensors du snapshot source exact, jamais le GGUF ni un ancien adaptateur Mistral/Qwen3-14B. Les anciens corpus et artefacts sont conservés sans transfert de poids.
+- Un seul trainer existant : `scripts/train-qwen3-lora.py`, option `--model-profile mimo`; le profil historique reste inchangé pour les workflows anciens. Le plan Cloudflare ne qualifie pas un adaptateur local : aucune activation de ce dernier n'est admise par les gardes historiques.
+- Le heartbeat configuré avec `MEL_LORA_TRAINING_PROFILE=mimo` ne lance ni ne reprend Kaggle : état `MIMO_LOCAL_TRAINING_REQUIRED`. Profil inconnu refusé. Ne changer cette configuration lors de la release qu'après réconciliation des autres PR ; pas de changement de configuration de production dans ce lot.
+
+## Prévol sans GPU, sans téléchargement
+
+Constituer un corpus d'au moins 50 exemples uniques, validés et licenciés, provenant du LearningEngine/trainingBundle et des corrections MEL réellement admises. Conserver séparément au moins 5 exemples de test avec réponses de référence, non réutilisés pour l'entraînement. Le corpus de 16 + 8 prompts initial n'atteint pas ce seuil : ne pas le gonfler par duplication. Manifeste : `dataset_sha256`, `sources`, `license_review_passed: true`, `eval_dataset_sha256`, `eval_sources`, `eval_license_review_passed: true`, chaque source portant id/révision/licence exacts.
+
+```powershell
+py -3.10 scripts/train-qwen3-lora.py --model-profile mimo --dataset train.jsonl --eval-dataset eval.jsonl --manifest sources.json --output candidate-mimo --dry-run
+```
+
+Le prévol retourne `TRAINING_PLAN_VALIDATED_UNTRAINED`; il ne crée ni adaptateur ni répertoire de sortie. Il détecte notamment les mêmes prompts utilisateur entre corpus et holdout.
+
+## Qualification avant un premier gradient réel
+
+1. Vérifier la disponibilité exclusive du GPU et la compatibilité effective ROCm/PyTorch, bitsandbytes NF4, PEFT, Transformers Qwen3.5 avec une version Python supportée ; aucune substitution CPU ni coût cloud.
+2. Préparer en cache local le snapshot complet épinglé (environ 18,8 Go). Valider l'intégrité de ses poids, tokenizer et template. Le trainer MiMo n'autorise aucun téléchargement implicite et refuse la mauvaise architecture ou un backend sans BF16 ; seuil conservateur de 10 Gio GPU libres, à qualifier.
+3. Vérifier l'encodage du chat template **réel**, les couches d'attention texte q/v ciblées et le gel des autres paramètres, en particulier la vision. Le masquage de labels doit exclure le prompt ; si le préfixe diffère ou la séquence dépasse le budget, refuser au lieu de tronquer.
+4. Dans un environnement autorisé et isolé, exécuter le même trainer sans `--dry-run` avec `--max-steps 1 --max-length 512 --rank 8 --alpha 16`, sortie neuve. Exiger une étape, pertes finies, adapter/config et leurs SHA-256. Cette preuve n'est pas une qualification du runtime.
+5. Mesurer les benchmarks métier MEL contre la même base et un holdout indépendant. Qualifier la conversion/merge et le runtime candidat Ollama sous un tag distinct à provenance exacte (la compatibilité d'un adaptateur PEFT MiMo avec l'API ADAPTER n'est pas établie). Aucune activation automatique ; préserver base, arrêt, consentements, mécanisme de retour et politique zéro surcoût.
+6. Raccorder le dispatch Companion, le registre LearningEngine et l'UI LoRA existante au reçu local vérifié. Réconcilier la chaîne legacy sans effacer son historique. Aucun lancement de MAX3 ni laboratoire, aucune fusion/deploy.
+
+## Preuves du lot
+
+- Contrats CPU du trainer historique et MiMo : dry run, hash du holdout, chevauchement, périmètre des cibles et labels, refus de troncature.
+- Tests heartbeat : sélection MiMo ou profil inconnu ne lance aucun workflow legacy et ne prend aucun bail d'écriture. Préserve blocage preview et désactivation des entraînements programmés.
+- CI intégrée et test GPU sur poste réel encore ouverts. Les fixtures ne sont pas un apprentissage des poids ni une preuve de compatibilité d'activation.
+- XP MEL : NON (règles existantes de compatibilité runtime et preuve d'une étape réelle).
