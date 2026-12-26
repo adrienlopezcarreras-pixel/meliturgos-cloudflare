@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker,{acceptLabPairingProof,createLabPairingService,verifyLabPairingReceipt} from '../src/max3/lab-pairing.js';
+import worker,{acceptLabPairingProof,createLabPairingService,makeLabPairingReconciliation,verifyLabPairingReceipt} from '../src/max3/lab-pairing.js';
 import {isReservedLabComputerId,LAB_DEVICE_ID} from '../src/max3/lab-device-identity.js';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
 
@@ -152,4 +152,78 @@ test('actual ordinary pairing and device-auth functions reject lab ids before th
   assert.equal(a.response.status,403);
   const b=await funcs.pair(new Request('https://production.example',{method:'POST',body:JSON.stringify({computer_id:'max3-lab-01',pair_code:'fixture'})}),{});
   assert.equal(b.status,403);
+});
+
+
+test('lost confirmation is reconciled by one authenticated read, never by replaying the write',async t=>{
+  const {db,service,now}=setup(t);
+  const challenge='77'.repeat(32);
+  const request=await makeLabPairingReconciliation({secret,ticket,challenge,now:now()});
+  const initial=await makeConfirmation(service,ticket,now);
+  // A read against a DB not yet initialized cannot establish absence and
+  // must not create even an empty table.
+  await assert.rejects(service.reconcile(request));
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_devices'").first()).n,0);
+  const original=await service.confirm(initial.body);
+  const before=await db.prepare('SELECT * FROM computer_devices').first();
+  const originalReceipt=await db.prepare('SELECT * FROM max3_lab_pairing_receipts').first();
+  const prepare=db.prepare.bind(db);
+  const batch=db.batch;
+  let reads=0;
+  db.prepare=sql=>{assert.match(sql,/^SELECT /);reads++;return prepare(sql);};
+  db.batch=()=>assert.fail('reconciliation cannot batch writes');
+  const recovered=await service.reconcile(request);
+  assert.equal(reads,1);
+  assert.equal(await verifyLabPairingReceipt({secret,ticket,receipt:recovered,reconciliationNonce:challenge,now:now()}),true);
+  assert.equal(recovered.reconciliation_nonce,challenge);
+  for(const [proof,expected] of [[original,challenge],[recovered,'88'.repeat(32)],[recovered,undefined]]) {
+    await assert.rejects(verifyLabPairingReceipt({secret,ticket,receipt:proof,reconciliationNonce:expected,now:now()}));
+  }
+  await assert.rejects(service.reconcile({...request,reconciliation:initial.body.confirmation}),{code:'MAX3_LAB_PAIRING_RECONCILIATION_INVALID'});
+  await assert.rejects(service.reconcile({...request,reconciliation_nonce:'88'.repeat(32)}),{code:'MAX3_LAB_PAIRING_RECONCILIATION_INVALID'});
+  assert.equal(reads,1,'bad proofs never touch SQL');
+  assert.deepEqual(await prepare('SELECT * FROM computer_devices').first(),before);
+  assert.deepEqual(await prepare('SELECT * FROM max3_lab_pairing_receipts').first(),originalReceipt);
+  db.prepare=prepare;db.batch=batch;
+  for(const change of [
+    "UPDATE computer_devices SET halted=0",
+    "UPDATE computer_devices SET last_seen_at=999",
+    `UPDATE computer_devices SET capabilities='["run"]'`,
+    `UPDATE computer_devices SET allowed_apps='["cmd"]'`,
+    "UPDATE computer_devices SET metadata='{}'",
+    "UPDATE computer_devices SET token_hash='changed'",
+    "UPDATE max3_lab_pairing_receipts SET nonce='changed'",
+  ]) {
+    await db.prepare(change).run();
+    await assert.rejects(service.reconcile(request),{code:'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED'});
+    await db.prepare('UPDATE computer_devices SET halted=?,last_seen_at=?,capabilities=?,allowed_apps=?,metadata=?,token_hash=?')
+      .bind(before.halted,before.last_seen_at,before.capabilities,before.allowed_apps,before.metadata,before.token_hash).run();
+    await db.prepare('UPDATE max3_lab_pairing_receipts SET nonce=?').bind(originalReceipt.nonce).run();
+  }
+  const expired=createLabPairingService({labDb:db,configured:config,secret,now:()=>ticket.expires_at});
+  await assert.rejects(expired.reconcile(request),{code:'MAX3_LAB_PAIRING_IDENTITY_OR_EXPIRY_INVALID'});
+  await db.prepare('DELETE FROM computer_devices').run();
+  await assert.rejects(service.reconcile(request),{code:'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED'});
+});
+
+test('read-only HTTP reconciliation rejects old receipts and claims without fresh challenge',async t=>{
+  const {db}=setup(t);
+  const live={...config,expires_at:Date.now()+60_000};
+  const env={MAX3_LAB_PAIRING_ENABLED:'true',LAB_DB:db,
+    MAX3_LAB_PAIRING_ID:live.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:live.device_id,
+    MAX3_LAB_PAIRING_SOURCE_SHA:live.source_sha,MAX3_LAB_PAIRING_EXPIRES_AT:String(live.expires_at),
+    MAX3_LAB_PAIRING_SECRET:secret};
+  const scope={...live,nonce:ticket.nonce};
+  const post=(route,body)=>worker.fetch(new Request('http://127.0.0.1:17693/api/max3/lab/pairing/'+route,
+     {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),env);
+  const request=await makeLabPairingReconciliation({secret,ticket:scope,challenge:'99'.repeat(32)});
+  assert.equal((await post('reconcile',request)).status,503);
+  const proof=await (await post('proof',scope)).json();
+  const local=await acceptLabPairingProof({secret,ticket:scope,proof:proof.proof});
+  const confirmed=await post('confirm',{...scope,confirmation:local.confirmation});
+  assert.equal(confirmed.status,200);
+  assert.equal((await post('reconcile',{...scope,reconciliation:local.confirmation})).status,400);
+  const response=await post('reconcile',request);
+  assert.equal(response.status,200);
+  assert.equal(await verifyLabPairingReceipt({secret,ticket:scope,receipt:await response.json(),reconciliationNonce:request.reconciliation_nonce}),true);
 });

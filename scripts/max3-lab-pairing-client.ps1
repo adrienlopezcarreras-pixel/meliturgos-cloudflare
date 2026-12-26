@@ -22,21 +22,26 @@ function Assert-Max3LabPairingTicket($Ticket, [long]$Now) {
   }
 }
 
-function Get-Max3LabPairingTranscript($Ticket, [string]$Purpose, [long]$Now) {
+function Get-Max3LabPairingTranscript($Ticket, [string]$Purpose, [long]$Now, [string]$Challenge='') {
   Assert-Max3LabPairingTicket $Ticket $Now
-  if ($Purpose -cnotin @('worker-proof','device-confirmation','device-token','worker-confirmed-halted','dpapi-token-envelope')) {
+  if ($Purpose -cnotin @('worker-proof','device-confirmation','device-reconcile','device-token','worker-confirmed-halted','worker-reconciled-halted','dpapi-token-envelope')) {
     throw 'MAX3_LAB_PAIRING_PURPOSE_INVALID'
   }
+  if ($Purpose -cin @('device-reconcile','worker-reconciled-halted')) {
+    if ($Challenge -cnotmatch '\A[a-f0-9]{64}\z') { throw 'MAX3_LAB_PAIRING_RECONCILIATION_CHALLENGE_INVALID' }
+  } elseif ($Challenge -cne '') { throw 'MAX3_LAB_PAIRING_RECONCILIATION_CHALLENGE_INVALID' }
   # The validated fields contain only ASCII hex/id characters. Generate the
   # exact compact JSON array, independent of JSON serializer escape settings.
   $expiry = ([long]$Ticket.expires_at).ToString([Globalization.CultureInfo]::InvariantCulture)
   $transcript = '["mel.max3.lab-pairing/v1","http://127.0.0.1:17693","' + $Purpose + '","' +
     $Ticket.pairing_id + '","' + $Ticket.device_id + '","' + $Ticket.source_sha + '",' +
-    $expiry + ',"' + $Ticket.nonce + '"]'
+    $expiry + ',"' + $Ticket.nonce + '"'
+  if ($Challenge -cne '') { $transcript += ',"'+$Challenge+'"' }
+  $transcript += ']'
   return ,([Text.Encoding]::UTF8.GetBytes($transcript))
 }
 
-function Get-Max3LabPairingHmac($Ticket, [byte[]]$Secret, [string]$Purpose, [long]$Now) {
+function Get-Max3LabPairingHmac($Ticket, [byte[]]$Secret, [string]$Purpose, [long]$Now, [string]$Challenge='') {
   if ($null -eq $Secret -or $Secret.Length -ne 32) { throw 'MAX3_LAB_PAIRING_SECRET_REQUIRED' }
   $nonzero = 0
   foreach ($b in $Secret) { $nonzero = $nonzero -bor [int]$b }
@@ -44,7 +49,7 @@ function Get-Max3LabPairingHmac($Ticket, [byte[]]$Secret, [string]$Purpose, [lon
   $mac = New-Object Security.Cryptography.HMACSHA256
   try {
     $mac.Key = $Secret
-    return ,($mac.ComputeHash((Get-Max3LabPairingTranscript $Ticket $Purpose $Now)))
+    return ,($mac.ComputeHash((Get-Max3LabPairingTranscript $Ticket $Purpose $Now $Challenge)))
   } finally { $mac.Dispose() }
 }
 
@@ -52,9 +57,9 @@ function ConvertTo-Max3LabHex([byte[]]$Bytes) {
   return [BitConverter]::ToString($Bytes).Replace('-','').ToLowerInvariant()
 }
 
-function Test-Max3LabPairingProof($Ticket, [byte[]]$Secret, [string]$Purpose, $Proof, [long]$Now) {
+function Test-Max3LabPairingProof($Ticket, [byte[]]$Secret, [string]$Purpose, $Proof, [long]$Now, [string]$Challenge='') {
   if ($Proof -isnot [string] -or $Proof -cnotmatch '\A[a-f0-9]{64}\z') { return $false }
-  $expected = Get-Max3LabPairingHmac $Ticket $Secret $Purpose $Now
+  $expected = Get-Max3LabPairingHmac $Ticket $Secret $Purpose $Now $Challenge
   $diff=0
   try {
     for ($i=0; $i -lt 32; $i++) {
@@ -85,13 +90,18 @@ function Get-Max3LabCredentialEntropy($Ticket, [long]$Now) {
   finally { $sha.Dispose() }
 }
 
-function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long]$Now) {
+function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long]$Now, [string]$Challenge='') {
   Assert-Max3LabPairingTicket $Ticket $Now
+  $purpose='worker-confirmed-halted'
+  if ($Challenge -cne '') {
+    if ($Receipt.reconciliation_nonce -cne $Challenge) { throw 'MAX3_LAB_PAIRING_RECEIPT_INVALID' }
+    $purpose='worker-reconciled-halted'
+  } elseif ($null -ne $Receipt.reconciliation_nonce) { throw 'MAX3_LAB_PAIRING_RECEIPT_INVALID' }
   if ($Receipt.ok -isnot [bool] -or -not $Receipt.ok -or $Receipt.schema -cne 'mel.max3.lab-pairing/v1' -or
       $Receipt.pairing_id -cne $Ticket.pairing_id -or $Receipt.device_id -cne $Ticket.device_id -or
       $Receipt.source_sha -cne $Ticket.source_sha -or $Receipt.status -cne 'PAIRED_HALTED' -or
       $Receipt.activation_allowed -isnot [bool] -or $Receipt.activation_allowed -or
-      -not (Test-Max3LabPairingProof $Ticket $Secret 'worker-confirmed-halted' $Receipt.receipt_proof $Now)) {
+      -not (Test-Max3LabPairingProof $Ticket $Secret $purpose $Receipt.receipt_proof $Now $Challenge)) {
     throw 'MAX3_LAB_PAIRING_RECEIPT_INVALID'
   }
   Add-Type -AssemblyName System.Security
@@ -108,7 +118,7 @@ function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long
       schema='mel.max3.lab-credential/v1'; scope='MAX3_LAB'; server_url='http://127.0.0.1:17693'
       pairing_id=$Ticket.pairing_id; computer_id=$Ticket.device_id; source_sha=$Ticket.source_sha
       pairing_nonce=$Ticket.nonce; pairing_expires_at=$Ticket.expires_at
-      receipt_proof=$Receipt.receipt_proof; token_protected=[Convert]::ToBase64String($protected)
+      receipt_proof=$Receipt.receipt_proof; reconciliation_nonce=$Challenge; token_protected=[Convert]::ToBase64String($protected)
       remote_access_enabled=$false; local_compute_enabled=$false; allowed_apps=@(); allowed_paths=@()
       activation_allowed=$false
     }
@@ -120,7 +130,7 @@ function New-Max3LabCredentialEnvelope($Ticket, [byte[]]$Secret, $Receipt, [long
 }
 
 function Invoke-Max3LabPairingJson([string]$Path, $Body) {
-  if ($Path -cnotin @('/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm')) {
+  if ($Path -cnotin @('/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile')) {
     throw 'MAX3_LAB_PAIRING_ROUTE_REFUSED'
   }
   Add-Type -AssemblyName System.Net.Http
@@ -160,4 +170,26 @@ function Invoke-Max3LabPairingClient($Ticket, [byte[]]$Secret) {
     # A separate read-only reconciliation of the lab DB is required.
     throw 'MAX3_LAB_PAIRING_CONFIRM_UNCONFIRMED_DO_NOT_RETRY'
   }
+}
+
+# Explicit read-only recovery. Never invoked by the confirmation catch block.
+# Failure or ticket expiration is still unconfirmed, never permission to pair.
+function Resolve-Max3LabPairingClient($Ticket, [byte[]]$Secret) {
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  Assert-Max3LabPairingTicket $Ticket $now
+  $random=New-Object byte[] 32
+  $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($random); $challenge=ConvertTo-Max3LabHex $random }
+  finally { [Array]::Clear($random,0,$random.Length); $rng.Dispose() }
+  $proof=Get-Max3LabPairingHmac $Ticket $Secret 'device-reconcile' $now $challenge
+  try {
+    $body=@{}
+    foreach ($name in $Ticket.Keys) { $body[$name]=$Ticket[$name] }
+    $body.reconciliation_nonce=$challenge
+    $body.reconciliation=ConvertTo-Max3LabHex $proof
+    $receipt=Invoke-Max3LabPairingJson '/api/max3/lab/pairing/reconcile' $body
+    return (New-Max3LabCredentialEnvelope $Ticket $Secret $receipt ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $challenge)
+  } catch {
+    throw 'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED_DO_NOT_RETRY'
+  } finally { [Array]::Clear($proof,0,$proof.Length) }
 }

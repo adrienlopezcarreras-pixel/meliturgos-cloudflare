@@ -7,6 +7,7 @@ import worker from '../../src/max3/lab-pairing.js';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 
 const db=sqliteD1();
+const recovery=process.argv[3]==='recover';
 const sourceSha='22'.repeat(20), pairingId='11'.repeat(16), deviceId='max3-lab-fixture';
 const expires=Date.now()+120_000, secret='ab'.repeat(32);
 const env={LAB_DB:db,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_LAB_PAIRING_ID:pairingId,
@@ -32,6 +33,15 @@ const server=createServer(async (req,res)=>{
     const response=await worker.fetch(new Request('http://127.0.0.1:17693'+req.url,{
       method:'POST',headers:{'content-type':req.headers['content-type']},body,
     }),env);
+    if(recovery && req.url.endsWith('/confirm')) {
+      // The worker has committed; simulate loss of the success response.
+      // No new confirmation must be sent by the client.
+      assert.equal(response.status,200);
+      await response.text();
+      res.writeHead(503,{'content-type':'application/json'});
+      res.end('{"ok":false}');
+      return;
+    }
     res.writeHead(response.status,Object.fromEntries(response.headers));
     res.end(await response.text());
   } catch(error) {
@@ -49,7 +59,7 @@ try {
   const result=await new Promise((resolve,reject)=>{
     child=spawn(process.argv[2]||'powershell.exe',['-NoProfile','-NonInteractive','-File',
       fileURLToPath(new URL('./companion-lab-pairing-smoke.ps1',import.meta.url))],
-      {env:{...process.env,MAX3_LAB_FIXTURE_EXPIRES_AT:String(expires)},windowsHide:true});
+      {env:{...process.env,MAX3_LAB_FIXTURE_EXPIRES_AT:String(expires),MAX3_LAB_FIXTURE_RECOVER:recovery?'1':'0'},windowsHide:true});
     let stdout='',stderr='';
     const timer=setTimeout(()=>{child.kill();reject(new Error('MAX3_LAB_WINDOWS_FIXTURE_TIMEOUT'));},45_000);
     child.once('error',error=>{clearTimeout(timer);reject(error);});
@@ -62,7 +72,8 @@ try {
   assert.match(result.stdout,/^MAX3_LAB_PAIRING_FIXTURE_OK\s*$/m);
   const localHash=result.stdout.match(/^MAX3_LAB_PAIRING_TOKEN_HASH=([a-f0-9]{64})\s*$/m)?.[1];
   assert.ok(localHash,'DPAPI token hash missing');
-  assert.deepEqual(requests,['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm']);
+  assert.deepEqual(requests,['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm',
+    ...(recovery?['/api/max3/lab/pairing/reconcile']:[])]);
   const row=await db.prepare('SELECT * FROM computer_devices').first();
   assert.equal(row.id,deviceId);
   assert.equal(row.token_hash,localHash);
@@ -78,7 +89,7 @@ try {
   assert.equal(receipt.token_hash,localHash);
   assert.equal(receipt.source_sha,sourceSha);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').first()).n,1);
-  console.log('MAX3_LAB_PAIRING_WINDOWS_HTTP_DPAPI_OK');
+  console.log(recovery?'MAX3_LAB_PAIRING_WINDOWS_RECONCILIATION_OK':'MAX3_LAB_PAIRING_WINDOWS_HTTP_DPAPI_OK');
 } finally {
   if(child && child.exitCode===null) child.kill();
   if(server.listening) {

@@ -45,7 +45,21 @@ Assert-FixtureDenied { Invoke-Max3LabPairingJson '/api/computer/pair' @{} }
 # Real local HTTP service and disposable SQLite database from the Node fixture.
 $ticket.expires_at=[long]$env:MAX3_LAB_FIXTURE_EXPIRES_AT
 try {
-  $envelope=Invoke-Max3LabPairingClient $ticket $secret
+  if ($env:MAX3_LAB_FIXTURE_RECOVER -ceq '1') {
+    $uncertain=$false
+    try { $null=Invoke-Max3LabPairingClient $ticket $secret }
+    catch {
+      if ($_.Exception.Message -cne 'MAX3_LAB_PAIRING_CONFIRM_UNCONFIRMED_DO_NOT_RETRY') { throw }
+      $uncertain=$true
+    }
+    if (-not $uncertain) { throw 'MAX3_LAB_FIXTURE_LOST_RECEIPT_NOT_DETECTED' }
+    # Explicit separate read; no retry and no pairing operation here.
+    $envelope=Resolve-Max3LabPairingClient $ticket $secret
+    if ($envelope.reconciliation_nonce -cnotmatch '\A[a-f0-9]{64}\z') { throw 'MAX3_LAB_FIXTURE_RECOVERY_CHALLENGE_MISSING' }
+  } else {
+    $envelope=Invoke-Max3LabPairingClient $ticket $secret
+    if ($envelope.reconciliation_nonce -cne '') { throw 'MAX3_LAB_FIXTURE_UNEXPECTED_RECOVERY' }
+  }
   if ($envelope.schema -cne 'mel.max3.lab-credential/v1' -or
       $envelope.scope -cne 'MAX3_LAB' -or $envelope.computer_id -cne $ticket.device_id -or
       $envelope.source_sha -cne $ticket.source_sha -or

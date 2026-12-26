@@ -88,6 +88,9 @@ jobs:
       - name: Test isolated pairing protocol and Windows DPAPI envelope
         shell: powershell
         run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe
+      - name: Test lost pairing receipt recovery without resubmitting confirmation
+        shell: powershell
+        run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe recover
       - name: Select Windows runtime, fence and journal scope
         id: scope
         env:

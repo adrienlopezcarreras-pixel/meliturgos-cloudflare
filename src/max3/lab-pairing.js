@@ -28,8 +28,14 @@ function validate(t,now) {
   return t;
 }
 
-function transcript(t,purpose) {
-  return enc.encode(JSON.stringify([SCHEMA,ORIGIN,purpose,...fields.map(k=>t[k])]));
+function transcript(t,purpose,challenge) {
+  const values=[SCHEMA,ORIGIN,purpose,...fields.map(k=>t[k])];
+  if(challenge!==undefined) values.push(challenge);
+  return enc.encode(JSON.stringify(values));
+}
+function validateChallenge(challenge) {
+  if(typeof challenge!=='string' || !HEX_64.test(challenge))
+    throw fail('MAX3_LAB_PAIRING_RECONCILIATION_CHALLENGE_INVALID',403);
 }
 
 async function key(secret) {
@@ -38,12 +44,12 @@ async function key(secret) {
   return crypto.subtle.importKey('raw',bytes(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 }
 
-async function sign(secret,t,purpose) {
-  return crypto.subtle.sign('HMAC',await key(secret),transcript(t,purpose));
+async function sign(secret,t,purpose,challenge) {
+  return crypto.subtle.sign('HMAC',await key(secret),transcript(t,purpose,challenge));
 }
-async function verify(secret,t,purpose,proof) {
+async function verify(secret,t,purpose,proof,challenge) {
   return typeof proof==='string' && HEX_64.test(proof) &&
-    crypto.subtle.verify('HMAC',await key(secret),bytes(proof),transcript(t,purpose));
+    crypto.subtle.verify('HMAC',await key(secret),bytes(proof),transcript(t,purpose,challenge));
 }
 
 // Client-side contract: accept a proof only for the exact operator-provided
@@ -62,19 +68,29 @@ export async function acceptLabPairingProof({secret,ticket,proof,now=Date.now()}
 
 // A success response itself needs worker authentication. Accepting a
 // syntactically valid HTTP 200 without this proof would be false pairing.
-export async function verifyLabPairingReceipt({secret,ticket,receipt,now=Date.now()}={}) {
+export async function verifyLabPairingReceipt({secret,ticket,receipt,reconciliationNonce,now=Date.now()}={}) {
   validate(ticket,now);
+  if(reconciliationNonce!==undefined) validateChallenge(reconciliationNonce);
   if(receipt?.ok!==true || receipt.schema!==SCHEMA ||
       receipt.pairing_id!==ticket.pairing_id || receipt.device_id!==ticket.device_id ||
       receipt.source_sha!==ticket.source_sha || receipt.status!=='PAIRED_HALTED' ||
-      receipt.activation_allowed!==false ||
-      !await verify(secret,ticket,'worker-confirmed-halted',receipt.receipt_proof))
+      receipt.activation_allowed!==false || receipt.reconciliation_nonce!==reconciliationNonce ||
+      !await verify(secret,ticket,reconciliationNonce===undefined?'worker-confirmed-halted':'worker-reconciled-halted',
+        receipt.receipt_proof,reconciliationNonce))
     throw fail('MAX3_LAB_PAIRING_RECEIPT_INVALID',403);
   return true;
 }
 
-function ticketFrom(body,configured,now,confirm) {
-  const keys=confirm?[...fields,'confirmation']:fields;
+// Explicit read-only recovery of an uncertain confirmation. Its HMAC is
+// independent of the confirmation; a captured confirm is not a read grant.
+export async function makeLabPairingReconciliation({secret,ticket,challenge,now=Date.now()}={}) {
+  validate(ticket,now);
+  validateChallenge(challenge);
+  return {...ticket,reconciliation_nonce:challenge,reconciliation:hex(await sign(secret,ticket,'device-reconcile',challenge))};
+}
+
+function ticketFrom(body,configured,now,extra) {
+  const keys=extra?[...fields,...extra]:fields;
   if (!body || typeof body!=='object' || Array.isArray(body) ||
       Object.keys(body).length!==keys.length || keys.some(k=>!Object.hasOwn(body,k)))
     throw fail('MAX3_LAB_PAIRING_REQUEST_INVALID');
@@ -83,6 +99,22 @@ function ticketFrom(body,configured,now,confirm) {
     if(body[name]!==configured[name]) throw fail('MAX3_LAB_PAIRING_SCOPE_MISMATCH',403);
   }
   return body;
+}
+
+function haltedMetadata(t) {
+  return JSON.stringify({scope:'MAX3_LAB',pairing_id:t.pairing_id,source_sha:t.source_sha,
+    allowed_paths:[],remote_access_enabled:false,local_compute_enabled:false});
+}
+async function receipt(secret,t,challenge) {
+  const recovered=challenge!==undefined;
+  return {ok:true,schema:SCHEMA,pairing_id:t.pairing_id,device_id:t.device_id,source_sha:t.source_sha,
+    status:'PAIRED_HALTED',activation_allowed:false,
+    ...(recovered?{reconciliation_nonce:challenge}:{}),
+    receipt_proof:hex(await sign(secret,t,recovered?'worker-reconciled-halted':'worker-confirmed-halted',challenge))};
+}
+async function tokenHash(secret,t) {
+  const token=base64url(await sign(secret,t,'device-token'));
+  return hex(await crypto.subtle.digest('SHA-256',enc.encode(token)));
 }
 
 async function prepareTables(db) {
@@ -104,15 +136,14 @@ export function createLabPairingService({labDb,configured,secret,now=()=>Date.no
     throw fail('MAX3_LAB_PAIRING_DB_REQUIRED',503);
   return {
     async prove(body) {
-      const t=ticketFrom(body,configured,now(),false);
+      const t=ticketFrom(body,configured,now(),null);
       return {ok:true,schema:SCHEMA,proof:hex(await sign(secret,t,'worker-proof'))};
     },
     async confirm(body) {
-      const t=ticketFrom(body,configured,now(),true);
+      const t=ticketFrom(body,configured,now(),['confirmation']);
       if(!await verify(secret,t,'device-confirmation',t.confirmation))
         throw fail('MAX3_LAB_PAIRING_CONFIRMATION_INVALID',403);
-      const token=base64url(await sign(secret,t,'device-token'));
-      const hash=hex(await crypto.subtle.digest('SHA-256',enc.encode(token)));
+      const hash=await tokenHash(secret,t);
       const attempt=crypto.randomUUID();
       await prepareTables(labDb);
       const at=now();
@@ -129,13 +160,36 @@ export function createLabPairingService({labDb,configured,secret,now=()=>Date.no
           (id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata)
           SELECT device_id,token_hash,'MAX3 Lab','windows','[]','[]',1,confirmed_at,0,?
           FROM max3_lab_pairing_receipts WHERE attempt_id=?`)
-          .bind(JSON.stringify({scope:'MAX3_LAB',pairing_id:t.pairing_id,source_sha:t.source_sha,
-            allowed_paths:[],remote_access_enabled:false,local_compute_enabled:false}),attempt),
+          .bind(haltedMetadata(t),attempt),
       ]);
       if(results?.[0]?.meta?.changes!==1 || results?.[1]?.meta?.changes!==1)
         throw fail('MAX3_LAB_PAIRING_ALREADY_USED_OR_DEVICE_EXISTS',409);
-      return {ok:true,schema:SCHEMA,pairing_id:t.pairing_id,device_id:t.device_id,source_sha:t.source_sha,
-        status:'PAIRED_HALTED',activation_allowed:false,receipt_proof:hex(await sign(secret,t,'worker-confirmed-halted'))};
+      return receipt(secret,t);
+    },
+    async reconcile(body) {
+      const t=ticketFrom(body,configured,now(),['reconciliation_nonce','reconciliation']);
+      const challenge=t.reconciliation_nonce;
+      validateChallenge(challenge);
+      if(!await verify(secret,t,'device-reconcile',t.reconciliation,challenge))
+        throw fail('MAX3_LAB_PAIRING_RECONCILIATION_INVALID',403);
+      const hash=await tokenHash(secret,t);
+      const at=now();
+      validate(t,at);
+      // One consistent read, no table creation, INSERT, UPDATE, heartbeat or
+      // grant. Missing/changed device or absent schema can never prove a
+      // previous failure. No implicit new confirmation is allowed.
+      const current=await labDb.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
+        JOIN computer_devices d ON d.id=r.device_id
+        WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND r.nonce=?
+          AND r.token_hash=? AND d.token_hash=r.token_hash
+          AND r.confirmed_at>0 AND r.confirmed_at<=? AND r.confirmed_at<?
+          AND d.created_at=r.confirmed_at AND d.halted=1 AND d.last_seen_at=0
+          AND d.name='MAX3 Lab' AND d.platform='windows'
+          AND d.capabilities='[]' AND d.allowed_apps='[]' AND d.metadata=?`)
+        .bind(t.pairing_id,t.device_id,t.source_sha,t.nonce,hash,at,t.expires_at,haltedMetadata(t)).first();
+      validate(t,now());
+      if(!current) throw fail('MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED',409);
+      return receipt(secret,t,challenge);
     },
   };
 }
@@ -173,13 +227,14 @@ export default {
         throw fail('MAX3_LAB_PAIRING_ISOLATED_RUNTIME_REQUIRED',503);
       const url=new URL(request.url);
       if(url.origin!==ORIGIN || url.search || request.method!=='POST' ||
-          !['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm'].includes(url.pathname))
+          !['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm','/api/max3/lab/pairing/reconcile'].includes(url.pathname))
         throw fail('MAX3_LAB_PAIRING_ROUTE_REFUSED',404);
       const configured={pairing_id:env.MAX3_LAB_PAIRING_ID,device_id:env.MAX3_LAB_PAIRING_DEVICE_ID,
         source_sha:env.MAX3_LAB_PAIRING_SOURCE_SHA,expires_at:Number(env.MAX3_LAB_PAIRING_EXPIRES_AT)};
       const svc=createLabPairingService({labDb:env.LAB_DB,configured,secret:env.MAX3_LAB_PAIRING_SECRET});
       const body=await readJson(request);
-      return reply(await (url.pathname.endsWith('/proof')?svc.prove(body):svc.confirm(body)));
+      return reply(await (url.pathname.endsWith('/proof')?svc.prove(body):
+        url.pathname.endsWith('/confirm')?svc.confirm(body):svc.reconcile(body)));
     } catch (error) {
       return reply({ok:false,code:error?.code&&/^MAX3_LAB_PAIRING_[A-Z_]+$/.test(error.code)?error.code:'MAX3_LAB_PAIRING_FAILED'},
         Number.isInteger(error?.status)?error.status:503);

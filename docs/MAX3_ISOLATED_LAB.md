@@ -113,7 +113,7 @@ d'appairage ne sert aucune commande de travail. Il exige un binding local
 MEL ordinaires. Le nom du binding ne prouve pas sa destination physique :
 une D1 locale dédiée et son absence d'accès à la production sont à
 qualifier indépendamment avant de le lancer. Le point d'entrée n'est
-accessible que par les deux routes POST de preuve et confirmation à
+accessible que par les routes POST de preuve, confirmation et réconciliation à
 l'origine exacte du laboratoire. Le worker ordinaire refuse désormais la
 namespace entière `max3-lab-` dans l'association et l'authentification
 device, avant consommation du code, écriture ou lecture des credentials.
@@ -474,3 +474,29 @@ comptes ou d'une VM, ni la provenance de l'opérateur ou du binaire.
 L'intégration de l'enveloppe au stockage qualifié et de sa lecture après
 l'expiration du ticket, la réconciliation et le transport signé de chaque
 commande restent à implémenter et à qualifier. Aucun lancement autorisé.
+
+
+## Réconciliation d'une confirmation incertaine
+
+En cas de réponse perdue après le commit D1, le client reste bloqué. Un
+appel explicite séparé de `Resolve-Max3LabPairingClient` peut interroger
+`/api/max3/lab/pairing/reconcile` **dans la fenêtre du ticket initial**.
+Il génère un challenge aléatoire de 32 octets et signe le transcript
+d'appairage prolongé par ce challenge (domaine `device-reconcile`).
+Le worker vérifie le ticket et ce HMAC, puis effectue une seule lecture
+JOIN du reçu et du device correspondants. Il exige l'identité, le SHA,
+le nonce et le hash du token exacts, une inscription HALTED sans mutation
+ni heartbeat/capacité/grant, et le timestamp de confirmation valide.
+Il ne crée même pas de table. Le reçu de réconciliation signe le même
+challenge avec le domaine `worker-reconciled-halted` ; un ancien reçu
+de confirmation, ou celui d'un autre challenge, est refusé.
+
+Un échec de lecture, un reçu introuvable, modifié ou expiré ne prouve
+pas un échec d'appairage ; **aucune réémission automatique n'est autorisée**.
+Le test Windows supplémentaire simule une réponse 503 après le commit
+réel du worker en mémoire, puis vérifie la récupération explicite par
+trois requêtes exactement (proof, confirm, reconcile), le hash du token
+DPAPI et l'unicité de la ligne HALTED. Aucun test de cette fixture ne
+démarre un Companion ou une instance réelle ni ne valide la persistance
+de son stockage. La réconciliation après expiration exige un processus
+opérateur distinct non encore qualifié.
