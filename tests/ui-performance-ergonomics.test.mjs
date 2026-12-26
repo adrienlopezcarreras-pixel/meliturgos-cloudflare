@@ -119,7 +119,8 @@ test('Professor keeps everyday views in the bar and the technical ones under one
   for (const target of ['skills','roadmap','multi','lora','connections','diagnostics']) {
     assert.match(html, new RegExp('data-jump="' + target + '"'));
   }
-  const nav = html.slice(html.indexOf('<nav class="nav" id="nav">'), html.indexOf('</nav>'));
+  const nav = html.match(/<nav\b[^>]*\bid="nav"[^>]*>[\s\S]*?<\/nav>/)?.[0] || '';
+  assert.match(nav, /aria-label="Navigation principale MEL"/);
   assert.deepEqual([...nav.matchAll(/data-view="(\w+)"|href="(\/revenus)"/g)].slice(0, 6).map(m => m[1] || m[2]), ['overview', 'chat', '/revenus', 'lora', 'computer', 'terminal']);
 });
 

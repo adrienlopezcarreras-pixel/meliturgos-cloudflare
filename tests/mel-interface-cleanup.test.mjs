@@ -300,7 +300,7 @@ test('unified mode tabs expose bidirectional accessible names and controlled pan
     assert.ok(tab&&panel,mode);
     for(const attr of ['data-mode="'+mode+'"','role="tab"','aria-selected="'+selected+'"','aria-controls="'+panelId+'"','tabindex="'+tabindex+'"'])assert.ok(tab.includes(attr),attr);
     for(const attr of ['data-mode-panel="'+mode+'"','role="tabpanel"','aria-labelledby="'+tabId+'"'])assert.ok(panel.includes(attr),attr);
-    assert.equal(panel.endsWith(' hidden>'),Boolean(hidden));
+    assert.equal(/\shidden(?=\s|>)/.test(panel),Boolean(hidden));
     for(const id of [tabId,panelId])assert.equal(html.split('id="'+id+'"').length-1,1,id);
   }
 });
