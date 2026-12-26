@@ -41,3 +41,9 @@ export { verifyModuleLabReleaseEvidence } from './module-lab-release-evidence.js
 
 // Inert isolated receipt; never the production skill registry.
 export { registerModuleLabInertReceipt } from './module-lab-registry-admission.js';
+
+// Manifest derived only from reviewed, signed candidate bytes.
+export { verifyModuleLabRegistryManifest } from './module-lab-registry-manifest.js';
+
+// Private, explicitly enabled candidate-only production registry composition.
+export { registerModuleLabProductionCandidate } from './module-lab-production-registry.js';

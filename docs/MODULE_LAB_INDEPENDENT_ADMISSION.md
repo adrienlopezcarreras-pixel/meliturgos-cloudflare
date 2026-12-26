@@ -314,3 +314,47 @@ metadata to create a production skill. A separately bound registry manifest,
 qualified live trust and a STOP-aware production registry write path are
 necessary before enabling either public Module Lab mutating capability.
 The CAS is an incremental prerequisite, not authorization or activation.
+
+## Reviewed manifest and private production candidate registration
+
+The manifest is a changed file in the exact reviewed candidate set:
+src/modules/<module_id>.registry.json. It must already be a reviewed source
+path (the current admission protocol cannot introduce brand-new paths).
+Use compact canonical UTF-8 JSON with these fields in order:
+schema, module_id, skill_id, name, version, capabilities. Required schema
+mel.module-lab.registry-manifest/v1; module_id is lowercase alphanumeric
+with optional hyphens; skill_id is module.<module_id>; capabilities are a
+nonempty sorted unique list of lower-case dotted IDs under that skill's
+namespace. Version is a three-component numeric version, without leading
+zeroes or a prerelease suffix. The name is bounded, trimmed and contains
+no control/format characters. Unknown fields and duplicate JSON keys are
+refused. These conservative namespace and version rules are intentional.
+
+The release signature already authenticates the candidate digest. The
+qualification verifier exposes the exact verified file digests, including
+the manifest path, content SHA-256, Git blob SHA and changed indicator.
+verifyModuleLabRegistryManifest reads the manifest again at the exact
+candidate SHA and checks both digests before parsing. It never uses caller
+metadata and does not issue write or activation authorization.
+
+registerModuleLabProductionCandidate is private and defaults to disabled.
+It requires MODULE_LAB_PRODUCTION_REGISTRY_ENABLED=true as well as the
+isolated registry admission flag, owner, fresh release + manifest evidence,
+the matching unexpired inert receipt and isolated STOP fence. No flag, key,
+route or production binding is added. Only the system registry is supported.
+The candidate record is derived solely from the manifest, not caller fields.
+Foreign namespace collisions, repeated grant/release or version are refused.
+Activation maps and previous records are unchanged. The production D1
+snapshot CAS checks the exact owner STOP row and combined proof expiry in
+the same SQL INSERT or UPDATE. A lost acknowledgement must be reconciled,
+not retried. No verified record or activation path is added.
+
+The owner STOP in production and production snapshot share one SQL
+linearization point. The isolated ledger, remote proof stores and current
+deployment across instances do not: late revocation cannot be made atomic
+across those systems. The only possible effect here is an inactive candidate
+record. The public capabilities remain fail-closed. Actual independent signer
+custody, real manifest generation/qualification, live trust, deployment pin
+attestation, physical validation and independently authorized verification
+and activation remain necessary. Tests use disposable SQLite, signed fixtures
+and simulated GitHub metadata; no production DB is touched.

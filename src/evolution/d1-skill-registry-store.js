@@ -69,7 +69,7 @@ export class D1SkillRegistryStore {
     } finally { this._busy = false; }
   }
 
-  async save(snapshot) {
+  async save(snapshot, {moduleLabFence=null}={}) {
     if (!snapshot || snapshot.schema !== SKILL_REGISTRY_SCHEMA || !Array.isArray(snapshot.entries)) {
       throw new Error('SKILL_REGISTRY_SNAPSHOT_INVALID');
     }
@@ -85,17 +85,32 @@ export class D1SkillRegistryStore {
       const updatedAt = Math.max(Date.now(), (base?.updated_at ?? 0) + 1);
       if (!Number.isSafeInteger(updatedAt)) throw new Error('SKILL_REGISTRY_STORE_REVISION_INVALID');
       let result;
+      // The private Module Lab production-candidate path must bind the live
+      // owner row and proof expiry to the same SQL statement as the CAS.
+      // Other registry operations retain their existing CAS contract.
+      const fenced=moduleLabFence!==null;
+      const exact=moduleLabFence?.exact,expires=moduleLabFence?.expires_at;
+      if(fenced&&(!Array.isArray(exact)||exact.length!==5||exact[0]!=='mel-autonomy-control'||
+        !Number.isSafeInteger(exact[1])||!['RUNNING','MAX_AUTONOMY'].includes(exact[2])||
+        typeof exact[4]!=='string'||!Number.isSafeInteger(expires)||expires<=Date.now()))
+        throw new Error('SKILL_REGISTRY_STORE_MODULE_FENCE_INVALID');
+      const fenceSql=fenced?`EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=?
+        AND status=? AND metadata_json=?)
+        AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`:'';
+      const fenceArgs=fenced?[exact[0],exact[1],exact[2],exact[4],expires]:[];
       try {
         result = base == null
           ? await this.db.prepare(`INSERT INTO mel_skill_registry_snapshots(
               registry_key, schema_version, snapshot_json, checksum_sha256, updated_at
-            ) VALUES(?,?,?,?,?) ON CONFLICT(registry_key) DO NOTHING`).bind(
-              this.registryKey, SKILL_REGISTRY_SCHEMA, snapshotJson, checksum, updatedAt).run()
+            ) ${fenced?'SELECT ?,?,?,?,? WHERE '+fenceSql:'VALUES(?,?,?,?,?)'}
+            ON CONFLICT(registry_key) DO NOTHING`).bind(
+              this.registryKey, SKILL_REGISTRY_SCHEMA, snapshotJson, checksum, updatedAt,...fenceArgs).run()
           : await this.db.prepare(`UPDATE mel_skill_registry_snapshots SET
               schema_version=?, snapshot_json=?, checksum_sha256=?, updated_at=?
-              WHERE registry_key=? AND schema_version=? AND snapshot_json=? AND checksum_sha256=? AND updated_at=?`).bind(
+              WHERE registry_key=? AND schema_version=? AND snapshot_json=? AND checksum_sha256=? AND updated_at=?
+              ${fenced?'AND '+fenceSql:''}`).bind(
               SKILL_REGISTRY_SCHEMA, snapshotJson, checksum, updatedAt, this.registryKey,
-              base.schema_version, base.snapshot_json, base.checksum_sha256, base.updated_at).run();
+              base.schema_version, base.snapshot_json, base.checksum_sha256, base.updated_at,...fenceArgs).run();
       } catch {
         this._uncertain = true;
         throw new Error('SKILL_REGISTRY_STORE_WRITE_UNCONFIRMED_DO_NOT_RETRY');

@@ -7,7 +7,7 @@ const sha256 = async value => Array.from(new Uint8Array(await crypto.subtle.dige
 
 // Read the actual stored owner control without triggering the normal getter's
 // D1 migration. A missing or ambiguous control never grants admission.
-export async function ownerControlIdentity(db) {
+export async function ownerControlIdentity(db, {includeExact=false}={}) {
   const control = await readAutonomyControl(db);
   if (!control || control.paused !== false || control.owner_stopped === true ||
       isOwnerAutonomyStop(control) || isLegacyOwnerMaxStop(control) ||
@@ -18,7 +18,7 @@ export async function ownerControlIdentity(db) {
   let exact;
   try { exact=autonomyControlCasValues(control,{exact:true}); }
   catch { fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_UNVERIFIED'); }
-  return {version:control.owner_control_version,sha256:await sha256(exact)};
+  return {version:control.owner_control_version,sha256:await sha256(exact),...(includeExact?{exact}: {})};
 }
 
 /** Trusted composition only, not a capability bus or HTTP endpoint.

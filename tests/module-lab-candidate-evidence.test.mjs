@@ -4,6 +4,9 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {verifyModuleLabCandidateEvidence} from '../src/modules/module-lab-candidate-evidence.js';
+import {registerModuleLabProductionCandidate} from '../src/modules/module-lab-production-registry.js';
+import {restoreD1SkillRegistry} from '../src/evolution/d1-skill-registry-store.js';
+import {verifyModuleLabRegistryManifest} from '../src/modules/module-lab-registry-manifest.js';
 import {verifyModuleLabReleaseEvidence} from '../src/modules/module-lab-release-evidence.js';
 import {registerModuleLabInertReceipt} from '../src/modules/module-lab-registry-admission.js';
 import {ownerControlIdentity} from '../src/modules/module-lab-admission-reservation.js';
@@ -15,6 +18,9 @@ const blob=s=>h(Buffer.concat([Buffer.from('blob '+Buffer.byteLength(s)+'\0'),Bu
 const source='a'.repeat(40),sha='b'.repeat(40),owner='owner',id='g-1',moduleId='example';
 const repository='owner/repo',branch='candidate/example',path='src/modules/example.js',testPath='tests/example.test.mjs';
 const before='export const x=1;\n',after='export const x=2;\n',tests='// original tests\n';
+const manifestPath='src/modules/example.registry.json';
+const manifest={schema:'mel.module-lab.registry-manifest/v1',module_id:moduleId,skill_id:'module.example',
+  name:'Example module',version:'1.0.0',capabilities:['module.example.read','module.example.run']};
 const schema=readFileSync(new URL('../scripts/sql/module-lab-admission-ledger.sql',import.meta.url),'utf8');
 const stageNames=['validation','tests','sandbox','security','provenance'];
 function keypair(){
@@ -22,7 +28,7 @@ function keypair(){
   const der=publicKey.export({format:'der',type:'spki'});
   return {privateKey,spki:der.toString('base64'),sha:h(der)};
 }
-function fixture(t){
+function fixture(t,{manifestBytes,manifestBefore='{}'}={}){
   const admissionKey=keypair(),qualificationKey=keypair();
   const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());sql.exec(schema);
   const db={prepare(q){return {bind(...args){return {first:async()=>sql.prepare(q).get(...args),run:async()=>({success:true,meta:{changes:Number(sql.prepare(q).run(...args).changes)}})}}}}};
@@ -31,7 +37,7 @@ function fixture(t){
     const value=map.get(k);return value===undefined?null:{size:Buffer.byteLength(value),body:new Response(value).body};
   }});
   const plan={schema:'mel.module-lab.reviewed-plan/v1',module_id:moduleId,source_sha:source,
-    changes:[{path,blob_sha:blob(before)}],tests:[{path:testPath,blob_sha:blob(tests)}]};
+    changes:[{path,blob_sha:blob(before)},...(manifestBytes===undefined?[]:[{path:manifestPath,blob_sha:blob(manifestBefore)}])],tests:[{path:testPath,blob_sha:blob(tests)}]};
   const planSha=h(json(plan));admissionMap.set('module-lab/review-plan/v1/'+planSha+'.json',json(plan));
   const grant={grant_id:id,key_sha256:admissionKey.sha,owner,module_id:moduleId,source_sha:source,
     test_plan_sha256:planSha,repository};
@@ -39,12 +45,12 @@ function fixture(t){
   admissionMap.set('module-lab/admission/v1/'+id+'.json',original);
   const proofSha=h(original);
   const candidateDigest=h(json({schema:'mel.module-lab.unverified-candidate/v1',grant_id:id,source_sha:source,
-    plan_sha256:planSha,files:[{path,base_blob_sha:blob(before),sha256:h(after)}]}));
+    plan_sha256:planSha,files:[{path,base_blob_sha:blob(before),sha256:h(after)},...(manifestBytes===undefined?[]:[{path:manifestPath,base_blob_sha:blob(manifestBefore),sha256:h(manifestBytes)}])]}));
   sql.prepare('INSERT INTO module_lab_admission_reservations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(id,proofSha,admissionKey.sha,owner,source,moduleId,planSha,1,'c'.repeat(64),1,2,'RESERVED_PENDING_EXECUTION_GATE');
   sql.prepare('INSERT INTO module_lab_generation_claims VALUES(?,?,?,?,?,?,?)')
     .run(id,proofSha,planSha,'c'.repeat(64),1,'GENERATED_UNVERIFIED',candidateDigest);
-  const files=new Map([[path,after],[testPath,tests]]);
+  const files=new Map([[path,after],[testPath,tests],...(manifestBytes===undefined?[]:[[manifestPath,manifestBytes]])]);
   const reader={pinned_sha:sha,content_ref:sha,repository,branch,
     approvedSnapshot:async()=>({remote_verified:true,pinned:true,sha,repository,branch}),
     read:async p=>({path:p,repository,branch,source_ref:sha,content:files.get(p),sha:blob(files.get(p))})};
@@ -55,7 +61,7 @@ function fixture(t){
     makeReport('tests',{test_blobs:plan.tests,tests_run:3,tests_failed:0,tests_skipped:0}),
     makeReport('sandbox',{isolated:true,production_mutation:false,external_network:false}),
     makeReport('security',{blocking_findings:0,secrets_exposed:false}),
-    makeReport('provenance',{parent_sha:source,complete_diff:true,changed_paths:[path]})
+    makeReport('provenance',{parent_sha:source,complete_diff:true,changed_paths:[path,...(manifestBytes!==undefined&&manifestBytes!==manifestBefore?[manifestPath]:[])]})
   ];
   const proof={grant_id:id,key_sha256:qualificationKey.sha,owner,module_id:moduleId,repository,branch,
     source_sha:source,candidate_sha:sha,candidate_digest:candidateDigest,plan_sha256:planSha,
@@ -167,8 +173,8 @@ test('generation must be durable and unchanged throughout verification, abort ne
 });
 
 const releasePath='module-lab/release/v1/'+id+'.json';
-async function releaseFixture(t){
-  const f=fixture(t),releaseKey=keypair(),q=await f.verify();
+async function releaseFixture(t,options){
+  const f=fixture(t,options),releaseKey=keypair(),q=await f.verify();
   const proof={grant_id:id,key_sha256:releaseKey.sha,owner,module_id:moduleId,repository,source_sha:source,
     candidate_sha:sha,candidate_digest:q.candidate_digest,plan_sha256:q.plan_sha256,qualification_sha256:q.proof_sha256,
     release_branch:'release/fixture',workflow_sha:'d'.repeat(40),run_id:12345,run_attempt:1,
@@ -288,8 +294,8 @@ test('rejects redirects, malformed/oversize API bodies, abort, and evidence chan
   await assert.rejects(r.verify({fetchImpl:fetchChanged}),{code:'MODULE_LAB_QUALIFICATION_SCOPE_MISMATCH'});
 });
 
-async function registryFixture(t){
-  const r=await releaseFixture(t),ownerDb=sqliteD1({maintenanceFence:true});
+async function registryFixture(t,options){
+  const r=await releaseFixture(t,options),ownerDb=sqliteD1({maintenanceFence:true});
   t.after(()=>ownerDb.close());
   const metadata={source:'runtime',paused:false,owner_stopped:false,owner_control_version:42,updated_at:42};
   await ownerDb.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
@@ -383,4 +389,154 @@ test('expired qualification at commit boundary is blocked even with unexpired re
   r.put({expires_at:r.f.proof.expires_at+30000});
   await assert.rejects(r.register({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
   assert.equal(r.rows().length,0);
+});
+
+const verifyManifest=(r,overrides={})=>verifyModuleLabRegistryManifest({env:r.env,actor:owner,grantId:id,
+  reader:r.f.reader,fetchImpl:r.fetchImpl,...overrides});
+test('reviewed signed release binds actual changed manifest bytes, not caller metadata, to exact skill and capabilities',async t=>{
+  const r=await releaseFixture(t,{manifestBytes:json(manifest)});
+  const result=await verifyManifest(r,{manifest:{...manifest,capabilities:['admin.run']}});
+  assert.equal(result.status,'REGISTRY_MANIFEST_VERIFIED_AWAITING_PRODUCTION_GATE');
+  assert.deepEqual(result.manifest,manifest);assert.equal(result.manifest_sha256,h(json(manifest)));
+  assert.equal(result.manifest_blob_sha,blob(json(manifest)));assert.equal(result.registry_write_allowed,false);
+  assert.equal(result.activation_allowed,false);
+});
+test('manifest must be in the changed reviewed candidate set, not just present in the repository',async t=>{
+  const absent=await releaseFixture(t);
+  absent.f.files.set(manifestPath,json(manifest));
+  await assert.rejects(verifyManifest(absent),{code:'MODULE_LAB_MANIFEST_REVIEWED_MANIFEST_REQUIRED'});
+  const unchanged=await releaseFixture(t,{manifestBytes:json(manifest),manifestBefore:json(manifest)});
+  await assert.rejects(verifyManifest(unchanged),{code:'MODULE_LAB_MANIFEST_REVIEWED_MANIFEST_REQUIRED'});
+});
+test('even a reviewed signed manifest may not claim unrelated skills, foreign capabilities, activation or inconsistent versions',async t=>{
+  for(const change of [{skill_id:'system.admin'},{name:' x '},{version:'latest'},{version:'01.0.0'},
+    {capabilities:['memory.search']},{capabilities:['module.example.run','module.example.read']},
+    {capabilities:['module.example.run','module.example.run']},{capabilities:[]},{activate:true},{name:'unsafe\u202e'}]){
+    const r=await releaseFixture(t,{manifestBytes:json({...manifest,...change})});
+    await assert.rejects(verifyManifest(r),{code:'MODULE_LAB_MANIFEST_INVALID'});
+  }
+});
+test('canonical manifest rejects duplicate keys, alternate key order and whitespace even under signed digest',async t=>{
+  for(const bytes of [json(manifest).replace('"name":"Example module"','"name":"Wrong","name":"Example module"'),
+    JSON.stringify(manifest,null,2)]){
+    const r=await releaseFixture(t,{manifestBytes:bytes});
+    await assert.rejects(verifyManifest(r),{code:'MODULE_LAB_MANIFEST_NON_CANONICAL'});
+  }
+});
+test('manifest reread must match qualified candidate hash, Git blob and exact ref',async t=>{
+  const r=await releaseFixture(t,{manifestBytes:json(manifest)});
+  const base=r.f.reader;
+  let reads=0;
+  const reader={...base,read:async p=>{
+    const f=await base.read(p);
+    if(p===manifestPath&&++reads===3)return {...f,content:json({...manifest,name:'changed'})};
+    return f;
+  }};
+  await assert.rejects(verifyManifest(r,{reader}),{code:'MODULE_LAB_MANIFEST_BLOB_INVALID'});
+  reads=0;
+  const wrongRef={...base,read:async p=>{
+    const f=await base.read(p);return p===manifestPath&&++reads===3?{...f,source_ref:source}:f;
+  }};
+  await assert.rejects(verifyManifest(r,{reader:wrongRef}),{code:'MODULE_LAB_MANIFEST_BLOB_INVALID'});
+});
+
+async function productionFixture(t,{admit=true}={}){
+  const r=await registryFixture(t,{manifestBytes:json(manifest)});
+  if(admit)await r.register();
+  const env={...r.env,MODULE_LAB_PRODUCTION_REGISTRY_ENABLED:'true'};
+  const registerProduction=(overrides={})=>registerModuleLabProductionCandidate({env,actor:owner,grantId:id,
+    reader:r.f.reader,fetchImpl:r.fetchImpl,...overrides});
+  return {...r,env,registerProduction};
+}
+test('production candidate write uses reviewed metadata only, preserves prior active skill and never activates',async t=>{
+  const r=await productionFixture(t);
+  const registry=await restoreD1SkillRegistry(r.ownerDb);
+  registry.register({skillId:'other',name:'Existing',version:'1',capabilities:['other.run'],state:'verified',evidence:[{id:'proof',status:'pass'}]});
+  registry.activate('other','1');await registry.persist();
+  const before=registry.exportSnapshot();
+  const outcome=await r.registerProduction({manifest:{...manifest,skill_id:'other',capabilities:['admin.run']}});
+  assert.equal(outcome.status,'PRODUCTION_CANDIDATE_REGISTERED_INACTIVE');assert.equal(outcome.production_registry_written,true);
+  const restored=await restoreD1SkillRegistry(r.ownerDb),candidate=restored.resolve(manifest.skill_id,manifest.version);
+  assert.equal(candidate.state,'candidate');assert.deepEqual(candidate.capabilities,manifest.capabilities);
+  assert.equal(candidate.metadata.manifest_sha256,h(json(manifest)));
+  assert.deepEqual(restored.exportSnapshot().active,before.active);
+  assert.deepEqual(restored.exportSnapshot().activation_history,before.activation_history);
+  assert.throws(()=>restored.resolve(manifest.skill_id),/SKILL_REGISTRY_NO_ACTIVE_VERSION/);
+  assert.throws(()=>restored.activate(manifest.skill_id,manifest.version),/SKILL_REGISTRY_VERSION_NOT_VERIFIED/);
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_SKILL_CONFLICT_OR_REPLAY'});
+});
+test('production registry requires separate explicit flag and exact isolated receipt before persistence',async t=>{
+  const r=await productionFixture(t,{admit:false});
+  await assert.rejects(r.registerProduction({env:{...r.env,MODULE_LAB_PRODUCTION_REGISTRY_ENABLED:undefined}}),
+    {code:'MODULE_LAB_PRODUCTION_REGISTRY_NOT_CONFIGURED'});
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_INERT_RECEIPT_REQUIRED'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list().length,0);
+});
+test('production candidate refuses changed isolated receipt or isolated STOP',async t=>{
+  const r=await productionFixture(t);
+  r.f.sql.prepare("UPDATE module_lab_registry_receipts SET release_proof_sha256=?").run('f'.repeat(64));
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_INERT_RECEIPT_REQUIRED'});
+  const release=await r.verify();
+  r.f.sql.prepare("UPDATE module_lab_registry_receipts SET release_proof_sha256=?").run(release.release_proof_sha256);
+  r.f.sql.exec('UPDATE module_lab_registry_control SET owner_stopped=1');
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_INERT_RECEIPT_REQUIRED'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list().length,0);
+});
+test('production STOP changed at exact SQL boundary defeats candidate insertion and update',async t=>{
+  for(const existing of [false,true]){
+    const r=await productionFixture(t);
+    if(existing){const registry=await restoreD1SkillRegistry(r.ownerDb);
+      registry.register({skillId:'other',name:'Existing',version:'1',capabilities:['other.run']});await registry.persist();}
+    const base=r.ownerDb;
+    const wrapped={prepare(q){
+      const statement=base.prepare(q);
+      if(!/^(INSERT INTO|UPDATE) mel_skill_registry_snapshots/.test(q))return statement;
+      return {bind(...args){statement.bind(...args);
+        return {run:async()=>{await base.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id=?")
+          .bind('mel-autonomy-control').run();return statement.run();}};}};
+    }};
+    await assert.rejects(r.registerProduction({env:{...r.env,DB:wrapped}}),/SKILL_REGISTRY_STORE_CONFLICT_RESTORE_REQUIRED/);
+    const registry=await restoreD1SkillRegistry(base);
+    assert.equal(registry.history(manifest.skill_id).length,0);assert.equal(registry.list().length,existing?1:0);
+  }
+});
+test('two production writers cannot both register the same release; a candidate remains nonactivatable',async t=>{
+  const r=await productionFixture(t);
+  const results=await Promise.allSettled([r.registerProduction(),r.registerProduction()]);
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(results.filter(x=>x.status==='rejected').length,1);
+  const registry=await restoreD1SkillRegistry(r.ownerDb);
+  assert.equal(registry.history(manifest.skill_id).length,1);
+  assert.equal(registry.resolve(manifest.skill_id,manifest.version).state,'candidate');
+  assert.equal(registry.list({activeOnly:true}).length,0);
+});
+test('production registry refuses an occupied foreign skill namespace without changing any record',async t=>{
+  const r=await productionFixture(t);
+  const registry=await restoreD1SkillRegistry(r.ownerDb);
+  registry.register({skillId:manifest.skill_id,name:'Foreign',version:'0.0.1',capabilities:['foreign.run']});
+  await registry.persist();const before=registry.exportSnapshot();
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_SKILL_CONFLICT_OR_REPLAY'});
+  assert.deepEqual((await restoreD1SkillRegistry(r.ownerDb)).exportSnapshot(),before);
+});
+test('production commit acknowledgement loss never returns success or rewrites candidate on replay',async t=>{
+  const r=await productionFixture(t),base=r.ownerDb;
+  let writes=0;
+  const wrapped={prepare(q){
+    const statement=base.prepare(q);
+    if(!q.startsWith('INSERT INTO mel_skill_registry_snapshots'))return statement;
+    return {bind(...args){statement.bind(...args);
+      return {run:async()=>{writes++;await statement.run();throw Error('lost acknowledgement');}};}};
+  }};
+  await assert.rejects(r.registerProduction({env:{...r.env,DB:wrapped}}),/SKILL_REGISTRY_STORE_WRITE_UNCONFIRMED_DO_NOT_RETRY/);
+  assert.equal(writes,1);
+  await assert.rejects(r.registerProduction(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_SKILL_CONFLICT_OR_REPLAY'});
+  assert.equal((await restoreD1SkillRegistry(base)).history(manifest.skill_id).length,1);
+});
+test('production commit SQL checks combined evidence expiry at database time',async t=>{
+  const r=await productionFixture(t),base=r.ownerDb;
+  const expiredAt=r.rows()[0].expires_at+1;
+  const wrapped={prepare(q){return base.prepare(q.startsWith('INSERT INTO mel_skill_registry_snapshots')?
+    q.replace("CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)",String(expiredAt)):q);}};
+  await assert.rejects(r.registerProduction({env:{...r.env,DB:wrapped}}),/SKILL_REGISTRY_STORE_CONFLICT_RESTORE_REQUIRED/);
+  assert.equal((await restoreD1SkillRegistry(base)).list().length,0);
 });

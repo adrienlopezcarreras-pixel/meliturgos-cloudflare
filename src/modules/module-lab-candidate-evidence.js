@@ -88,7 +88,7 @@ async function readCandidate(reader,proof,plan,signal){
   signal?.throwIfAborted();
   if(snap?.remote_verified!==true||snap.pinned!==true||snap.sha!==proof.candidate_sha||
     snap.repository!==proof.repository||snap.branch!==proof.branch)fail('CANDIDATE_PIN_REQUIRED');
-  const files=[],changedPaths=[];
+  const files=[],changedPaths=[],candidateFiles=[];
   let total=0;
   for(const entry of [...plan.changes,...plan.tests]){
     signal?.throwIfAborted();
@@ -107,14 +107,16 @@ async function readCandidate(reader,proof,plan,signal){
       if(file.sha!==entry.blob_sha)fail('TEST_BLOB_CHANGED');
     }else{
       if(file.sha!==entry.blob_sha)changedPaths.push(entry.path);
-      files.push({path:entry.path,base_blob_sha:entry.blob_sha,sha256:await hash(data)});
+      const sha256=await hash(data);
+      files.push({path:entry.path,base_blob_sha:entry.blob_sha,sha256});
+      candidateFiles.push({path:entry.path,blob_sha:file.sha,sha256,changed:file.sha!==entry.blob_sha});
     }
   }
   if(!changedPaths.length||await hash(jsonBytes({
     schema:'mel.module-lab.unverified-candidate/v1',grant_id:proof.grant_id,
     source_sha:proof.source_sha,plan_sha256:proof.plan_sha256,files
   }))!==proof.candidate_digest)fail('CANDIDATE_DIGEST_MISMATCH');
-  return changedPaths;
+  return {changedPaths,candidateFiles};
 }
 
 // Reports are actual bounded canonical stored records, not caller booleans.
@@ -210,7 +212,7 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
     grant.test_plan_sha256!==row.plan_sha256||grant.key_sha256!==row.key_sha256||
     grant.repository!==p.repository)fail('ADMISSION_RECEIPT_MISMATCH');
   const plan=await loadPlan(admission,row,signal);
-  const changedPaths=await readCandidate(reader,p,plan,signal);
+  const {changedPaths,candidateFiles}=await readCandidate(reader,p,plan,signal);
   const reports=await verifyReports(store,p,plan,changedPaths,signal);
   signal?.throwIfAborted();
   const latest=await readRow();
@@ -222,6 +224,6 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
     owner:p.owner,repository:p.repository,branch:p.branch,
     admission_key_sha256:row.key_sha256,qualification_key_sha256:keySha,
     admission_proof_sha256:row.proof_sha256,generation_control_sha256:row.owner_control_sha256,
-    expires_at:p.expires_at,
+    expires_at:p.expires_at,candidate_files:candidateFiles,
     activation_allowed:false,release_allowed:false,registry_write_allowed:false};
 }
