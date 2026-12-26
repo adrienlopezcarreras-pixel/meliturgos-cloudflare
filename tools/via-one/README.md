@@ -48,3 +48,17 @@ Statut IN_PROGRESS / XP MEL : NON (règles existantes : preuve intégrée, séle
 - Le moteur source 1.5.51 a le SHA-256 `f535ee48f84e255da873b07f8464a4c213f0003d375528db745d55e6856ad664`. Le script de déploiement `scripts/stage-approved-companion-engine.py` de ce SHA retire délibérément du dist tout moteur non couvert par l'ancienne référence signée 1.5.46. Le 404 est cohérent avec ce garde-fou et ne doit pas être contourné. Le reçu de déploiement exact reste à récupérer pour preuve de l'exécution du retrait.
 - Correctif hôte : conserver FAILED pour les erreurs HTTP, code précis ENGINE_DOWNLOAD_HTTP_404 et message local, aucune lecture de corps d'erreur, délai minimum 30 s même en mode manuel et 300 s en automatique sur 404. Le heartbeat n'émet plus de force=true. Les contrôles de signature, syntaxe et correspondance du moteur intégré restent inchangés.
 - Qualification finale à reprendre sur le nouveau digest source. La restauration du moteur nécessite le paquet final Windows signé, sa preuve de provenance, le pin approuvé indépendant, la présence vérifiée de l'asset côté serveur et l'intégration du même moteur au paquet VIA ; ne jamais republier 1.5.50 en substitution de 1.5.51.
+
+
+## VIA CONTROL — intégration définitive du traitement des suggestions Firefox
+- Le défaut réel est une suggestion grisée ProseMirror : `span.ProseMirror-widget[data-cumberbatch][inert][aria-hidden=true][contenteditable=false]` avec le texte dans `span.cumberbatch-content`. Elle ne constitue pas un brouillon utilisateur. Tout contenu ambigu, texte saisi, pièce jointe ou état de génération continue de bloquer la relance ; les garde-fous anti-double-envoi sont conservés.
+- Le correctif est désormais appliqué aux deux détecteurs du véritable XPI embarqué de VIA (content et read-test), version 4.2.3. Identifiant, permissions, protocole hôte et moteur signé existant inchangés. Le XPI et son empreinte attendue côté C# sont régénérés ensemble ; 32 des 33 ressources privées restent identiques.
+- Reproduction sur les entrées privées de revue 6.0.13 :
+```sh
+python3 integrate_via_firefox.py stage /path/to/final-engine-review-inputs-r1 /new/private/output
+python3 test_via_firefox_package.py --help
+```
+- Candidat évalué : XPI SHA-256 `c5e8a45f749a1c05f5546ef75a97e46bd81f1b37df65fe4992c27f78e94d17b5`. Les sept scripts passent la vérification syntaxique ; 25/25 scénarios Firefox réussissent sur les deux détecteurs issus du véritable paquet, dans un profil de test séparé. Les relances sur conversations réelles ont été observées avec l'extension temporaire 1.4.10, pas encore avec l'hôte VIA final.
+- Le pipeline `rebind_final_companion.py` applique ce correctif lors de la reconstruction finale. L'ancien moteur signé reste intact durant la revue ; le verrou de qualification du nouveau moteur, les vérifications de signature et le contrôle de diffusion restent obligatoires.
+- [x] Correctif reproductible du XPI source et références hôte, tests sur le paquet exact et raccordement à la reconstruction finale.
+- [ ] Compilation du nouvel hôte, qualification et signature du paquet final avec le moteur approuvé ; installation et recette intégrée réelle, puis retrait de l'extension temporaire. Ne pas déclarer la correction installée ni signée avant ces preuves.
