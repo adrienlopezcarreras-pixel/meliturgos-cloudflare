@@ -132,7 +132,7 @@ import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
 import { CONNECTED_READ_PAGES } from '../chat/connected-read-summary.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
 import { comparisonContext } from '../augmentio/request-signal.js';
-import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
+import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction, inferPresentationProfile } from '../presentation/presentation-skill.js';
 
@@ -160,16 +160,16 @@ export const MEL_REAL_CAPABILITIES = [
   'Tu exécutes toi-même tes outils (boucle d’outils native) : ne réponds jamais « je ne peux pas exécuter » ni en donnant des curl à lancer ; appuie-toi sur les TOOL_RESULT de cette requête.',
   'FICHIERS GOOGLE : drive.files.create, après accord explicite, enregistre texte, Markdown, CSV, JSON, HTML, PDF, SVG vectoriel libre, Google Doc, Google Sheet, Google Slides, Google Form ou Google Drawing. Sans TOOL_RESULT de cette requête, ce n’est pas prouvé.',
   'CONTACTS GOOGLE : contacts.list, contacts.search et contacts.read consultent uniquement le carnet d’adresses connecté via People API et le scope contacts.readonly. Sans jeton autorisé et TOOL_RESULT de cette requête, ne prétends pas avoir lu un contact.',
-  'OBJECTIF DE CHAT : objectif :, je veux, fais, crée, construis, prépare ou mets en place (mel devant accepté) ouvre une seule liste temporaire dans l’encart fixe du chat. On l’incrémente et on la suit. Elle n’exécute pas les étapes seule.',
+  'OBJECTIF DE CHAT : le suivi interne de la demande ne constitue pas une exécution. Décris uniquement les étapes et résultats prouvés, sans promettre un panneau fixe ni une action automatique.',
   'PC OUVERT : battement Companion Windows sous deux minutes : l’heure suivante lance l’audit complet et un audit de capacités déjà lancé finit sans plafond de chunk. PC fermé, cadence habituelle. Les veilles WORK, écosystème, longévité et infrastructure restent programmées.',
-  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable ; le Council exige plusieurs modèles ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
+  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable et les autorisations applicables ; une consultation manuelle multi-modèles est un avis et non une approbation ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
 ].join(' ');
 
 
 /**
  * "What can you do / which tools do you have / can you <verb>?" must be
  * answered from the runtime CAPABILITY_MANIFEST, not from the short static
- * summary of a plain chat turn, which omits media, Workspace and the Council.
+ * summary of a plain chat turn, which omits media and Workspace.
  */
 export function isSelfCapabilityQuestion(input) {
   const value = String(input || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -1990,7 +1990,7 @@ export async function handleNativeChat(request, env, options = {}) {
     : activeInferenceSettings;
   // Long answers stream to the browser as they are written instead of waiting
   // for one complete JSON reply (which made long answers hit the browser
-  // timeout). Only for plain conversation: tool results, voice, Council
+  // timeout). Only for plain conversation: tool results, voice, explicit comparison
   // fan-out, LoRA and release smoke keep the full pipeline below.
   // Professor Code uses the same NDJSON transport as Conversation, but its
   // model deltas are withheld until the completed response is evidence-checked.
@@ -2086,7 +2086,7 @@ export async function handleNativeChat(request, env, options = {}) {
       messages,
       text,
       parallel,
-      maxCandidates: body.max_candidates ?? env.MEL_AUGMENTIO_MAX_CANDIDATES ?? activeInferenceSettings?.council_min_responses ?? 4,
+      maxCandidates: body.max_candidates ?? env.MEL_AUGMENTIO_MAX_CANDIDATES ?? 4,
       inferenceSettings: effectiveInferenceSettings,
       activeAdapter,
       qwenAdapter: requestedQwen3,
@@ -2401,13 +2401,10 @@ export async function handleNativeChat(request, env, options = {}) {
     toolResults,
     recent,
   });
-  const automaticCouncilRecovery = { attempted:false, succeeded:false };
-  const automaticCouncilAccepted = false;
-  let automaticRecoveredAssessment = null;
-  let qualityCandidateText = evidenceAlignedResponseText;
-
-
-  const effectiveQualityAssessment = automaticRecoveredAssessment || initialQualityAssessment;
+  // The retired automatic review cannot change the response, its provenance,
+  // or its learning status. Explicit comparison above remains advisory only.
+  const qualityCandidateText = evidenceAlignedResponseText;
+  const effectiveQualityAssessment = initialQualityAssessment;
   const qualityGuardedResponseText = (plainChatTurn || autonomyActivityObserved || autonomyRuntimeObserved || devBridgeStatusObserved || capabilityAuditObserved)
     ? replaceUnusableResponse(qualityCandidateText, effectiveQualityAssessment)
     : enforceResponseQuality({
@@ -2443,7 +2440,6 @@ export async function handleNativeChat(request, env, options = {}) {
   }
   const responseMedia=collectChatMedia(toolResults,new URL(request.url).origin);
   const responseGuarded = responseText !== qualityCandidateText;
-  const automaticCouncilXp = { saved:false, correction_saved:false, xp_gain:0 };
   const qualityEventSaved = releaseSmoke ? false : await persistResponseQualityEvent(env, {
     conversationId,
     userText:text,
@@ -2452,7 +2448,7 @@ export async function handleNativeChat(request, env, options = {}) {
     assessment:effectiveQualityAssessment,
   });
 
-  let councilRecoveryLearningSaved = false;
+  let feedbackLearningSaved = false;
   if (!releaseSmoke && negativeFeedbackRecovery) {
     try {
       const learning = new LearningEngine({ memory: new MentorMemoryRepository(env?.DB || null) });
@@ -2472,7 +2468,7 @@ export async function handleNativeChat(request, env, options = {}) {
         validated: false,
         quality: 0.55,
       });
-      councilRecoveryLearningSaved = true;
+      feedbackLearningSaved = true;
     } catch {}
   }
 
@@ -2480,7 +2476,7 @@ export async function handleNativeChat(request, env, options = {}) {
   if (service) {
     try {
       await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: automaticCouncilAccepted ? 'native-chat:council-recovery' : (ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat'), metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}), ...(automaticCouncilAccepted ? { council_recovery:true, xp_gain:Number(automaticCouncilXp.xp_gain || 0) } : {}) } });
+      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } });
       archiveSaved = true;
     } catch { archiveSaved = false; }
   }
@@ -2532,7 +2528,7 @@ export async function handleNativeChat(request, env, options = {}) {
       mode:'owner-negative-feedback',
       triggered:true,
       trigger:negativeFeedbackRecovery.trigger,
-      learning_observation_saved:councilRecoveryLearningSaved,
+      learning_observation_saved:feedbackLearningSaved,
       learning_validated:false,
       xp_awarded:false,
     } : null,
@@ -2547,7 +2543,7 @@ export async function handleNativeChat(request, env, options = {}) {
     active_inference_settings: activeInferenceSettings,
     lora_mode: requireLora ? 'uncensored' : 'automatic',
     active_lora: (chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)),
-    inference_settings_applied: activeInferenceSettings ? { generation: ['temperature','top_p','max_tokens'], memory: ['memory_results'], council: parallel ? ['council_min_responses'] : [], review_passes: 'not_supported_in_single-pass-chat' } : null,
+    inference_settings_applied: activeInferenceSettings ? { generation: ['temperature','top_p','max_tokens'], memory: ['memory_results'], council: [], review_passes: 'not_supported_in_single-pass-chat' } : null,
     active_theme: theme,
     input_source: inputSource,
     capability_used: capabilitiesUsed,

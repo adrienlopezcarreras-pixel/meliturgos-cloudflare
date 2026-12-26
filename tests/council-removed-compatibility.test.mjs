@@ -87,3 +87,15 @@ test('preflight performs no provider invocation and cannot authorize generation 
     assert.equal(preflight.council.ok,false);
   }
 });
+
+test('native chat no longer advertises Council, applies obsolete Council tuning or certifies automatic review', async () => {
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('../src/api/native-chat.js',import.meta.url),'utf8');
+  assert.doesNotMatch(source,/le Council exige plusieurs modèles|automaticCouncil(?:Recovery|Accepted|Xp)|native-chat:council-recovery|activeInferenceSettings\?\.council_min_responses/);
+  assert.match(source,/council: \[\], review_passes:/);
+  assert.match(source,/body\.max_candidates \?\? env\.MEL_AUGMENTIO_MAX_CANDIDATES \?\? 4/);
+  assert.match(source,/activeRuntime\.bus\.execute\('augmentio\.fanout'/);
+  assert.match(source,/council_recovery: negativeFeedbackRecovery \? \{/);
+  assert.match(source,/learning_validated:false,\s*xp_awarded:false/);
+  assert.doesNotMatch(source,/ouvre une seule liste temporaire dans l’encart fixe du chat/);
+});
