@@ -92,9 +92,10 @@ async function observe(env, receipt) {
   }
 }
 
-export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch, promptOverride = null, contextBaseSha = null } = {}) {
+export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl = fetch, promptOverride = null, contextBaseSha = null, observeOnly = false } = {}) {
   if (env.MAX3_CODER_ENABLED !== 'true') return wait('MAX3_ASSIGNED');
   if (job.result_json?.max3_coder) return observe(env, job.result_json.max3_coder);
+  if (observeOnly) return wait('MAX3_CODER_RECONCILIATION_REQUIRED');
   const digest = String(env.MAX3_MIMO_MODEL_DIGEST || '');
   if (!/^[a-f0-9]{64}$/.test(digest)) return wait('MAX3_CODER_MODEL_DIGEST_REQUIRED');
   const deviceId = job.result_json.max3_assignment.device_id;

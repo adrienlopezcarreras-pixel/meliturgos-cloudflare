@@ -81,29 +81,50 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     : cp.attempts.length ? cp.nextStrategy || 'RETRY_WITH_ERROR' : 'MINIMAL_EDIT';
   while (cp.attempts.length < maxAttempts || resuming()) {
     if (await deps.ownerStopped()) return finish('STOPPED');
-    const widen = strategy === 'WIDEN_CONTEXT';
-    const files = await deps.readFiles(widen ? mission.contextPaths || mission.files : mission.files);
-    let admission;
-    try {
-      admission = admitContext({
-        instruction: `${mission.goal}\nCritères : ${mission.successCriteria.join(' ; ')}\n${mission.outputInstruction || 'Retourne uniquement le contenu corrigé du fichier ciblé.'}` +
-          (advice ? `\nAVIS EXTERNE (non vérifié, à confirmer par les tests) :\n${advice.slice(0, 1500)}` : ''),
-        files, errors: strategy === 'MINIMAL_EDIT' ? '' : cp.lastFailure?.excerpt || '',
-      });
-    } catch (error) {
-      cp.attempts.push({ strategy, result: 'CONTEXT_REJECTED', failure_kind: error.code, fingerprint: error.code });
-      return finish('ESCALATED');
+    let attempt, generated;
+    // A persisted command receipt owns the original admitted prompt. Poll it
+    // without fetching a potentially different HEAD or requiring GitHub to
+    // be available. The driver's resume adapter is strictly observation-only.
+    if (resuming() && typeof deps.resumeGenerate === 'function') {
+      const resumed = await deps.resumeGenerate();
+      if (resumed?.reserved === true) {
+        attempt = cp.attempts.at(-1);
+        generated = resumed.result;
+      }
     }
-    let attempt;
-    if (resuming()) attempt = cp.attempts[cp.attempts.length - 1];
-    else {
-      attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
-      cp.attempts.push(attempt);
-      await deps.saveCheckpoint(cp); // an interruption after this point resumes this very attempt
+    if (!attempt) {
+      const widen = strategy === 'WIDEN_CONTEXT';
+      let files;
+      try {
+        files = await deps.readFiles(widen ? mission.contextPaths || mission.files : mission.files);
+      } catch {
+        // No new dispatch or terminal failure on unavailable source. Preserve
+        // the checkpoint and allow a later tick to try the read again.
+        return finish('WAITING', null, 'MAX3_CONTEXT_SOURCE_UNAVAILABLE');
+      }
+      let admission;
+      try {
+        admission = admitContext({
+          instruction: `${mission.goal}\nCritères : ${mission.successCriteria.join(' ; ')}\n${mission.outputInstruction || 'Retourne uniquement le contenu corrigé du fichier ciblé.'}` +
+            (advice ? `\nAVIS EXTERNE (non vérifié, à confirmer par les tests) :\n${advice.slice(0, 1500)}` : ''),
+          files, errors: strategy === 'MINIMAL_EDIT' ? '' : cp.lastFailure?.excerpt || '',
+        });
+      } catch (error) {
+        const rejected = { strategy, result: 'CONTEXT_REJECTED', failure_kind: error.code, fingerprint: error.code };
+        if (resuming()) Object.assign(cp.attempts.at(-1), rejected);
+        else cp.attempts.push(rejected);
+        return finish('ESCALATED');
+      }
+      if (resuming()) attempt = cp.attempts.at(-1);
+      else {
+        attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
+        cp.attempts.push(attempt);
+        await deps.saveCheckpoint(cp); // an interruption after this point resumes this very attempt
+      }
+      if (await deps.ownerStopped()) return finish('STOPPED');
+      generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
     }
     let failureOutput = '';
-    if (await deps.ownerStopped()) return finish('STOPPED');
-    const generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
     if (generated?.pending) return finish('WAITING', null, generated.status);
     if (generated?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = generated.status; return finish('BLOCKED', null, generated.status); }
     const proposal = clean(generated?.failure ? '' : generated);

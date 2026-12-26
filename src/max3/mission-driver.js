@@ -10,7 +10,9 @@ import { runMax3Mission } from './orchestrator.js';
 // its authority fence, so checkpoints are only written when they changed.
 
 const PENDING = new Set(['MAX3_CODER_QUEUED', 'MAX3_CODER_RUNNING', 'MAX3_CODER_NOT_SUBMITTED',
-  'MAX3_GIT_QUEUED', 'MAX3_GIT_RUNNING', 'MAX3_GIT_NOT_SUBMITTED']);
+  'MAX3_GIT_QUEUED', 'MAX3_GIT_RUNNING', 'MAX3_GIT_NOT_SUBMITTED',
+  // Read-only failures before dispatch do not make a receipt uncertain and can be retried.
+  'MAX3_CODER_SOURCE_UNAVAILABLE', 'MAX3_GIT_BASE_UNAVAILABLE']);
 // A Git command can fail after writing its result ref. Without independent
 // reconciliation its outcome is uncertain; never archive it and dispatch again.
 const RETRYABLE = new Set(['MAX3_CODER_EDIT_INVALID', 'MAX3_CODER_FAILED']);
@@ -101,6 +103,14 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
       await refresh();
       if (result.status !== 'MAX3_CODER_ANSWERED') return classify(result);
       return result.response;
+    },
+    resumeGenerate: async () => {
+      // Do not infer a submission from a checkpoint alone; only a persistent
+      // receipt permits observation without the original source read.
+      if (!job.result_json?.max3_coder) return null;
+      const result = await executeCoder(env, job, task, { workerSha, fetchImpl, observeOnly: true });
+      await refresh();
+      return { reserved: true, result: result.status === 'MAX3_CODER_ANSWERED' ? result.response : classify(result) };
     },
     // The scoped edit, its tests and the commit are one authority-fenced Companion command.
     apply: async () => {
