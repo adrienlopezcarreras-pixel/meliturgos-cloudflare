@@ -373,8 +373,10 @@ export async function createLocalPcCoderProvider(env, run = runLocalPcModel) {
         throw Object.assign(new Error(local?.code || 'LOCAL_CODER_FAILED'), { code: local?.code || 'LOCAL_CODER_FAILED' });
       }
       const observed = typeof local.model === 'string' ? local.model.replace(/^pc:/, '') : '';
-      return { text: local.text, provenance: { provider: 'local-pc-coder',
-        model: MODEL_NAME.test(observed) ? observed : LOCAL_PC_CODER_MODEL } };
+      if (observed !== LOCAL_PC_CODER_MODEL) {
+        throw Object.assign(new Error('LOCAL_CODE_MODEL_MISMATCH'), { code: 'LOCAL_CODE_MODEL_MISMATCH' });
+      }
+      return { text: local.text, provenance: { provider: 'local-pc-coder', model: observed } };
     },
   });
   adapter.maxInputChars = 7000;
