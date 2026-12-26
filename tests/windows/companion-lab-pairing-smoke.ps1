@@ -91,6 +91,86 @@ foreach ($name in @('activation_allowed','remote_access_enabled','local_compute_
   Assert-FixtureDenied { Test-Max3LabEnrolledCredential $alteredBytes $wrong }
 }
 Write-Output 'MAX3_LAB_HISTORICAL_DPAPI_VALIDATION_OK'
+
+# Real NTFS/DPAPI persistence on an isolated disposable root. No writes to
+# the actual profile, no account provisioning and no physical startup.
+function Test-FixtureCredentialStore([byte[]]$Bytes, $Record) {
+  $base=Join-Path ([IO.Path]::GetTempPath()) ('max3-credential-fixture-'+[Guid]::NewGuid().ToString('N'))
+  $root=Join-Path $base 'MEL-Max3-Lab'
+  $leaf=Join-Path $root 'lab-credential-v1.json'
+  $prod=Join-Path $base 'MEL'
+  $sentinel=Join-Path $prod 'computer.json'
+  $alias=Join-Path $root 'alias.json'
+  $junctionBase=Join-Path $base 'junction-fixture'
+  $junction=Join-Path $junctionBase 'MEL-Max3-Lab'
+  $sid=[Security.Principal.SecurityIdentifier]::new($Record.lab_sid)
+  $system=[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::LocalSystemSid,$null)
+  $world=[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::WorldSid,$null)
+  $acl=[Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false)
+  foreach ($id in @($sid,$system)) {
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($id,
+      [Security.AccessControl.FileSystemRights]::FullControl,
+      ([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+      [Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))
+  }
+  $allowWorld=[Security.AccessControl.FileSystemAccessRule]::new($world,[Security.AccessControl.FileSystemRights]::Read,
+    [Security.AccessControl.AccessControlType]::Allow)
+  try {
+    $null=[IO.Directory]::CreateDirectory($base)
+    $null=[IO.Directory]::CreateDirectory($prod)
+    [IO.File]::WriteAllText($sentinel,'inert-production-sentinel')
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record }
+    if ([IO.Directory]::Exists($root)) { throw 'MAX3_LAB_FIXTURE_IMPLICIT_PROVISIONING' }
+    $null=[IO.Directory]::CreateDirectory($root,$acl)
+    $wrong=$Record.Clone();$wrong.production_sid=$Record.lab_sid
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $wrong }
+    $wrong=$Record.Clone();$wrong.envelope_sha256='00'*32
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $wrong }
+    $badRoot=[IO.Directory]::GetAccessControl($root)
+    $badRoot.AddAccessRule($allowWorld);[IO.Directory]::SetAccessControl($root,$badRoot)
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record }
+    [IO.Directory]::SetAccessControl($root,$acl)
+    if ([IO.File]::Exists($leaf)) { throw 'MAX3_LAB_FIXTURE_WRITE_BEFORE_VALIDATION' }
+    $result=Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record
+    if ($result.ok -ne $true -or $result.storage_verified -ne $true -or $result.activation_allowed -ne $false -or
+        $result.independent_authority_verified -ne $false -or $result.token_sha256 -cne $Record.token_sha256) {
+      throw 'MAX3_LAB_FIXTURE_STORE_RESULT_INVALID'
+    }
+    $r=Read-Max3LabEnrolledCredentialAtRoot $base $Record
+    if ($r.storage_verified -ne $true -or $r.token_sha256 -cne $Record.token_sha256) { throw 'MAX3_LAB_FIXTURE_REOPEN_FAILED' }
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record }
+    if ((Get-FixtureSha256 ([IO.File]::ReadAllBytes($leaf))) -cne $Record.envelope_sha256) { throw 'MAX3_LAB_FIXTURE_REPLACED' }
+    $savedFileAcl=[IO.File]::GetAccessControl($leaf)
+    $badFileAcl=[IO.File]::GetAccessControl($leaf)
+    $badFileAcl.AddAccessRule($allowWorld);[IO.File]::SetAccessControl($leaf,$badFileAcl)
+    Assert-FixtureDenied { Read-Max3LabEnrolledCredentialAtRoot $base $Record }
+    [IO.File]::SetAccessControl($leaf,$savedFileAcl)
+    $null=New-Item -ItemType HardLink -Path $alias -Target $leaf -ErrorAction Stop
+    Assert-FixtureDenied { Read-Max3LabEnrolledCredentialAtRoot $base $Record }
+    [IO.File]::Delete($alias)
+    $null=[IO.Directory]::CreateDirectory($junctionBase)
+    $null=New-Item -ItemType Junction -Path $junction -Target $root -ErrorAction Stop
+    Assert-FixtureDenied { Read-Max3LabEnrolledCredentialAtRoot $junctionBase $Record }
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $junctionBase $Bytes $Record }
+    [IO.Directory]::Delete($junction)
+    # Simulate incomplete/corrupted durable data. Never auto-repair or rotate.
+    [IO.File]::WriteAllBytes($leaf,[byte[]]@(1,2,3))
+    Assert-FixtureDenied { Read-Max3LabEnrolledCredentialAtRoot $base $Record }
+    Assert-FixtureDenied { Save-Max3LabEnrolledCredentialAtRoot $base $Bytes $Record }
+    if ([IO.File]::ReadAllBytes($leaf).Length -ne 3) { throw 'MAX3_LAB_FIXTURE_PARTIAL_OVERWRITTEN' }
+    if ([IO.File]::ReadAllText($sentinel) -cne 'inert-production-sentinel') { throw 'MAX3_LAB_FIXTURE_PRODUCTION_CHANGED' }
+    Write-Output 'MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK'
+  } finally {
+    # Never recursively traverse a junction even after a fixture failure.
+    if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
+    if ([IO.File]::Exists($alias)) { [IO.File]::Delete($alias) }
+    if ([IO.Directory]::Exists($base)) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction Stop }
+  }
+}
+
+Test-FixtureCredentialStore $bytes $record
+
 $receipt.activation_allowed=$true
 Assert-FixtureDenied { New-Max3LabCredentialEnvelope $ticket $secret $receipt 1000 }
 $receipt.activation_allowed=$false

@@ -527,3 +527,41 @@ persistance protégée, le confinement des handles de fichiers, la
 lecture runtime du token et la qualification à deux comptes réels
 restent NO_GO. Le résultat porte explicitement
 `independent_authority_verified=false`.
+
+### Credential DPAPI laboratoire : persistance locale explicite
+
+Le client d'appairage expose désormais `Save-Max3LabEnrolledCredential` et
+`Read-Max3LabEnrolledCredential` (aucun appel automatique). Les wrappers
+dérivent LocalApplicationData du compte Windows effectif ; le seul fichier
+admissible est `MEL-Max3-Lab/lab-credential-v1.json`. Le dossier doit déjà
+exister avec un propriétaire et une DACL protégée limités au SID laboratoire
+et SYSTEM ; aucun provisioning, secret de production ou `computer.json`
+n'est accepté par ce chemin. Le fichier contient uniquement l'enveloppe DPAPI,
+pas le jeton en clair, et sa taille et son SHA-256 sont bornés et contrôlés.
+
+Le stockage natif ouvre les ancêtres locaux NTFS sans suivi de reparse point
+ni partage suppression, contrôle leurs handles et la DACL brute du handle
+racine, exige un SID Windows effectif distinct du SID production approuvé.
+Le fichier est créé une seule fois (CreateNew, DACL explicite protégée, aucun
+partage, Flush(true)), puis relu via un handle sans suivi de reparse, sans
+partage écriture/suppression, sans hardlink, avec DACL exacte et SHA attendu.
+Lecture et réouverture revalident ensuite effectivement DPAPI et l'inscription
+HALTED fournie séparément, sans retourner le jeton et sans pouvoir activer.
+
+Aucun écrasement ou effacement de fichier existant : une interruption entre
+création et flush peut laisser un fichier incomplet, et le lecteur le refuse.
+Ne jamais rejouer la création ou le pairing pour « réparer » un résultat
+incertain. Réconciliation explicite et investigation nécessaires. Le test
+Windows utilise une racine NTFS jetable et des secrets purement synthétiques
+pour la persistance, la relecture, les refus SID/DACL, les hardlinks, les
+jonctions et les fichiers incomplets. Le fichier de production factice reste
+inchangé. Ce test n'établit pas la séparation entre deux comptes physiques,
+la preuve du signataire, le confinement réseau, ou le démarrage autorisé.
+
+Le code C# est une bibliothèque à compiler/qualifier sur Windows et ne doit
+être chargé que depuis un artefact de provenance indépendante qualifiée.
+Les primitives AtRoot sont réservées à la composition de confiance et aux
+fixtures ; aucun chemin ou record fourni par un client HTTP ne constitue une
+autorité. Les leases ne protègent pas d'un compte privilégié ou déjà
+compromis, ni toutes les mutations NTFS possibles par ce compte. Le verrou
+de démarrage reste actif.

@@ -1,4 +1,4 @@
-# Functions only. No startup hook, filesystem writes, secret loading or implicit
+# Functions only. No startup hook, automatic filesystem writes, secret loading or implicit
 # provisioning. The qualified isolated runtime must supply the ticket/secret
 # from an independent operator record, never production computer.json.
 function Assert-Max3LabPairingTicketShape($Ticket) {
@@ -311,4 +311,48 @@ function Resolve-Max3LabPairingClient($Ticket, [byte[]]$Secret) {
   } catch {
     throw 'MAX3_LAB_PAIRING_RECONCILIATION_UNCONFIRMED_DO_NOT_RETRY'
   } finally { [Array]::Clear($proof,0,$proof.Length) }
+}
+
+# Explicit local persistence/verification only. The caller must provide an
+# independently sourced enrollment, never use information in the file as
+# authority. This does not start the lab, return the token, pair or reconcile.
+function Initialize-Max3LabCredentialStore {
+  if (-not ('Mel.Max3.LabCredentialStore' -as [type])) {
+    $definingFile=$MyInvocation.MyCommand.ScriptBlock.File
+    if ([string]::IsNullOrWhiteSpace($definingFile)) { throw 'MAX3_LAB_CREDENTIAL_STORE_SOURCE_REQUIRED' }
+    Add-Type -Path (Join-Path ([IO.Path]::GetDirectoryName($definingFile)) 'max3-lab-credential-store.cs') -ErrorAction Stop
+  }
+}
+
+# The AtRoot variants are internal composition primitives exercised with a
+# disposable NTFS fixture. The public profile-bound wrappers never accept a
+# caller-controlled filename or read any production configuration.
+function Save-Max3LabEnrolledCredentialAtRoot([string]$LocalAppData, [byte[]]$EnvelopeBytes, $Enrollment) {
+  $null=Test-Max3LabEnrolledCredential $EnvelopeBytes $Enrollment
+  Initialize-Max3LabCredentialStore
+  [Mel.Max3.LabCredentialStore]::Create($LocalAppData,$Enrollment.lab_sid,$Enrollment.production_sid,
+    $EnvelopeBytes,$Enrollment.envelope_sha256)
+  # Reopen through the guarded read path; any interruption/uncertainty fails
+  # closed and must not lead to an automatic create or replacement.
+  return (Read-Max3LabEnrolledCredentialAtRoot $LocalAppData $Enrollment)
+}
+
+function Read-Max3LabEnrolledCredentialAtRoot([string]$LocalAppData, $Enrollment) {
+  if ($Enrollment -isnot [System.Collections.IDictionary]) { throw 'MAX3_LAB_ENROLLMENT_EVIDENCE_REQUIRED' }
+  Initialize-Max3LabCredentialStore
+  [byte[]]$bytes=[Mel.Max3.LabCredentialStore]::Read($LocalAppData,$Enrollment.lab_sid,$Enrollment.production_sid,
+    $Enrollment.envelope_sha256)
+  try {
+    $validation=Test-Max3LabEnrolledCredential $bytes $Enrollment
+    $validation | Add-Member -NotePropertyName storage_verified -NotePropertyValue $true
+    return $validation
+  } finally { [Array]::Clear($bytes,0,$bytes.Length) }
+}
+
+function Save-Max3LabEnrolledCredential([byte[]]$EnvelopeBytes, $Enrollment) {
+  return (Save-Max3LabEnrolledCredentialAtRoot ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) $EnvelopeBytes $Enrollment)
+}
+
+function Read-Max3LabEnrolledCredential($Enrollment) {
+  return (Read-Max3LabEnrolledCredentialAtRoot ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) $Enrollment)
 }

@@ -71,6 +71,7 @@ try {
   assert.equal(result.code,0,'Windows pairing fixture failed: '+result.stderr.slice(0,2000));
   assert.match(result.stdout,/^MAX3_LAB_PAIRING_FIXTURE_OK\s*$/m);
   assert.match(result.stdout,/^MAX3_LAB_HISTORICAL_DPAPI_VALIDATION_OK\s*$/m);
+  assert.match(result.stdout,/^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK\s*$/m);
   const localHash=result.stdout.match(/^MAX3_LAB_PAIRING_TOKEN_HASH=([a-f0-9]{64})\s*$/m)?.[1];
   assert.ok(localHash,'DPAPI token hash missing');
   assert.deepEqual(requests,['/api/max3/lab/pairing/proof','/api/max3/lab/pairing/confirm',

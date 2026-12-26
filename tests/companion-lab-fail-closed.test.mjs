@@ -145,3 +145,32 @@ test('lab child image proof uses explicit expected digest and keeps non-followin
   assert.match(fixture,/parent directory rename denied while leased/);
   assert.match(fixture,/COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK/);
 });
+
+test('credential storage is create-once, handle-checked, ACL-bound, profile-scoped and never starts the lab', async()=>{
+  const native=await readFile(new URL('../scripts/max3-lab-credential-store.cs',import.meta.url),'utf8');
+  const ps=await readFile(new URL('../scripts/max3-lab-pairing-client.ps1',import.meta.url),'utf8');
+  for(const marker of ['lab-credential-v1.json','Path.Combine(localAppData, "MEL-Max3-Lab")',
+    'FileMode.CreateNew','FileShare.None','FileOptions.WriteThrough','stream.Flush(true)',
+    'OpenReparsePoint','OpenExisting','ShareRead | ShareWrite','GetFileInformationByHandle',
+    'GetSecurityInfo(handle','DiscretionaryAclProtected','AceType.AccessAllowed','info.Links != 1',
+    'lab.Equals(production)','identity.User.Equals(lab)','DriveType.Fixed','"NTFS"',
+    'CheckDigest(bytes, expected)','Limit = 8192','PrivateFileSecurity(lab)'])
+    assert.ok(native.includes(marker),marker);
+  assert.doesNotMatch(native,/FileMode\.(?:Create\b|OpenOrCreate|Truncate|Append)|File\.Delete|File\.Move|Directory\.CreateDirectory|Process\.Start|ShareDelete/);
+  const save=ps.slice(ps.indexOf('function Save-Max3LabEnrolledCredentialAtRoot'),ps.indexOf('function Read-Max3LabEnrolledCredentialAtRoot'));
+  assert.ok(save.indexOf('Test-Max3LabEnrolledCredential')<save.indexOf('::Create('));
+  assert.ok(save.indexOf('::Create(')<save.indexOf('Read-Max3LabEnrolledCredentialAtRoot'));
+  const read=ps.slice(ps.indexOf('function Read-Max3LabEnrolledCredentialAtRoot'),ps.indexOf('function Save-Max3LabEnrolledCredential('));
+  assert.match(read,/::Read\(/);
+  assert.match(read,/Test-Max3LabEnrolledCredential \$bytes \$Enrollment/);
+  assert.match(read,/\[Array\]::Clear\(\$bytes,0,\$bytes\.Length\)/);
+  assert.match(ps,/GetFolderPath\(\[Environment\+SpecialFolder\]::LocalApplicationData\)/);
+  assert.doesNotMatch(save+read,/Invoke-Max3LabPairingClient|Resolve-Max3LabPairingClient|Start-Process|computer\.json/);
+  const fixture=await readFile(new URL('./windows/companion-lab-pairing-smoke.ps1',import.meta.url),'utf8');
+  assert.match(fixture,/MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK/);
+  assert.match(fixture,/ItemType HardLink/);
+  assert.match(fixture,/ItemType Junction/);
+  assert.match(fixture,/MAX3_LAB_FIXTURE_PARTIAL_OVERWRITTEN/);
+  const harness=await readFile(new URL('./windows/companion-lab-pairing-smoke.mjs',import.meta.url),'utf8');
+  assert.match(harness,/assert\.match\(result\.stdout,\/\^MAX3_LAB_CREDENTIAL_STORE_NTFS_DPAPI_OK/);
+});
