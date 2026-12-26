@@ -347,3 +347,24 @@ CI ; dix contrats bornés ne sont pas dix missions réelles. Toute
 modification des sources ou suites par une PR coordonnée exige une
 nouvelle vérification des contrats sur le SHA intégré. Le STOP, le
 verrou du laboratoire et l'interdiction de publication restent intacts.
+
+### Intégrité de la reprise du journal de missions
+
+La lecture de max3_missions ne se limite plus au numéro de version et
+à la forme du document. La séquence des transitions est reconstruite
+depuis RECEIVED avec la même projection que celle des nouvelles
+écritures : transitions autorisées, versions successives et événements
+uniques, état, preuve, résultat, raison de blocage et curseurs de reprise
+ou de consultation doivent concorder. Un document incohérent est refusé
+avant une lecture réussie, un rejeu ou une nouvelle transition ; il n'est
+ni corrigé ni effacé. Une reprise valide conserve les preuves précédentes.
+
+La régression utilise SQLite réelle jetable : quatorze altérations du
+document (dont état modifié, saut, événement dupliqué, résultat inventé,
+curseur de reprise changé, historique tronqué et budget invalide) sont
+refusées, puis la copie intègre reprend exactement l'état interrompu.
+Les tests de concurrence, de transitions terminales et de reçus existants
+sont conservés. Ce contrôle vérifie la cohérence interne, non l'authenticité
+cryptographique d'un reçu ou la résistance à un écrivain privilégié qui
+réécrirait une histoire cohérente. L'autorité et le STOP réels restent
+des conditions indépendantes du journal ; aucune activation physique.

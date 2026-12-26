@@ -83,3 +83,41 @@ test('corrupt persisted records produce an explicit error', () => fixture(async 
     await assert.rejects(journal.get(request.id), { code: 'MAX3_JOURNAL_CORRUPT' });
   }
 }));
+
+test('persisted history and derived resume state must agree before reads, replay or new transitions',()=>fixture(async(journal,db)=>{
+  await journal.create(request);
+  await journal.transition({id:request.id,expectedVersion:0,eventId:'validate',to:'VALIDATING',reason:'validate',at:101});
+  await journal.transition({id:request.id,expectedVersion:1,eventId:'plan',to:'PLANNING',reason:'plan',evidence:'plan-receipt',at:102});
+  await journal.transition({id:request.id,expectedVersion:2,eventId:'pause',to:'BLOCKED',reason:'Companion unavailable',at:103});
+  const valid=await journal.get(request.id);
+  const variants=[
+    doc=>{doc.state='CODING';},
+    doc=>{doc.history[1].from='RECEIVED';},
+    doc=>{doc.history[1].to='COMPLETED';},
+    doc=>{doc.history[1].id=doc.history[0].id;},
+    doc=>{doc.history[1].version=1;},
+    doc=>{doc.history[1].evidence='invented-proof';},
+    doc=>{doc.evidence.push('unrecorded-proof');},
+    doc=>{doc.result='invented-commit';},
+    doc=>{doc.blockedResumeState='CODING';},
+    doc=>{doc.consultReturnState='CODING';},
+    doc=>{doc.blockedReason='different reason';},
+    doc=>{doc.history.pop();},
+    doc=>{doc.history[0]=null;},
+    doc=>{doc.budget.maxAttempts=0;},
+  ];
+  for(const mutate of variants){
+    const changed=structuredClone(valid);mutate(changed);
+    await db.prepare('UPDATE max3_missions SET document=? WHERE id=?').bind(JSON.stringify(changed),request.id).run();
+    const restarted=new Max3MissionJournal(db);
+    await assert.rejects(restarted.get(request.id),{code:'MAX3_JOURNAL_CORRUPT'});
+    await assert.rejects(restarted.transition({id:request.id,expectedVersion:3,eventId:'resume',to:'PLANNING',reason:'resume'}),
+      {code:'MAX3_JOURNAL_CORRUPT'});
+    assert.equal((await db.prepare('SELECT document FROM max3_missions WHERE id=?').bind(request.id).first()).document,
+      JSON.stringify(changed));
+  }
+  await db.prepare('UPDATE max3_missions SET document=? WHERE id=?').bind(JSON.stringify(valid),request.id).run();
+  const resumed=await new Max3MissionJournal(db).transition({id:request.id,expectedVersion:3,eventId:'resume',to:'PLANNING',reason:'resume',at:104});
+  assert.equal(resumed.mission.state,'PLANNING');
+  assert.deepEqual(resumed.mission.evidence,['plan-receipt']);
+}));

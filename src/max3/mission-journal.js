@@ -36,6 +36,63 @@ export function prepareMax3Mission({ id, authority, goal, repository, branch, pa
   };
 }
 
+function validEvent(event) {
+  return event && typeof event === 'object' && !Array.isArray(event) &&
+    identifier(event.id) && Object.hasOwn(transitions,event.from) && Object.hasOwn(transitions,event.to) &&
+    nonempty(event.reason) && Number.isSafeInteger(event.at) && event.at >= 1 &&
+    Number.isSafeInteger(event.version) && event.version >= 1 &&
+    (event.evidence === null || nonempty(event.evidence)) && (event.result === null || nonempty(event.result));
+}
+
+// One projection shared by both persisted-history validation and writes.
+// The journal is an internally consistent claim ledger, not cryptographic
+// attestation of the underlying evidence or owner authority.
+function projectEvent(mission,event) {
+  const {from,to,reason,result,evidence,version}=event;
+  const resume = (from === 'BLOCKED' && mission.blockedResumeState === to) ||
+    (from === 'CONSULTING_GPT' && mission.consultReturnState === to);
+  if (from !== mission.state || version !== mission.version + 1 || terminal.has(from) ||
+      (from === 'BLOCKED' && to === 'BLOCKED') ||
+      (!resume && !transitions[from].includes(to) &&
+      !['BLOCKED','FAILED','CANCELLED'].includes(to))) fail('MAX3_TRANSITION_NOT_ALLOWED');
+  if (to === 'COMPLETED' && (!result || !evidence)) fail('MAX3_COMPLETION_EVIDENCE_REQUIRED');
+  return {
+    state:to,version,
+    result:to === 'COMPLETED' ? result : mission.result,
+    blockedReason:to === 'BLOCKED' ? reason : null,
+    blockedResumeState:to === 'BLOCKED' ? from : null,
+    consultReturnState:to === 'CONSULTING_GPT' && from !== 'BLOCKED' ? from :
+      (from === 'CONSULTING_GPT' && to === 'BLOCKED' ? mission.consultReturnState :
+        (from === 'BLOCKED' && to === 'CONSULTING_GPT' ? mission.consultReturnState : null))
+  };
+}
+
+function validatePersistedMission(mission,id,version) {
+  try {
+    if (!mission || typeof mission !== 'object' || Array.isArray(mission) ||
+        mission.id !== id || !Number.isSafeInteger(version) || version < 0 ||
+        mission.version !== version || !Array.isArray(mission.history) ||
+        mission.history.length !== version || !Array.isArray(mission.evidence) ||
+        !Number.isSafeInteger(mission.createdAt) || mission.createdAt < 1)
+      fail('MAX3_JOURNAL_CORRUPT');
+    let projected=prepareMax3Mission({id,authority:mission.authority,goal:mission.goal,
+      repository:mission.repository,branch:mission.branch,paths:mission.paths,
+      successCriteria:mission.successCriteria,maxAttempts:mission.budget?.maxAttempts,at:mission.createdAt});
+    const seen=new Set(),proofs=[];
+    for(const event of mission.history){
+      if(!validEvent(event)||seen.has(event.id))fail('MAX3_JOURNAL_CORRUPT');
+      seen.add(event.id);
+      projected={...projected,...projectEvent(projected,event)};
+      if(event.evidence)proofs.push(event.evidence);
+    }
+    const derived=['state','version','result','blockedReason','blockedResumeState','consultReturnState'];
+    if(derived.some(key=>mission[key]!==projected[key])||
+      mission.evidence.length!==proofs.length||proofs.some((value,i)=>mission.evidence[i]!==value))
+      fail('MAX3_JOURNAL_CORRUPT');
+    return mission;
+  }catch{fail('MAX3_JOURNAL_CORRUPT');}
+}
+
 // This journal records claims; it neither grants authority nor performs actions.
 export class Max3MissionJournal {
   constructor(db) {
@@ -64,9 +121,7 @@ export class Max3MissionJournal {
     if (!row) return null;
     let mission;
     try { mission = JSON.parse(row.document); } catch { fail('MAX3_JOURNAL_CORRUPT'); }
-    if (!mission || typeof mission !== 'object' || mission.id !== id || mission.version !== row.version || !Object.hasOwn(transitions, mission.state) ||
-        !Array.isArray(mission.history) || !Array.isArray(mission.evidence)) fail('MAX3_JOURNAL_CORRUPT');
-    return mission;
+    return validatePersistedMission(mission,id,row.version);
   }
 
   async transition({ id, expectedVersion, eventId, to, reason, evidence = null, result = null, at = Date.now() } = {}) {
@@ -83,23 +138,10 @@ export class Max3MissionJournal {
       return { mission, replayed: true };
     }
     if (mission.version !== expectedVersion) fail('MAX3_VERSION_CONFLICT');
-    const from = mission.state;
-    const resume = (from === 'BLOCKED' && mission.blockedResumeState === to) ||
-      (from === 'CONSULTING_GPT' && mission.consultReturnState === to);
-    if (terminal.has(from) || (from === 'BLOCKED' && to === 'BLOCKED') ||
-        (!resume && !transitions[from].includes(to) &&
-        !['BLOCKED', 'FAILED', 'CANCELLED'].includes(to))) fail('MAX3_TRANSITION_NOT_ALLOWED');
-    if (to === 'COMPLETED' && (!result || !evidence)) fail('MAX3_COMPLETION_EVIDENCE_REQUIRED');
-    const event = { id: eventId, from, to, reason, evidence, result, at, version: expectedVersion + 1 };
+    const event = { id: eventId, from: mission.state, to, reason, evidence, result, at, version: expectedVersion + 1 };
     const updated = {
-      ...mission, state: to, version: event.version, history: [...mission.history, event],
-      evidence: evidence ? [...mission.evidence, evidence] : mission.evidence,
-      result: to === 'COMPLETED' ? result : mission.result,
-      blockedReason: to === 'BLOCKED' ? reason : null,
-      blockedResumeState: to === 'BLOCKED' ? from : null,
-      consultReturnState: to === 'CONSULTING_GPT' && from !== 'BLOCKED' ? from :
-        (from === 'CONSULTING_GPT' && to === 'BLOCKED' ? mission.consultReturnState :
-          (from === 'BLOCKED' && to === 'CONSULTING_GPT' ? mission.consultReturnState : null))
+      ...mission, ...projectEvent(mission,event), history:[...mission.history,event],
+      evidence:evidence ? [...mission.evidence,evidence] : mission.evidence
     };
     const written = await this.db.prepare(
       'UPDATE max3_missions SET version=?,document=? WHERE id=? AND version=?'
