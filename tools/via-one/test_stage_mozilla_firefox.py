@@ -1,4 +1,5 @@
 import io
+import json
 import unittest
 import warnings
 import zipfile
@@ -44,6 +45,17 @@ class PayloadTests(unittest.TestCase):
     def test_changed_manifest(self):
         with self.assertRaisesRegex(ValueError, 'PAYLOAD_CHANGED'):
             self.check([(k, v + b'change' if k == 'manifest.json' else v) for k, v in self.base] + self.meta)
+
+    def test_mozilla_manifest_encoding(self):
+        self.base = [(k, json.dumps({'name': 'VIA • arrêt', 'permissions': ['storage']}, ensure_ascii=False, indent=2).encode() if k == 'manifest.json' else v) for k,v in self.base]
+        self.unsigned = zip_bytes(self.base)
+        converted = [(k, json.dumps(json.loads(v), ensure_ascii=True, indent=2).encode() if k == 'manifest.json' else v) for k,v in self.base]
+        self.assertEqual(self.check(converted + self.meta), sorted(moz.JAR | moz.COSE))
+        with self.assertRaisesRegex(ValueError, 'PAYLOAD_CHANGED'):
+            self.check([(k, v.replace(b'storage', b'tabs') if k == 'manifest.json' else v) for k,v in converted] + self.meta)
+
+    def test_manifest_duplicate_rejected(self):
+        self.assertFalse(moz.manifest_exact_or_mozilla_encoding(b'{"a":1,"a":2}', b'{\n  "a": 2\n}\n'))
 
     def test_injected_file(self):
         with self.assertRaisesRegex(ValueError, 'INVENTORY'):
