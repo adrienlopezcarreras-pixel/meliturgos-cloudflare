@@ -263,6 +263,28 @@ test('replacing the live database pathname with an exact copy is refused even wh
   }finally{await listener.close();}
 });
 
+test('moving the same live database inode into a replacement parent directory refuses pairing proof',
+  {skip:process.platform==='win32'?'open SQLite directory rename is platform-dependent':false},async t=>{
+  const f=fixture(t);f.provision();
+  const worker=join(f.dir,'worker'), previous=join(f.dir,'previous-worker');
+  mkdirSync(worker);
+  const databasePath=join(worker,'max3-lab-pairing.sqlite');
+  renameSync(f.databasePath,databasePath);
+  const listener=await startLabPairingListener({...f,databasePath});
+  try{
+    assert.equal((await post('pairing/proof',f.ticket)).status,200);
+    renameSync(worker,previous);
+    mkdirSync(worker);
+    renameSync(join(previous,'max3-lab-pairing.sqlite'),databasePath);
+    // The path, database inode and schema remain unchanged. The ACL-bearing
+    // parent is not the directory admitted when the listener started.
+    const denied=await post('pairing/proof',f.ticket);
+    assert.equal(denied.status,503);
+    assert.equal(denied.body.ok,false);
+    assert.equal(Object.hasOwn(denied.body,'proof'),false);
+  }finally{await listener.close();}
+});
+
 test('one local database cannot be re-enrolled to a different pair or device even with the same lab marker',async t=>{
   const f=fixture(t);f.provision();
   let listener=await startLabPairingListener(f);

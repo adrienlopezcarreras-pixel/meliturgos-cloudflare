@@ -850,8 +850,16 @@ observée à l'ouverture, avant transaction puis avant commit ou retour de
 lecture. Un lien physique ajouté après le démarrage ou un fichier de
 remplacement au même chemin font refuser la requête ; un test sur disque
 vérifie l'absence d'association créée et l'absence de preuve de statut.
-Le test de remplacement par renommage est limité aux plateformes où le
-renommage d'un fichier SQLite ouvert est pris en charge.
+L'identité (volume et inode) de chaque répertoire ancêtre est aussi
+mémorisée avant l'ouverture SQLite et contrôlée à chaque vérification.
+Déplacer le même fichier dans un répertoire de remplacement au même
+chemin ne suffit donc plus à obtenir une preuve d'appairage. La régression
+locale reproduit ce cas sur un vrai listener HTTP et une vraie base SQLite.
+Les tests de remplacement par renommage sont limités aux plateformes où le
+renommage d'un fichier ou répertoire SQLite ouvert est pris en charge.
+Ce contrôle ponctuel ne verrouille pas les répertoires et ne garantit pas
+la résistance aux mutations concurrentes effectuées puis annulées entre
+deux contrôles.
 
 Ce contrôle complète les ACL, sans remplacer la qualification physique
 des permissions ni prétendre rendre le système de fichiers inviolable

@@ -216,11 +216,30 @@ function assertAssociation(sqlite,config,pairing,complete){
 function openDatabase(path,config,pairing,isStopping){
   const canonical=canonicalExistingFile(path);
   const original=lstatSync(canonical,{bigint:true});
+  // The same database inode can be moved into a replacement directory at
+  // its original pathname. Pin the ancestor directory identities too: the
+  // newly substituted directory could have different ACLs or sidecars.
+  const comparable=value=>process.platform==='win32'?value.toLowerCase():value;
+  const directories=[];
+  function directoryIdentity(dir){
+    const info=lstatSync(dir,{bigint:true});
+    if(!info.isDirectory()||comparable(realpathSync.native(dir))!==comparable(dir))
+      refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+    return [info.dev,info.ino];
+  }
+  for(let dir=dirname(canonical);;dir=dirname(dir)){
+    directories.push({dir,identity:directoryIdentity(dir)});
+    if(dirname(dir)===dir)break;
+  }
   const sqlite=new DatabaseSync(canonical,{readOnly:!pairing,allowExtension:false});
   try{
     // Reject a removed, substituted or newly linked database even after
     // startup. This is a supplementary fence, not a substitute for NTFS ACLs.
     function guardFile(){
+      for(const {dir,identity} of directories){
+        if(directoryIdentity(dir).some((value,index)=>value!==identity[index]))
+          refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
+      }
       const current=lstatSync(canonicalExistingFile(path),{bigint:true});
       if(current.dev!==original.dev||current.ino!==original.ino||current.nlink!==1n)
         refuse('MAX3_LAB_LOCAL_DB_PATH_INVALID');
