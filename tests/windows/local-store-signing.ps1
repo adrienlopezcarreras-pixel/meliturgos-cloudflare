@@ -44,9 +44,11 @@ try {
   @{ files = $inventory } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
   $proofHash = (Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $dataHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash
-  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL isolated CI fixture ' + [Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
+  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL isolated CI fixture ' + [Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -Provider 'Microsoft Software Key Storage Provider' -KeyAlgorithm RSA -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
   $pin = $cert.Thumbprint.ToUpperInvariant()
   Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_CERT_CREATED'
+  . (Join-Path $PSScriptRoot 'local-signing-key-isolation.ps1')
+  Test-HostedSigningKeyIsolation $cert
   # The CurrentUser Root store may ask for interactive confirmation when adding
   # a self-signed root. Hosted Windows runners are disposable and elevated.
   # Use their machine root store, not the interactive current-user root store.

@@ -72,7 +72,7 @@ Cela ne qualifie ni un EXE, ni la chaîne release exacte, ni l'approbation local
 
 ## Prochaine qualification via ChatGPT
 
-Exécuter `windows-signing-qualify.ps1` (commande ci-dessus) au SHA exact du commit de la branche ; joindre le reçu JSON à la PR. Vérifier ensuite qu'un compte Windows dédié sans accès à la clé ne peut pas signer (`Get-AuthenticodeSignature` non concerné ; tester `Set-AuthenticodeSignature` sur un fichier temporaire sous ce compte : échec attendu).
+Exécuter `windows-signing-qualify.ps1` (commande ci-dessus) au SHA exact du commit de la branche ; joindre le reçu JSON à la PR. Vérifier ensuite sous une identité Windows dédiée non administratrice que la clé CNG exacte ne peut pas être ouverte, avec contrôle positif sur une clé jetable appartenant à cette identité. Ne jamais tenter une signature avec la clé physique pour démontrer un refus : un accès inattendu pourrait réellement produire une signature.
 
 ## Registre persistant des approbations (`windows-signing-ledger.mjs`)
 
@@ -91,3 +91,22 @@ Testé : contrat textuel Node (ordre gate → signature, un seul site de signatu
 - `tests/windows/test_via_initial_signing_contract.py` : contrat textuel du signataire, à mettre à jour avec le nouveau paramétrage.
 
 **Qualification restante** : signature d'un EXE de test avec approbation réelle (via ChatGPT/Companion, après autorisation), isolation du compte (#4409), chaîne release complète. Rien de cela n'est fait.
+
+
+## Qualification d'isolation CNG en CI hébergée (26 décembre)
+
+La fixture Windows crée un certificat RSA Software KSP non exportable dans
+CurrentUser/My. Avant la première signature de la fixture, un compte Windows
+non administrateur distinct, créé uniquement sur le runner GitHub hébergé,
+vérifie son SID effectif, la présence du certificat public seul, l'absence du
+certificat dans son magasin personnel et sa capacité à ouvrir sa propre clé
+CNG jetable. Il essaie ensuite d'ouvrir le nom exact de la clé CNG de la fixture
+dans le même fournisseur et le même scope utilisateur ; une exception
+cryptographique est obligatoire. Le compte principal retrouve la même clé
+avant les tests Authenticode existants. Un délai borné et un nettoyage du compte
+et des fichiers sont imposés. Aucun export de clé privée, aucune signature
+sous le compte secondaire, aucun certificat physique et aucune release.
+Marqueur attendu : `WINDOWS_SIGNING_CNG_CROSS_ACCOUNT_ISOLATION=PASS`.
+La preuve réelle reste conditionnée au succès du job Windows sur ce commit ;
+elle ne constitue pas une qualification du PC de production ou du canal
+d'approbation propriétaire.

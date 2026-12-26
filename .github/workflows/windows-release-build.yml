@@ -9,6 +9,8 @@ on:
       - 'tests/windows/companion-local-status-ipc-smoke.cs'
       - 'tests/windows/companion-local-status-ipc-go-probe.go'
       - 'tests/windows/local-store-signing.ps1'
+      - 'tests/windows/local-signing-key-isolation.ps1'
+      - 'tests/windows-signing-key-isolation.test.mjs'
       - 'tests/companion-powershell-engine-contract.test.mjs'
       - 'tests/companion-exec-pipe-drain.test.mjs'
       - 'tests/companion-engine-version.test.mjs'
@@ -128,6 +130,8 @@ on:
       - 'tests/windows/companion-local-status-ipc-smoke.cs'
       - 'tests/windows/companion-local-status-ipc-go-probe.go'
       - 'tests/windows/local-store-signing.ps1'
+      - 'tests/windows/local-signing-key-isolation.ps1'
+      - 'tests/windows-signing-key-isolation.test.mjs'
       - 'tests/companion-powershell-engine-contract.test.mjs'
       - 'tests/companion-exec-pipe-drain.test.mjs'
       - 'tests/companion-engine-version.test.mjs'
@@ -363,7 +367,7 @@ jobs:
         run: npm run check -- --imports-only
       - name: GEN2-59 contract tests
         if: steps.route.outputs.package == 'true'
-        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
+        run: node --test tests/windows-signing-key-isolation.test.mjs tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
 
       - name: Cross-session desktop mutex contract
         if: steps.route.outputs.package == 'true'
