@@ -61,3 +61,17 @@ et la CI, car la copie locale ne contient pas src/index.js. La prise unique
 du reçu en base ne prouve pas sa livraison au navigateur en cas de perte
 après la prise ; cela reste à qualifier séparément. Aucune consultation
 réelle, activation autonome, mutation de production ou release.
+
+## Vérification de la reprise du navigateur après perte de la réponse
+
+Le test ajouté au contrat de bout en bout utilise le Worker du chat et
+le point d'entrée UI réel `/api/mel/conversations/by-id` (celui employé
+pour restaurer l'onglet). Un avis ChatGPT est archivé dans une D1 SQLite
+jetable ; le corps de la réponse du chat est volontairement abandonné.
+Deux lectures successives de la conversation exacte doivent retrouver
+un seul avis, avec son identifiant et son marquage consultatif. Une
+conversation distincte et une requête sans autorisation ne doivent pas
+le recevoir. Aucun second envoi du tour ni job de développement.
+Il reste à exécuter ce test de route sur le checkout complet en CI,
+puis à qualifier réellement le navigateur et la session propriétaire :
+le test d'API ne constitue pas à lui seul une preuve de rendu graphique.

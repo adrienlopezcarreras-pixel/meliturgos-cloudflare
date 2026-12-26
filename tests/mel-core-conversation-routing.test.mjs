@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
+import browserWorker from '../src/ui-entry.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { injectEvolutionPreflightCapability } from '../src/evolution/chat-intent.js';
 import { inferDirectCurrentWebCapability } from '../src/api/native-chat-intents.js';
@@ -158,6 +159,58 @@ test('end to end: a collided consultation request is visibly refused, not delive
     assert.equal(event.error,'CONSULTATION_REQUEST_KEY_CONFLICT');
     assert.doesNotMatch(JSON.stringify(body),new RegExp(row.id));
     assert.equal((await svc.list()).consultations.length,1);
+    assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n,0);
+  } finally { DB.close(); }
+});
+
+test('browser history recovers an archived ChatGPT advisory after the original response is discarded', async () => {
+  const DB=sqliteD1({maintenanceFence:true});
+  const env={DB,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'local-only',
+    MEL_AUTONOMY_ENGINE:'DISABLED',MEL_MAX2_RUNTIME_ENABLED:'false',
+    MEL_MAX2_LOCAL_RUNTIME_ENABLED:'false',MAX3_ORCHESTRATOR_ENABLED:'false',
+    AI:{async run(){return {response:'Bien reçu.'};}}};
+  const credentials='Basic '+btoa('fixture:local-only');
+  const id='conv-advisory-recovery', other='conv-other-recovery';
+  const turn=(conversation_id,text)=>worker.fetch(new Request('https://mel.example/api/chat',{
+    method:'POST',headers:{authorization:credentials,'content-type':'application/json'},
+    body:JSON.stringify({conversation_id,text}),
+  }),env);
+  const history=(conversation_id,authorization=credentials)=>browserWorker.fetch(new Request(
+    'https://mel.example/api/mel/conversations/by-id?id='+encodeURIComponent(conversation_id),
+    {headers:{authorization}}),env,{waitUntil(){}});
+  const marker='Conseil synthétique de récupération exacte.';
+  try {
+    assert.equal((await turn(id,'Demande à ChatGPT la meilleure structure de test.')).status,200);
+    const svc=createChatGPTConsultationService({db:DB,owner:'fixture'});
+    const [pending]=(await svc.list()).consultations;
+    assert.equal(pending.conversation_id,id);
+    await svc.answer({id:pending.id,answer:marker});
+    const discarded=await turn(id,'Bonjour, on reprend ?');
+    assert.equal(discarded.status,200);
+    // Simulate the browser losing the response after the server committed.
+    // Do not recover the advice from this response or send the turn again.
+    await discarded.body?.cancel();
+    assert.ok((await DB.prepare('SELECT delivered_at FROM chatgpt_consultations WHERE id=?').bind(pending.id).first()).delivered_at);
+    assert.equal((await turn(other,'Bonjour MEL.')).status,200);
+    for(let i=0;i<2;i++){
+      const restored=await history(id);
+      assert.equal(restored.status,200);
+      const data=await restored.json();
+      assert.equal(data.conversation.id,id);
+      const messages=data.messages.filter(row=>String(row.content||row.text||'').includes(marker));
+      assert.equal(messages.length,1);
+      assert.equal(messages[0].role,'assistant');
+      assert.match(messages[0].content||messages[0].text,/non vérifié/);
+      assert.equal(messages[0].metadata?.consultation_id,pending.id);
+      assert.equal(messages[0].metadata?.answer_is_advisory,true);
+    }
+    const foreign=await history(other);
+    assert.equal(foreign.status,200);
+    assert.doesNotMatch(JSON.stringify(await foreign.json()),/Conseil synthétique de récupération exacte/);
+    const denied=await history(id,'Basic '+btoa('fixture:wrong'));
+    assert.ok([401,403].includes(denied.status));
+    assert.doesNotMatch(await denied.text(),/Conseil synthétique de récupération exacte/);
+    assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM archive_messages WHERE conversation_id=? AND provenance='chatgpt-consultation:advisory'").bind(id).first()).n,1);
     assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n,0);
   } finally { DB.close(); }
 });
