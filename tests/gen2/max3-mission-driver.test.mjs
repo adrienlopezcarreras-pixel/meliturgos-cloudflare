@@ -402,8 +402,11 @@ for (const stage of ['checkpoint UPDATE','GitHub HEAD','first GitHub file','GitH
 
 // Real adapter reservation/dispatch on SQLite. The Git case starts from a
 // scoped proposal fixture, never from a physical or substituted model run.
-for (const kind of ['coder','git']) for (const denial of ['revocation','owner STOP','device binding revoked',null]) test(
-  'MAX3 '+kind+' reservation '+(denial?'refuses '+denial+' at the exact UPDATE':'admits a valid owner and dispatches exactly once'), async t => {
+for (const kind of ['coder','git']) for (const denial of [
+  'revocation','owner STOP','device binding revoked',null,'before source','during HEAD',
+  ...(kind==='coder'?['during file','during file fallback']:[])
+]) test(
+  'MAX3 '+kind+' adapter '+(denial?'refuses '+denial:'admits a valid owner and dispatches exactly once'), async t => {
   const {runMax3RuntimeTick,setMax3Authorization,revokeMax3Authorization}=await import('../../src/max3/runtime.js');
   const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
   const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
@@ -479,12 +482,32 @@ for (const kind of ['coder','git']) for (const denial of ['revocation','owner ST
       return statement;
     };
     const source=await readFile(new URL('../../src/diagnostics/domain-audit.js',import.meta.url),'utf8');
-    const fetchImpl=async url=>new URL(url).pathname.endsWith('/git/ref/heads/main')
-      ? Response.json({object:{sha:base}})
-      : Response.json({type:'file',content:Buffer.from(source).toString('base64'),encoding:'base64',size:Buffer.byteLength(source)});
+    const readDenial=denial==='before source'||denial?.startsWith('during ');
+    let reads=0;
+    const revokeRead=async()=>assert.equal((await revokeMax3Authorization({env,owner:'owner',actor:'owner'})).changed,true);
+    if(denial==='before source')await revokeRead();
+    const fetchImpl=async url=>{
+      reads++;
+      if((denial==='during HEAD'&&reads===1)||(['during file','during file fallback'].includes(denial)&&reads===2)){
+        await revokeRead();
+        if(denial==='during file fallback')return new Response(null,{status:503});
+      }
+      return new URL(url).pathname.endsWith('/git/ref/heads/main')
+        ? Response.json({object:{sha:base}})
+        : Response.json({type:'file',content:Buffer.from(source).toString('base64'),encoding:'base64',size:Buffer.byteLength(source)});
+    };
     const result=kind==='coder'
       ? await runMax3Coder(env,current,current.result_json.max3_assignment.task,{workerSha:worker,fetchImpl})
       : await runMax3Git(env,current,{workerSha:worker,fetchImpl});
+    if(readDenial) {
+      const expected=denial==='before source'?0:denial==='during HEAD'?1:2;
+      assert.equal(reads,expected,'no new network request after denial');
+      assert.equal(atReservation,0);
+      assert.equal(dispatches,0);
+      assert.deepEqual((await repository.get(job.id)).result_json,before);
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
+      return;
+    }
     assert.equal(atReservation,1);
     const after=(await repository.get(job.id)).result_json;
     const commands=await db.prepare('SELECT * FROM computer_commands').all();

@@ -146,3 +146,81 @@ export async function persistMax3CommandReceipt({ env, job, receipt, sessionId, 
     return Number(result?.meta?.changes) === 1;
   } catch { return false; }
 }
+
+// Source preparation precedes a command plan/receipt; it cannot use the
+// command fence yet. Bind every outbound read to the exact assigned job and
+// owner authority, including the mutable branch HEAD and raw reader fallback.
+export function createMax3SourceFence({ env, job, workerSha, fetchImpl = fetch } = {}) {
+  let refused = false;
+  const deniedRead = () => Object.assign(new Error('MAX3_SOURCE_AUTHORITY_REVOKED'), { code:'MAX3_SOURCE_AUTHORITY_REVOKED' });
+  async function allowed() {
+    try {
+      if (env?.MEL_AUTONOMY_ENGINE !== 'MAX3_ONLY' || env?.MAX3_ASSIGNMENT_ENABLED !== 'true' ||
+          env?.MAX3_CODER_ENABLED !== 'true' || !/^[a-f0-9]{40}$/.test(workerSha || '')) return false;
+      const db = env.DB;
+      const raw = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(job.id).first();
+      if (!raw || raw.status !== 'MAX3_ASSIGNED' || raw.requested_by !== 'mel-autonomy' ||
+          raw.created_at !== job.created_at || raw.updated_at !== job.updated_at ||
+          raw.result_json !== JSON.stringify(job.result_json)) return false;
+      const assignment = JSON.parse(raw.result_json)?.max3_assignment;
+      const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+      if (!assignment || assignment.owner !== owner || assignment.job_created_at !== raw.created_at ||
+          assignment.repository !== String(env.MEL_GITHUB_REPOSITORY || '') ||
+          assignment.base_ref !== String(env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy') ||
+          !permissionBrokerDeviceAllowed(env, { owner, actor:String(env.MELITURGOS_USER || '') }, assignment.device_id))
+        return false;
+      const task = await prepareRoadmapTask(new D1DevJobRepository(db), raw.id);
+      if (JSON.stringify(task) !== JSON.stringify(assignment.task)) return false;
+      const control = await getAutonomyControl(db);
+      if (!control || control.paused || control.owner_stopped || isLegacyOwnerMaxStop(control) ||
+          control.max_autonomy !== true || control.repair || control.repair_invalid ||
+          control.owner_control_version !== assignment.owner_control_version ||
+          control.launch_approved_sha !== workerSha || (await readMaintenanceFence(db)).paused) return false;
+      // Recheck the observed assignment, binding and owner state in one read.
+      // This is a gate before network I/O, not an atomic network/DB transaction.
+      const current = await db.prepare(`SELECT 1 AS allowed FROM dev_jobs j
+        JOIN max3_authorizations a ON a.owner_id=?
+        JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+        JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+        JOIN json_each(a.scope_json) s
+        WHERE j.id=? AND j.created_at=? AND j.updated_at=? AND j.status='MAX3_ASSIGNED'
+          AND j.requested_by='mel-autonomy' AND j.goal=? AND j.optional_context IS ? AND j.result_json=?
+          AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+          AND a.repository=? AND a.base_ref=? AND s.key=? AND s.value=?
+          AND b.revoked_at IS NULL AND d.halted=0 AND lower(d.platform)='windows'
+          AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+            AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
+            AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+            AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+            AND json_extract(c.metadata_json,'$.max_autonomy')=1
+            AND json_extract(c.metadata_json,'$.owner_control_version')=?
+            AND json_extract(c.metadata_json,'$.launch_approved_sha')=?
+            AND json_extract(c.metadata_json,'$.repair') IS NULL
+            AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)
+          AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status)='PAUSED')`)
+        .bind(owner, raw.id, raw.created_at, raw.updated_at, raw.goal, raw.optional_context, raw.result_json,
+          assignment.authorization_id, assignment.device_id, assignment.repository, assignment.base_ref,
+          task.roadmapId, task.contractRevision, assignment.owner_control_version, workerSha, MAINTENANCE_FENCE_ID).first();
+      return current?.allowed === 1;
+    } catch { return false; }
+  }
+  async function assertAuthority() {
+    if (refused || !await allowed()) {
+      refused = true; // No fallback or reuse after any refusal in this operation.
+      throw deniedRead();
+    }
+  }
+  return {
+    assertAuthority,
+    fetch: async (...args) => {
+      await assertAuthority();
+      const response = await fetchImpl(...args);
+      try { await assertAuthority(); }
+      catch (error) {
+        try { await response?.body?.cancel(); } catch { /* discard the response */ }
+        throw error;
+      }
+      return response;
+    },
+  };
+}

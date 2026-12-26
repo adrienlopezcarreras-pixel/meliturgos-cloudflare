@@ -1,7 +1,7 @@
 import { createCompanionSovereigntyExecutor } from '../portability/companion-sovereignty-executor.js';
 import { evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
-import { readMax3CommandFence, persistMax3CommandReceipt } from './command-authority.js';
+import { readMax3CommandFence, persistMax3CommandReceipt, createMax3SourceFence } from './command-authority.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { parse } from 'acorn';
 import { fitsCoderPrompt } from './context-budget.js';
@@ -9,18 +9,21 @@ import { auditEditContract, auditContractForTask, validAuditReplacement } from '
 
 const model = 'mimo-v2.6:9b-q4_K_M';
 const wait = status => ({ status, advanced: false });
-async function prepareAuditPrompt(env, contract, workerSha, fetchImpl) {
+async function prepareAuditPrompt(env, contract, workerSha, sourceFence) {
   if (!/^[a-f0-9]{40}$/.test(String(workerSha || ''))) return wait('MAX3_CODER_LAUNCH_SHA_REQUIRED');
   const options = { repository: env.MEL_GITHUB_REPOSITORY,
     branch: env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy',
-    token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl };
+    token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl: sourceFence.fetch };
   const branchReader = createGitHubCodeReader(options);
   let source, head;
   try {
     head = await branchReader.head();
+    await sourceFence.assertAuthority();
     if (!head.remote_verified) return wait('MAX3_CODER_CANDIDATE_UNVERIFIED');
     source = await createGitHubCodeReader({ ...options, pinnedSha: head.sha }).read(contract.path);
-    if ((await branchReader.head()).sha !== head.sha) return wait('MAX3_CODER_CANDIDATE_CHANGED');
+    const latest = await branchReader.head();
+    await sourceFence.assertAuthority();
+    if (!latest.remote_verified || latest.sha !== head.sha) return wait('MAX3_CODER_CANDIDATE_CHANGED');
   }
   catch (error) { return { ...wait('MAX3_CODER_SOURCE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
   if (source.content.split(contract.before).length !== 2) return wait('MAX3_CODER_SOURCE_CHANGED');
@@ -103,7 +106,7 @@ export async function runMax3Coder(env, job, task, { workerSha = null, fetchImpl
   const contract=auditContractForTask(task);
   if (auditEditContract(task.roadmapId) && !contract) return wait('MAX3_CODER_SCOPE_INVALID');
   if (contract) {
-    const prepared = await prepareAuditPrompt(env, contract, workerSha, fetchImpl);
+    const prepared = await prepareAuditPrompt(env, contract, workerSha, createMax3SourceFence({ env, job, workerSha, fetchImpl }));
     if (!prepared.content) return prepared;
     // The correction-loop prompt must describe the very same remote revision
     // as the edit plan. A branch can advance between the driver's read and

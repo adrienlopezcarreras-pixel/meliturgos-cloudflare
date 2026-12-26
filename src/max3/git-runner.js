@@ -2,7 +2,7 @@ import { createCompanionSovereigntyExecutor } from '../portability/companion-sov
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 import { assertWritableRef } from './isolation.js';
-import { readMax3CommandFence, persistMax3CommandReceipt } from './command-authority.js';
+import { readMax3CommandFence, persistMax3CommandReceipt, createMax3SourceFence } from './command-authority.js';
 import { auditEditContract, auditContractForTask, auditProposalMatches } from './audit-edit-contracts.js';
 
 const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;
@@ -90,11 +90,12 @@ export async function runMax3Git(env, job, { workerSha, fetchImpl = fetch } = {}
   const contract=auditContractForTask(assignment.task);
   if (!await auditProposalMatches(contract,proposal)) return wait('MAX3_GIT_PROPOSAL_INVALID');
   if (proposal.worker_sha !== workerSha) return wait('MAX3_GIT_LAUNCH_CHANGED');
+  const sourceFence = createMax3SourceFence({ env, job, workerSha, fetchImpl });
   const reader = createGitHubCodeReader({ repository: assignment.repository, branch: assignment.base_ref,
-    token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl });
+    token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl: sourceFence.fetch });
   let head;
-  try { head = await reader.head(); }
-  catch { return wait('MAX3_GIT_BASE_UNAVAILABLE'); }
+  try { head = await reader.head(); await sourceFence.assertAuthority(); }
+  catch (error) { return { ...wait('MAX3_GIT_BASE_UNAVAILABLE'), code: error?.code || 'CODE_READ_FAILED' }; }
   if (!head.remote_verified || head.sha !== proposal.base_sha) return wait('MAX3_GIT_BASE_CHANGED');
   const device = await env.DB.prepare('SELECT metadata FROM computer_devices WHERE id=?')
     .bind(assignment.device_id).first();
