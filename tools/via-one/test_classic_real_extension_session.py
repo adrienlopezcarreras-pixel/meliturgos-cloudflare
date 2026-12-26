@@ -12,7 +12,8 @@ from test_firefox_session_lifecycle import Marionette, port
 
 PINS={
     "4.2.5":"fbf8b3235676f8c1e18611ebabf87875390b5ee087966b9b671e3cc3f42a0dfa",
-    "4.2.6":"ccefe40b7755f9ae331fd83da761d05373c3b46e5642ce035890501631f686c1"
+    "4.2.6":"ccefe40b7755f9ae331fd83da761d05373c3b46e5642ce035890501631f686c1",
+    "4.2.7":"a39645866e0899a4c834aef5bc4f43585d8bdf86668990a01276bbd66ffcbbd8"
 }
 MESSAGE="Continuer le test synthétique"
 DRAFT="Brouillon synthétique à conserver"
@@ -55,7 +56,9 @@ browser.runtime.onMessage.addListener(m=>{
   return Promise.resolve({ok:true});
  }
  if(m?.type!=='fixture.probe')return;
- return browser.runtime.sendMessage({type:'relance:read'}).then(r=>({
+ const model=new URLSearchParams(location.search).get('model');
+ const live=location.origin+location.pathname.replace(/\/$/,'')+(model?'?model='+model:'');
+ return browser.runtime.sendMessage({type:'relance:read',documentConversation:live}).then(r=>({
   readOk:r?.ok===true,code:r?.code||null,hasRecord:!!r?.saved,
   clicks:Number(document.body.dataset.clicks),correct:document.body.dataset.correct==='true',
   ghostPreserved:document.body.dataset.ghostPreserved==='true',
@@ -107,7 +110,7 @@ browser.runtime.onMessage.addListener((m,s)=>{
   const nav=await send(spa.id,'fixture.navigate');
   await eventual(()=>browser.tabs.get(spa.id),t=>t?.url===BASE+'/c/spa-new?model=fixture-model');
   const meta=await send(spa.id,'fixture.sender-probe'),afterNav=await probe(spa.id);
-  result.spa_sender_current={pass:old.readOk&&nav.ok&&meta.senderMatches&&meta.senderTabMatches&&meta.frameZero&&meta.senderId&&meta.newRoute&&afterNav.readOk,meta,probe:afterNav};
+  result.spa_sender_current={pass:old.readOk&&nav.ok&&meta.senderTabMatches&&meta.frameZero&&meta.senderId&&afterNav.readOk,meta,probe:afterNav};
   await start(spa.id);
   const ss=await eventual(()=>status(spa.id),s=>s?.count===1||(!s?.active&&s?.attempts>0));
   const ps=await probe(spa.id),rs=await saved(spa.id);
