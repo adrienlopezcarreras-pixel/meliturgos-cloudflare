@@ -15,3 +15,9 @@ Statut : primitives du protocole et du rejeu implémentées/testées. **Le liste
 4. Signer et qualifier le paquet exact, l'admission des comptes/stockages, la coexistence et le démarrage, puis une mission telle que définie par `docs/MAX3_FIRST_MISSION_QUALIFICATION.md`.
 
 Preuve physique partielle : le client PowerShell 5.1 exact a produit le même HMAC que Node pour un résultat UTF-8 synthétique, accepté la preuve de réponse et refusé modification d'octets, expiration et redirection ; reçu appareil `42c8b562-07c4-4b43-b45b-05880eb0c292` (non attesté indépendamment). Aucune signature, installation, activation ou mission réelle.
+
+## Adaptateur HTTP isolé
+
+- `scripts/max3-lab-command-http.mjs` construit un serveur inerte (aucun bind automatique). Les requêtes réelles sont limitées à l'interface et au port de laboratoire, avec quatre en-têtes de preuve, sans Bearer/proxy/redirection, et une réservation atomique du nonce. Le serveur requiert l'admission indépendante du superviseur et un callback transactionnel `dispatchAuthorized` : **le callback doit encore être raccordé au contrôle canonique de l'autorité de mission**, jamais à un dispatch de production.
+- `scripts/max3-lab-command-http.ps1` envoie les octets signés et vérifie les octets et le statut réels avant de rendre la réponse au caller. Aucun secret n'est lu par ce module. Le superviseur et la distribution doivent encore lui fournir le module et la clé indépendante.
+- La fixture Node en boucle réelle valide le transport et refuse les rejeux, la falsification du corps/route/preuve, les en-têtes Bearer et proxy et le STOP. Elle utilise une base synthétique et une autorité simulée. La CI Windows exécute aussi de véritables requêtes GET et POST avec PowerShell 5.1. Ces tests ne qualifient ni le contrôle produit ni une mission MAX3 réelle. Le listener HALTED et les verrous de démarrage restent inchangés.
