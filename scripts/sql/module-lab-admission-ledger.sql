@@ -24,3 +24,18 @@ CREATE TABLE IF NOT EXISTS module_lab_admission_reservations (
   expires_at INTEGER NOT NULL CHECK(expires_at>reserved_at),
   status TEXT NOT NULL CHECK(status='RESERVED_PENDING_EXECUTION_GATE')
 );
+
+-- Separate one-shot execution claim. A crash or uncertain reply never releases
+-- a claim. There is deliberately no auto-retry or lease expiration.
+CREATE TABLE IF NOT EXISTS module_lab_generation_claims (
+  grant_id TEXT PRIMARY KEY NOT NULL,
+  proof_sha256 TEXT UNIQUE NOT NULL CHECK(length(proof_sha256)=64),
+  plan_sha256 TEXT NOT NULL CHECK(length(plan_sha256)=64),
+  owner_control_sha256 TEXT NOT NULL CHECK(length(owner_control_sha256)=64),
+  claimed_at INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('CLAIMED_NON_REPLAYABLE','DISPATCHED_NON_REPLAYABLE','GENERATED_UNVERIFIED')),
+  candidate_digest TEXT CHECK(candidate_digest IS NULL OR length(candidate_digest)=64),
+  CHECK((state IN ('CLAIMED_NON_REPLAYABLE','DISPATCHED_NON_REPLAYABLE') AND candidate_digest IS NULL) OR
+        (state='GENERATED_UNVERIFIED' AND candidate_digest IS NOT NULL)),
+  FOREIGN KEY(grant_id) REFERENCES module_lab_admission_reservations(grant_id)
+);

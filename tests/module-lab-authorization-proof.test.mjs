@@ -225,3 +225,157 @@ test('lost insert acknowledgement never retries or grants execution; durable uni
   await assert.rejects(f.reserve(),{code:'MODULE_LAB_ADMISSION_ALREADY_RESERVED_OR_CONTROL_BLOCKED'});
   assert.equal((await f.rows()).results.length,1);
 });
+
+const {generateReservedModuleLabCandidate,createModuleLabIsolatedGenerator}=await import('../src/modules/module-lab-isolated-generation.js');
+async function generationFixture(t){
+  const f=await reservationFixture(t);
+  const receipts=[],providerCalls=[];
+  const generator={generateCandidate:async()=>({status:'GENERATED',files:[{path,content:'export const x = 2;\n'}]})};
+  const service=createModuleLabIsolatedGenerator({env:{...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'},reader,
+    generateLocal:async request=>{providerCalls.push(request);return generator.generateCandidate(request);}});
+  const env={...f.env,MODULE_LAB_ISOLATED_GENERATION_ENABLED:'true',MODULE_LAB_ISOLATED_GENERATOR:{
+    generateCandidate:async request=>{receipts.push(request);return service.generateCandidate(request);}}};
+  const generate=(overrides={})=>generateReservedModuleLabCandidate({...args,env,authorizationId:grantId,...overrides});
+  const claims=async()=>(await f.ledgerDb.prepare('SELECT * FROM module_lab_generation_claims').all()).results;
+  const stop=async()=>f.ownerDb.prepare("UPDATE dev_bridge_state SET status='PAUSED' WHERE bridge_id=?").bind('mel-autonomy-control').run();
+  return {...f,env,generate,claims,receipts,providerCalls,generator,service,stop};
+}
+
+test('isolated generation requires a durable reservation, explicit service and exact source; no fallback',async t=>{
+  const f=await generationFixture(t);
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  await f.reserve();
+  for(const env of [{...f.env,MODULE_LAB_ISOLATED_GENERATOR:undefined},
+    {...f.env,MODULE_LAB_ISOLATED_GENERATION_ENABLED:'false'},{...f.env,MODULE_LAB_ADMISSION_DB:f.ownerDb}])
+    await assert.rejects(f.generate({env}),{code:'MODULE_LAB_ISOLATED_GENERATOR_NOT_CONFIGURED'});
+  await assert.rejects(f.generate({actor:'other'}),{code:'MODULE_LAB_INSPECTION_OWNER_REQUIRED'});
+  await assert.rejects(f.generate({deployedSha:'b'.repeat(40)}),{code:'MODULE_LAB_ADMISSION_PIN_REQUIRED'});
+  assert.equal(f.receipts.length,0);assert.equal((await f.claims()).length,0);
+});
+test('one claim and one isolated service dispatch with exact reviewed sources; candidate remains inert and unverified',async t=>{
+  const f=await generationFixture(t);
+  await f.reserve();
+  const results=await Promise.allSettled([f.generate(),f.generate()]);
+  const success=results.filter(x=>x.status==='fulfilled'),refusal=results.filter(x=>x.status==='rejected');
+  assert.equal(success.length,1,JSON.stringify(refusal.map(x=>x.reason?.code)));
+  assert.equal(refusal.length,1);assert.equal(refusal[0].reason.code,'MODULE_LAB_GENERATION_CLAIM_REFUSED');
+  assert.equal(f.receipts.length,1);
+  const request=f.receipts[0],candidate=success[0].value;
+  assert.equal(f.providerCalls.length,1);assert.deepEqual(f.providerCalls[0].sources,request.sources);
+  assert.ok(f.providerCalls[0].signal instanceof AbortSignal);assert.equal(f.providerCalls[0].expires_at,request.expires_at);
+  assert.equal(request.grant_id,grantId);assert.equal(request.owner,owner);
+  assert.equal(request.source_sha,sha);assert.equal(request.plan_sha256,planSha);
+  assert.equal(request.owner_control_sha256,f.controlHash);assert.equal(request.cloud_fallback_allowed,false);
+  assert.deepEqual(request.plan,reviewedPlan);
+  assert.deepEqual(request.sources,[{path,blob_sha:blob,content},{path:testPath,blob_sha:blob,content}]);
+  assert.equal(candidate.status,'GENERATED_UNVERIFIED');
+  for(const key of ['tests_executed','activation_allowed','release_allowed'])assert.equal(candidate[key],false);
+  assert.deepEqual(candidate.files,[{path,base_blob_sha:blob,sha256:digest('export const x = 2;\n'),content:'export const x = 2;\n'}]);
+  const claims=await f.claims();
+  assert.equal(claims.length,1);assert.equal(claims[0].state,'GENERATED_UNVERIFIED');
+  assert.equal(claims[0].candidate_digest,candidate.candidate_digest);assert.match(candidate.candidate_digest,/^[a-f0-9]{64}$/);
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  await assert.rejects(f.service.generateCandidate(request),{code:'MODULE_LAB_ISOLATED_SERVICE_DISPATCH_REFUSED'});
+  assert.equal(f.receipts.length,1);assert.equal(f.providerCalls.length,1);
+});
+test('real owner STOP or isolated ledger STOP prohibits dispatch even after reservation',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  await f.ledgerDb.prepare('UPDATE module_lab_admission_control SET owner_stopped=1').run();
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  await f.ledgerDb.prepare('UPDATE module_lab_admission_control SET owner_stopped=0').run();
+  await f.stop();
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_ADMISSION_OWNER_CONTROL_BLOCKED'});
+  assert.equal((await f.claims()).length,0);assert.equal(f.receipts.length,0);
+});
+test('different bytes on the second source read do not dispatch or claim',async t=>{
+  const f=await generationFixture(t);await f.reserve();let reads=0;
+  const changed={...reader,read:async p=>{const row=await reader.read(p);return ++reads>2?{...row,content:'changed'}:row;}};
+  await assert.rejects(f.generate({reader:changed}),{code:'MODULE_LAB_GENERATION_SOURCE_CHANGED'});
+  assert.equal(f.receipts.length,0);assert.equal((await f.claims()).length,0);
+});
+function wrappedDb(db,pattern,after){
+  return {prepare(sql){
+    const statement=db.prepare(sql);
+    if(!pattern.test(sql))return statement;
+    return {bind(...values){statement.bind(...values);return this;},
+      async run(){const result=await statement.run();await after();return result;}};
+  }};
+}
+test('STOP after durable claim and before service consumes the opportunity without dispatch',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const wrapped=wrappedDb(f.ledgerDb,/INSERT INTO module_lab_generation_claims/,()=>f.stop());
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ADMISSION_DB:wrapped}}),{code:'MODULE_LAB_ADMISSION_OWNER_CONTROL_BLOCKED'});
+  assert.equal(f.receipts.length,0);assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+test('lost claim acknowledgement cannot dispatch or retry',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const wrapped=wrappedDb(f.ledgerDb,/INSERT INTO module_lab_generation_claims/,()=>{throw Error('lost acknowledgement');});
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ADMISSION_DB:wrapped}}),{code:'MODULE_LAB_GENERATION_CLAIM_UNCONFIRMED_DO_NOT_RETRY'});
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(f.receipts.length,0);assert.equal((await f.claims()).length,1);
+});
+test('service interruption or STOP during inference never returns a candidate or retries',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  f.generator.generateCandidate=async request=>{await f.stop();return {status:'GENERATED',files:[{path,content:'changed'}]};};
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_ADMISSION_OWNER_CONTROL_BLOCKED'});
+  assert.equal(f.receipts.length,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+  const g=await generationFixture(t);await g.reserve();
+  g.generator.generateCandidate=async request=>{throw Error('reply lost');};
+  await assert.rejects(g.generate(),{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  await assert.rejects(g.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(g.receipts.length,1);
+});
+test('generated files must match the signed path order and cannot contain reports, tests or unreviewed paths',async t=>{
+  for(const [output,code] of [
+    [{status:'GENERATED',files:[{path:testPath,content:'changed'}]},'MODULE_LAB_GENERATION_OUTPUT_SCOPE_INVALID'],
+    [{status:'GENERATED',files:[{path,content:'changed',tests_passed:true}]},'MODULE_LAB_GENERATION_OUTPUT_SCOPE_INVALID'],
+    [{status:'GENERATED',files:[{path,content:'changed'}],approved:true},'MODULE_LAB_GENERATION_OUTPUT_INVALID'],
+    [{status:'GENERATED',files:[{path,content}]},'MODULE_LAB_GENERATION_NO_CHANGE'],
+    [{status:'GENERATED',files:[{path,content:'x'.repeat(720001)}]},'MODULE_LAB_GENERATION_OUTPUT_BUDGET'],
+  ]){
+    const f=await generationFixture(t);await f.reserve();
+    f.generator.generateCandidate=async request=>output;
+    await assert.rejects(f.generate(),{code});
+    await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+    assert.equal(f.receipts.length,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+  }
+});
+test('no candidate returned if persistence acknowledgement is lost; no second dispatch',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const wrapped=wrappedDb(f.ledgerDb,/UPDATE module_lab_generation_claims/,()=>{throw Error('lost acknowledgement');});
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ADMISSION_DB:wrapped}}),{code:'MODULE_LAB_GENERATION_RECEIPT_UNCONFIRMED_DO_NOT_RETRY'});
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(f.receipts.length,1);assert.equal((await f.claims())[0].state,'GENERATED_UNVERIFIED');
+});
+test('a configured service that returns bytes without taking the durable dispatch cannot invent a candidate',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let calls=0;
+  const env={...f.env,MODULE_LAB_ISOLATED_GENERATOR:{generateCandidate:async()=>{calls++;return {status:'GENERATED',files:[{path,content:'changed'}]};}}};
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_CONTROL_BLOCKED'});
+  assert.equal(calls,1);assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+  assert.equal(f.providerCalls.length,0);
+});
+test('private service independently rejects modified request bytes before effect even after coordinator claim',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const env={...f.env,MODULE_LAB_ISOLATED_GENERATOR:{generateCandidate:request=>f.service.generateCandidate({...request,
+    sources:request.sources.map(x=>({...x,content:'substitution'}))})}};
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(f.providerCalls.length,0);assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+test('private service STOP after its own dispatch CAS blocks the actual local adapter',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let invoked=0;
+  const wrapped=wrappedDb(f.ledgerDb,/UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE'/,()=>f.stop());
+  const service=createModuleLabIsolatedGenerator({env:{...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true',MODULE_LAB_ADMISSION_DB:wrapped},
+    reader,generateLocal:async()=>{invoked++;throw Error('must never invoke');}});
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:service}}),{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(invoked,0);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+});
+test('coordinator cancellation during inference discards late output and consumes the claim',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  const controller=new AbortController();
+  f.generator.generateCandidate=async()=>{controller.abort();return {status:'GENERATED',files:[{path,content:'changed'}]};};
+  await assert.rejects(f.generate({signal:controller.signal}),{name:'AbortError'});
+  await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(f.providerCalls.length,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+});

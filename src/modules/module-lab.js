@@ -28,3 +28,7 @@ export const methods = ['need','spec','manifest','generate','validate','test','s
 export const createModuleLab = adapters => port('module-lab',methods,adapters);
 
 export { runModuleLabPipeline, inspectModuleLabRequest } from './module-development-pipeline.js';
+
+// Separate trusted isolated composition; the legacy pipeline remains closed.
+export { reserveModuleLabAdmission } from './module-lab-admission-reservation.js';
+export { generateReservedModuleLabCandidate, createModuleLabIsolatedGenerator } from './module-lab-isolated-generation.js';

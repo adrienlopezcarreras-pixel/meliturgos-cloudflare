@@ -7,7 +7,7 @@ const sha256 = async value => Array.from(new Uint8Array(await crypto.subtle.dige
 
 // Read the actual stored owner control without triggering the normal getter's
 // D1 migration. A missing or ambiguous control never grants admission.
-async function ownerControlIdentity(db) {
+export async function ownerControlIdentity(db) {
   const control = await readAutonomyControl(db);
   if (!control || control.paused !== false || control.owner_stopped === true ||
       isOwnerAutonomyStop(control) || isLegacyOwnerMaxStop(control) ||

@@ -96,16 +96,52 @@ or later replays. A lost acknowledgement is UNCONFIRMED_DO_NOT_RETRY and
 never authorizes retry or execution. No automatic migration, model call,
 candidate, code mutation, or release.
 
+## Isolated generation: dispatch and non-executable candidate bytes
+
+The module entrypoint exports `reserveModuleLabAdmission`,
+`generateReservedModuleLabCandidate` and `createModuleLabIsolatedGenerator`
+for **trusted runtime composition only**. The preflight route and legacy
+pipeline remain read-only/closed; there is no public generation endpoint.
+
+- Coordinator additionally requires
+  `MODULE_LAB_ISOLATED_GENERATION_ENABLED=true` and a private
+  `MODULE_LAB_ISOLATED_GENERATOR.generateCandidate` binding. No cloud
+  fallback, provider selection, shell command or Git write exists here.
+- The independent service must compose its own pinned reader, read-only
+  owner control DB, isolated ledger and read-only authorization store,
+  `MODULE_LAB_ISOLATED_SERVICE_ENABLED=true` and a qualified local
+  generation adapter honoring the supplied deadline/AbortSignal.
+  Its factory independently re-verifies the signed grant, actual source
+  bytes and plan, owner identity and expiry; it checks the exact request
+  against its own read, then atomically transitions the durable claim
+  from CLAIMED_NON_REPLAYABLE to DISPATCHED_NON_REPLAYABLE before the
+  adapter call. Direct/replayed calls and changed bytes fail closed.
+- The coordinator re-reads both controls after the claim and after service
+  return. The service does the same before the local adapter invocation.
+  Both DBs are distinct; a STOP racing an already started inference
+  cannot be made atomic across them. Stop detected after dispatch discards
+  the result, does not replay, and never authorizes code application.
+- Candidate output is accepted only as bounded UTF-8 bytes for the exact
+  ordered reviewed change paths, no creation, edits to tests, extra fields
+  or claimed approval, with at least one actual change. SHA-256 of each
+  file and a canonical candidate manifest digest are computed; a confirmed
+  ledger update records GENERATED_UNVERIFIED. The code bytes are returned
+  only to trusted composition, not executed or written to Git. No result
+  is issued on a lost acknowledgement; all such claims remain consumed.
+- No binding, flag, DB migration or independent private key is deployed by
+  this change. The new SQL table is additive in the isolated ledger only;
+  do not apply this schema to production.
+
 ## Remaining release gates
 
 VERIFIED_AWAITING_ATOMIC_ADMISSION and RESERVED_PENDING_EXECUTION_GATE
-are explicitly non-executable. The owner control and separate D1 ledger
-cannot commit atomically across the two database boundaries. A concurrent
-production STOP may race the reservation but cannot authorize a dispatch.
-Before any generation or external effect, a real trusted runtime must
-recheck exact control/STOP, reservation and execution permit, bind the
-actual generation output/candidate/release proof to the exact source and
-artifact identities, and qualify independent key custody/revocation,
-sandbox, tests and activation. No runtime flag or DB is configured in this
-change. Tests with locally generated disposable keys and SQLite are not
-production qualification.
+are non-executable. GENERATED_UNVERIFIED means only that bytes were
+returned by the configured isolated generator and tied to the exact
+reviewed input and one-shot claim. It is not a candidate commit, tests,
+sandbox, security review, release approval or activation. The independent
+service, private key custody/revocation, actual local model, STOP propagation
+through the adapter and the separate release proof must be physically
+qualified. The separate databases cannot atomically fence an already
+started remote effect, and a timeout cannot prove that the local adapter
+stopped; no automatic retry is permitted. Tests with disposable keys,
+SQLite and an injected local generation fixture do not qualify production.
