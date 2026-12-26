@@ -12,6 +12,7 @@ import { LOCAL_PHOTO_PREVIEW_SOURCE } from './local-photo-preview.js';
 import { PROFESSOR_ACTIVITY_SOURCE } from './professor-activity-runtime.js';
 import { OBJECTIVE_TRACKING_SOURCE } from './objective-tracking-runtime.js';
 import { maxLaunchPresentation } from './max-launch-presentation.js';
+import { max3ObservedLaunchControl } from '../evolution/max3-browser-launch-binding.js';
 import { MEL_DUAL_LORA_TRAINING_MARKUP } from './dual-lora-training-plan.js';
 
 import { WORKSHOP_MODE_SWITCH_CSS } from './workshop-landing.js';
@@ -1370,6 +1371,7 @@ qs('#chatgptImport').onclick=async()=>{
 };
 ${isReleaseAutonomyPause.toString()}
 ${maxLaunchPresentation.toString()}
+${max3ObservedLaunchControl.toString()}
 let autonomyControl={paused:true,max_autonomy:false,status:'UNKNOWN'};
 let autonomyRuntimeConfiguration=null;
 let autonomyLaunchControl=null;
@@ -1561,7 +1563,8 @@ async function reloadAutonomyAfterAction(){
   const generation=++autonomyReadGeneration;
   autonomyRefreshFlight=null;
   const snapshot=await loadAutonomy();
-  if(generation===autonomyReadGeneration)melSyncMaxActivity(snapshot?.control||snapshot);
+  if(generation!==autonomyReadGeneration)return null;
+  melSyncMaxActivity(snapshot?.control||snapshot);
   return snapshot;
 }
 async function loadAutonomy(){
@@ -1930,7 +1933,9 @@ async function requestMaxLaunch(button,feedback){
     const snapshot=await reloadAutonomyAfterAction();
     const view=maxLaunchPresentation(snapshot?.runtime_configuration,snapshot?.control,snapshot?.control?.paused===true&&isReleaseAutonomyPause(snapshot.control));
     if(view.disabled){if(feedback)feedback.textContent=view.title;return}
-    const result=await autonomyAction(button,'/api/gen2/autonomy/max',{enabled:!view.active,expected_engine:'MAX3_ONLY'},view.active?'Arrêt MAX':'Lancement MAX',feedback);
+    const binding=view.active?{}:max3ObservedLaunchControl(snapshot?.control);
+    if(!binding){if(feedback)feedback.textContent='État propriétaire non confirmé : relis le contrôle avant de lancer MAX.';return}
+    const result=await autonomyAction(button,'/api/gen2/autonomy/max',{enabled:!view.active,expected_engine:'MAX3_ONLY',...binding},view.active?'Arrêt MAX':'Lancement MAX',feedback);
     if(result?.ok&&feedback)feedback.textContent=view.active?'Demande d’arrêt enregistrée · état à confirmer.':'Autorisation MAX enregistrée · progression à vérifier dans Activité.';
   }catch{}finally{pendingMaxLaunch=false;syncMaxLaunchControls()}
 }

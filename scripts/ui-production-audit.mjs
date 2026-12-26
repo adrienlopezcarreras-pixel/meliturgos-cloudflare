@@ -84,7 +84,7 @@ export function inventoryControls(html) {
     if(id==='melFullMax'||id==='mobileMax'){
       const alias=id==='melFullMax'?'topMax':'mobileMax';
       const bound=new RegExp('\\b'+alias+'\\.onclick=\\(\\)=>requestMaxLaunch\\('+alias+',').test(script)
-        &&script.includes("autonomyAction(button,'/api/gen2/autonomy/max',{enabled:!view.active,expected_engine:'MAX3_ONLY'}");
+        &&script.includes("autonomyAction(button,'/api/gen2/autonomy/max',{enabled:!view.active,expected_engine:'MAX3_ONLY',...binding}");
       controls.push({id,duplicate_id,handled:bound,via:bound?'script':null,api:bound?['/api/gen2/autonomy/max']:[],mutating:true});
       continue;
     }

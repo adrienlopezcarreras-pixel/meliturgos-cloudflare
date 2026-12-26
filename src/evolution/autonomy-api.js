@@ -1,3 +1,4 @@
+import { max3ObservedLaunchControlMatches } from './max3-browser-launch-binding.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 import {signedLocalLaunch} from './max2-owner-local-launch.js';
 import {readCoreSupervision} from '../diagnostics/core-supervision.js';
@@ -765,6 +766,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    // A stale browser launch cannot undo a STOP or a changed owner decision.
+    // The existing expected_updated_at CAS still fences changes during prep.
+    // A STOP request remains unbound so it cannot be trapped by stale state.
+    if(enabled&&body?.expected_engine==='MAX3_ONLY'&&!max3ObservedLaunchControlMatches(body,current))
+      return reviewRefusal('MAX3_LAUNCH_CONTROL_CHANGED');
     // A release command must never undo a STOP, overwrite the deployment
     // in progress, or consume the same signed launch twice.
     if(signed && ((current.owner_stopped && !postReleaseMax2Pause(current)) ||
