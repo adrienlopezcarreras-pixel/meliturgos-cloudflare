@@ -143,6 +143,49 @@ test('status and reconciliation refuse a database with additional association ro
   assert.equal(await verifyLabPairingReceipt({secret,ticket,receipt:await service.reconcile(recoveryRequest),reconciliationNonce:recoveryRequest.reconciliation_nonce,now:now()}),true);
 });
 
+test('confirmation withholds a signed success if the committed association changes before response',async t=>{
+  for(const sql of [
+    "UPDATE computer_devices SET halted=0",
+    "UPDATE max3_lab_database_identity SET lab_id='changed'",
+    "UPDATE max3_lab_pairing_receipts SET attempt_id='changed'",
+    "UPDATE max3_lab_status_keys SET credential='changed'",
+  ]){
+    const {db,service,now}=await setup(t);
+    const {body}=await makeConfirmation(service,ticket,now);
+    const batch=db.batch.bind(db);
+    let attempts=0;
+    db.batch=async statements=>{
+      attempts++;
+      const results=await batch(statements);
+      await db.prepare(sql).run();
+      return results;
+    };
+    await assert.rejects(service.confirm(body),{code:'MAX3_LAB_PAIRING_CONFIRMATION_UNCONFIRMED'});
+    assert.equal(attempts,1);
+    // The committed record is uncertain, not rolled back or silently replayed.
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').first()).n,1);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_devices').first()).n,1);
+  }
+});
+
+test('confirmation withholds success if ticket expires after commit without replaying the committed enrollment',async t=>{
+  const {db,now}=await setup(t);
+  let clock=now();
+  const service=createLabPairingService({labDb:db,configured:config,secret,databaseIdentity:labId,now:()=>clock});
+  const {body}=await makeConfirmation(service,ticket,()=>clock);
+  const batch=db.batch.bind(db);
+  let attempts=0;
+  db.batch=async statements=>{
+    attempts++;
+    const results=await batch(statements);
+    clock=ticket.expires_at;
+    return results;
+  };
+  await assert.rejects(service.confirm(body),{code:'MAX3_LAB_PAIRING_IDENTITY_OR_EXPIRY_INVALID'});
+  assert.equal(attempts,1);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').first()).n,1);
+});
+
 test('a failed transactional device insert leaves no receipt and allows retry',async t=>{
   const {service,db,now}=await setup(t);
   const initial=await makeConfirmation(service,ticket,now);

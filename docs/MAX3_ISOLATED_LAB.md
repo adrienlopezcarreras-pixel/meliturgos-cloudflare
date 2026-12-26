@@ -137,13 +137,22 @@ Les domaines distincts sont `worker-proof`, `device-confirmation`,
 `device-token` et `worker-confirmed-halted`. Les preuves utilisent l'hex
 minuscule ; le token utilise Base64URL sans padding. Le client de référence
 JS vérifie la preuve du worker avant d'établir la confirmation, et le reçu
-authentifié après enregistrement. Les deux écritures D1 (reçu unique et
-device) appartiennent à un même batch, avec refus des tickets rejoués ou
-identifiants déjà présents : aucune réassociation, aucun unhalt, aucune
+authentifié après enregistrement. Les trois écritures D1 (reçu unique,
+device et clé d'état) appartiennent à un même batch, avec refus des
+tickets rejoués ou identifiants déjà présents : aucune réassociation,
+aucun unhalt, aucune
 commande, aucun grant implicite. Le hash SHA-256 du token et une clé HMAC dérivée réservée à la lecture
 d'état sont conservés dans la base dédiée ; le token brut ne l'est pas.
 Le device est enregistré en STOP, sans capacités, chemins,
-applications, heartbeat ou permission locale.
+applications, heartbeat ou permission locale. Après le commit et le
+calcul HMAC, la confirmation relit l'association HALTED exacte et vérifie
+l'identifiant de tentative et le timestamp qu'elle vient d'enregistrer,
+ainsi que la validité du ticket. Une mutation du device, du marqueur, du
+reçu ou de la clé d'état, ou une expiration, supprime la réponse de succès
+sans annuler ni rejouer le commit déjà durable. Deux régressions SQLite
+couvrent ces cas ; le résultat incertain impose la réconciliation
+distincte, pas une nouvelle confirmation. La preuve reste un instantané
+et ne constitue pas un verrou sur les mutations ultérieures.
 
 Les tests SQLite couvrent les scopes erronés, la preuve falsifiée, la
 concurrence, l'interruption transactionnelle et l'absence de mutation après
