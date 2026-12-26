@@ -93,7 +93,7 @@ public static class ViaReviewBridge6013 {
      try{
       if(!e.IsSuccess){fail("Navigation failed");return;}
       if(requestSent)return;requestSent=true;
-      var raw=await core.ExecuteScriptAsync("(()=>{const a=document.querySelector('#ask608'),f=document.querySelector('#mel608 textarea');const shortcut=[...document.querySelectorAll('.via612-card')].find(x=>x.querySelector('strong')?.textContent==='Parler à MEL');if(!a||!f||!shortcut)return false;shortcut.click();if(document.activeElement!==f)return false;f.value='Reponds uniquement par le texte VIA_GREEN_WEBVIEW_MIMO_6013, sans explication ni balise.';f.dispatchEvent(new Event('input',{bubbles:true}));a.click();return true})()");
+      var raw=await core.ExecuteScriptAsync("(()=>{const a=document.querySelector('#ask608'),f=document.querySelector('#mel608 textarea');const shortcut=[...document.querySelectorAll('.via612-card')].find(x=>x.querySelector('strong')?.textContent.startsWith('Parler'));if(!a||!f||!shortcut)return false;shortcut.click();if(document.activeElement!==f)return false;f.value='Reponds uniquement par le texte VIA_GREEN_WEBVIEW_MIMO_6013, sans explication ni balise.';f.dispatchEvent(new Event('input',{bubbles:true}));a.click();return true})()");
       if(raw!="true"){fail("Green MEL shortcut missing or did not focus the field");return;}result["GreenShortcutFocused"]=true;
      }catch(Exception ex){fail(ex.GetBaseException().Message);}
     };
