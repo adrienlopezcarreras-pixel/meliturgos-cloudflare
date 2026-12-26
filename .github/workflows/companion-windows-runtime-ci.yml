@@ -23,6 +23,12 @@ on:
       - 'tests/windows/companion-context-smoke.ps1'
       - 'tests/windows/companion-lab-transport-smoke.ps1'
       - 'tests/windows/companion-lab-transport-redirect.mjs'
+      - 'scripts/max3-lab-pairing-client.ps1'
+      - 'tests/windows/companion-lab-pairing-smoke.ps1'
+      - 'tests/windows/companion-lab-pairing-smoke.mjs'
+      - 'src/max3/lab-pairing.js'
+      - 'src/max3/lab-device-identity.js'
+      - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
       - '.github/workflows/companion-local-execution-fence.yml'
@@ -79,6 +85,9 @@ jobs:
       - name: Test laboratory redirect isolation
         shell: powershell
         run: node .\tests\windows\companion-lab-transport-redirect.mjs powershell.exe
+      - name: Test isolated pairing protocol and Windows DPAPI envelope
+        shell: powershell
+        run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe
       - name: Select Windows runtime, fence and journal scope
         id: scope
         env:

@@ -454,3 +454,23 @@ Companion ni aux données de production.
 
 ## Réconciliation avec MAX3
 La branche de base `e1ca58dc530cb43af6004151adb4a83b6b0d9bf3` est intégrée dans la branche de laboratoire. L'ancien bloc de lancement (y compris les variables de modèle désormais modifiées) reste retiré : ne pas le restaurer. Les trois contrôles statiques du refus C#/PowerShell passent sur les sources combinées. Le laboratoire, l'isolation du poste, la compilation Windows et la qualification physique restent NO_GO jusqu'aux preuves requises.
+
+## Client d'appairage Windows (lot de qualification)
+
+`scripts/max3-lab-pairing-client.ps1` est une bibliothèque sans exécution
+implicite. Elle vérifie la preuve et le reçu du worker, dérive localement
+le jeton, puis construit une enveloppe DPAPI CurrentUser à entropie dédiée
+au ticket. Aucun secret brut n'est transmis ni enregistré, et aucun fichier,
+service, processus, démarrage automatique ou configuration de production
+n'est modifié. Un reçu perdu ou une erreur après confirmation impose une
+réconciliation en lecture seule, jamais un renvoi automatique.
+
+Le test de CI Windows utilise un ticket synthétique, un serveur HTTP
+uniquement loopback et une base SQLite en mémoire. Il compare le hash du
+jeton déprotégé dans le même compte au hash inscrit dans la base par le
+worker, rejette une preuve/une entropie/un reçu modifiés et vérifie que le
+device demeure HALTED. Ce test n'établit pas l'indépendance réelle des
+comptes ou d'une VM, ni la provenance de l'opérateur ou du binaire.
+L'intégration de l'enveloppe au stockage qualifié et de sa lecture après
+l'expiration du ticket, la réconciliation et le transport signé de chaque
+commande restent à implémenter et à qualifier. Aucun lancement autorisé.
