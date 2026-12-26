@@ -232,7 +232,7 @@ internal sealed class CompanionExecutionContext
             // Caller supplies the canonical drive-local absolute image.
             // Reject namespace paths and alternate data streams independently.
             if (String.IsNullOrEmpty(image) || image.Length < 4 || image[1] != ':' ||
-                image[2] != '\' || image.IndexOf(':', 2) >= 0 ||
+                image[2] != Path.DirectorySeparatorChar || image.IndexOf(':', 2) >= 0 ||
                 !String.Equals(image, Path.GetFullPath(image), StringComparison.OrdinalIgnoreCase))
                 throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
 
