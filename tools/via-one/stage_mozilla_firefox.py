@@ -24,6 +24,30 @@ COSE = {'META-INF/cose.manifest', 'META-INF/cose.sig'}
 MAX_XPI = 2 * 1024 * 1024
 
 
+def manifest_exact_or_mozilla_encoding(original, returned):
+    if returned == original:
+        return True
+    # Mozilla's approved 4.2.3 response reserializes the exact original JSON to
+    # ASCII escapes (no final LF). Accept ONLY that observed transformation.
+    # Reject duplicate keys, non-finite numbers, added fields and type changes.
+    def unique(pairs):
+        d = {}
+        for k, v in pairs:
+            if k in d:
+                raise ValueError('duplicate key')
+            d[k] = v
+        return d
+    def no_constant(value):
+        raise ValueError('non-finite JSON')
+    try:
+        obj = json.loads(original.decode('utf-8'), object_pairs_hook=unique, parse_constant=no_constant)
+        canonical = json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False).encode('utf-8')
+        normalized = json.dumps(obj, ensure_ascii=True, indent=2, allow_nan=False).encode('utf-8')
+        return original == canonical and returned == normalized
+    except (ValueError, UnicodeError, TypeError):
+        return False
+
+
 def verify_payload(unsigned, candidate, expected_sha):
     bundle.need(re.fullmatch(r'[0-9a-f]{64}', expected_sha) is not None, 'MOZILLA_EXPECTED_DIGEST')
     bundle.need(0 < len(candidate) <= MAX_XPI and bundle.sha(candidate) == expected_sha, 'MOZILLA_ARCHIVE_DIGEST')
@@ -42,7 +66,9 @@ def verify_payload(unsigned, candidate, expected_sha):
                 continue
             bundle.need(not info.is_dir() and 0 < info.file_size <= 1024 * 1024, 'MOZILLA_ARCHIVE_ENTRY')
             if info.filename in baseline:
-                bundle.need(archive.read(info) == baseline[info.filename], 'MOZILLA_PAYLOAD_CHANGED:' + info.filename)
+                actual = archive.read(info)
+                same = manifest_exact_or_mozilla_encoding(baseline[info.filename], actual) if info.filename == 'manifest.json' else actual == baseline[info.filename]
+                bundle.need(same, 'MOZILLA_PAYLOAD_CHANGED:' + info.filename)
             else:
                 bundle.need(bool(archive.read(info)), 'MOZILLA_EMPTY_METADATA')
     return sorted(extra - {'META-INF/'})
