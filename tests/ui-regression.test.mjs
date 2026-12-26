@@ -58,10 +58,11 @@ async function verifyInterface(app){
  });
  await page('/professor',[
   'button#melFullActivity',
-  '#objectivePanel #objectiveActivity[role="status"][aria-live="polite"]','#objectiveMax',
+  'button#melFullCycle','button#melFullMax[disabled]','button#mobileMax[disabled]',
   '#melCodeLivePanel #melCodeLiveStatus[role="status"][aria-live="polite"]','#melCodeLiveEvents',
   '[data-panel="diagnostics"]','[data-panel="memory"] #memoryRefresh','button#shardVaultSnapshot'
  ],doc=>{
+  assert.equal(doc.querySelectorAll('#objectivePanel,#objectiveShow,#chatCapabilityHelp,#melFullMax2Mandate').length,0);
   assert.ok(doc.scripts.length);
   for(const script of doc.scripts)if(!script.src)new Script(script.textContent);
  });

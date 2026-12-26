@@ -29,7 +29,10 @@ test('every interactive MEL surface has an explicit control owner', async()=>{
   const wordpress=renderPublicWordPressChatPage();
   const shard=await (await handleShardVaultStatus(new Request('https://mel.test/shardvault'),{})).text();
 
-  assert.ok(allButtons(full).length>=80);
+  const fullButtons=allButtons(full);
+  for(const id of ['melFullCycle','melFullMax','melFullStop','melFullActivity','chatSend','chatInterrupt','refreshSkills']){
+    assert.equal(fullButtons.filter(button=>button.attrs.includes('id="'+id+'"')).length,1,id+' must have exactly one owner');
+  }
   assert.match(NORMAL_RUNTIME_SOURCE,/send\.addEventListener\('click'/);
   assert.match(NORMAL_RUNTIME_SOURCE,/full\.addEventListener\('click'/);
   assert.match(NORMAL_RUNTIME_SOURCE,/themeTrigger\.addEventListener\('click'/);
@@ -53,14 +56,16 @@ test('every interactive MEL surface has an explicit control owner', async()=>{
   }
 });
 
-test('MAX UI never equates permission with proven progress or exposes the retired launch path', async()=>{
+test('MAX UI never equates permission with proven progress or exposes a versioned launch path', async()=>{
   const source=await read('src/pages/full-interface-v2.js');
   assert.match(source,/MAX BLOQUÉ/);
   assert.match(source,/MAX AVANCE/);
   assert.match(source,/MAX ARMÉ/);
   assert.match(source,/progress_watchdog/);
   assert.match(source,/Jobs créés \/ terminés \/ bloqués/);
-  assert.doesNotMatch(source,/melFullMax|\/api\/gen2\/autonomy\/max|Lancer MAX2|Mandat local Teacher MAX2/);
+  assert.doesNotMatch(source,/Lancer MAX2|Mandat local Teacher MAX2|melFullMax2Mandate/);
+  assert.match(source,/expected_engine:'MAX3_ONLY'/);
+  assert.match(source,/await reloadAutonomyAfterAction\(\)/);
   assert.doesNotMatch(source,/badge\.textContent=active\?'ACTIVE'/);
 });
 

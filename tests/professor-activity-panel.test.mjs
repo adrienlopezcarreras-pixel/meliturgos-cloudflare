@@ -5,10 +5,10 @@ import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
 
-test('activity stays above both floating widgets and keeps its close control reachable',async()=>{
+test('activity stays above the surviving Code widget and keeps its close control reachable',async()=>{
   const level=selector=>Number(source.split(selector+'{position:fixed;')[1].split('}')[0].match(/z-index:(\d+)/)[1]);
   assert.ok(level('.autonomy-activity-panel')>level('.mel-code-live-panel'));
-  assert.ok(level('.autonomy-activity-panel')>level('.professor-objective-panel'));
+  assert.doesNotMatch(source,/\.professor-objective-panel\{/);
   assert.match(source,/\.autonomy-activity-head\{position:sticky/);
   assert.match(source,/id="melFullActivity"[^>]+aria-controls="desktopActivityPanel" aria-expanded="false"/);
   const doc={body:{},addEventListener(key,fn){this[key]=fn},querySelector(){return null}};

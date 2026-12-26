@@ -103,12 +103,13 @@ test('runtime operating experience keeps the four critical rules available witho
   assert.ok(MEL_RUNTIME_OPERATING_EXPERIENCE.every(row => row.validated === true));
 });
 
-test('Professor chat exposes a compact live capability sheet', async () => {
+test('Professor keeps the live skills view without duplicating capability health in chat', async () => {
   const response = await fullMode();
   const html = await response.text();
-  assert.match(html, /id="chatCapabilityHelp"/);
-  assert.match(html, /Ce que je sais faire/);
-  assert.match(html, /id="chatCapRefresh"/);
+  assert.doesNotMatch(html, /id="chatCapabilityHelp"|Ce que je sais faire|id="chatCapRefresh"/);
+  assert.match(html, /data-panel="skills"/);
+  assert.match(html, /id="refreshSkills"/);
+  assert.match(html, /Une santé OK n’est pas une exécution de chaque compétence/);
   assert.match(html, /\/api\/gen2\/capabilities/);
   assert.match(html, />Prête\.<\/div>/);
 });

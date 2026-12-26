@@ -18,7 +18,9 @@ test('MAX3 is the only permitted launch target, state unknown and release pause 
   const idle={paused:true,max_autonomy:false};
   for(const runtime of [null,{engine:'MAX2_ONLY',runtime_enabled:true},{engine:'MAX2_RETIRED',runtime_enabled:false},{...ready,runtime_enabled:false},{...ready,disabled_reason:'BLOCKED'}])assert.equal(maxLaunchPresentation(runtime,idle).disabled,true);
   assert.equal(maxLaunchPresentation(ready,idle,true).disabled,true);
-  assert.equal(maxLaunchPresentation(ready,null).disabled,true);
+  for(const control of [null,{}, {paused:false}, {max_autonomy:false}, {paused:'false',max_autonomy:true}]){
+    assert.equal(maxLaunchPresentation(ready,control).disabled,true);
+  }
   assert.deepEqual(maxLaunchPresentation(ready,idle),{active:false,disabled:false,label:'Lancer MAX',title:'Demander le lancement de MAX ; le serveur contrôle les autorisations.'});
   assert.equal(maxLaunchPresentation({...ready,runtime_enabled:false},{paused:false,max_autonomy:true}).label,'Arrêter MAX');
   assert.match(source,/expected_engine:'MAX3_ONLY'/);
@@ -38,4 +40,25 @@ test('unknown cloud quota cannot expose or invoke the extra-day button',()=>{
   assert.match(source,/#neuronAddDay\[hidden\]\{display:none!important\}/);
   assert.match(source,/if\(neuronAdd.hidden\|\|neuronAdd.disabled\)return/);
   assert.match(source,/window.__melBudget=null;chip.className='tag warn';chip.textContent='Quota IA cloud : inconnu';if\(add\)add.hidden=true/);
+});
+
+test('capability refresh rejects malformed health data instead of caching an empty success',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const begin=source.indexOf('async function loadCapabilitiesData(');
+  const end=source.indexOf('function capabilityHealthGood(',begin);
+  let payload={ok:true,capabilities:[{id:'sample'}]}, reads=[];
+  const context={Date,PANEL_TTL_MS:30000,jfetch:async url=>{reads.push(url);if(payload instanceof Error)throw payload;return payload}};
+  const load=runInNewContext('let capabilityCache=null,capabilityCacheAt=0,capabilityRequest=0;'+source.slice(begin,end)+';loadCapabilitiesData',context);
+  assert.equal(await load(true),payload);
+  assert.equal(reads.length,1);
+  payload={ok:true};
+  await assert.rejects(load(true),/Réponse des capacités invalide/);
+  await assert.rejects(load(false),/Réponse des capacités invalide/);
+  assert.equal(reads.length,3,'invalid data must clear the cache');
+  payload={ok:true,capabilities:[]};
+  assert.equal(await load(false),payload);
+  assert.equal(reads.at(-1),'/api/gen2/capabilities?refresh=0');
+  payload=Error('network');
+  await assert.rejects(load(true),/network/);
+  await assert.rejects(load(false),/network/);
 });

@@ -147,7 +147,9 @@ test('partial LoRA payloads keep missing evidence unknown instead of inventing l
 test('CapabilityBus and import counters do not convert missing payload fields into proven zeroes', async()=>{
   const html=await (await renderFullMode()).text();
   const runtime=html.match(/<script>([\s\S]*?)<\/script>/)?.[1]||'';
-  assert.match(runtime,/if\(!Array\.isArray\(d\?\.capabilities\)\)throw Error\('Liste CapabilityBus absente'\)/);
+  assert.match(runtime,/if\(data\?\.ok===false\|\|!Array\.isArray\(data\?\.capabilities\)\)\{/);
+  assert.match(runtime,/throw Error\('Réponse des capacités invalide'\)/);
+  assert.doesNotMatch(runtime,/Array\.isArray\(d\.capabilities\)\?d\.capabilities:\[\]/);
   assert.match(runtime,/const fmt=v=>v==null\|\|!Number\.isFinite\(Number\(v\)\)\?'—'/);
   assert.match(runtime,/'#chatgptServerConversations':fmt\(d\.conversations\)/);
   assert.match(runtime,/'#chatgptServerMessages':fmt\(d\.messages\)/);
