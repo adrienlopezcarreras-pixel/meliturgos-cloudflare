@@ -4,26 +4,40 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import vm from 'node:vm';
 import { onRequestGet } from '../src/pages/full-interface-v2.js';
-import { readOnlyRoute, releaseAuditReport } from '../scripts/ui-production-audit.mjs';
-import { readDeployment, liveReceipts } from '../scripts/ui-browser-checks.mjs';
+import { AUDIT_VIEWPORTS, readOnlyRoute, releaseAuditReport } from '../scripts/ui-production-audit.mjs';
+import { PANELS, readDeployment, liveReceipts } from '../scripts/ui-browser-checks.mjs';
 
 const origin = 'https://mel.example';
 const sha = 'a'.repeat(40);
 const row = { path: '/professor', panel: 'chat', viewport: 'desktop', focus_restored: true, horizontal_scroll: false,
   controls: [{ id: 'tab', tag: 'button', navigation: 'chat', accessible_name: true, focusable: true, disabled: false }],
   errors: [], loaded: true, navigation_ok: true, keyboard_complete: true };
+// The release contract now requires all panels on both viewports plus
+// activity evidence, not merely a matching pair for the chat panel.
 const mobile = { ...row, viewport: 'mobile' };
+const completeObservations = () => AUDIT_VIEWPORTS.flatMap(({name: viewport}) =>
+  [{path: '/', panel: null}, ...PANELS.map(panel => ({path: '/professor', panel}))].map(page => ({
+    ...row, ...page, viewport, tested_sha: sha,
+    controls: [{...row.controls[0], id: page.panel || 'home', navigation: page.panel}],
+    ...(page.panel === 'overview' ? { activity: { status: 'PASS', events_checked: 2 } } : {}),
+  })));
+const isMobileChat = r => r.viewport === 'mobile' && r.panel === 'chat';
 
 test('release evidence pairs each observed panel and rejects missing, stale or blocked observations', () => {
-  const valid = releaseAuditReport([row, mobile], { sha, baseUrl: origin + '/?proof=redacted' });
+  const observations = completeObservations();
+  const valid = releaseAuditReport(observations, { sha, baseUrl: origin + '/?proof=redacted' });
   assert.equal(valid.base_url, origin);
   assert.equal(valid.conclusive, true);
   for (const change of [{ panel: 'overview' }, { controls: [] }, { focus_restored: null }, { keyboard_complete: false },
     { loaded: false }, { navigation_ok: false }, { tested_sha: 'b'.repeat(40) }, { controls: [{}] }]) {
-    assert.equal(releaseAuditReport([row, { ...mobile, ...change }], { sha }).conclusive, false);
+    assert.equal(releaseAuditReport(observations.map(r => isMobileChat(r) ? {...r, ...change} : r), { sha }).conclusive, false);
   }
-  assert.equal(releaseAuditReport([row, mobile, mobile], { sha }).conclusive, false);
-  assert.equal(releaseAuditReport([row, mobile], { sha: '' }).conclusive, false);
+  assert.equal(releaseAuditReport([...observations, mobile], { sha }).conclusive, false);
+  assert.equal(releaseAuditReport([row, mobile], { sha }).conclusive, false);
+  assert.equal(releaseAuditReport(observations, { sha: '' }).conclusive, false);
+  assert.equal(releaseAuditReport(observations.filter(r => !isMobileChat(r)), { sha }).conclusive, false);
+  assert.equal(releaseAuditReport(observations.map(r => r.panel === 'overview' && r.viewport === 'mobile'
+    ? {...r, activity: {status: 'BLOCKED', events_checked: 0}} : r), {sha}).conclusive, false);
 });
 
 test('release proof uses only the deployed revision returned by an exact code self-check', async () => {
@@ -96,7 +110,7 @@ test('Professor moves the original overview between mobile and desktop without l
 
 test('a deploy during the audit or a blocked API never receives a successful release receipt', async () => {
   const { finalizeUiAudit } = await import('../scripts/ui-browser-checks.mjs');
-  const pages = [row, mobile].map(page => ({ ...page, aborted: [] }));
+  const pages = completeObservations().map(page => ({ ...page, aborted: [] }));
   const finalize = (after, blocked_calls = 0) => finalizeUiAudit(pages, { findings: [], blocked_calls }, releaseAuditReport, { before: sha, after, baseUrl: origin });
   assert.equal(finalize(sha).release.read_only_checks_passed, true);
   assert.equal(finalize('b'.repeat(40)).release.conclusive, false);
