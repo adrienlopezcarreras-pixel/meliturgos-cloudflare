@@ -18,15 +18,16 @@ const message='Continuer le travail de test';
 const br='<br class="ProseMirror-trailingBreak">';
 function newTurn(role,text){const div=document.createElement('div');div.dataset.messageAuthorRole=role;const p=document.createElement('p');p.textContent=text;div.append(p);return div}
 function addTurn(role,text){fixture.querySelector('#thread').insertBefore(newTurn(role,text),fixture.querySelector('form'))}
+function putGhost(c){
+   const p=c.firstElementChild;
+   const g=document.createElement('span');g.className='ProseMirror-widget select-none';g.setAttribute('data-cumberbatch','');g.setAttribute('inert','');g.setAttribute('aria-hidden','true');g.setAttribute('contenteditable','false');g.style.pointerEvents='none';
+   const body=document.createElement('span');body.className='cumberbatch-content';const para=document.createElement('p');const leaf=document.createElement('span');leaf.textContent='Suggestion synthétique';para.append(leaf);body.append(para);g.append(body);p.prepend(g);ghostBefore=g.outerHTML;
+}
 function setup(withGhost=true){
  clicks=0;mode='ok';stored=null;storeCalls=0;eventFailure='';
  fixture.innerHTML='<main id="thread"><form><div class="ProseMirror" id="prompt-textarea" contenteditable="true"><p>'+br+'</p></div><button type="button" data-testid="send-button">Envoyer</button></form></main>';
  addTurn('user','Demande de test isolée');addTurn('assistant',reply);
- const c=composer(),p=c.firstElementChild;
- if(withGhost){
-   const g=document.createElement('span');g.className='ProseMirror-widget select-none';g.setAttribute('data-cumberbatch','');g.setAttribute('inert','');g.setAttribute('aria-hidden','true');g.setAttribute('contenteditable','false');g.style.pointerEvents='none';
-   const body=document.createElement('span');body.className='cumberbatch-content';const para=document.createElement('p');const leaf=document.createElement('span');leaf.textContent='Suggestion synthétique';para.append(leaf);body.append(para);g.append(body);p.prepend(g);ghostBefore=g.outerHTML;
- }else ghostBefore='';
+ const c=composer();if(withGhost)putGhost(c);else ghostBefore='';
  const btn=sendButton().el;btn.addEventListener('click',()=>{
    clicks++;
    if(!stored?.cycle||stored.cycle.received||stored.message!==message)eventFailure='click without durable record';
@@ -44,10 +45,10 @@ async function run(){
  tick();await waitIdle();
  results.auto_ghost={pass:initial.kind==='empty'&&initial.ghost===true&&clicks===1&&!eventFailure&&!!stored?.cycle&&st.cycle?.received===false,clicks,initial:initial.kind,phase:st.phase,eventFailure};
  tick();results.receipt={pass:st.count===1&&st.cycle?.received===true&&clicks===1,count:st.count};
- addTurn('assistant',next);tick();st.stableAt=now()-3000;tick();
+ addTurn('assistant',next);putGhost(composer());tick();st.stableAt=now()-3000;tick();
  results.new_reply={pass:st.cycle===null&&st.count===1&&clicks===1,phase:st.phase};
  st.stableAt=now()-3000;tick();await waitIdle();tick();
- results.second_cycle={pass:clicks===2&&st.count===2&&!st.active&&!eventFailure,clicks,count:st.count};
+ results.second_cycle={pass:clicks===2&&st.count===2&&!st.active&&!eventFailure,clicks,count:st.count,active:st.active,eventFailure};
  const d=setup();d.firstElementChild.prepend(document.createTextNode('Brouillon utilisateur'));
  const before=d.innerHTML;tick();await waitIdle();
  results.real_draft={pass:clicks===0&&d.innerHTML===before,phase:st.phase};
