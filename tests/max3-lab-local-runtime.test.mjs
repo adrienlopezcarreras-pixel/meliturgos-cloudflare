@@ -1,0 +1,145 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, realpathSync, rmSync, linkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { startLabPairingListener } from '../scripts/max3-lab-local-runtime.mjs';
+import { acceptLabPairingProof, verifyLabPairingReceipt, makeLabPairingReconciliation,
+  makeLabHaltedStatusRequest, verifyLabHaltedStatus } from '../src/max3/lab-pairing.js';
+
+const secret='ab'.repeat(32), labId='fe'.repeat(32);
+const ORIGIN='http://127.0.0.1:17693/api/max3/lab/';
+function fixture(t){
+  const dir=realpathSync.native(mkdtempSync(join(tmpdir(),'max3-lab-local-')));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const databasePath=join(dir,'max3-lab-pairing.sqlite');
+  const ticket={pairing_id:'11'.repeat(16),device_id:'max3-lab-runtime',source_sha:'22'.repeat(20),
+    expires_at:Date.now()+120000,nonce:'33'.repeat(32)};
+  const config={MAX3_LAB_DB_ID:labId,MAX3_LAB_PAIRING_ENABLED:'true',MAX3_LAB_STATUS_ENABLED:'false',
+    MAX3_LAB_PAIRING_ID:ticket.pairing_id,MAX3_LAB_PAIRING_DEVICE_ID:ticket.device_id,
+    MAX3_LAB_PAIRING_SOURCE_SHA:ticket.source_sha,MAX3_LAB_PAIRING_EXPIRES_AT:String(ticket.expires_at),
+    MAX3_LAB_PAIRING_SECRET:secret};
+  function provision(){
+    const db=new DatabaseSync(databasePath);
+    try{
+      db.exec('CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1),lab_id TEXT NOT NULL,scope TEXT NOT NULL,source_sha TEXT NOT NULL)');
+      db.prepare('INSERT INTO max3_lab_database_identity VALUES(1,?,?,?)').run(labId,'MAX3_LAB_PAIRING_ONLY',ticket.source_sha);
+    }finally{db.close();}
+  }
+  return {dir,databasePath,ticket,config,provision};
+}
+const cli=fileURLToPath(new URL('../scripts/max3-lab-local-runtime.mjs',import.meta.url));
+const systemEnv=()=>process.platform==='win32'?{SystemRoot:process.env.SystemRoot||process.env.WINDIR}:{};
+async function startCli(f){
+  const child=spawn(process.execPath,[cli],{env:{...systemEnv(),...f.config,
+    MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:f.databasePath},
+    stdio:['ignore','pipe','pipe'],windowsHide:true});
+  const exited=once(child,'exit');
+  let output='';
+  const ready=new Promise((ok,fail)=>{
+    const timer=setTimeout(()=>fail(new Error('listener startup timeout')),10000);
+    child.once('error',error=>{clearTimeout(timer);fail(error);});
+    child.once('exit',()=>{clearTimeout(timer);fail(new Error('listener exited before ready'));});
+    child.stdout.on('data',data=>{
+      output+=data.toString();
+      if(output.includes('MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY')){clearTimeout(timer);ok();}
+      else if(output.length>4096){clearTimeout(timer);fail(new Error('listener output invalid'));}
+    });
+    child.stderr.resume();
+  });
+  async function close(){if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;}
+  try{await ready;}catch(error){await close().catch(()=>{});throw error;}
+  return {close};
+}
+async function post(route,body,headers={}){
+  const response=await fetch(ORIGIN+route,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
+  return {status:response.status,body:await response.json()};
+}
+function rawPost(target,body,headers={}){
+  return new Promise((ok,fail)=>{
+    const data=JSON.stringify(body);
+    const req=request({host:'127.0.0.1',port:17693,path:target,method:'POST',
+      headers:{'content-type':'application/json','content-length':Buffer.byteLength(data),...headers}},res=>{
+      res.resume();res.once('end',()=>ok(res.statusCode));
+    });
+    req.once('error',fail);req.end(data);
+  });
+}
+
+test('real loopback listener retains exact halted association after database close and restart; status needs no enrollment secret',async t=>{
+  const f=fixture(t);f.provision();
+  let listener;
+  try{
+    listener=await startLabPairingListener(f);
+    assert.deepEqual(listener.address,{address:'127.0.0.1',family:'IPv4',port:17693});
+    const {ticket,config,databasePath}=f;
+    const proof=await post('pairing/proof',ticket);assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket,proof:proof.body.proof});
+    const confirmation={...ticket,confirmation:local.confirmation};
+    const confirmed=await post('pairing/confirm',confirmation);
+    assert.equal(confirmed.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket,receipt:confirmed.body}),true);
+    assert.equal((await post('pairing/confirm',confirmation)).status,409);
+    await listener.close();listener=null;
+
+    // Same physical file, new SQLite connection and HTTP server. A lost
+    // confirmation is reconciled, not replayed.
+    listener=await startCli(f);
+    const challenge='44'.repeat(32);
+    const reconciliation=await makeLabPairingReconciliation({secret,ticket,challenge});
+    const recovered=await post('pairing/reconcile',reconciliation);
+    assert.equal(recovered.status,200);
+    assert.equal(await verifyLabPairingReceipt({secret,ticket,receipt:recovered.body,reconciliationNonce:challenge}),true);
+    await listener.close();listener=null;
+
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=config;
+    const statusConfig={...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'};
+    await assert.rejects(startLabPairingListener({...f,config:{...statusConfig,MAX3_LAB_PAIRING_SECRET}}),/STATUS_SECRET_FORBIDDEN/);
+    listener=await startLabPairingListener({...f,config:statusConfig});
+    const statusRequest=await makeLabHaltedStatusRequest({token:local.token,ticket,challenge:'55'.repeat(32)});
+    const status=await post('status',statusRequest);
+    assert.equal(status.status,200);
+    assert.equal(await verifyLabHaltedStatus({token:local.token,request:statusRequest,response:status.body}),true);
+    assert.equal((await post('pairing/confirm',confirmation)).status,503);
+    assert.equal((await post('commands/next',{})).status,403);
+    assert.equal((await post('status',statusRequest,{authorization:'Bearer fixture'})).status,403);
+    assert.equal((await post('status',statusRequest,{'x-forwarded-for':'127.0.0.1'})).status,403);
+    assert.equal(await rawPost('/api/max3/lab/status',statusRequest,{host:'localhost:17693'}),403);
+    assert.equal((await post('status',{extra:'x'.repeat(3000)})).status,413);
+    assert.ok(!JSON.stringify(status.body).includes(local.token));
+    await listener.close();listener=null;
+    const db=new DatabaseSync(databasePath,{readOnly:true});
+    try{
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').get().n,1);
+      const row=db.prepare('SELECT * FROM computer_devices').get();
+      assert.equal(row.halted,1);assert.equal(row.last_seen_at,0);
+      assert.equal(row.capabilities,'[]');assert.equal(row.allowed_apps,'[]');
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_commands'").get().n,0);
+    }finally{db.close();}
+  }finally{if(listener)await listener.close();}
+});
+
+test('missing DB, foreign schema, wrong marker, hardlinked DB and ambiguous modes fail before listening',async t=>{
+  const f=fixture(t);
+  await assert.rejects(startLabPairingListener(f),{code:'ENOENT'});
+  f.provision();
+  await assert.rejects(startLabPairingListener({...f,config:{...f.config,MAX3_LAB_STATUS_ENABLED:'true'}}),/MODE_INVALID/);
+  await assert.rejects(startLabPairingListener({...f,config:{...f.config,DB:'ordinary'}}),/CONFIG_INVALID/);
+  await assert.rejects(startLabPairingListener({...f,config:{...f.config,MAX3_LAB_DB_ID:'77'.repeat(32)}}),/IDENTITY_INVALID/);
+  const linked=join(f.dir,'second-link.sqlite');
+  linkSync(f.databasePath,linked);
+  await assert.rejects(startLabPairingListener(f),/DB_PATH_INVALID/);
+  rmSync(linked);
+  const db=new DatabaseSync(f.databasePath);
+  db.exec('CREATE TABLE ordinary_owner_secrets(secret TEXT)');
+  db.close();
+  await assert.rejects(startLabPairingListener(f),/FOREIGN_SCHEMA/);
+  const result=spawnSync(process.execPath,[cli],{env:systemEnv(),encoding:'utf8',timeout:5000});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/MAX3_LAB_LOCAL_LISTENER_REFUSED/);
+});

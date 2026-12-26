@@ -28,6 +28,8 @@ on:
       - 'tests/windows/companion-lab-cross-account.ps1'
       - 'tests/windows/companion-lab-pairing-smoke.ps1'
       - 'tests/windows/companion-lab-pairing-smoke.mjs'
+      - 'scripts/max3-lab-local-runtime.mjs'
+      - 'tests/max3-lab-local-runtime.test.mjs'
       - 'src/max3/lab-pairing.js'
       - 'src/max3/lab-device-identity.js'
       - 'tests/helpers/sqlite-d1.mjs'
@@ -87,6 +89,9 @@ jobs:
       - name: Test laboratory redirect isolation
         shell: powershell
         run: node .\tests\windows\companion-lab-transport-redirect.mjs powershell.exe
+      - name: Test persistent isolated pairing listener and restart on Windows
+        shell: powershell
+        run: node --test tests/max3-lab-local-runtime.test.mjs
       - name: Test isolated pairing protocol and Windows DPAPI envelope
         shell: powershell
         env:
@@ -195,3 +200,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }
+

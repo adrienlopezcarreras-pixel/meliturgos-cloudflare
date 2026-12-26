@@ -694,3 +694,51 @@ fonctions réelles du routeur avec une frontière d'authentification de test,
 un stockage interdit pour les cibles laboratoire et une SQLite jetable
 contaminée volontairement pour la liste d'appareils. Aucun accès au poste
 physique ni à sa base de production.
+
+### Listener local persistant (qualification d'appairage uniquement)
+
+`scripts/max3-lab-local-runtime.mjs` est une composition Node.js 22+
+indépendante du worker principal et de Wrangler, avec le protocole HTTP
+existant et une base SQLite locale persistante. Il ne lance pas MAX3, ne
+contient aucune route de commandes ni de reprise, ne charge pas le modèle,
+et ne contacte aucun service distant. Il ne remplace pas D1 pour le moteur.
+L'option de lancement explicite `MAX3_LAB_LOCAL_LISTENER_ENABLED=true`
+est absente par défaut. Ne pas l'utiliser sur le Companion de production.
+
+L'opérateur autorisé doit, **avant tout lancement physique**, préparer un
+répertoire local distinct à l'ACL qualifiée, le fichier existant
+`max3-lab-pairing.sqlite`, et le marqueur d'identité exact décrit plus
+haut. Ne jamais copier ou modifier une base de production. Le fichier
+doit être fourni via `MAX3_LAB_DB_FILE` par chemin absolu canonique, sans
+jonction, lien symbolique ou lien physique multiple ; les autres tables,
+vues et triggers sont refusés à l'ouverture. Ces contrôles ne remplacent
+pas la qualification des ACL du répertoire, du compte ni des courses de
+chemins. Aucun marqueur n'est créé par le listener.
+
+L'environnement du processus doit être dédié, sans secrets de production.
+Les deux modes sont exclusifs :
+- appairage : `MAX3_LAB_PAIRING_ENABLED=true`,
+  `MAX3_LAB_STATUS_ENABLED=false`, ticket et secret à usage unique ;
+- état arrêté : `MAX3_LAB_PAIRING_ENABLED=false`,
+  `MAX3_LAB_STATUS_ENABLED=true`, sans secret ni expiration d'appairage ;
+  la base est alors ouverte en lecture seule.
+
+Dans les deux cas, l'identité de base, l'identifiant d'appairage, le device
+et le SHA sont fournis indépendamment (variables `MAX3_LAB_DB_ID`,
+`MAX3_LAB_PAIRING_ID`, `MAX3_LAB_PAIRING_DEVICE_ID`,
+`MAX3_LAB_PAIRING_SOURCE_SHA`). Aucun secret en argument CLI ou dans un
+journal. La commande de lancement, **uniquement après qualification et
+autorisation**, est `node scripts/max3-lab-local-runtime.mjs` dans le
+processus isolé. L'écoute est imposée à 127.0.0.1:17693, avec Host exact,
+refus des en-têtes d'authentification ordinaires/proxy, requêtes bornées et
+réponses non mises en cache. Aucun chemin d'activation.
+
+Les tests utilisent une vraie base SQLite sur disque jetable et des
+requêtes HTTP loopback ; fermeture et nouvelle connexion reproduisent la
+reprise du reçu, puis la lecture d'état DPAPI-compatible sans secret
+d'appairage. Les essais négatifs couvrent identité erronée, table
+étrangère, lien physique multiple, modes ambigus, route de commande,
+authentification ordinaire et mauvais Host. La CI Windows exécute ces
+tests en plus des tests natifs PowerShell/ACL/DPAPI déjà présents.
+Ce résultat n'est pas une installation ou qualification physique du
+laboratoire, ni une preuve de transport des commandes MAX3.
