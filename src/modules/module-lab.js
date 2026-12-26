@@ -32,3 +32,6 @@ export { runModuleLabPipeline, inspectModuleLabRequest } from './module-developm
 // Separate trusted isolated composition; the legacy pipeline remains closed.
 export { reserveModuleLabAdmission } from './module-lab-admission-reservation.js';
 export { generateReservedModuleLabCandidate, createModuleLabIsolatedGenerator } from './module-lab-isolated-generation.js';
+
+// Independent candidate evidence is read-only and never grants release authority.
+export { verifyModuleLabCandidateEvidence } from './module-lab-candidate-evidence.js';

@@ -145,3 +145,68 @@ qualified. The separate databases cannot atomically fence an already
 started remote effect, and a timeout cannot prove that the local adapter
 stopped; no automatic retry is permitted. Tests with disposable keys,
 SQLite and an injected local generation fixture do not qualify production.
+
+
+## Independent candidate qualification (read only, not a release grant)
+
+`verifyModuleLabCandidateEvidence` is a private composition function, not an
+HTTP route or Skill Registry capability. It requires an independently
+provisioned `MODULE_LAB_QUALIFICATION_STORE` and
+`MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI` (P-256 SPKI, standard base64).
+The store must be distinct from the admission store; the public key must
+differ from both the generation grant key and the current admission key.
+These bindings are **not configured** by this change. Separate binding names
+and unequal JavaScript objects/keys do not attest physical isolation or
+independent operator custody. A trusted server-composed candidate reader
+must pin the exact candidate SHA and repository, not read a moving branch.
+
+The lookup is `module-lab/qualification/v1/<grant_id>.json`. A confirmed
+GENERATED_UNVERIFIED row must match its original admission reservation
+(proof, plan and owner-control hashes). The original admission envelope and
+reviewed plan are loaded by their ledger digests; expiration of a generation
+grant is not permission to generate again. The candidate's changed files are
+read at the exact remotely verified candidate SHA and the Git blob identities,
+file SHA-256 values and original candidate manifest digest are recomputed.
+Approved test blobs must be byte-identical to the reviewed plan. No mutation.
+The ledger receipt is read again after verification.
+
+Canonical compact envelope: `{"proof":{...},"signature":"..."}`.
+The proof keys in order are:
+
+`grant_id,key_sha256,owner,module_id,repository,branch,source_sha,candidate_sha,candidate_digest,plan_sha256,reports,issued_at,expires_at`.
+
+The signature covers the UTF-8 compact JSON array starting with
+`mel.module-lab.candidate-qualification.v1` followed by the proof field
+values in the order above. Each report descriptor is
+`{"stage":"validation","sha256":"<lowercase hex digest>"}`; required stages
+are ordered validation, tests, sandbox, security, provenance. Use ECDSA
+P-256 SHA-256, standard base64 of the raw 64-byte P1363 signature. Proof
+validity is at most 15 minutes. Unknown fields, duplicate JSON keys,
+unverified readers, lost/mutated ledger rows and revoked/missing configured
+trust are refused.
+
+Each report is loaded at
+`module-lab/qualification-report/v1/<sha256>.json`; exact bytes must hash to
+the signed descriptor. The required canonical report keys are
+`schema,stage,candidate_sha,plan_sha256,run_id,status,details`, with schema
+`mel.module-lab.qualification-report/v1` and status PASS. Details in order:
+
+- validation: `syntax_passed=true,imports_passed=true`
+- tests: `test_blobs` (ordered reviewed plan tests), `tests_run` positive
+  integer at least the number of test files, `tests_failed=0,tests_skipped=0`
+- sandbox: `isolated=true,production_mutation=false,external_network=false`
+- security: `blocking_findings=0,secrets_exposed=false`
+- provenance: `parent_sha` equal to source SHA, `complete_diff=true`,
+  `changed_paths` equal to the changed candidate paths in reviewed plan order
+
+The verifier actually reads report bytes and candidate/test bytes, validates
+their identities and the independent signature. The execution, security and
+complete-diff statements in the reports are still attestations by the
+qualified signer, **not** tests executed or a full repository diff performed
+by this verifier. No actual provider, CI or release qualification is
+claimed by the fixture tests. No release authorization schema, registry
+write, activation, rollout or release route is introduced. The resulting
+`CANDIDATE_EVIDENCE_VERIFIED_RELEASE_UNPROVEN` has
+`activation_allowed=false,release_allowed=false,registry_write_allowed=false`.
+Actual independent report production, physical trust/custody and revocation,
+a separate exact-release authorization and atomic enforcement remain open.
