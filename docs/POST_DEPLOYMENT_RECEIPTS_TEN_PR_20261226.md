@@ -12,7 +12,7 @@ Ce document regroupe les obligations qui n'ont de sens qu'au moment de la releas
 ## Recettes strictement post-déploiement
 
 - [ ] Comparer en lecture seule les versions effectivement servies et les preuves de provenance aux versions approuvées (#4401, #4402, #4403, #4404, #4406, #4410, #4411, #4412, #4413, #4414).
-- [ ] Consigner les constats de disponibilité et d'état D1/Companion, et vérifier que MAX2 reste retiré, que STOP/pause et les autorisations sont respectés (#4406, #4404). Aucun changement d'état demandé par ce contrôle.
+- [ ] Consigner les constats de disponibilité et d'état D1/Companion, et vérifier que MAX2 reste retiré, que STOP/pause et les autorisations sont respectés (#4406, #4404). Aucun changement d'état demandé par ce contrôle. Vérifier aussi les constats de récupération **de la version réellement publiée**, en lecture seule et uniquement si une récupération autorisée a effectivement eu lieu ; aucune récupération de production à déclencher pour cocher cette case. Les essais de récupération sur le candidat isolé, le plan de retour et les preuves pré-release de STOP/pause demeurent dans #4406.
 - [ ] Consigner la recette utilisateur du parcours complet dans l'application effectivement déployée (#4411). Elle ne remplace ni la recette physique du candidat ni la validation du modèle exact.
 - [ ] Consigner les résultats de la recette de l'interface et de la disponibilité des modules réellement publiés (#4412, #4413), sans action modifiant les autorisations ou les états de contrôle.
 - [ ] Réconcilier le compte rendu post-release, les liens vers les preuves et les éventuels écarts (#4410, #4414). Ne pas assimiler un état non testé à un succès.
