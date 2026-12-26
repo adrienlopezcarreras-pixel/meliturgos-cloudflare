@@ -145,8 +145,6 @@ export async function reconcileDiscoveryJobs(env, ledger, {
   resumeTeacherRequest = prepareAutonomyTeacherRequest,
   mirrorTeacherRequest = mirrorRuntimeTeacherRequestToGitHub,
   resumeQueued = true,
-  resumeCouncilComplete = resumeQueued,
-  resumePreparedQueued = false,
 } = {}) {
   const jobIds = [...new Set(
     (Array.isArray(ledger?.items) ? ledger.items : [])
@@ -180,14 +178,10 @@ export async function reconcileDiscoveryJobs(env, ledger, {
     .filter(job => (ledger?.items || []).some(item => item?.handoff?.job_id === job.id && !discoveryJobProvenanceMismatch(item, job)))
     .filter(job => {
       const status = String(job?.status || '').toUpperCase();
-      if (status === 'COUNCIL_COMPLETE') return resumeQueued || resumeCouncilComplete;
-      if (status !== 'QUEUED') return false;
-      if (resumeQueued) return true;
-      if (!resumePreparedQueued) return false;
-      // A release proof may complete a Teacher handoff for a QUEUED job only
-      // when Council evidence is already durably persisted. prepareAutonomyTeacherRequest()
-      // will then reuse plan_json.preflight and cannot start a fresh Council cycle.
-      return String(job?.plan_json?.preflight?.council?.status || '').toUpperCase() === 'COMPLETE';
+      // Historical Council status and receipts are observation-only. Only the
+      // normal, explicitly enabled watch admission may start a queued handoff;
+      // the release proof must not initiate an external review from old data.
+      return resumeQueued && status === 'QUEUED';
     })
     .sort((a, b) => Number(a?.created_at || 0) - Number(b?.created_at || 0) || String(a?.id || '').localeCompare(String(b?.id || '')))[0] || null;
 
@@ -449,14 +443,9 @@ export async function proveEcosystemTeacherHandoff(
     fetchImpl,
     resumeTeacherRequest,
     mirrorTeacherRequest,
-    // Production proof never starts a fresh QUEUED Council cycle. It may,
-    // however, finish a handoff when Council evidence is already persisted,
-    // whether the durable job currently reports COUNCIL_COMPLETE or was
-    // conservatively re-queued after that completed Council phase.
-    // This remains bounded/idempotent and keeps deployment/approval false.
+    // A release proof is observational: it never initiates a new handoff
+    // or promotes a historical Council receipt into current authority.
     resumeQueued: false,
-    resumeCouncilComplete: true,
-    resumePreparedQueued: true,
   });
   if (reconciled.changed) {
     ledger = reconciled.ledger;
