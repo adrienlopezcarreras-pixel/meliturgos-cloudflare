@@ -1,0 +1,43 @@
+{
+  "version": "4.2.7",
+  "xpi_sha256": "919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6",
+  "unsigned_sha256": "a39645866e0899a4c834aef5bc4f43585d8bdf86668990a01276bbd66ffcbbd8",
+  "payload_matches": true,
+  "signature_metadata": [
+    "META-INF/cose.manifest",
+    "META-INF/cose.sig",
+    "META-INF/manifest.mf",
+    "META-INF/mozilla.rsa",
+    "META-INF/mozilla.sf"
+  ],
+  "firefox_authenticode_valid": true,
+  "defender_active": true,
+  "normal_profile_touched": false,
+  "native_registry_present": false,
+  "live_send": false,
+  "normal_install_verified": true,
+  "normal_restart_verified": true,
+  "install_response": {
+    "value": "via-one-test@local.example"
+  },
+  "normal_install": {
+    "version": "4.2.7",
+    "active": true,
+    "signedState": 2,
+    "sha256": "919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6"
+  },
+  "after_restart_live_index": {
+    "version": "4.2.7",
+    "active": true,
+    "signedState": 2,
+    "sha256": "919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6"
+  },
+  "after_restart": {
+    "version": "4.2.7",
+    "active": true,
+    "signedState": 2,
+    "sha256": "919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6"
+  },
+  "normal_exit_both": true,
+  "pass": true
+}

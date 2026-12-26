@@ -206,15 +206,7 @@ async function dispatchWorkflow({ fetchImpl, repository, branch, workflow, token
 }
 
 async function runLoraTrainingHeartbeatUnlocked(env = {}, options = {}) {
-  // The scheduled training toggle must not disable the authenticated owner's
-  // explicit one-cycle button. The manual path still enforces GitHub auth,
-  // D1 single-flight deduplication, free GPU, and all benchmark/activation gates.
-  if (options.manualSingleCycle !== true && String(env?.MEL_LORA_CONTINUOUS_TRAINING ?? 'true').toLowerCase() === 'false') {
-    return { status: 'DISABLED', dispatched: false };
-  }
-  if (String(env?.MEL_RUNTIME_ENV || '').toLowerCase() === 'preview') {
-    return { status: 'SKIPPED_PREVIEW', dispatched: false };
-  }
+
 
   const token = String(env?.MEL_GITHUB_TOKEN || '').trim();
   if (!token) {
@@ -406,6 +398,27 @@ export const LORA_TRAINING_HEARTBEAT_DEFAULTS = Object.freeze({
 // Manual and scheduled launches share the same atomic short lease. Retain it
 // after dispatch until the new GitHub run becomes visible in the run listing.
 export async function runLoraTrainingHeartbeat(env = {}, options = {}) {
+  // The scheduled training toggle must not disable the authenticated owner's
+  // explicit one-cycle button. The manual path still enforces GitHub auth,
+  // D1 single-flight deduplication, free GPU, and all benchmark/activation gates.
+  if (options.manualSingleCycle !== true && String(env?.MEL_LORA_CONTINUOUS_TRAINING ?? 'true').toLowerCase() === 'false') {
+    return { status: 'DISABLED', dispatched: false };
+  }
+  if (String(env?.MEL_RUNTIME_ENV || '').toLowerCase() === 'preview') {
+    return { status: 'SKIPPED_PREVIEW', dispatched: false };
+  }
+  // The legacy Kaggle workflow has a different base model and checkpoint
+  // lineage. MiMo cannot resume it; select the existing trainer's local
+  // profile explicitly and never dispatch a legacy training cycle for it.
+  const profile = String(env?.MEL_LORA_TRAINING_PROFILE ?? 'legacy-kaggle');
+  if (profile === 'mimo') {
+    return { status: 'MIMO_LOCAL_TRAINING_REQUIRED', dispatched: false,
+      model_profile: 'mimo', runtime_model: 'mimo-v2.6:9b-q4_K_M',
+      reason: 'LOCAL_TRAINER_REQUIRES_QUALIFICATION', zero_cost_only: true };
+  }
+  if (profile !== 'legacy-kaggle') {
+    return { status: 'LORA_TRAINING_PROFILE_UNSUPPORTED', dispatched: false };
+  }
   if (!env.DB?.prepare || !env.MEL_GITHUB_TOKEN) return runLoraTrainingHeartbeatUnlocked(env, options);
   const lease = await acquireD1WorkRunLease(env.DB, 'lora-training-launch', { ttlMs: 60_000 });
   if (!lease) return { status: 'TRAINING_LAUNCH_PENDING', dispatched: false };
