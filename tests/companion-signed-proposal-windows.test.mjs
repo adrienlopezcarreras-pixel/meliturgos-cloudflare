@@ -612,7 +612,9 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(localAccessStart >= 0 && localAccessEnd > localAccessStart && remoteEnd > remoteStart);
   const localAccess = asset.slice(localAccessStart, localAccessEnd);
   const remote = asset.slice(remoteStart, remoteEnd);
-  assert.ok(localAccess.includes('$current.remote_access_enabled -ne $true'));
+  assert.ok(localAccess.includes('$current.remote_access_enabled -isnot [bool] -or -not $current.remote_access_enabled'));
+  assert.ok(localAccess.includes('$null -eq $current -or $current -is [array]'));
+  assert.match(localAccess,/catch\s*\{\s*throw "REMOTE_ACCESS_DISABLED_LOCALLY"/);
   assert.ok(remote.includes('Assert-LocalRemoteAccess'));
   assert.ok(remote.includes('COMPUTER_CONTROL_CHECK_UNAVAILABLE'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
