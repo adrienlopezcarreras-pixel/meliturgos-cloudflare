@@ -90,18 +90,40 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
 
   const read = readFile || (async paths => {
     const assignment = job.result_json.max3_assignment;
+    const assertReadAuthority = async () => {
+      if (await ownerStopped(db, checkAuthority))
+        throw Object.assign(new Error('MAX3_CONTEXT_AUTHORITY_REVOKED'), { code: 'MAX3_CONTEXT_AUTHORITY_REVOKED' });
+    };
+    // Guard the transport, not just reader.read(): its fallback can initiate
+    // another HTTP request after a failed API call. Recheck after each response
+    // before consuming it. An already in-flight request cannot be recalled.
+    const fencedFetch = async (...args) => {
+      await assertReadAuthority();
+      const response = await fetchImpl(...args);
+      try { await assertReadAuthority(); }
+      catch (error) {
+        try { await response?.body?.cancel(); } catch { /* discard the response */ }
+        throw error;
+      }
+      return response;
+    };
     const options = { repository: assignment.repository, branch: assignment.base_ref,
-      token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl };
+      token: String(env.MEL_GITHUB_TOKEN || ''), fetchImpl: fencedFetch };
     const head = await createGitHubCodeReader(options).head();
     if (!head.remote_verified || !/^[a-f0-9]{40}$/.test(head.sha || '')) throw Object.assign(new Error('MAX3_CONTEXT_SOURCE_UNVERIFIED'), { code: 'MAX3_CONTEXT_SOURCE_UNVERIFIED' });
     contextBaseSha = head.sha;
     const reader = createGitHubCodeReader({ ...options, pinnedSha: contextBaseSha });
-    return Promise.all(paths.map(async path => {
+    // Do not pre-launch all file requests: authority may change while the
+    // first response is in flight. No later file should be read in that case.
+    const files = [];
+    for (const path of paths) {
       const content = (await reader.read(path)).content;
       const contract=auditEditContract(task.roadmapId);
       const focus = path===contract?.path ? content.split('\n').findIndex(line => line.includes(contract.before)) : -1;
-      return { path, content, ...(focus >= 0 ? { focusLine: focus + 1 } : {}) };
-    }));
+      files.push({ path, content, ...(focus >= 0 ? { focusLine: focus + 1 } : {}) });
+    }
+    await assertReadAuthority();
+    return files;
   });
 
   const saveCheckpoint = async checkpoint => {

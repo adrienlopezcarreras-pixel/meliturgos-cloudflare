@@ -325,7 +325,8 @@ for (const stage of ['archive','report']) test('revocation racing '+stage+' pres
 // Runtime integration: no replacement driver, coder or Git runner. Only the
 // remote read response is a fixture; actual assignment, authorization, journal,
 // driver and SQLite checkpoint use the production implementations.
-test('owner revocation at the exact checkpoint UPDATE stops the real runtime before dispatch', async () => {
+for (const stage of ['checkpoint UPDATE','GitHub HEAD','first GitHub file','GitHub file fallback']) test(
+  'owner revocation during '+stage+' stops the real runtime before further reads or dispatch', async () => {
   const {runMax3RuntimeTick,setMax3Authorization,revokeMax3Authorization}=await import('../../src/max3/runtime.js');
   const {flattenRoadmap}=await import('../../src/roadmap/master-roadmap.js');
   const {roadmapCodeMissionContext,roadmapCodeMissionGoal}=await import('../../src/evolution/roadmap-code-missions.js');
@@ -356,7 +357,7 @@ test('owner revocation at the exact checkpoint UPDATE stops the real runtime bef
     let revoked=false,reads=0;
     db.prepare=sql=>{
       const statement=originalPrepare(sql);
-      if(sql.includes("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint'")){
+      if(stage==='checkpoint UPDATE' && sql.includes("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_checkpoint'")){
         const run=statement.run.bind(statement);
         statement.run=async()=>{
           if(!revoked){
@@ -372,6 +373,12 @@ test('owner revocation at the exact checkpoint UPDATE stops the real runtime bef
       reads++;
       const parsed=new URL(url);
       assert.equal(parsed.hostname,'api.github.com');
+      if((stage==='GitHub HEAD' && reads===1) ||
+          (['first GitHub file','GitHub file fallback'].includes(stage) && reads===2)) {
+        const result=await revokeMax3Authorization({env,owner:'owner',actor:'owner'});
+        assert.equal(result.changed,true);revoked=true;
+        if(stage==='GitHub file fallback')return new Response(null,{status:503});
+      }
       if(parsed.pathname.endsWith('/git/ref/heads/main'))return Response.json({object:{sha:'b'.repeat(40)}});
       assert.ok(parsed.pathname.startsWith('/repos/owner/repo/contents/'),url);
       assert.equal(parsed.searchParams.get('ref'),'b'.repeat(40));
@@ -379,7 +386,9 @@ test('owner revocation at the exact checkpoint UPDATE stops the real runtime bef
       return Response.json({type:'file',content:btoa(body),encoding:'base64',size:body.length});
     };
     const result=await runMax3RuntimeTick(env,{repository,fetchImpl});
-    assert.equal(revoked,true); assert.ok(reads>1);
+    assert.equal(revoked,true);
+    if(stage==='checkpoint UPDATE')assert.ok(reads>1);
+    else assert.equal(reads,stage==='GitHub HEAD'?1:2,'no new network request after revocation, including raw fallback');
     assert.equal(result.status,'MAX3_STOPPED'); assert.equal(result.advanced,false);
     assert.deepEqual((await repository.get(job.id)).result_json,before);
     assert.equal((await new Max3MissionJournal(db).get(job.id)).state,'READING_CONTEXT');
