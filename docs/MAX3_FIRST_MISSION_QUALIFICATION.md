@@ -292,3 +292,27 @@ Les tests génériques d'assignation sans proposition bornée utilisent
 désormais MEL-FOUNDER-02, qui n'est pas admis par le registre d'édition.
 Aucune activation, sept contrats bornés préparés, zéro mission physique
 supplémentaire ; dix missions réelles restent exigées.
+
+### Huitième contrat borné : MEL-MANIFEST-04
+
+Le registre admet le garde de changement risqué de
+`src/backup/system-backup-runtime.js`. Sur le code initial, une preuve
+avec une seule table arbitraire et des booléens positifs peut autoriser
+la promotion ; des nombres incohérents sont acceptés et une ligne
+nulle peut interrompre le garde. Le contrat porte uniquement sur la
+déclaration `tables` : les trois tables obligatoires doivent être
+présentes comme propriétés propres, chaque compte doit être un entier
+sûr non négatif égal au compte restauré, et les vérifications déjà
+existantes de comparaison et d'empreinte restent obligatoires.
+
+Le test de régression échoue sur le code exact initial et réussit sur
+l'édition dans un worktree Git jetable, avec la suite existante exacte
+`tests/predeploy-d1-restore-proof.test.mjs`, qui exerce de véritables
+restaurations SQLite isolées. Le résultat est signé avec une clé Git
+de fixture, puis réconcilié sans changer la branche source. Un scénario
+D1/HTTP/Git avec réponse MiMo de fixture est également ajouté à la CI.
+Ce contrat ne prouve pas l'authenticité indépendante du reçu ni son
+raccordement physique à un snapshot, ne déclenche aucune sauvegarde
+ou restauration de production et ne constitue pas une mission réelle.
+Aucune activation ; huit contrats bornés, dix missions réelles toujours
+à qualifier.

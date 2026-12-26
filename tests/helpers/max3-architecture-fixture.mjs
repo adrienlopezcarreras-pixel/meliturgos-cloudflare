@@ -54,3 +54,25 @@ export async function copyLifeMissionSources(repo){
     await cp(new URL('../../'+file,import.meta.url),target);
   }
 }
+
+
+// Exact predeploy restore suite, its runtime dependencies and the runner
+// read as text by that suite. No release tool or production backup is run.
+export async function copyBackupProofMissionSources(repo){
+  const files=[
+    'release-tools/predeploy-backup-refresh/d1-export.mjs',
+    'release-tools/predeploy-backup-refresh/d1-restore-proof.mjs',
+    'release-tools/predeploy-backup-refresh/runner.mjs',
+    'src/backup/backup-service.js','src/backup/encrypted-backup-storage.js',
+    'src/backup/r2-byte-backup.js','src/backup/restore-service.js',
+    'src/backup/system-backup-runtime.js','src/core/config.js','src/core/contracts.js',
+    'src/persistence/migrations.js','src/resilience/recovery-bundle.js',
+    'src/roadmap/evolution-inbox.js','src/roadmap/evolution-storage.js',
+    'tests/helpers/sqlite-d1.mjs','tests/predeploy-d1-restore-proof.test.mjs',
+  ];
+  for(const file of files){
+    const target=path.join(repo,file);
+    await mkdir(path.dirname(target),{recursive:true});
+    await cp(new URL('../../'+file,import.meta.url),target);
+  }
+}

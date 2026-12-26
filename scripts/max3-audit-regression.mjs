@@ -122,4 +122,27 @@ if(roadmapId==='MEL-AUDIT-03') {
     assert.equal(result[0].reason,'SAFETY_PAUSE_PRESERVED');
     assert.deepEqual(dueLifeEvents({detected:['UPDATE_CI_FAILED']}),['UPDATE_CI_FAILED']);
   });
+} else if(roadmapId==='MEL-MANIFEST-04') {
+  const {riskyChangeBackupGate}=await import(pathToFileURL(resolve(process.cwd(),'src/backup/system-backup-runtime.js')).href);
+  const sha='a'.repeat(40);
+  const binding={ok:true,deployed_sha:sha,snapshot_id:'fixture-snapshot',snapshot_created_at:new Date(now-1000).toISOString()};
+  const validRow={before:2,after:2,same:true,fingerprint_match:true};
+  const validTables={evolution_ledger:validRow,conversations:validRow,dev_jobs:validRow};
+  const gate=overrides=>riskyChangeBackupGate({binding,sha,now,restoreProof:{
+    ok:true,isolated:true,identical:true,production_written:false,tables:validTables,...overrides}});
+  test('restore proof cannot omit mandatory tables or inherit their evidence',()=>{
+    for(const tables of [{other:validRow},{evolution_ledger:validRow,conversations:validRow},
+      Object.assign(Object.create({dev_jobs:validRow}),{evolution_ledger:validRow,conversations:validRow})]){
+      assert.deepEqual(gate({tables}),{ok:false,promotion_allowed:false,code:'RESTORE_COMPARISON_DIVERGENT'});
+    }
+    assert.equal(gate({}).promotion_allowed,true);
+    assert.equal(gate({tables:{...validTables,permission_grants:{...validRow,before:0,after:0}}}).promotion_allowed,true);
+  });
+  test('restore proof rejects inconsistent, missing, negative and non-integral row counts',()=>{
+    for(const row of [null,{...validRow,after:3},{...validRow,before:-1,after:-1},
+      {...validRow,before:1.5,after:1.5},{...validRow,before:'2',after:'2'},
+      {...validRow,before:undefined,after:undefined},{...validRow,before:Number.MAX_SAFE_INTEGER+1,after:Number.MAX_SAFE_INTEGER+1}]){
+      assert.deepEqual(gate({tables:{...validTables,dev_jobs:row}}),{ok:false,promotion_allowed:false,code:'RESTORE_COMPARISON_DIVERGENT'});
+    }
+  });
 } else throw new Error('MAX3_AUDIT_REGRESSION_CONTRACT_UNKNOWN');

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeMax3AuditEdit } from '../../src/max3/local-git-executor.mjs';
-import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources} from '../helpers/max3-architecture-fixture.mjs';
+import {copyArchitectureMissionSources,copyDevelopmentMissionSources,copyLifeMissionSources,copyBackupProofMissionSources} from '../helpers/max3-architecture-fixture.mjs';
 import {auditEditContract} from '../../src/max3/audit-edit-contracts.js';
 import { MAX3_CONTEXT_BYTES } from '../../src/max3/context-budget.js';
 import { makeFixtureSigner } from '../helpers/max3-git-signing-fixture.mjs';
@@ -594,7 +594,7 @@ test('MAX3 git admission and running authority do not depend on inference readin
   assert.equal((await gitTick).status, 'MAX3_GIT_FAILED');
 }, { roadmapId: 'MEL-AUDIT-03' }));
 
-for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
+for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04']) test(`a simulated MiMo response drives the real Git adapter for ${roadmapId}`, t => fixture(async context => {
   const dir = await mkdtemp(path.join(tmpdir(), 'max3-full-git-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo'), remote = path.join(dir, 'remote.git');
@@ -607,7 +607,7 @@ for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT
   await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
   await mkdir(path.join(repo, 'tests'));
   const contract=auditEditContract(roadmapId);
-  const source = ['MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01'].includes(roadmapId) ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const source = ['MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04'].includes(roadmapId) ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const time = value => value;
 export function auditChat(events, { now }) {
   const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
@@ -629,6 +629,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
   if(roadmapId==='MEL-AUDIT-04') await copyArchitectureMissionSources(repo);
   else if(['MEL-AUDIT-02','MEL-AUDIT-06'].includes(roadmapId)) await copyDevelopmentMissionSources(repo);
   else if(roadmapId==='MEL-LIFE-01') await copyLifeMissionSources(repo);
+  else if(roadmapId==='MEL-MANIFEST-04') await copyBackupProofMissionSources(repo);
   else if(roadmapId==='MEL-AUDIT-07') {
     for(const file of [contract.testPath,'src/diagnostics/self-audit-supervisor.js'])
       await writeFile(path.join(repo,file),await readFile(new URL('../../'+file,import.meta.url),'utf8'));
