@@ -45,6 +45,12 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
     if ($process.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+[Regex]::Escape($marker)+'\s*$')) {
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
+    if ($phase -ceq 'child-job') {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+        if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
+        Write-Output $required
+      }
+    }
     Write-Output $marker
   } finally {
     if ($null -ne $process) {
@@ -61,6 +67,12 @@ try {
   $null=[IO.Directory]::CreateDirectory($work,(New-StorageFixtureAcl $true))
   [IO.File]::Copy((Resolve-Path -LiteralPath $FixtureExecutable).Path,$exe,$false)
   [IO.File]::WriteAllText((Join-Path $work 'positive-control.txt'),'native-storage-fixture')
+  $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value
+  if ($LASTEXITCODE -ne 0 -or ($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED\s*$') {
+    throw 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_NOT_REFUSED'
+  }
+  Write-Output 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED'
+  Invoke-StorageFixture 'child-job' $lab $labPassword 'MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK'
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
   Invoke-StorageFixture 'foreign' $foreign $foreignPassword 'MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED'
   Invoke-StorageFixture 'recheck' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_RECHECK_OK'

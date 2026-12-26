@@ -392,10 +392,71 @@ internal sealed class CompanionLabChildJob : IDisposable
         return new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), code);
     }
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int information, uint length, out uint returnedLength);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool OpenProcessToken(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint desiredAccess,
+        out Microsoft.Win32.SafeHandles.SafeFileHandle token);
+
+    static void AssertTokenIdentity(System.Security.Principal.WindowsIdentity identity, System.Security.Principal.SecurityIdentifier lab)
+    {
+        if (identity.User == null || !identity.User.Equals(lab))
+            throw new InvalidOperationException("MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
+        var principal = new System.Security.Principal.WindowsPrincipal(identity);
+        var admin = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+        int elevationType;
+        uint returned;
+        // TOKEN_INFORMATION_CLASS.TokenElevationType = 18.
+        // Only TokenElevationTypeDefault (1) is admissible.
+        if (!GetTokenInformation(identity.Token, 18, out elevationType, sizeof(int), out returned) || returned != sizeof(int))
+            throw NativeFailure("MAX3_LAB_CHILD_TOKEN_INSPECTION_FAILED");
+        if (elevationType != 1 || principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator) || identity.Groups == null)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+        foreach (var group in identity.Groups)
+            if (admin.Equals(group)) throw new InvalidOperationException("MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+    }
+
+    static void AssertSuspendedChildIdentity(Microsoft.Win32.SafeHandles.SafeFileHandle process, string approvedLabSid)
+    {
+        const uint TOKEN_QUERY = 0x0008, TOKEN_DUPLICATE = 0x0002;
+        Microsoft.Win32.SafeHandles.SafeFileHandle token;
+        if (!OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, out token) || token == null || token.IsInvalid) {
+            var error = NativeFailure("MAX3_LAB_CHILD_TOKEN_INSPECTION_FAILED");
+            if (token != null) token.Dispose();
+            throw error;
+        }
+        using (token)
+        using (var identity = new System.Security.Principal.WindowsIdentity(token.DangerousGetHandle()))
+            AssertTokenIdentity(identity, new System.Security.Principal.SecurityIdentifier(approvedLabSid));
+    }
+
+    // CreateProcess uses the primary process token, not an impersonated
+    // thread token. A thread-SID check alone must never authorize this launch.
+    // Reject split/elevated tokens, including UAC-filtered administrators.
+    internal static void AssertLaunchIdentity(string approvedLabSid, string productionSid)
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
+        using (var impersonated = System.Security.Principal.WindowsIdentity.GetCurrent(true)) {
+            if (impersonated != null)
+                throw new InvalidOperationException("MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
+        }
+        var lab = new System.Security.Principal.SecurityIdentifier(approvedLabSid);
+        var production = new System.Security.Principal.SecurityIdentifier(productionSid);
+        if (!lab.IsAccountSid() || !production.IsAccountSid() || lab.Equals(production))
+            throw new InvalidOperationException("MAX3_LAB_CHILD_IDENTITIES_NOT_DISTINCT");
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            AssertTokenIdentity(identity, lab);
+    }
+
     internal CompanionLabChildJob(CompanionExecutionContext context, string approvedLabSid, string productionSid)
     {
         if (context == null || !context.IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
             throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
+        AssertLaunchIdentity(approvedLabSid, productionSid);
         context.InspectIsolatedStorage(approvedLabSid, productionSid);
         // No named job, no inheritable handle and no breakaway flags.
         var handle = CreateJobObject(IntPtr.Zero, null);
@@ -474,6 +535,7 @@ internal sealed class CompanionLabChildJob : IDisposable
             // Storage inspection remains point-in-time. A separate image
             // lease pins and hashes the executable during suspended creation.
             // Real launch still requires independently approved provenance.
+            AssertLaunchIdentity(labSid, productionSid);
             context.InspectIsolatedStorage(labSid, productionSid);
             string image = Path.GetFullPath(executable);
             string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -497,6 +559,7 @@ internal sealed class CompanionLabChildJob : IDisposable
                 startup.cb = (uint)Marshal.SizeOf(typeof(StartupInfo));
                 // Only resume after job membership is confirmed; no child
                 // code can run in the assignment race or with inherited handles.
+                AssertLaunchIdentity(labSid, productionSid);
                 if (!CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, false,
                     CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
                     buffer, context.DataDirectory, ref startup, out launched))
@@ -507,6 +570,10 @@ internal sealed class CompanionLabChildJob : IDisposable
                 bool started = false;
                 try {
                     int childId = checked((int)launched.ProcessId);
+                    // Verify the actual new process primary token before any
+                    // user code or descendants can run. The existing failure
+                    // path terminates the suspended process on refusal.
+                    AssertSuspendedChildIdentity(process, labSid);
                     bool belongs;
                     if (!AssignProcessToJobObject(job, process) ||
                         !IsProcessInJob(process.DangerousGetHandle(), job, out belongs) || !belongs)

@@ -132,14 +132,16 @@ public static class CompanionExecutionContextSmoke
         CheckProbeEnvironment();
         string temp = Environment.GetEnvironmentVariable("TEMP");
         if (args[0] == "--job-grandchild") {
-            Check(args.Length == 1, "grandchild arguments");
+            Check(args.Length == 3, "grandchild arguments");
+            CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]);
             File.WriteAllText(Path.Combine(temp, "grandchild.ready"), "ready");
             System.Threading.Thread.Sleep(60000);
             return;
         }
-        Check(args.Length == 3 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
+        Check(args.Length == 5 && args[1] == temp && args[2] == "space \"quote\" trailing\\", "exact Windows argv roundtrip");
+        CompanionLabChildJob.AssertLaunchIdentity(args[3], args[4]);
         string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
-        var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild");
+        var psi = new System.Diagnostics.ProcessStartInfo(self, "--job-grandchild " + args[3] + " " + args[4]);
         psi.UseShellExecute = false; psi.CreateNoWindow = true;
         using (var grandchild = System.Diagnostics.Process.Start(psi)) {
             File.WriteAllText(Path.Combine(temp, "child.ready"), grandchild.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -148,14 +150,15 @@ public static class CompanionExecutionContextSmoke
         }
     }
 
-    static void InspectChildJobFixture(string parent)
+    static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other)
     {
         var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
         System.Security.Principal.SecurityIdentifier current;
         using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) current = identity.User;
-        // Same synthetic distinct identity as the NTFS fixture, not evidence
-        // of a separate real production account.
-        var other = new System.Security.Principal.SecurityIdentifier("S-1-5-21-555055501-555055502-555055503-55505");
+        // The hosted harness supplies a second real non-admin local SID.
+        CompanionLabChildJob.AssertLaunchIdentity(current.Value, other.Value);
+        Reject(() => CompanionLabChildJob.AssertLaunchIdentity(other.Value, current.Value), "MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
+        Reject(() => CompanionLabChildJob.AssertLaunchIdentity(current.Value, current.Value), "MAX3_LAB_CHILD_IDENTITIES_NOT_DISTINCT");
         string previous = Environment.GetEnvironmentVariable("MEL_JOB_PROBE_SECRET");
         Environment.SetEnvironmentVariable("MEL_JOB_PROBE_SECRET", "fixture-only-never-inherit");
         Directory.CreateDirectory(context.DataDirectory, PrivateDirectoryAcl(current));
@@ -209,7 +212,15 @@ public static class CompanionExecutionContextSmoke
                 Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, ""), "MAX3_LAB_IMAGE_SHA_REQUIRED");
                 Reject(() => job.Start(image, new[] {"--invalid-digest-probe"}, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
                 Check(!File.Exists(Path.Combine(temp, "child.ready")), "invalid digest started no child");
-                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\" }, expectedImageSha)) {
+                // Even impersonating the same user must not let a thread token
+                // authorize CreateProcess (which uses the process token).
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                using (var impersonation = identity.Impersonate()) {
+                    Reject(() => job.Start(image, new[] {"--invalid-impersonation-probe"}, expectedImageSha), "MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
+                }
+                Check(!File.Exists(Path.Combine(temp, "child.ready")), "impersonated launch started no child");
+                Console.WriteLine("MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED");
+                using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     int grandchildId=0;
@@ -263,6 +274,12 @@ public static class CompanionExecutionContextSmoke
         }
         Check(File.ReadAllText(Path.Combine(parent, "positive-control.txt")) == "native-storage-fixture", "positive control unreadable");
         string root = Path.Combine(parent, "MEL-Max3-Lab");
+        if (phase == "child-job") {
+            Check(!Directory.Exists(root), "child fixture root already exists");
+            InspectChildJobFixture(parent, foreign);
+            Console.WriteLine("MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK");
+            return;
+        }
         if (phase == "cleanup") {
             if (Directory.Exists(root)) Directory.Delete(root, true);
             Console.WriteLine("MAX3_NATIVE_STORAGE_ACCOUNT_CLEANUP_OK");
@@ -315,6 +332,12 @@ public static class CompanionExecutionContextSmoke
 
     public static void Main(string[] args)
     {
+        if (args.Length != 0 && args[0] == "--native-storage-privileged-check") {
+            Check(args.Length == 3, "privileged fixture arguments");
+            Reject(() => CompanionLabChildJob.AssertLaunchIdentity(args[1], args[2]), "MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+            Console.WriteLine("MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED");
+            return;
+        }
         if (args.Length != 0 && args[0] == "--native-storage-account") { NativeStorageAccountFixture(args); return; }
         if (args.Length != 0 && (args[0] == "--job-child" || args[0] == "--job-grandchild")) { RunProbeChild(args); return; }
         Check(args.Length == 0, "unexpected fixture arguments");
@@ -391,7 +414,8 @@ public static class CompanionExecutionContextSmoke
                     Check(rejected, "laboratory junction is rejected");
                 } finally { Directory.Delete(clean.DataDirectory); }
                 InspectStorageFixture(fixture);
-                InspectChildJobFixture(fixture);
+                // Child launch now requires a real non-admin primary token.
+                // Its complete fixture runs in the hosted cross-account step.
             }
         } finally { Directory.Delete(fixture, true); }
         Environment.SetEnvironmentVariable("MEL_LAB_MODE", "1");
