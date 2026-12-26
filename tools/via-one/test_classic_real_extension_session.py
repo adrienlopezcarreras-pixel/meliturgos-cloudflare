@@ -48,6 +48,12 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click',(
 </script>""".replace("DRAFT",json.dumps(DRAFT,ensure_ascii=False)).replace("MESSAGE",json.dumps(MESSAGE,ensure_ascii=False))
 PROBE=r"""
 browser.runtime.onMessage.addListener(m=>{
+ if(m?.type==='fixture.navigate'){
+  // Real same-document navigation; only this fixed loopback route is allowed.
+  if(location.pathname!=='/c/spa-old')return Promise.resolve({ok:false});
+  history.pushState({},'', '/c/spa-new?model=fixture-model');
+  return Promise.resolve({ok:true});
+ }
  if(m?.type!=='fixture.probe')return;
  return browser.runtime.sendMessage({type:'relance:read'}).then(r=>({
   readOk:r?.ok===true,code:r?.code||null,hasRecord:!!r?.saved,
@@ -56,8 +62,22 @@ browser.runtime.onMessage.addListener(m=>{
   draftPresent:document.querySelector('#prompt-textarea').innerText.includes(DRAFT)
  }));
 });
+browser.runtime.onMessage.addListener(m=>{
+ if(m?.type==='fixture.sender-probe')return browser.runtime.sendMessage({type:'fixture.sender'});
+});
 """.replace("DRAFT",json.dumps(DRAFT,ensure_ascii=False))
 HARNESS=r"""
+browser.runtime.onMessage.addListener((m,s)=>{
+ if(m?.type!=='fixture.sender')return;
+ // Test-only metadata; return booleans, not browsing data.
+ return browser.tabs.get(s.tab.id).then(t=>({
+  senderMatches:conversation(s.url)===conversation(t.url),
+  senderTabMatches:conversation(s.tab.url)===conversation(t.url),
+  frameZero:s.frameId===0,
+  senderId:s.id===browser.runtime.id,
+  newRoute:conversation(s.url)===BASE+'/c/spa-new?model=fixture-model'
+ }));
+});
 (async()=>{
  const result={}, sleep=ms=>new Promise(r=>setTimeout(r,ms));
  const send=(id,type,extra={})=>browser.tabs.sendMessage(id,{type,...extra},{frameId:0});
@@ -81,6 +101,18 @@ HARNESS=r"""
   const ea=await probe(a.id),ra=await saved(a.id);
   result.automatic_persist_and_click={pass:sa?.count===1&&!sa.active&&ea.clicks===1&&ea.correct&&ea.ghostPreserved&&ra?.saved.count===1&&!ra.saved.active,...evidence(sa,ea)};
   await send(a.id,'stop');
+  const spa=await browser.tabs.create({url:BASE+'/c/spa-old'});
+  await ready(spa.id);
+  const old=await probe(spa.id);
+  const nav=await send(spa.id,'fixture.navigate');
+  await eventual(()=>browser.tabs.get(spa.id),t=>t?.url===BASE+'/c/spa-new?model=fixture-model');
+  const meta=await send(spa.id,'fixture.sender-probe'),afterNav=await probe(spa.id);
+  result.spa_sender_current={pass:old.readOk&&nav.ok&&meta.senderMatches&&meta.senderTabMatches&&meta.frameZero&&meta.senderId&&meta.newRoute&&afterNav.readOk,meta,probe:afterNav};
+  await start(spa.id);
+  const ss=await eventual(()=>status(spa.id),s=>s?.count===1||(!s?.active&&s?.attempts>0));
+  const ps=await probe(spa.id),rs=await saved(spa.id);
+  result.spa_click_after_navigation={pass:ss?.count===1&&!ss.active&&ps.clicks===1&&ps.correct&&rs?.saved.conversation===BASE+'/c/spa-new?model=fixture-model',...evidence(ss,ps)};
+  await send(spa.id,'stop');
   const b=await browser.tabs.create({url:BASE+'/c/draft'});
   await start(b.id);await sleep(5500);
   const sb=await status(b.id),pb=await probe(b.id);
@@ -145,7 +177,7 @@ def main():
     class H(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
         def do_GET(self):
-            if self.path not in ("/c/normal","/c/draft","/c/uncertain"):self.send_error(404);return
+            if self.path not in ("/c/normal","/c/draft","/c/uncertain","/c/spa-old"):self.send_error(404);return
             self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.end_headers();self.wfile.write(PAGE.encode())
         def do_POST(self):
             n=int(self.headers.get("Content-Length","0"))
@@ -165,7 +197,7 @@ def main():
         result["install"]=client.call("Addon:Install",{"path":str(addon.resolve()),"temporary":True})
         if not received.wait(100):raise RuntimeError("NO_REAL_EXTENSION_RECEIPT")
         result["results"]=proof
-        required={"sender_and_new_session","automatic_persist_and_click","draft_protected","unconfirmed_cycle","restored_no_duplicate"}
+        required={"sender_and_new_session","automatic_persist_and_click","draft_protected","unconfirmed_cycle","restored_no_duplicate","spa_sender_current","spa_click_after_navigation"}
         if set(proof)!=required or not all(v.get("pass") is True for v in proof.values()):raise RuntimeError("REAL_EXTENSION_SESSION_FAILED")
         result["pass"]=True
     except Exception as e:result["error"]=str(e);raise
