@@ -1,5 +1,5 @@
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
-import { getAutonomyControl } from '../evolution/autonomy-control.js';
+import { getAutonomyControl, isLegacyOwnerMaxStop } from '../evolution/autonomy-control.js';
 import { readMaintenanceFence } from '../maintenance/maintenance-gate.js';
 import { runMax3Mission } from './orchestrator.js';
 import { auditEditContract } from './audit-edit-contracts.js';
@@ -31,14 +31,18 @@ export function missionFromTask(task, jobId) {
     outputInstruction: auditEditContract(task.roadmapId) ? `${auditEditContract(task.roadmapId).instruction} Retourne uniquement la ligne corrigée.` : undefined };
 }
 
-async function ownerStopped(db) {
-  const control = await getAutonomyControl(db);
-  return !control || control.paused === true || control.owner_stopped === true ||
-    control.max_autonomy !== true || (await readMaintenanceFence(db)).paused === true;
+async function ownerStopped(db, checkAuthority) {
+  try {
+    const control = await getAutonomyControl(db);
+    if (!control || control.paused === true || control.owner_stopped === true || isLegacyOwnerMaxStop(control) ||
+        control.repair || control.repair_invalid || control.max_autonomy !== true ||
+        (await readMaintenanceFence(db)).paused === true) return true;
+    return typeof checkAuthority === 'function' && await checkAuthority() !== true;
+  } catch { return true; }
 }
 
 export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchImpl = fetch, consult = null,
-  readFile = null, maxAttempts = 4, runCoder = null, runGit = null } = {}) {
+  readFile = null, maxAttempts = 4, runCoder = null, runGit = null, checkAuthority = null } = {}) {
   const executeCoder = runCoder || (async (...args) => (await import('./coder.js')).runMax3Coder(...args));
   const executeGit = runGit || (async (...args) => (await import('./git-runner.js')).runMax3Git(...args));
   const db = env.DB;
@@ -95,7 +99,7 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
 
   const deps = {
     readFiles: read,
-    ownerStopped: () => ownerStopped(db),
+    ownerStopped: () => ownerStopped(db, checkAuthority),
     saveCheckpoint,
     journal: async () => {},
     consult: typeof consult === 'function' ? consult : undefined,
@@ -145,6 +149,7 @@ export async function driveMax3Mission(env, jobInput, task, { workerSha, fetchIm
     checkpoint: stored(), maxAttempts });
   await refresh();
   if (outcome.outcome === 'COMMITTED') {
+    if (await ownerStopped(db, checkAuthority)) return { status: 'MAX3_STOPPED', advanced: false };
     const existing = job.result_json.max3_mission_report;
     if (existing && JSON.stringify(existing) !== JSON.stringify(outcome.report))
       return { status: 'MAX3_REPORT_CONFLICT', advanced: false };

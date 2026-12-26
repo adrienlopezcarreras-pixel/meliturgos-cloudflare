@@ -244,3 +244,29 @@ test('empty or missing apply evidence cannot start testing or publish a commit',
     assert.equal(log.reverts,0);
   }
 });
+
+for(const phase of ['source','coder','tests'])test('STOP during '+phase+' prevents further effects and restores the last durable checkpoint',async()=>{
+  let stopped=false,reads=0,codes=0,tests=0;
+  const {deps,log}=fakes([{proposal:'x',ok:true}],{
+    ownerStopped:async()=>stopped,
+    readFiles:async()=>{reads++;if(phase==='source')stopped=true;return [{path:'src/add.js',content:'x'}];},
+    generate:async()=>{codes++;if(phase==='coder')stopped=true;return {failure:'AssertionError'};},
+    runTests:async()=>{tests++;stopped=true;return {ok:true};},
+  });
+  if(phase==='tests')deps.generate=async()=>{codes++;return 'x';};
+  const result=await runMax3Mission({mission,deps});
+  assert.equal(result.outcome,'STOPPED');
+  assert.equal(log.reverts,0);
+  assert.equal(log.commits,0);
+  assert.equal(reads,1);
+  assert.equal(codes,phase==='source'?0:1);
+  assert.equal(tests,phase==='tests'?1:0);
+  if(phase==='source'){
+    assert.equal(result.checkpoint.attempts.length,0);
+    assert.equal(log.saved.length,0);
+  }else{
+    assert.equal(result.checkpoint.attempts[0].result,'PENDING');
+    assert.deepEqual(result.checkpoint,log.saved.at(-1));
+    assert.equal(log.saved.length,1);
+  }
+});

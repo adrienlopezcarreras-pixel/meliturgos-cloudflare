@@ -349,6 +349,27 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
         await syncMissionJournal(env.DB, job, task, authorization, 'READING_CONTEXT');
       const codingEvidence = (await new Max3MissionJournal(env.DB).get(job.id))?.history?.find(event => event.to === 'CODING')?.evidence || null;
       const { driveMax3Mission } = await import('./mission-driver.js');
+      // The physical command fences still perform the atomic authorization
+      // checks. The correction loop must also stop reading, consulting and
+      // scheduling when the original assignment/owner authority changes.
+      const checkAuthority = async () => {
+        try {
+          const latest = await getAutonomyControl(env.DB);
+          if (!enabled(env) || env.MAX3_CODER_ENABLED !== 'true' || env.MAX3_ORCHESTRATOR_ENABLED !== 'true' ||
+              !activeControl(latest) || latest.owner_control_version !== assignment.owner_control_version ||
+              latest.launch_approved_sha !== control.launch_approved_sha || (await readMaintenanceFence(env.DB)).paused)
+            return false;
+          const grant = await readAuthorization(env);
+          const current = await repository.get(job.id);
+          return grant?.authorization_id === assignment.authorization_id &&
+            grant.owner_id === assignment.owner && grant.owner_id === String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '') &&
+            grant.device_id === assignment.device_id && grant.repository === assignment.repository &&
+            grant.base_ref === assignment.base_ref && grant.scope[task.roadmapId] === task.contractRevision &&
+            current?.status === 'MAX3_ASSIGNED' && current.created_at === job.created_at &&
+            JSON.stringify(current.result_json?.max3_assignment) === JSON.stringify(assignment) &&
+            JSON.stringify(await prepareRoadmapTask(repository, job.id)) === JSON.stringify(task);
+        } catch { return false; }
+      };
       let missionConsult = consult;
       if (typeof missionConsult !== 'function' && env.MAX3_CHATGPT_CONSULT_ENABLED === 'true') {
         const { createMax3ChatGPTConsult } = await import('./chatgpt-consult.js');
@@ -358,23 +379,13 @@ export async function runMax3RuntimeTick(env, { repository, onlyJobId = null, fe
             const { createDefaultCapabilityBus } = await import('../capabilities/default-bus.js');
             return createDefaultCapabilityBus({ env, fetchImpl });
           },
-          checkAuthority: async () => {
-            const latest = await getAutonomyControl(env.DB);
-            if (!activeControl(latest) || latest.owner_control_version !== assignment.owner_control_version ||
-                latest.launch_approved_sha !== control.launch_approved_sha || (await readMaintenanceFence(env.DB)).paused)
-              return false;
-            const grant = await readAuthorization(env);
-            const current = await repository.get(job.id);
-            return grant?.authorization_id === assignment.authorization_id &&
-              grant.owner_id === assignment.owner && grant.owner_id === String(env.MELITURGOS_USER || '') &&
-              grant.device_id === assignment.device_id && grant.scope[task.roadmapId] === task.contractRevision &&
-              current?.status === 'MAX3_ASSIGNED' && current.created_at === job.created_at &&
-              JSON.stringify(current.result_json?.max3_assignment) === JSON.stringify(assignment);
-          },
+          checkAuthority: async () => assignment.owner === String(env.MELITURGOS_USER || '') && await checkAuthority(),
         });
       }
       const driven = await (driver || driveMax3Mission)(env, job, task,
-        { workerSha: control.launch_approved_sha, fetchImpl, consult: missionConsult });
+        { workerSha: control.launch_approved_sha, fetchImpl, consult: missionConsult, checkAuthority });
+      if (driven.status === 'MAX3_STOPPED') return driven;
+      if (!await checkAuthority()) return { status: 'MAX3_STOPPED', advanced: false };
       const fresh = await repository.get(job.id);
       // A reserved or queued command is not a verified coder result. Recording
       // it as CODING would pin the journal to an attempt that can still fail.

@@ -995,3 +995,21 @@ test('MAX3 observes and persists exact-SHA CI only after a recorded Git receipt 
   assert.equal((await runAutonomyRuntimeTick(env,{repository,fetchImpl})).status,'PAUSED');
   assert.equal(calls,before);
 },{roadmapId:'MEL-AUDIT-03'}));
+
+test('MAX3 correction loop receives a live authority check and cannot advance after owner revocation',()=>fixture(async({db,env,repository,job,authorize})=>{
+  assert.equal((await authorize()).status,200);
+  assert.equal((await runAutonomyRuntimeTick(env,{repository})).status,'MAX3_ASSIGNED');
+  env.MAX3_CODER_ENABLED='true';
+  env.MAX3_ORCHESTRATOR_ENABLED='true';
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'").bind('a'.repeat(40)).run();
+  const max3Driver=async(_env,_job,_task,{checkAuthority})=>{
+    assert.equal(await checkAuthority(),true);
+    await db.prepare("UPDATE max3_authorizations SET status='REVOKED'").run();
+    assert.equal(await checkAuthority(),false);
+    return {status:'MAX3_WAITING',advanced:false};
+  };
+  assert.equal((await runAutonomyRuntimeTick(env,{repository,max3Driver})).status,'MAX3_STOPPED');
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM computer_commands").first()).n,0);
+  assert.equal((await new Max3MissionJournal(db).get(job.id)).state,'READING_CONTEXT');
+  assert.equal((await repository.get(job.id)).result_json.max3_checkpoint,undefined);
+}));

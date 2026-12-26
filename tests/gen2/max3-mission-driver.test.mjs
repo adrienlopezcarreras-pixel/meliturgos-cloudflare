@@ -222,3 +222,37 @@ for (const variant of ['missing','other-command']) test('a coder answer without 
   assert.deepEqual(await driveMax3Mission(env,job,task,options),first);
   assert.equal(coder,1);
 }));
+
+test('revocation while a coder result arrives preserves original D1 receipt and pending checkpoint',()=>fixture(async({db,env,job})=>{
+  let active=true,reads=0,calls=0;
+  const receipt={command_id:'inflight-coder'};
+  const options={workerSha:'a'.repeat(40),checkAuthority:async()=>active,
+    readFile:async()=>{reads++;return FILE;},
+    runCoder:async()=>{
+      calls++;
+      await db.prepare("UPDATE dev_jobs SET result_json=json_set(result_json,'$.max3_coder',json(?)) WHERE id=?")
+        .bind(JSON.stringify(receipt),job.id).run();
+      active=false;
+      return {status:'MAX3_CODER_EDIT_INVALID'};
+    },
+    runGit:async()=>assert.fail('Git after authority revoked')};
+  const result=await driveMax3Mission(env,job,task,options);
+  assert.equal(result.status,'MAX3_STOPPED');
+  const persisted=await state(db);
+  assert.deepEqual(persisted.max3_coder,receipt);
+  assert.equal(persisted.max3_attempt_archive,undefined);
+  assert.equal(persisted.max3_checkpoint.attempts[0].result,'PENDING');
+  assert.equal(persisted.max3_mission_report,undefined);
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_STOPPED');
+  assert.deepEqual(await state(db),persisted);
+  assert.deepEqual({reads,calls},{reads:1,calls:1});
+}));
+
+test('a malformed repair lane or an unavailable authority check prevents any source or command operation',()=>fixture(async({db,env,job})=>{
+  const options={workerSha:'a'.repeat(40),readFile:async()=>assert.fail('source read after STOP'),
+    runCoder:async()=>assert.fail('coder after STOP'),runGit:async()=>assert.fail('Git after STOP')};
+  assert.equal((await driveMax3Mission(env,job,task,{...options,checkAuthority:async()=>{throw Error('authority unavailable');}})).status,'MAX3_STOPPED');
+  await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.repair',json('{}')) WHERE bridge_id='mel-autonomy-control'").run();
+  assert.equal((await driveMax3Mission(env,job,task,options)).status,'MAX3_STOPPED');
+  assert.equal((await state(db)).max3_checkpoint,undefined);
+}));

@@ -161,3 +161,19 @@ refuse également un résultat d'application absent ou sans chemin. La
 validation AST, le périmètre, le reçu réel Git et les contrôles STOP restent
 obligatoires. Ces contrôles ne qualifient pas de nouveaux contrats ou la
 mission physique.
+
+### Préservation du checkpoint après révocation ou STOP
+
+Le runtime transmet au driver une vérification d'autorité actualisée :
+flags actifs, version du contrôle propriétaire et SHA approuvé inchangés,
+absence de STOP, réparation ou maintenance, autorisation active, identité
+et binding du dispositif, dépôt/branche, révision du contrat et assignment
+persisté identiques. Une erreur de lecture ferme l'accès. L'orchestrateur
+revérifie cette autorité aux frontières des opérations, y compris au retour
+du codeur, de Git, des tests et d'une consultation. Si elle disparaît, le
+rapport STOPPED reprend le dernier checkpoint durable ; aucun nouvel
+archivage, revert ou dispatch n'est déclenché par la boucle. Un reçu déjà
+persisté indépendamment reste disponible pour la réconciliation. Ces
+vérifications ne sont pas une transaction atomique commune à tous les writes
+D1 ; les barrières atomiques des commandes physiques restent nécessaires.
+Ce contrôle ne qualifie ni l'installation ni une mission physique.

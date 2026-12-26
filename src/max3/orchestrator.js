@@ -17,7 +17,9 @@ const inScope = (paths, allowed) => Array.isArray(paths) && paths.length > 0 && 
  * checkpoint: { attempts:[{strategy,fingerprint,result,...}], consultation:{id,key}|null, lastFailure }.
  */
 export async function runMax3Mission({ mission, deps, checkpoint = null, simulated = false, maxAttempts = 4 }) {
-  const cp = checkpoint ? structuredClone(checkpoint) : { attempts: [], consultation: null, lastFailure: null };
+  let cp = checkpoint ? structuredClone(checkpoint) : { attempts: [], consultation: null, lastFailure: null };
+  let durableCp = structuredClone(cp);
+  const save = async () => { await deps.saveCheckpoint(cp); durableCp = structuredClone(cp); };
   // Consultation identity and bounded advisory context survive process restarts.
   const consultations = Array.isArray(cp.consultations) ? cp.consultations : [];
   let advice = typeof cp.advice === 'string' ? cp.advice.slice(0, 1500) : '';
@@ -36,11 +38,15 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
   const note = async (state, detail) => { (cp.events ??= []).push({ state, ...detail }); await deps.journal?.(state, detail); };
   const terminal = (outcome, commit = null, waitingOn = null) => ({ outcome, commit, waitingOn, at: Date.now() });
   const report = ({ outcome, commit = null, waitingOn = null, at = Date.now() }) => ({ outcome, waitingOn, checkpoint: cp,
-    report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations, simulated, at }) });
+    report: buildMissionReport({ mission, attempts: cp.attempts, outcome, commit, consultations: cp.consultations || [], simulated, at }) });
   const finish = async (outcome, commit = null, waitingOn = null) => {
+    if (outcome === 'STOPPED' || await deps.ownerStopped()) {
+      cp = structuredClone(durableCp);
+      return report({ outcome: 'STOPPED' });
+    }
     if (outcome === 'COMMITTED' || outcome === 'ESCALATED' || (outcome === 'BLOCKED' && !cp.consultation))
       cp.terminal ??= terminal(outcome, commit, waitingOn);
-    await deps.saveCheckpoint(cp);
+    await save();
     return report(cp.terminal || { outcome, commit, waitingOn });
   };
   // Once a scoped commit or definitive failure has been recorded, subsequent
@@ -65,6 +71,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         return finish('BLOCKED', null, error.code);
       return finish('WAITING_CHATGPT', null, 'MAX3_CHATGPT_POLL_UNAVAILABLE');
     }
+    if (await deps.ownerStopped()) return finish('STOPPED');
     if (answer?.id !== cp.consultation.id || !remember(answer, cp.consultation.key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECEIPT_MISMATCH');
     if (answer.status === 'EXPIRED') {
       cp.consultation = null;
@@ -72,7 +79,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     }
     if (answer.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
     acceptAdvice(answer);
-    await deps.saveCheckpoint(cp);
+    await save();
   }
 
   // A previous call may have stopped on a pending Companion/MiMo step: resume that attempt, never open a second one.
@@ -87,6 +94,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     // be available. The driver's resume adapter is strictly observation-only.
     if (resuming() && typeof deps.resumeGenerate === 'function') {
       const resumed = await deps.resumeGenerate();
+      if (await deps.ownerStopped()) return finish('STOPPED');
       if (resumed?.reserved === true) {
         attempt = cp.attempts.at(-1);
         generated = resumed.result;
@@ -102,6 +110,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
         // the checkpoint and allow a later tick to try the read again.
         return finish('WAITING', null, 'MAX3_CONTEXT_SOURCE_UNAVAILABLE');
       }
+      if (await deps.ownerStopped()) return finish('STOPPED');
       let admission;
       try {
         admission = admitContext({
@@ -119,11 +128,12 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       else {
         attempt = { strategy, result: 'PENDING', context: { bytes: admission.total_bytes, complete: admission.complete } };
         cp.attempts.push(attempt);
-        await deps.saveCheckpoint(cp); // an interruption after this point resumes this very attempt
+        await save(); // an interruption after this point resumes this very attempt
       }
       if (await deps.ownerStopped()) return finish('STOPPED');
       generated = await deps.generate({ model: MAX3_MODEL, content: admission.content, attempt: cp.attempts.length });
     }
+    if (await deps.ownerStopped()) return finish('STOPPED');
     let failureOutput = '';
     if (generated?.pending) return finish('WAITING', null, generated.status);
     if (generated?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = generated.status; return finish('BLOCKED', null, generated.status); }
@@ -132,6 +142,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     else {
       if (await deps.ownerStopped()) return finish('STOPPED');
       const applied = await deps.apply(proposal);
+      if (await deps.ownerStopped()) return finish('STOPPED');
       if (applied?.blocked) {
         attempt.result = 'BLOCKED';
         attempt.failure_kind = applied.status || 'MAX3_APPLY_RECEIPT_INVALID';
@@ -146,11 +157,13 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       else {
         if (await deps.ownerStopped()) return finish('STOPPED');
         const tests = await deps.runTests();
+        if (await deps.ownerStopped()) return finish('STOPPED');
         if (tests?.pending) return finish('WAITING', null, tests.status);
         if (tests?.blocked) { attempt.result = 'BLOCKED'; attempt.failure_kind = tests.status; return finish('BLOCKED', null, tests.status); }
         attempt.tests_ok = tests.ok === true;
         if (tests.ok) {
           const commit = await deps.commit();
+          if (await deps.ownerStopped()) return finish('STOPPED');
           if (!/^[a-f0-9]{40}$/.test(commit?.sha || '') || !Array.isArray(commit?.paths) || !commit.paths.length || !inScope(commit.paths, mission.files)) {
             attempt.result = 'BLOCKED';
             attempt.failure_kind = 'MAX3_COMMIT_RECEIPT_INVALID';
@@ -169,10 +182,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     await note('REPAIRING', { strategy, kind: failure.kind, next: decision.strategy });
     if (decision.action === 'ESCALATE_OWNER') cp.terminal = terminal('ESCALATED');
     cp.nextStrategy = decision.strategy === 'CONSULT_CHATGPT' ? 'RETRY_WITH_ERROR' : decision.strategy;
-    if (decision.strategy === 'CONSULT_CHATGPT' && await deps.ownerStopped()) {
-      await deps.revert(cp);
-      return finish('STOPPED');
-    }
+    if (await deps.ownerStopped()) return finish('STOPPED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
       const key = `${mission.id}:${cp.attempts.length}`;
       // Commit the request identity BEFORE invoking the external adapter.
@@ -182,7 +192,9 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
     // Persist the failed attempt and retire its command receipts together.
     // In production revert(cp) uses a single compare-and-swap SQL update.
     await deps.revert(cp);
-    await deps.saveCheckpoint(cp);
+    // The driver's revert atomically archives the attempt and checkpoint.
+    // No new external operation is admitted until authority is rechecked.
+    await save();
     if (decision.action === 'ESCALATE_OWNER') return finish('ESCALATED');
     if (decision.strategy === 'CONSULT_CHATGPT') {
       if (await deps.ownerStopped()) return finish('STOPPED');
@@ -190,6 +202,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       let consult;
       try { consult = await deps.consult({ question: `Mission MAX3 « ${mission.goal} » : tentative ${cp.attempts.length} échouée (${failure.kind}).`, context: failure.excerpt, key }); }
       catch { return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED'); }
+      if (await deps.ownerStopped()) return finish('STOPPED');
       if (!remember(consult, key)) return finish('BLOCKED', null, 'MAX3_CHATGPT_RECONCILIATION_REQUIRED');
       cp.consultation.id = consult.id;
       await note('CONSULTING_GPT', { id: consult.id });
@@ -199,7 +212,7 @@ export async function runMax3Mission({ mission, deps, checkpoint = null, simulat
       }
       if (consult.status !== 'ANSWERED') return finish('WAITING_CHATGPT');
       acceptAdvice(consult);
-      await deps.saveCheckpoint(cp);
+      await save();
       strategy = 'RETRY_WITH_ERROR';
     } else strategy = decision.strategy;
     cp.nextStrategy = strategy;
