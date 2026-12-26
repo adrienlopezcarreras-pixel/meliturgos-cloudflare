@@ -373,3 +373,43 @@ test('listener shutdown closes incomplete enrollment without creating a receipt 
     assert.equal(await verifyLabPairingReceipt({secret,ticket:fresh,receipt:result.body}),true);
   }finally{req?.destroy();if(listener)await listener.close();}
 });
+
+// Real SQLite writes are attempted inside the transaction. Advance only
+// the qualification clock immediately after the receipt INSERT, reproducing
+// expiration between admission and COMMIT without sleeping or using production.
+test('ticket expiration inside enrollment transaction rolls back every association row',async t=>{
+  const f=fixture(t);f.provision();
+  const nativeNow=Date.now.bind(Date);
+  let expire=false,inserted=false;
+  t.mock.method(Date,'now',()=>expire?f.ticket.expires_at:nativeNow());
+  const prepare=DatabaseSync.prototype.prepare;
+  t.mock.method(DatabaseSync.prototype,'prepare',function(sql){
+    const statement=prepare.call(this,sql);
+    if(sql.includes('INSERT OR IGNORE INTO max3_lab_pairing_receipts')){
+      const run=statement.run.bind(statement);
+      statement.run=(...args)=>{
+        const result=run(...args);
+        assert.equal(Number(result.changes),1);
+        inserted=true;expire=true;
+        return result;
+      };
+    }
+    return statement;
+  });
+  const listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    assert.equal(proof.status,200);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    const result=await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation});
+    assert.equal(inserted,true);
+    assert.equal(result.status,503);
+    assert.equal(Object.hasOwn(result.body,'receipt_proof'),false);
+    const db=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{
+      for(const name of ['max3_lab_pairing_receipts','computer_devices','max3_lab_status_keys'])
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+name).get().n,0,name);
+    }finally{db.close();}
+    assert.equal((await post('pairing/proof',f.ticket)).status,403);
+  }finally{await listener.close();t.mock.restoreAll();}
+});

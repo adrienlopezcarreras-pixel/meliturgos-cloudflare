@@ -136,19 +136,31 @@ function openDatabase(path,config,pairing,isStopping){
     const guard=()=>{guardFile();assertAssociation(sqlite,config,pairing,assertSchema(sqlite,expected,pairing));};
     // Guard reads/writes within their own transaction: an external schema
     // change after startup cannot interleave with a guarded SQL operation.
+    function guardWriteTicket(){
+      const now=Date.now(), expires=Number(config.MAX3_LAB_PAIRING_EXPIRES_AT);
+      if(!Number.isSafeInteger(now)||!Number.isSafeInteger(expires)||expires<=now||expires-now>600000)
+        refuse('MAX3_LAB_LOCAL_PAIRING_TICKET_INVALID');
+    }
     function transaction(write,operation){
       // Once close is requested, no asynchronous protocol continuation may
       // enter SQLite, even if its socket was already disconnected. A sync
       // transaction that committed before close remains durable.
       if(isStopping())refuse('MAX3_LAB_LOCAL_LISTENER_STOPPING');
       if(write&&!pairing)refuse('MAX3_LAB_LOCAL_DB_BATCH_REFUSED');
+      if(write)guardWriteTicket();
       guardFile();
       sqlite.exec(write?'BEGIN IMMEDIATE':'BEGIN');
       try{
         guard();
         const result=operation();
         // Recheck identity even on read-only status before returning data.
-        if(write)guard();else guardFile();
+        if(write){
+          guard();
+          // Admission before HMAC/SQL is insufficient: an enrollment
+          // ticket may expire while the transaction is in progress.
+          // Refuse before COMMIT so all attempted association rows roll back.
+          guardWriteTicket();
+        }else guardFile();
         sqlite.exec('COMMIT');
         return result;
       }catch(error){sqlite.exec('ROLLBACK');throw error;}

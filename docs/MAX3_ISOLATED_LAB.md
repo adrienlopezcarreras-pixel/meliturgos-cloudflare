@@ -889,3 +889,23 @@ Une régression réelle HTTP/SQLite jetable envoie une confirmation
 incomplète avec Expect: 100-continue, constate la fermeture bornée sans
 reçu ni table d'inscription, puis redémarre avec un nonce frais. Aucun
 poste physique ni service de production n'est utilisé.
+
+### Expiration du ticket pendant la transaction d'inscription
+
+Le listener SQLite garde l'expiration du ticket en mode appairage
+comme condition d'écriture. Il vérifie la fenêtre de validité avant
+l'ouverture de chaque transaction d'écriture et à nouveau juste avant
+COMMIT, après les contrôles de chemin, schéma et association. Si
+l'autorité temporelle a expiré pendant l'INSERT, la transaction est
+annulée : ni reçu, ni appareil, ni clé d'état ne sont persistés.
+Les tables vides préalablement créées peuvent subsister ; elles ne
+constituent pas une inscription, et aucun ticket expiré n'est rejoué.
+
+La régression effectue de véritables requêtes HTTP et de vrais INSERT
+SQLite dans une base jetable. Elle avance uniquement l'horloge de
+qualification après l'INSERT du reçu, exige un refus sans preuve et
+vérifie zéro ligne dans les trois tables. Le parent retournait HTTP 200
+sur ce scénario ; après correction les suites locales réussissent.
+Le contrôle repose sur l'horloge de l'hôte et le dernier contrôle
+synchrone avant COMMIT ; il ne constitue pas un verrou temporel matériel,
+une qualification du poste physique ou une activation des commandes.
