@@ -2,7 +2,9 @@
 """Prepare a private VIA source package with the final approved Companion.
 
 Run only after the integrated checkout passes preflight_final_companion.
-The final input is the exact green 4.2.5 private review 51966533752.
+The final base is the exact green private review 51966533752; rebind it
+to pinned Mozilla 4.2.8 and the qualified simple-home source before replacing
+Companion. Never regress to the historical 4.2.5/4.2.7 host.
 Historical 51863522267 helpers remain for staging only. This operation never
 compiles, signs, installs, launches or approves a host or release.
 """
@@ -203,16 +205,24 @@ def prepare(target, release, root, output, mozilla_xpi, mozilla_unsigned=None, m
     signed = gate.read_plain(release / "engine" / ENGINE, 4*1024*1024)
     require(digest(signed) == proof["signed_engine_sha256"], "VIA_REBIND_FINAL_ENGINE_CHANGED")
     import stage_mozilla_firefox as mozilla
-    import stage_via_green_427_host as firefox
-    # 4.2.5 demonstrably fails after SPA navigation. It may remain a rollback
-    # review, but cannot be used for final production source preparation.
-    require(firefox.pins_ready(), "VIA_REBIND_427_MOZILLA_QUALIFICATION_NOT_PINNED")
+    import stage_via_simple_428_host as firefox
+    # Preserve the 4.2.8 native protocol and simple-home layout of the current
+    # VIA 6.0.13 review. Historical 4.2.5/4.2.7 are not final inputs.
+    require(firefox.pins_ready(), "VIA_REBIND_428_MOZILLA_QUALIFICATION_NOT_PINNED")
     require(mozilla_unsigned is not None and mozilla_receipt is not None,
-            "VIA_REBIND_427_QUALIFICATION_INPUT_MISSING")
+            "VIA_REBIND_428_QUALIFICATION_INPUT_MISSING")
     manifest, cs, resources = firefox.bind_verified(manifest, cs, resources,
         gate.read_plain(mozilla_unsigned, mozilla.MAX_XPI),
         gate.read_plain(mozilla_xpi, mozilla.MAX_XPI),
         gate.read_plain(mozilla_receipt, 1024*1024))
+    require(manifest["firefox_release"]["version"] == "4.2.8"
+            and manifest["firefox_release"]["xpi_sha256"] == firefox.APPROVED_SIGNED_SHA
+            and manifest["firefox_release"]["qualification_receipt_sha256"] == firefox.APPROVED_RECEIPT_SHA
+            and digest(resources[XPI_RESOURCE]) == firefox.APPROVED_SIGNED_SHA
+            and manifest["green_ui_review"]["html_sha256"] == digest(resources[HTML_RESOURCE])
+            and manifest["simple_home_review"]["refresh_hook"] is True
+            and manifest["simple_home_review"]["compact_actions"] is True,
+            "VIA_REBIND_428_LAYOUT_PROTOCOL_MISMATCH")
     firefox_bound_source = digest(cs)
     changed, component = replace_embedded(cs, resources["via."+ENGINE], signed,
                                           manifest["component_id"].encode())
@@ -229,7 +239,9 @@ def prepare(target, release, root, output, mozilla_xpi, mozilla_unsigned=None, m
                     classic_native_receipts_review=dict(manifest["classic_native_receipts_review"],
                                          all_resources_unchanged=False, native_qualified=False),
                     direct_mimo_prompt_review=dict(manifest["direct_mimo_prompt_review"],
-                                         native_qualified=False))
+                                         native_qualified=False),
+                    focused_relance_review=dict(manifest["focused_relance_review"], native_qualified=False),
+                    simple_home_review=dict(manifest["simple_home_review"], native_qualified=False))
     # A generated input proof is never an authorization to build/release.
     require(all(manifest[k] is False for k in ("host_compiled", "host_signed",
                 "release_approved", "installed")), "VIA_REBIND_APPROVAL_FLAGS")
@@ -403,7 +415,7 @@ class RebindTests(unittest.TestCase):
                 rebind.assert_not_called()
             self.assertFalse(out.exists())
 
-    def test_prepare_blocks_known_broken_425_until_pinned_427(self):
+    def test_prepare_blocks_historical_protocols_until_pinned_428(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from tempfile import TemporaryDirectory
@@ -414,14 +426,14 @@ class RebindTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             out = Path(root) / "not-created"
             with patch.dict(sys.modules, {"preflight_final_companion": gate,
-                            "stage_via_green_427_host": firefox}), \
+                            "stage_via_simple_428_host": firefox}), \
                  patch.object(sys.modules[__name__], "verify_green_review", return_value=({}, b"", {})):
-                with self.assertRaisesRegex(ValueError, "427_MOZILLA_QUALIFICATION_NOT_PINNED"):
+                with self.assertRaisesRegex(ValueError, "428_MOZILLA_QUALIFICATION_NOT_PINNED"):
                     prepare("a"*40, Path(root), Path(root), out, Path(root) / "old.xpi")
                 firefox.bind_verified.assert_not_called()
             self.assertFalse(out.exists())
 
-    def test_prepare_427_qualified_path_keeps_flags_false_fixture_only(self):
+    def test_prepare_428_qualified_path_keeps_flags_false_fixture_only(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from tempfile import TemporaryDirectory
@@ -434,15 +446,34 @@ class RebindTests(unittest.TestCase):
             unsigned,candidate,receipt=[d/x for x in ("unsigned","candidate","receipt")]
             for path,raw in ((unsigned,b"synthetic unsigned"),(candidate,b"synthetic signed"),(receipt,b"synthetic receipt")):path.write_bytes(raw)
             flags={k:False for k in ("host_compiled","host_signed","release_approved","installed")}
-            manifest=dict(flags,component_id=self.ident.decode(),firefox_release={"version":"4.2.7"},green_ui_review={},
+            manifest=dict(flags,component_id=self.ident.decode(),
+                firefox_release={"version":"4.2.8","xpi_sha256":digest(candidate.read_bytes()),
+                    "qualification_receipt_sha256":digest(receipt.read_bytes())},
+                green_ui_review={"html_sha256":digest(b"green fixture")},
+                focused_relance_review={"native_qualified":False},
+                simple_home_review={"refresh_hook":True,"compact_actions":True,"native_qualified":False},
                 classic_native_receipts_review={},direct_mimo_prompt_review={})
             resources={"via."+ENGINE:self.old,XPI_RESOURCE:candidate.read_bytes(),HTML_RESOURCE:b"green fixture"}
             gate=SimpleNamespace(preflight=Mock(return_value={"status":"VIA_FINAL_ENGINE_INPUT_VERIFIED","target_sha":"a"*40,
                 "signed_engine_sha256":digest(self.new)}),read_plain=lambda p,n:p.read_bytes(),REPO=repo)
-            firefox=SimpleNamespace(pins_ready=Mock(return_value=True),bind_verified=Mock(return_value=(manifest,self.cs,resources)))
+            firefox=SimpleNamespace(pins_ready=Mock(return_value=True),
+                APPROVED_SIGNED_SHA=digest(candidate.read_bytes()),APPROVED_RECEIPT_SHA=digest(receipt.read_bytes()),
+                bind_verified=Mock(return_value=(manifest,self.cs,resources)))
             old_manifest={"fixture":"old"}
-            with patch.dict(sys.modules,{"preflight_final_companion":gate,"stage_via_green_427_host":firefox}), \
+            with patch.dict(sys.modules,{"preflight_final_companion":gate,"stage_via_simple_428_host":firefox}), \
                  patch.object(sys.modules[__name__],"verify_green_review",return_value=(old_manifest,b"old source",{})):
+                # Even an otherwise accepted stage must not downgrade the protocol
+                # or silently omit the simple-home contract.
+                for field, key, wrong in (("firefox_release","version","4.2.7"),
+                    ("simple_home_review","compact_actions",False),
+                    ("green_ui_review","html_sha256","0"*64)):
+                    bad=dict(manifest, **{field:dict(manifest[field], **{key:wrong})})
+                    firefox.bind_verified.return_value=(bad,self.cs,dict(resources))
+                    with self.assertRaisesRegex(ValueError, "428_LAYOUT_PROTOCOL_MISMATCH"):
+                        prepare("a"*40,release,review,out,candidate,unsigned,receipt)
+                    self.assertFalse(out.exists())
+                firefox.bind_verified.reset_mock()
+                firefox.bind_verified.return_value=(manifest,self.cs,dict(resources))
                 result=prepare("a"*40,release,review,out,candidate,unsigned,receipt)
             firefox.bind_verified.assert_called_once_with(old_manifest,b"old source",{},unsigned.read_bytes(),candidate.read_bytes(),receipt.read_bytes())
             self.assertEqual((out/"resources"/XPI_RESOURCE[4:]).read_bytes(),candidate.read_bytes())
@@ -451,6 +482,10 @@ class RebindTests(unittest.TestCase):
             self.assertTrue(all(result[k] is False for k in flags))
             self.assertFalse(result["firefox_release"]["live_via_qualified"])
             self.assertFalse(result["green_ui_review"]["native_webview_qualified"])
+            self.assertEqual(result["firefox_release"]["version"],"4.2.8")
+            self.assertTrue(result["simple_home_review"]["compact_actions"])
+            self.assertFalse(result["simple_home_review"]["native_qualified"])
+            self.assertFalse(result["focused_relance_review"]["native_qualified"])
 
     def test_duplicate_json(self):
         with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON"):
