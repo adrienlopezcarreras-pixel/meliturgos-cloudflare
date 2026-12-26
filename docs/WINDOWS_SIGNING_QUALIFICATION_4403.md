@@ -130,3 +130,22 @@ processus ; elle ne qualifie pas les ACL réelles, un compte privilégié,
 la persistance après coupure de courant, ni le canal propriétaire. Le
 signataire ne doit pas être exécuté avec un registre non protégé ou une
 ancienne version du writer. Aucune signature physique n’est autorisée.
+
+## Validation stricte du canal d'approbation local
+
+Le vérificateur exige désormais, comme l'émetteur, une clé binaire d'au
+moins 32 octets et un MAC hexadécimal canonique de 64 caractères. Le CLI
+refuse les clés hexadécimales tronquées ou malformées avant toute
+consommation et rejette les arguments dupliqués, inconnus ou incomplets.
+Les tests exécutent réellement le CLI : aucune décision n'est créée en
+cas de refus, puis une approbation correcte est consommée exactement une
+fois. Aucune signature n'est effectuée par ces tests.
+
+Limite à conserver dans la qualification physique : le gate HMAC actuel
+lit le fichier de clé dans le contexte du signataire. Un processus qui
+peut lire cette même clé peut également produire un HMAC. Ce mécanisme
+prouve donc la liaison et l'anti-rejeu, mais ne prouve pas une autorité
+propriétaire indépendante du compte de signature. La séparation effective
+du canal d'approbation et du signataire, ainsi que les ACL du registre,
+doivent encore être qualifiées. Aucune modification du certificat
+propriétaire, du signataire ni du poste physique dans ce lot.
