@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real Firefox DOM fixture in an isolated profile. No actual VIA or sends."""
-import argparse,pathlib,json,subprocess
+import argparse,pathlib,json,subprocess,os
 from test_firefox_session_lifecycle import Marionette,port
 from qualify_mozilla_428_runtime import verified_firefox,no_native_registration
 from prepare_via_simple_home_613 import SIMPLE
@@ -33,6 +33,10 @@ document.documentElement.dataset.result=JSON.stringify(result);
 '''
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('firefox',type=pathlib.Path);p.add_argument('out',type=pathlib.Path);a=p.parse_args()
+ # Use only native Windows PowerShell module paths for the trust subprocess.
+ # The parent is pwsh; its PSModulePath otherwise shadows Windows 5.1 modules.
+ if os.name!="nt":raise RuntimeError("WINDOWS_FIXTURE_REQUIRED")
+ os.environ["PSModulePath"]=os.pathsep.join([str(pathlib.Path(os.environ["SystemRoot"])/"System32"/"WindowsPowerShell"/"v1.0"/"Modules"),str(pathlib.Path(os.environ["ProgramFiles"])/"WindowsPowerShell"/"Modules")])
  try:verified_firefox(a.firefox)
  except subprocess.CalledProcessError as e:
   print("FIREFOX_TRUST_CHECK_STDOUT:",e.stdout or "")
