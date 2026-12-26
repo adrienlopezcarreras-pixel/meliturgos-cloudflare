@@ -844,3 +844,17 @@ pour valider ce parcours ; aucun succès n'est revendiqué avant la CI.
 Il s'agit d'une qualification hébergée de la paire listener/client,
 pas du superviseur complet, d'une autorisation de commandes, d'une
 activation ni d'une installation physique.
+
+### Une seule association persistée par base locale
+
+Le listener autonome vérifie, dans chaque transaction SQLite, le marqueur
+configuré et l'inventaire des trois tables d'appairage. En mode appairage,
+elles peuvent être vides ; après confirmation, elles doivent décrire une
+unique paire, un unique appareil HALTED sans heartbeat et sa clé d'état
+associée, avec des identifiants correspondant exactement à la configuration.
+Le mode état arrêté exige cette association. Un nouveau ticket pour un autre
+appareil ne peut pas réutiliser cette base même si le marqueur est identique.
+Une ligne étrangère ajoutée après démarrage bloque également la lecture
+authentifiée ; le listener ne supprime et ne répare aucune donnée. Ce contrôle
+complète, sans remplacer, la protection des droits/identités et des secrets
+sur le poste isolé. Il ne rend pas les commandes ou l'activation disponibles.

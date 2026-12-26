@@ -261,3 +261,54 @@ test('replacing the live database pathname with an exact copy is refused even wh
     assert.equal(Object.hasOwn(denied.body,'proof'),false);
   }finally{await listener.close();}
 });
+
+test('one local database cannot be re-enrolled to a different pair or device even with the same lab marker',async t=>{
+  const f=fixture(t);f.provision();
+  let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    assert.equal((await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation})).status,200);
+    await listener.close();listener=null;
+    const foreign={...f.config,MAX3_LAB_PAIRING_ID:'88'.repeat(16),MAX3_LAB_PAIRING_DEVICE_ID:'max3-lab-other'};
+    // Do not leak a listening socket if the regression is present.
+    await assert.rejects(async()=>{
+      const unexpected=await startLabPairingListener({...f,config:foreign});
+      await unexpected.close();
+    },/FOREIGN_ASSOCIATION/);
+    const db=new DatabaseSync(f.databasePath,{readOnly:true});
+    try{
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM max3_lab_pairing_receipts').get().n,1);
+      assert.equal(db.prepare('SELECT id FROM computer_devices').get().id,f.ticket.device_id);
+    }finally{db.close();}
+  }finally{if(listener)await listener.close();}
+});
+
+test('foreign association injected after startup blocks authenticated status until the exact inventory is restored',async t=>{
+  const f=fixture(t);f.provision();
+  let listener=await startLabPairingListener(f);
+  try{
+    const proof=await post('pairing/proof',f.ticket);
+    const local=await acceptLabPairingProof({secret,ticket:f.ticket,proof:proof.body.proof});
+    assert.equal((await post('pairing/confirm',{...f.ticket,confirmation:local.confirmation})).status,200);
+    await listener.close();listener=null;
+    const {MAX3_LAB_PAIRING_SECRET,MAX3_LAB_PAIRING_EXPIRES_AT,...rest}=f.config;
+    listener=await startLabPairingListener({...f,config:{...rest,MAX3_LAB_PAIRING_ENABLED:'false',MAX3_LAB_STATUS_ENABLED:'true'}});
+    const external=new DatabaseSync(f.databasePath);
+    try{
+      const statusRequest=await makeLabHaltedStatusRequest({token:local.token,ticket:f.ticket,challenge:'91'.repeat(32)});
+      assert.equal((await post('status',statusRequest)).status,200);
+      // Exact schema still holds, but its inventory is no longer dedicated.
+      external.prepare("INSERT INTO computer_devices VALUES('foreign','hash','other','windows','[]','[]',1,1,0,'{}')").run();
+      const refused=await post('status',statusRequest);
+      assert.equal(refused.status,503);
+      assert.equal(Object.hasOwn(refused.body,'proof'),false);
+      assert.equal(external.prepare('SELECT COUNT(*) AS n FROM computer_devices').get().n,2);
+      external.prepare("DELETE FROM computer_devices WHERE id='foreign'").run();
+      const fresh=await makeLabHaltedStatusRequest({token:local.token,ticket:f.ticket,challenge:'92'.repeat(32)});
+      const accepted=await post('status',fresh);
+      assert.equal(accepted.status,200);
+      assert.equal(await verifyLabHaltedStatus({token:local.token,request:fresh,response:accepted.body}),true);
+    }finally{external.close();}
+  }finally{if(listener)await listener.close();}
+});

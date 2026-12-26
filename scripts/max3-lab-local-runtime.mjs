@@ -87,6 +87,28 @@ function assertSchema(sqlite,expected,pairing){
         refuse('MAX3_LAB_LOCAL_DB_PARTIAL_ASSOCIATION');
     }
   }
+  return present.size===TABLES.size;
+}
+
+// A database is dedicated to exactly one configured pair, not just one
+// schema. This check is applied inside each transaction, including reads
+// and the post-write check of the atomic enrollment batch.
+function assertAssociation(sqlite,config,pairing,complete){
+  const marker=sqlite.prepare('SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1').get();
+  if(marker?.lab_id!==config.MAX3_LAB_DB_ID||marker.scope!=='MAX3_LAB_PAIRING_ONLY'||
+    marker.source_sha!==config.MAX3_LAB_PAIRING_SOURCE_SHA)
+    refuse('MAX3_LAB_LOCAL_DB_IDENTITY_INVALID');
+  if(!complete)return; // assertSchema already proved that partial tables are empty.
+  const counts=['computer_devices','max3_lab_pairing_receipts','max3_lab_status_keys']
+    .map(name=>sqlite.prepare('SELECT COUNT(*) AS n FROM '+name).get().n);
+  if(pairing&&counts.every(n=>n===0))return;
+  if(!counts.every(n=>n===1))refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
+  const association=sqlite.prepare(`SELECT r.pairing_id FROM max3_lab_pairing_receipts r
+    JOIN computer_devices d ON d.id=r.device_id AND d.token_hash=r.token_hash
+    JOIN max3_lab_status_keys k ON k.pairing_id=r.pairing_id
+    WHERE r.pairing_id=? AND r.device_id=? AND r.source_sha=? AND d.halted=1 AND d.last_seen_at=0`)
+    .get(config.MAX3_LAB_PAIRING_ID,config.MAX3_LAB_PAIRING_DEVICE_ID,config.MAX3_LAB_PAIRING_SOURCE_SHA);
+  if(!association)refuse('MAX3_LAB_LOCAL_DB_FOREIGN_ASSOCIATION');
 }
 
 // The file and marker must already exist and have independently qualified
@@ -106,7 +128,7 @@ function openDatabase(path,config,pairing){
     guardFile();
     sqlite.exec('PRAGMA trusted_schema=OFF');
     const expected=expectedSchema();
-    const guard=()=>{guardFile();assertSchema(sqlite,expected,pairing);};
+    const guard=()=>{guardFile();assertAssociation(sqlite,config,pairing,assertSchema(sqlite,expected,pairing));};
     // Guard reads/writes within their own transaction: an external schema
     // change after startup cannot interleave with a guarded SQL operation.
     function transaction(write,operation){
@@ -122,10 +144,7 @@ function openDatabase(path,config,pairing){
         return result;
       }catch(error){sqlite.exec('ROLLBACK');throw error;}
     }
-    const marker=transaction(false,()=>sqlite.prepare('SELECT lab_id,scope,source_sha FROM max3_lab_database_identity WHERE singleton=1').get());
-    if(marker?.lab_id!==config.MAX3_LAB_DB_ID||marker.scope!=='MAX3_LAB_PAIRING_ONLY'||
-      marker.source_sha!==config.MAX3_LAB_PAIRING_SOURCE_SHA)
-      refuse('MAX3_LAB_LOCAL_DB_IDENTITY_INVALID');
+    transaction(false,()=>null); // Validate the marker and inventory before listening.
     const execution=new WeakMap();
     const db={
       prepare(sql){
