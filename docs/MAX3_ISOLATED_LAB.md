@@ -722,6 +722,16 @@ pas la qualification des ACL du répertoire, du compte ni des courses de
 chemins. Aucun marqueur n'est créé par le listener.
 
 L'environnement du processus doit être dédié, sans secrets de production.
+Le CLI refuse toute variable non déclarée : seuls les paramètres du
+protocole, les deux options de lancement/fichier et les variables système
+SYSTEMROOT, WINDIR, SYSTEMDRIVE, TEMP, TMP, TMPDIR sont admissibles.
+Le lanceur doit construire cet environnement **avant** de lancer Node par
+son chemin absolu ; aucune variable PATH, profil, proxy, Git, chargeur ou
+identifiant externe ne doit être héritée. Les chemins temporaires doivent
+appartenir au stockage isolé qualifié. Cette garde après démarrage ne
+neutralise pas un chargeur, un argument de préchargement ou un binaire
+déjà compromis ; l'identité, les chemins et la provenance du lanceur
+restent des conditions indépendantes.
 Les deux modes sont exclusifs :
 - appairage : `MAX3_LAB_PAIRING_ENABLED=true`,
   `MAX3_LAB_STATUS_ENABLED=false`, ticket et secret à usage unique ;

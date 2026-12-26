@@ -312,3 +312,23 @@ test('foreign association injected after startup blocks authenticated status unt
     }finally{external.close();}
   }finally{if(listener)await listener.close();}
 });
+
+// CLI refuses arbitrary inherited variables rather than attempting to
+// identify every possible secret name. Provisioned fixture only.
+test('listener CLI rejects undeclared ambient environment before opening the database',async t=>{
+  const f=fixture(t);f.provision();
+  const base={...systemEnv(),...f.config,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:f.databasePath};
+  for(const key of ['GITHUB_PAT','SSH_AUTH_SOCK','GOOGLE_APPLICATION_CREDENTIALS','NODE_PATH',
+    'HTTP_PROXY','MAX3_UNDECLARED_SETTING','NODE_OPTIONS']){
+    const result=spawnSync(process.execPath,[cli],{env:{...base,[key]:key==='NODE_OPTIONS'?'--no-warnings':'fixture-only'},
+      encoding:'utf8',timeout:10000});
+    assert.equal(result.error,undefined,key);
+    assert.equal(result.status,1,key);
+    assert.match(result.stderr,/MAX3_LAB_LOCAL_LISTENER_REFUSED/,key);
+    assert.doesNotMatch(result.stdout,/MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY/,key);
+    assert.doesNotMatch(result.stderr,/fixture-only/,key);
+  }
+  const db=new DatabaseSync(f.databasePath,{readOnly:true});
+  try{assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name),
+    ['max3_lab_database_identity']);}finally{db.close();}
+});

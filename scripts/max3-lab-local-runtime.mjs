@@ -219,9 +219,15 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
   try{
     if(process.argv.length!==2||process.env.MAX3_LAB_LOCAL_LISTENER_ENABLED!=='true')
       refuse('MAX3_LAB_LOCAL_EXPLICIT_START_REQUIRED');
-    if(Object.keys(process.env).some(k=>/^(MELITURGOS_|MEL_|CLOUDFLARE_|CF_|MAX3_LAB_|DB$|R2$)|(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY)$/i.test(k)&&
-      !CONFIG_KEYS.has(k)&&!['MAX3_LAB_LOCAL_LISTENER_ENABLED','MAX3_LAB_DB_FILE'].includes(k)))
-      refuse('MAX3_LAB_LOCAL_ENV_REFUSED');
+    // The listener does not spawn children or discover a user profile. Accept
+    // only explicit protocol settings and the minimal OS/temp path names.
+    // The launcher must construct this environment BEFORE Node starts: this
+    // check cannot undo loader flags or code already executed by the host.
+    const systemKeys=new Set(['SYSTEMROOT','WINDIR','SYSTEMDRIVE','TEMP','TMP','TMPDIR']);
+    const keys=Object.keys(process.env);
+    if(new Set(keys.map(k=>k.toUpperCase())).size!==keys.length||
+      keys.some(k=>!CONFIG_KEYS.has(k)&&!['MAX3_LAB_LOCAL_LISTENER_ENABLED','MAX3_LAB_DB_FILE'].includes(k)&&
+        !systemKeys.has(k.toUpperCase())))refuse('MAX3_LAB_LOCAL_ENV_REFUSED');
     const config=Object.fromEntries([...CONFIG_KEYS].filter(k=>Object.hasOwn(process.env,k)).map(k=>[k,process.env[k]]));
     const listener=await startLabPairingListener({databasePath:process.env.MAX3_LAB_DB_FILE,config});
     console.log('MAX3_LAB_LOCAL_LISTENER_READY_HALTED_ONLY');

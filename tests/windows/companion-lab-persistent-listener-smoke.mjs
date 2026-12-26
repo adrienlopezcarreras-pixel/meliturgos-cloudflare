@@ -48,7 +48,8 @@ function run(executable,args,env,timeout,input=false){
 }
 async function start(mode){
   const pairing=mode==='pairing';
-  const env={...systemEnv,...scope,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
+  const listenerSystem=Object.fromEntries(Object.entries(systemEnv).filter(([key])=>['systemroot','windir','systemdrive'].includes(key.toLowerCase())));
+  const env={...listenerSystem,TEMP:worker,TMP:worker,...scope,MAX3_LAB_LOCAL_LISTENER_ENABLED:'true',MAX3_LAB_DB_FILE:databasePath,
     MAX3_LAB_PAIRING_ENABLED:String(pairing),MAX3_LAB_STATUS_ENABLED:String(!pairing),
     ...(pairing?{MAX3_LAB_PAIRING_EXPIRES_AT:String(expiry),MAX3_LAB_PAIRING_SECRET:'ab'.repeat(32)}:{})};
   const process=run(processExec,[cli],env,180000);
