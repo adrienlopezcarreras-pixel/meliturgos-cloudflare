@@ -5,6 +5,11 @@ import {pathToFileURL} from 'node:url';
 // SQL never returns prompts, raw command plans/results, device/session IDs
 // or owner secrets. This is an inventory, not cryptographic receipt proof.
 export const HISTORICAL_MISSION_ID='mel-autonomy-mel-ui-audit-03-e1798038051925-50';
+// Mirror the retired runtime's bounded ASCII identifier contract. SQLite
+// TEXT affinity can otherwise match a JSON number to a stored command ID;
+// embedded NUL can also truncate length/GLOB validation.
+const sqlId=expr=>`typeof(${expr})='text' AND length(${expr}) BETWEEN 1 AND 180
+ AND instr(${expr},char(0))=0 AND ${expr} NOT GLOB '*[^A-Za-z0-9_.:-]*'`;
 export const HISTORICAL_MISSION_SQL=`WITH mission AS (
  SELECT id,status,updated_at,CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END AS r,
  json_valid(result_json) AS valid FROM dev_jobs WHERE id=? AND requested_by='mel-autonomy'
@@ -30,12 +35,18 @@ export const HISTORICAL_MISSION_SQL=`WITH mission AS (
  WHEN json_extract(refs.r,'$.nodeId')='max2-implement-1' THEN 'IMPLEMENTATION' ELSE 'OTHER' END AS step,
  CASE WHEN (refs.kind='TEACHER' AND json_extract(refs.r,'$.schema')='mel.max2.local-teacher-receipt/v1'
  AND json_extract(refs.r,'$.identity.jobId')=(SELECT id FROM mission)
- AND json_extract(refs.r,'$.identity.requestId')=json_extract(refs.r,'$.requestId'))
+ AND json_extract(refs.r,'$.identity.requestId')=json_extract(refs.r,'$.requestId')
+ AND ${sqlId("json_extract(refs.r,'$.requestId')")}
+ AND ${sqlId("json_extract(refs.r,'$.identity.requestId')")})
  OR (refs.kind='LOCAL' AND json_extract(refs.r,'$.schema')='mel.max2.local-receipt/v1') THEN 1 ELSE 0 END AS schema_match,
- CASE WHEN length(refs.command_id)>0 AND length(refs.device_id)>0 AND length(refs.session_id)>0
+ CASE WHEN ${sqlId('refs.command_id')} AND ${sqlId('refs.device_id')} AND ${sqlId('refs.session_id')}
+ AND typeof(json_extract(refs.r,'$.planDigest'))='text'
+ AND instr(json_extract(refs.r,'$.planDigest'),char(0))=0
  AND length(json_extract(refs.r,'$.planDigest'))=64
  AND json_extract(refs.r,'$.planDigest') NOT GLOB '*[^a-f0-9]*'
- AND (refs.kind='TEACHER' OR (length(json_extract(refs.r,'$.operationId'))=70
+ AND (refs.kind='TEACHER' OR (typeof(json_extract(refs.r,'$.operationId'))='text'
+ AND instr(json_extract(refs.r,'$.operationId'),char(0))=0
+ AND length(json_extract(refs.r,'$.operationId'))=70
  AND substr(json_extract(refs.r,'$.operationId'),1,6)='local-'
  AND substr(json_extract(refs.r,'$.operationId'),7) NOT GLOB '*[^a-f0-9]*'))
  AND typeof(deadline)='integer' AND deadline>0 THEN 1 ELSE 0 END AS shape_match,
