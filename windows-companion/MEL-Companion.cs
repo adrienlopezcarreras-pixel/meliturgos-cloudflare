@@ -421,6 +421,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
     CompanionExecutionContext.LabImageLease engineLease, authModuleLease, httpModuleLease, bootstrapLease;
     Child engineChild;
+    bool engineValidationOnly;
     readonly object gate = new object();
     bool stopConfirmed;
 
@@ -671,7 +672,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     // Keep the exact script and its ancestors pinned for the entire job,
     // not just until powershell.exe has been resumed. No policy override.
     internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256,
-        string expectedAuthModuleSha256, string expectedHttpModuleSha256, string expectedBootstrapSha256)
+        string expectedAuthModuleSha256, string expectedHttpModuleSha256, string expectedBootstrapSha256, bool validateOnly = false)
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
@@ -693,8 +694,15 @@ internal sealed class CompanionLabChildJob : IDisposable
                 bootstrap = new CompanionExecutionContext.LabImageLease(
                     Path.Combine(context.DataDirectory, "lab-command-bootstrap-v1.json"), expectedBootstrapSha256, true);
                 string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                var child = StartCore(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
-                    "-File", context.EnginePath, "-Max3Lab", "-LabBootstrapSha256", expectedBootstrapSha256 }, expectedPowerShellSha256, true);
+                var arguments = validateOnly
+                    ? new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath, "-Max3Lab",
+                        "-LabValidateOnly", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid }
+                    : new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath,
+                        "-Max3Lab", "-LabBootstrapSha256", expectedBootstrapSha256 };
+                var child = StartCore(powershell, arguments, expectedPowerShellSha256, true);
+                engineValidationOnly = validateOnly;
                 engineLease = lease;
                 authModuleLease = auth;
                 httpModuleLease = http;
@@ -813,7 +821,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     internal bool IsExactEngineAdmissionLive()
     {
         lock (gate) {
-            if (job.IsClosed || job.IsInvalid || stopConfirmed ||
+            if (job.IsClosed || job.IsInvalid || stopConfirmed || engineValidationOnly ||
                 engineLease == null || authModuleLease == null || httpModuleLease == null || bootstrapLease == null || engineChild == null) return false;
             try {
                 AssertLaunchIdentity(labSid, productionSid);
@@ -4820,6 +4828,34 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // Read-only actual engine preflight under the dedicated non-admin SID.
+        // Every digest must be supplied by the operator's independent release
+        // inventory. This entry cannot advertise native command admission,
+        // start a listener, or fall through to ordinary Companion startup.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 8 || !String.Equals(args[0], "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2]))
+                using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7], true)) {
+                    if (!engine.WaitForExit(45000)) {
+                        job.StopAndConfirm();
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_TIMEOUT");
+                    }
+                    if (engine.ExitCode() != 0 || job.IsExactEngineAdmissionLive())
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED");
+                    job.StopAndConfirm();
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_OK");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
         // Reserved read-only storage check. Even invalid arguments exit here;
         // never fall through to startup, configuration loading or provisioning.
         if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)))

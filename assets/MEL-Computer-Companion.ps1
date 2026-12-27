@@ -1,6 +1,11 @@
 ﻿param(
   [switch]$Run,
-  [switch]$Max3Lab
+  [switch]$Max3Lab,
+  [switch]$LabValidateOnly,
+  [string]$LabBootstrapSha256,
+  [string]$LabAuthModuleSha256,
+  [string]$LabHttpModuleSha256,
+  [string]$LabProductionSid
 )
 
 function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData) {
@@ -22,7 +27,97 @@ function Test-CompanionContextConfiguration($Context, [string]$Server, [string]$
     $ComputerId.Length -le 80 -and $ComputerId -cmatch '^max3-lab-[a-z0-9-]+$')
 }
 
-if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1") {
+# Read-only actual-engine entry. The native job independently pins all three
+# files and provides the isolated environment. This entry never claims work,
+# starts Ollama, reads a production token or loads the production tray.
+function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin,[string]$AuthPin,[string]$HttpPin,[string]$ProductionSid) {
+  $ErrorActionPreference='Stop'
+  if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
+      $env:MEL_LAB_MODE -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '1' -or
+      $env:MEL_COMPANION_NO_TRAY -cne '1' -or
+      [IO.Path]::GetFileName($Root) -cne 'MEL-Max3-Lab' -or
+      $PWD.Path -ine $Root -or $env:LOCALAPPDATA -ine (Join-Path $Root 'profile\Local') -or
+      $env:APPDATA -ine (Join-Path $Root 'profile\Roaming') -or
+      $env:USERPROFILE -ine (Join-Path $Root 'profile') -or
+      $env:TEMP -ine (Join-Path $Root 'tmp') -or $env:TMP -ine $env:TEMP) {
+    throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED'
+  }
+  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    if ($identity.User.Value -ceq $ProductionSid -or
+        @($identity.Groups | ForEach-Object {$_.Value}) -contains 'S-1-5-32-544') {
+      throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED'
+    }
+  } finally { $identity.Dispose() }
+  foreach ($pin in @($BootstrapPin,$AuthPin,$HttpPin)) {
+    if ($pin -inotmatch '\A[a-f0-9]{64}\z' -or $pin -match '\A0+\z') {
+      throw 'MAX3_LAB_STARTUP_PIN_REQUIRED'
+    }
+  }
+  $leases=@();$opened=$null
+  try {
+    foreach ($inputFile in @(
+        @{Name='max3-lab-command-auth.ps1';Pin=$AuthPin;Limit=1048576},
+        @{Name='max3-lab-command-http.ps1';Pin=$HttpPin;Limit=1048576},
+        @{Name='lab-command-bootstrap-v1.json';Pin=$BootstrapPin;Limit=8192})) {
+      $path=Join-Path $Root $inputFile.Name
+      $info=[IO.FileInfo]::new($path)
+      if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+        throw 'MAX3_LAB_STARTUP_INPUT_REFUSED'
+      }
+      $lease=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      $leases+=,$lease
+      if ($lease.Length -lt 1 -or $lease.Length -gt $inputFile.Limit -or
+          (Get-FileHash -InputStream $lease -Algorithm SHA256).Hash -ine $inputFile.Pin) {
+        throw 'MAX3_LAB_STARTUP_INPUT_SHA_MISMATCH'
+      }
+    }
+    # The handles remain open during module loading and bootstrap decoding.
+    . (Join-Path $Root 'max3-lab-command-auth.ps1')
+    . (Join-Path $Root 'max3-lab-command-http.ps1')
+    $opened=Read-Max3LabCommandBootstrap ([IO.File]::ReadAllBytes((Join-Path $Root 'lab-command-bootstrap-v1.json'))) $BootstrapPin
+    if ($opened.ProductionSid -cne $ProductionSid) { throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED' }
+    $context=New-CompanionExecutionContext $true ([IO.Path]::GetDirectoryName($Root))
+    if ($context.DataDirectory -ine $Root) { throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED' }
+    # Local consent is deliberately mutable; it is NOT a source of keys,
+    # endpoints or authority. Require a small, unlinked-looking snapshot.
+    $configPath=Join-Path $Root 'computer.json'
+    $info=[IO.FileInfo]::new($configPath)
+    if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+      throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+    }
+    $configLease=[IO.File]::Open($configPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+      if ($configLease.Length -lt 1 -or $configLease.Length -gt 8192) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+      $reader=[IO.StreamReader]::new($configLease,[Text.UTF8Encoding]::new($false,$true),$false,1024,$true)
+      try { $cfg=ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -ErrorAction Stop } finally { $reader.Dispose() }
+    } finally { $configLease.Dispose() }
+    $names=@('server_url','computer_id','remote_access_enabled','local_compute_enabled','local_compute_profile','local_compute_gpu_enabled')
+    if ($cfg -isnot [PSCustomObject] -or @($cfg.PSObject.Properties).Count -ne $names.Count) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+    foreach ($name in $names) { if (@($cfg.PSObject.Properties.Name) -cnotcontains $name) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' } }
+    if ($cfg.server_url -isnot [string] -or $cfg.computer_id -isnot [string] -or
+        -not (Test-CompanionContextConfiguration $context $cfg.server_url $cfg.computer_id) -or
+        $cfg.computer_id -cne $opened.CommandBinding.device_id -or
+        $cfg.remote_access_enabled -isnot [bool] -or $cfg.local_compute_enabled -isnot [bool] -or
+        $cfg.local_compute_gpu_enabled -isnot [bool] -or $cfg.local_compute_profile -isnot [string] -or
+        $cfg.local_compute_profile -cnotin @('light','balanced','performance')) {
+      throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+    }
+    # This is deliberately a preflight only. No transport authority is
+    # manufactured, no listener is contacted and no key is returned.
+    Write-Output 'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK'
+  } finally {
+    if ($null -ne $opened) { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) }
+    foreach ($lease in $leases) { $lease.Dispose() }
+  }
+}
+
+if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or
+    $LabBootstrapSha256 -or $LabAuthModuleSha256 -or $LabHttpModuleSha256 -or $LabProductionSid) {
+  if ($Max3Lab -and $LabValidateOnly -and -not $Run -and $env:MEL_LAB_MODE -ceq '1') {
+    Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid
+    exit 0
+  }
   throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
 }
 

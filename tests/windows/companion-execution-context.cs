@@ -600,6 +600,60 @@ public static class CompanionExecutionContextSmoke
                 }
             }
             Console.WriteLine("MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK");
+            // Use the actual packaged source in a native job, never the
+            // installed engine. The preflight is non-admitting and read-only.
+            string staged = Path.Combine(Path.GetDirectoryName(parent),"engine-preflight");
+            foreach(string path in new[]{context.EnginePath,authPath,httpPath}) {
+                File.Copy(Path.Combine(staged,Path.GetFileName(path)),path,true);
+                File.SetAccessControl(path,PrivateFileAcl(current));
+            }
+            string labId=new string('a',64), pairingId=new string('b',32), deviceId="max3-lab-fixture",
+                sourceSha=new string('c',40), keyId=new string('d',32), mimoDigest=new string('e',64);
+            byte[] transportKey=new byte[32], encrypted;
+            string keySha;
+            using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(transportKey);
+            using(var hash=System.Security.Cryptography.SHA256.Create()) {
+                keySha=BitConverter.ToString(hash.ComputeHash(transportKey)).Replace("-","").ToLowerInvariant();
+                byte[] entropy=hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(String.Join("|",new[]{
+                    "mel.max3.lab-command-bootstrap/v1",current.Value,other.Value,mimoDigest,keySha,
+                    labId,pairingId,deviceId,sourceSha,keyId})));
+                try { encrypted=System.Security.Cryptography.ProtectedData.Protect(transportKey,entropy,
+                    System.Security.Cryptography.DataProtectionScope.CurrentUser); }
+                finally { Array.Clear(transportKey,0,transportKey.Length); }
+            }
+            string envelope="{\"schema\":\"mel.max3.lab-command-bootstrap.v1\",\"lab_sid\":\""+current.Value+
+                "\",\"production_sid\":\""+other.Value+"\",\"binding\":{\"lab_id\":\""+labId+"\",\"pairing_id\":\""+pairingId+
+                "\",\"device_id\":\""+deviceId+"\",\"source_sha\":\""+sourceSha+"\",\"key_id\":\""+keyId+
+                "\"},\"mimo_digest\":\""+mimoDigest+"\",\"transport_key_sha256\":\""+keySha+
+                "\",\"key_protected\":\""+Convert.ToBase64String(encrypted)+"\"}";
+            File.WriteAllText(bootstrapPath,envelope,new System.Text.UTF8Encoding(false));
+            string haltedConfig="{\"server_url\":\"http://127.0.0.1:17693\",\"computer_id\":\""+deviceId+
+                "\",\"remote_access_enabled\":false,\"local_compute_enabled\":false,\"local_compute_profile\":\"light\",\"local_compute_gpu_enabled\":false}";
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            using(var hash=System.Security.Cryptography.SHA256.Create()) {
+                scriptHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(context.EnginePath))).Replace("-","").ToLowerInvariant();
+                authHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(authPath))).Replace("-","").ToLowerInvariant();
+                httpHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(httpPath))).Replace("-","").ToLowerInvariant();
+                bootstrapHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(bootstrapPath))).Replace("-","").ToLowerInvariant();
+            }
+            // A production URL is refused even when the bootstrap is valid.
+            File.WriteAllText(context.ConfigPath,haltedConfig.Replace("http://127.0.0.1:17693","https://production.invalid"));
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash,true)) {
+                Check(!job.IsExactEngineAdmissionLive(),"preflight must never open command authority");
+                Check(shell.WaitForExit(45000) && shell.ExitCode()!=0,"actual engine refused production URL");
+            }
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash,true)) {
+                Check(!job.IsExactEngineAdmissionLive(),"preflight must never open command authority");
+                Check(shell.WaitForExit(45000) && shell.ExitCode()==0,"actual engine preflight");
+                Check(!job.IsExactEngineAdmissionLive(),"exited preflight cannot admit commands");
+            }
+            Check(File.ReadAllText(context.ConfigPath)==haltedConfig && File.ReadAllText(bootstrapPath)==envelope,
+                "preflight left consent and encrypted bootstrap unchanged");
+            Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK");
+
             Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
                 File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
             Check(!File.Exists(Path.Combine(parent, "child.profile")) && !File.Exists(Path.Combine(parent, "grandchild.profile")) &&
