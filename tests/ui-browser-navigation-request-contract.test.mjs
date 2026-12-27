@@ -64,3 +64,16 @@ test('draft edit receipt binds only the three known chat fields to reversible re
   }
  }
 });
+
+import {learningDisclosureReceipt} from '../scripts/ui-browser-checks.mjs';
+test('exact learning disclosure needs real pointer and keyboard effect and no command',()=>{
+ const control={id:'learningChip',tag:'SPAN',accessibleName:true,disabled:false};
+ const valid={controls:[control],clicked:true,opened:true,keyboardClosed:true,traffic:[]};
+ assert.deepEqual(learningDisclosureReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const change of [{controls:[{...control,id:'melLocalChat'}]},{controls:[{...control,tag:'BUTTON'}]},
+  {controls:[control,control]},{controls:[{...control,accessibleName:false}]},{clicked:false},
+  {opened:false},{keyboardClosed:false},{traffic:null},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {traffic:[{operation_class:'SKILL_LIST_READ'}]}]){
+  assert.equal(learningDisclosureReceipt({...valid,...change}).passed,false);
+ }
+});

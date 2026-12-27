@@ -248,3 +248,12 @@ export function draftEditReceipt({path,controls,clicked,edited,restored,unchange
   const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
   return {control,commandRisk,passed:Boolean(control&&clicked===true&&edited===true&&restored===true&&unchangedLog===true&&commandRisk===0)};
 }
+
+// The learning disclosure is the one existing keyboard-enabled span, not a
+// generic permission to certify arbitrary role=button or operational controls.
+export function learningDisclosureReceipt({controls,clicked,opened,keyboardClosed,traffic}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='learningChip'):[];
+ const control=matches.length===1&&matches[0].tag==='SPAN'&&matches[0].accessibleName===true&&matches[0].disabled===false?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&clicked===true&&opened===true&&keyboardClosed===true&&commandRisk===0)};
+}

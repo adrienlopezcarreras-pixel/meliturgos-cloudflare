@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -302,6 +302,59 @@ try{
     record(path,'cleanup:historical-notice:'+width,'open Activity from labelled local notification','Surviving Activity panel opens; mobile switches to overview',JSON.stringify(result),
       result.opened&&result.label==='Voir l’activité'&&(width===1440||result.view==='overview')?'PASS':'FAIL','browser-results.json');
    }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});
+   // Verify the exact surviving local controls without executing a mission,
+   // clearing work or certifying the remote Activity payload.
+   const activityState=async(trigger,panel,expanded)=>evaluate(`(()=>{
+     const t=document.querySelector(${JSON.stringify(trigger)}),p=document.querySelector(${JSON.stringify(panel)});
+     return Boolean(t&&p&&t.getAttribute('aria-controls')===p.id&&t.getAttribute('aria-expanded')===${JSON.stringify(String(expanded))}
+       &&p.hidden===${!expanded}&&Boolean(p.getClientRects().length)===${expanded});
+   })()`);
+   const localButton=async(id,before,after,description)=>{
+     const start=navigationTraffic.length;
+     const clicked=await pointerClick('#'+id);await pause(120);
+     const observed=before===true&&await after();
+     const receipt=localControlReceipt({controls:snapshot.controls,id,clicked,observed,traffic:navigationTraffic.slice(start)});
+     const evidence=JSON.stringify({clicked,observed,commandRisk:receipt.commandRisk});
+     record(path,'activity:'+id,'real browser pointer click',description,evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(receipt.control,receipt.passed,description,evidence);
+     return receipt.passed;
+   };
+   await localButton('melFullActivity',await activityState('#melFullActivity','#desktopActivityPanel',false),
+     async()=>await activityState('#melFullActivity','#desktopActivityPanel',true)&&await evaluate("document.activeElement?.id==='desktopActivityClose'"),
+     'Open Activity panel and place focus on close; live contents not certified');
+   await localButton('desktopActivityClose',await activityState('#melFullActivity','#desktopActivityPanel',true),
+     async()=>await activityState('#melFullActivity','#desktopActivityPanel',false)&&await evaluate("document.activeElement?.id==='melFullActivity'"),
+     'Close Activity panel with focus restored, no operational effect');
+   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+   await navigateAuditDocument({send,evaluate,pause});
+   const overviewOpened=await pointerClick('#mobileMoreNav')&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+   await pause(120);
+   const mobileStart=navigationTraffic.length;
+   const mobileBefore=overviewOpened&&await activityState('#mobileActivityAutonomy','#mobileActivityPanel',false);
+   const mobileOpened=await pointerClick('#mobileActivityAutonomy');await pause(120);
+   const mobileExpanded=await activityState('#mobileActivityAutonomy','#mobileActivityPanel',true);
+   const mobileClosed=await pointerClick('#mobileActivityAutonomy');await pause(120);
+   const mobileCollapsed=await activityState('#mobileActivityAutonomy','#mobileActivityPanel',false);
+   const mobileReceipt=localControlReceipt({controls:snapshot.controls,id:'mobileActivityAutonomy',
+     clicked:mobileOpened&&mobileClosed,observed:mobileBefore&&mobileExpanded&&mobileCollapsed,
+     traffic:navigationTraffic.slice(mobileStart)});
+   const mobileEvidence=JSON.stringify({mobileBefore,mobileOpened,mobileExpanded,mobileClosed,mobileCollapsed,commandRisk:mobileReceipt.commandRisk});
+   record(path,'activity:mobileActivityAutonomy','real browser pointer toggle','Expand and collapse mobile Activity with matching ARIA state, no operational effect',mobileEvidence,mobileReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(mobileReceipt.control,mobileReceipt.passed,'Local mobile Activity toggle only',mobileEvidence);
+   // Learning details are local disclosure only, not a claim about XP or a model.
+   const learningStart=navigationTraffic.length;
+   const learningBefore=await evaluate("document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#learningDetails')?.getClientRects().length");
+   const learningClicked=await pointerClick('#learningChip');await pause(80);
+   const learningOpened=await evaluate("document.querySelector('#learningChip')?.getAttribute('aria-controls')==='learningDetails'&&document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='true'&&!!document.querySelector('#learningDetails')?.getClientRects().length&&document.activeElement?.id==='learningChip'");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   const learningClosed=await evaluate("document.querySelector('#learningChip')?.getAttribute('role')==='button'&&document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#learningDetails')?.getClientRects().length&&document.activeElement?.id==='learningChip'");
+   const learningReceipt=learningDisclosureReceipt({controls:snapshot.controls,clicked:learningClicked,opened:learningBefore&&learningOpened,keyboardClosed:learningClosed,traffic:navigationTraffic.slice(learningStart)});
+   const learningEvidence=JSON.stringify({learningBefore,learningClicked,learningOpened,learningClosed,commandRisk:learningReceipt.commandRisk});
+   record(path,'activity:learningDetails','real pointer and keyboard','Open learning details and close with Enter, state/focus consistent, no qualification of XP',learningEvidence,learningReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(learningReceipt.control,learningReceipt.passed,'Local disclosure only; XP and learning service not certified',learningEvidence);
    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
    await navigateAuditDocument({send,evaluate,pause});
    const quotaHidden=await evaluate("document.querySelector('#neuronAddDay')?.hidden===true&&!document.querySelector('#neuronAddDay')?.getClientRects().length");

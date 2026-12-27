@@ -326,3 +326,21 @@ test('LoRA historical summary never infers success, activation, automatic restar
  assert.match(source,/renderLoraPlainSummary\(\{trainStatus,trainConclusion,verifiedTraining,traceRunning,benchmarkVerified,loraState\}\)/);
  assert.match(source,/catch\(e\)\{\s*renderLoraPlainSummary\(\)/);
 });
+
+test('mobile Activity exposes its disclosure state and never refreshes on close',async()=>{
+ const tag=source.match(/<button id="mobileActivityAutonomy"[^>]+>/)?.[0];
+ assert.match(tag,/aria-controls="mobileActivityPanel"/);
+ assert.match(tag,/aria-expanded="false"/);
+ const begin=source.indexOf('if(mobileActivity)mobileActivity.onclick=');
+ const end=source.indexOf('if(topCycle)',begin);
+ assert.ok(begin>=0&&end>begin);
+ const panel={hidden:true},states=[],button={setAttribute:(key,value)=>states.push([key,value])};
+ let reads=0;
+ new Function('mobileActivity','qs','showActivity',source.slice(begin,end))(button,id=>id==='#mobileActivityPanel'?panel:null,async target=>{assert.equal(target,panel);reads++});
+ await button.onclick();
+ assert.equal(panel.hidden,false);assert.equal(reads,1);
+ await button.onclick();
+ assert.equal(panel.hidden,true);assert.equal(reads,1);
+ assert.deepEqual(states,[['aria-expanded','true'],['aria-expanded','false']]);
+ assert.match(source,/<span id="learningChip" role="button" tabindex="0" aria-controls="learningDetails" aria-expanded="false"/);
+});
