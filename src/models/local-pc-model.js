@@ -150,7 +150,9 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
       messages: compact,
       stream: false,
       think: false,
-      options: { num_ctx: interactive ? interactiveContext(compact) : 8192, num_predict: LOCAL_PREDICT, ...(interactive ? { temperature: 0.2 } : {}) },
+      // This transport has no live GPU consent check. Only the native executor
+      // can authorize offload after checking the local profile and GPU switch.
+      options: { num_gpu: 0, num_ctx: interactive ? interactiveContext(compact) : 8192, num_predict: LOCAL_PREDICT, ...(interactive ? { temperature: 0.2 } : {}) },
     }));
     return [
       "$ErrorActionPreference='Stop'",
