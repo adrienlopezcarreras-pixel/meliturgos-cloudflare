@@ -16,6 +16,40 @@ $sourceSha = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $sourceSha -cne $env:GITHUB_SHA) { throw 'DEFENDER_REVIEW_CHECKOUT_MISMATCH' }
 if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw 'DEFENDER_REVIEW_ACTIONS_READ_TOKEN_MISSING' }
 
+# Use the exact same exclusion predicate as the scanner. Loading a single
+# function AST does not execute the scanner or modify Defender preferences.
+$scannerPath = Join-Path $PSScriptRoot 'scan-release-defender.ps1'
+$tokens = $null; $parseErrors = $null
+$scannerAst = [System.Management.Automation.Language.Parser]::ParseFile($scannerPath,[ref]$tokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'DEFENDER_REVIEW_SCANNER_PARSE_FAILED' }
+$exclusionFunction = $scannerAst.FindAll({param($n)
+    $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Test-ExcludedPath'
+},$false)
+if (@($exclusionFunction).Count -ne 1) { throw 'DEFENDER_REVIEW_EXCLUSION_PREDICATE_MISSING' }
+. ([scriptblock]::Create($exclusionFunction[0].Extent.Text))
+
+function Select-DefenderReviewRoot([string[]]$DriveRoots, [string[]]$ExcludedPaths, [string]$Suffix) {
+    if ($Suffix -cnotmatch '^[a-f0-9]{32}$') { throw 'DEFENDER_REVIEW_ROOT_SUFFIX_INVALID' }
+    foreach ($drive in @($DriveRoots | Sort-Object -Unique)) {
+        if ($drive -cnotmatch '^[A-Za-z]:\\$') { throw 'DEFENDER_REVIEW_FIXED_DRIVE_INVALID' }
+        $candidate = [IO.Path]::Combine($drive, ('mel-defender-review-' + $Suffix))
+        if (Test-ExcludedPath $candidate $ExcludedPaths) { continue }
+        return $candidate
+    }
+    throw 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
+}
+
+# Choose a fresh directory on a fixed, ready local volume; hosted runners may
+# exclude C:\ entirely. Never remove an exclusion or use an excluded volume.
+# The scanner independently rechecks exclusions immediately before its scans.
+$preference = Get-MpPreference -ErrorAction Stop
+$excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+$driveRoots = @([IO.DriveInfo]::GetDrives() | Where-Object {
+    $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady
+} | ForEach-Object { $_.RootDirectory.FullName })
+$root = Select-DefenderReviewRoot $driveRoots $excludedPaths ([guid]::NewGuid().ToString('N'))
+Write-Host "DEFENDER_REVIEW_SELECTED_VOLUME=$([IO.Path]::GetPathRoot($root))"
+
 function Get-ActionsJson([string]$Endpoint) {
     $raw = & gh api $Endpoint
     if ($LASTEXITCODE -ne 0) { throw 'DEFENDER_REVIEW_ACTIONS_LOOKUP_FAILED' }
@@ -49,10 +83,7 @@ Write-Host "DEFENDER_REVIEW_BUILD_RUN=$($buildRun.id)"
 Write-Host "DEFENDER_REVIEW_ARTIFACT=$($artifact.id)"
 Write-Host "DEFENDER_REVIEW_SOURCE=$sourceSha"
 
-# The runner workspace is often antivirus-excluded. Use a unique local root,
-# and let the existing scanner reject any actual exclusion or stale signatures.
-# Never modify Defender preferences or bypass a failing scan.
-$root = Join-Path ($env:SystemDrive + '\') ('mel-defender-review-' + [guid]::NewGuid().ToString('N'))
+# The selected fresh root is independently rechecked by the scanner.
 if (Test-Path -LiteralPath $root) { throw 'DEFENDER_REVIEW_ROOT_EXISTS' }
 New-Item -ItemType Directory -Path $root | Out-Null
 try {

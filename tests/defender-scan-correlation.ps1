@@ -1,11 +1,12 @@
-param([string]$Source = (Join-Path $PSScriptRoot '..\scripts\windows\scan-release-defender.ps1'))
+param([string]$Source = (Join-Path $PSScriptRoot '..\scripts\windows\scan-release-defender.ps1'),
+      [string]$ReviewSource = (Join-Path $PSScriptRoot '..\scripts\windows\qualify-defender-review-package.ps1'))
 $ErrorActionPreference = 'Stop'
 # Extract functions from the exact scanner source; never execute the top-level
 # Defender scan/update. Only the event provider is replaced in this fixture.
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Source).Path,[ref]$tokens,[ref]$errors)
 if ($errors.Count -ne 0) { throw ('DEFENDER_PARSE_FAILED ' + ($errors -join ';')) }
-foreach ($name in @('Get-EventDataMap','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
+foreach ($name in @('Get-EventDataMap','Test-ExcludedPath','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
     $function = $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false)
     if (@($function).Count -ne 1) { throw "DEFENDER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($function[0].Extent.Text))
@@ -74,5 +75,18 @@ $script:mode = 'cancel'
 Expect-Failure { Invoke-VerifiedDefenderScan $zip 'test-package' } 'WINDOWS_DEFENDER_SCAN_CANCELLED'
 $script:mode = 'duplicate'
 Expect-Failure { Invoke-VerifiedDefenderScan $zip 'test-package' } 'WINDOWS_DEFENDER_TARGET_SCAN_COMPLETION_AMBIGUOUS'
-if ($script:passCount -ne 16) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
+# Test the new volume selection against the actual scanner exclusion predicate.
+# Neither AST extraction nor these pure path checks touches disks or Defender.
+$tokens = $null; $errors = $null
+$reviewAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $ReviewSource).Path,[ref]$tokens,[ref]$errors)
+if ($errors.Count -ne 0) { throw 'DEFENDER_REVIEW_SCRIPT_PARSE_FAILED' }
+$select = $reviewAst.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Select-DefenderReviewRoot'},$false)
+if (@($select).Count -ne 1) { throw 'DEFENDER_REVIEW_SELECTION_FUNCTION_MISSING' }
+. ([scriptblock]::Create($select[0].Extent.Text))
+$suffix = '0123456789abcdef0123456789abcdef'
+Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\a') $suffix) -ceq ('D:\mel-defender-review-' + $suffix)) 'whole C excluded, D outside excluded workspace selected'
+Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\mel-defender-review-other') $suffix) -ceq ('C:\mel-defender-review-' + $suffix)) 'nonintersecting sibling allowed'
+Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\') $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
+Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\*') $suffix } 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION'
+if ($script:passCount -ne 20) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
 Write-Output "DEFENDER_CORRELATION_TESTS_PASS=$script:passCount"
