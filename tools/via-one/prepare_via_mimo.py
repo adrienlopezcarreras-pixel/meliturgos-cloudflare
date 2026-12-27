@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 
 MODEL = 'mimo-v2.6:9b-q4_K_M'
 SOURCE = 'VIA.6012.signed-engine.review.cs'
@@ -103,12 +102,22 @@ def prepare(inputs, output):
     if output.exists(): raise ValueError('Output already exists')
     proof = json.loads((inputs/'input-proof.json').read_text())
     resources = inputs/'resources'
-    actual = { 'via.'+p.name: sha(p.read_bytes()) for p in resources.iterdir() if p.is_file() and not p.is_symlink() }
-    if len(actual)!=33 or actual!=proof['resources'] or actual['via.MEL-Computer-Companion.ps1']!=ENGINE_SHA or proof['source_sha256']!=SOURCE_SHA:
+    if resources.is_symlink() or not resources.is_dir():
         raise ValueError('Resource inventory mismatch')
-    cs, html, build = transform((inputs/SOURCE).read_bytes(), (resources/'VIA-ONE.html').read_bytes())
+    entries = list(resources.iterdir())
+    if len(entries)!=33 or any(p.is_symlink() or not p.is_file() for p in entries):
+        raise ValueError('Resource inventory mismatch')
+    # Publish only the same bytes whose hashes were checked. Never copy a
+    # mutable directory tree again after verification.
+    snapshot = {p.name: p.read_bytes() for p in entries}
+    actual = {'via.'+name: sha(data) for name,data in snapshot.items()}
+    if actual!=proof['resources'] or actual.get('via.MEL-Computer-Companion.ps1')!=ENGINE_SHA or proof['source_sha256']!=SOURCE_SHA:
+        raise ValueError('Resource inventory mismatch')
+    cs, html, build = transform((inputs/SOURCE).read_bytes(), snapshot['VIA-ONE.html'])
     output.mkdir(parents=True)
-    shutil.copytree(resources,output/'resources')
+    (output/'resources').mkdir()
+    for name,data in snapshot.items():
+        (output/'resources'/name).write_bytes(data)
     (output/'resources'/'VIA-ONE.html').write_bytes(html)
     (output/'VIA.6013.mimo.review.cs').write_bytes(cs)
     manifest={'baseline_source_sha256':SOURCE_SHA,'source_sha256':sha(cs),'engine_sha256':ENGINE_SHA,'component_id':build,'resources':dict(actual, **{'via.VIA-ONE.html':sha(html)}),'host_compiled':False,'host_signed':False,'release_approved':False,'installed':False,'model':MODEL}

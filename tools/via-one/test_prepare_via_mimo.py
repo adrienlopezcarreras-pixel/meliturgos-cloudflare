@@ -84,4 +84,52 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(scripts),1)
         p=Path(self.tmp.name)/'page.js';p.write_text(scripts[0],encoding='utf-8');subprocess.run(['node','--check',str(p)],check=True)
 
+
+class ResourceInventoryContracts(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.inputs=self.root/'inputs'
+        self.resources=self.inputs/'resources'
+        self.resources.mkdir(parents=True)
+        self.out=self.root/'candidate'
+        self.data={'VIA-ONE.html':b'html fixture','MEL-Computer-Companion.ps1':b'engine fixture'}
+        self.data.update({f'file-{i}.txt':f'fixture {i}'.encode() for i in range(31)})
+        for name,value in self.data.items():
+            (self.resources/name).write_bytes(value)
+        (self.inputs/SOURCE).write_bytes(b'source fixture')
+        (self.inputs/'input-proof.json').write_text(json.dumps({
+            'source_sha256':SOURCE_SHA,'resources':{'via.'+n:sha(v) for n,v in self.data.items()}}))
+        self.addCleanup(patch.stopall)
+        patch('prepare_via_mimo.ENGINE_SHA',sha(self.data['MEL-Computer-Companion.ps1'])).start()
+        self.transform=patch('prepare_via_mimo.transform',return_value=(b'new source',b'new html','fixture-build')).start()
+
+    def test_extra_directory_is_not_an_unlisted_package_resource(self):
+        extra=self.resources/'unexpected'
+        extra.mkdir()
+        (extra/'private.txt').write_text('fixture only')
+        with self.assertRaises(ValueError):
+            prepare(self.inputs,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_unlisted_symlink_is_rejected_not_followed(self):
+        external=self.root/'outside.txt'
+        external.write_text('fixture only')
+        (self.resources/'unexpected.txt').symlink_to(external)
+        with self.assertRaises(ValueError):
+            prepare(self.inputs,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_resource_copy_uses_verified_snapshot_not_changed_input(self):
+        def changed(*args):
+            (self.resources/'file-0.txt').write_bytes(b'changed after verification')
+            return b'new source',b'new html','fixture-build'
+        self.transform.side_effect=changed
+        manifest=prepare(self.inputs,self.out)
+        output_files={ 'via.'+p.name:sha(p.read_bytes()) for p in (self.out/'resources').iterdir()}
+        self.assertEqual(output_files,manifest['resources'])
+        self.assertEqual((self.out/'resources'/'file-0.txt').read_bytes(),self.data['file-0.txt'])
+
 if __name__=='__main__':unittest.main()
