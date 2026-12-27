@@ -48,6 +48,10 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
     if ($probe.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+$marker+'\s*$')) {
       throw ('MAX3_NATIVE_ADMISSION_PEER_FAILED '+$decision+' '+$stderr.Substring(0,[Math]::Min(1200,$stderr.Length)))
     }
+    if ($decision -ceq 'admitted') {
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK\s*$') {throw 'MAX3_NATIVE_COMMAND_RECEIPT_MISSING'}
+      Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK'
+    }
     Write-Output $marker
   } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }
 }
@@ -144,7 +148,13 @@ try {
   if ($LASTEXITCODE -ne 0 -or -not $nodePath -or -not [IO.File]::Exists($nodePath)) {throw 'MAX3_NATIVE_ADMISSION_NODE_PATH_INVALID'}
   [IO.File]::Copy([string]$nodePath,(Join-Path $base 'node.exe'),$false)
   Write-Output 'MAX3_NATIVE_ADMISSION_NODE_STAGED' 
-  foreach ($relative in @('tests/windows/companion-native-admission-worker.mjs','scripts/max3-native-supervisor-admission.mjs','src/max3/lab-device-identity.js')) {
+  $modules=@(& node tests/windows/companion-admission-files.mjs)
+  if ($LASTEXITCODE -ne 0 -or $modules -cnotcontains 'tests/max3-command-fixture.mjs' -or
+      $modules -cnotcontains 'scripts/max3-native-supervisor-admission.mjs') {throw 'MAX3_NATIVE_FIXTURE_GRAPH_INVALID'}
+  foreach ($relative in $modules) {
+    if ($relative -cnotmatch '^(src|scripts|tests)/[a-zA-Z0-9_./-]+\.m?js$' -or $relative.Contains('..')) {
+      throw 'MAX3_NATIVE_FIXTURE_PATH_INVALID'
+    }
     $destination=Join-Path $base ($relative.Replace('/',[IO.Path]::DirectorySeparatorChar))
     $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
     $source=(Resolve-Path -LiteralPath $relative).ProviderPath
