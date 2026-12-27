@@ -98,3 +98,56 @@ class PairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'PAIR_NOT_COMPARABLE'):self.execute()
         self.assertFalse((self.args.output/'paired-answers.json').exists())
         self.assertTrue((self.args.output/'INCOMPLETE').exists())
+
+    def test_blind_gguf_scorecard_and_revalidation(self):
+        result=self.execute()
+        J=P.B.sibling('review-mimo-gguf-pair.py')
+        self.args.paired_dir=self.args.output
+        self.args.packet_sha256=result['output_sha256']
+        self.args.key_file=self.root/'review-key'
+        self.args.key_file.write_bytes(bytes(range(32)));self.args.key_file.chmod(0o600)
+        self.args.mode='prepare'
+        self.args.output=self.root/'blind.json'
+        self.args.blind=self.args.blind_sha256=self.args.scorecard=self.args.scorecard_sha256=None
+        prepared=J.run(self.args)
+        blind=json.loads(self.args.output.read_text())
+        self.assertEqual(prepared['status'],'MIMO_GGUF_BLIND_PACKET_PREPARED_UNREVIEWED')
+        self.assertEqual(len(blind['cases']),48)
+        self.assertEqual(set(blind['cases'][0]),{'id','group','prompt','reference','A','B'})
+        self.args.blind=self.args.output;self.args.blind_sha256=prepared['output_sha256']
+        self.args.scorecard=self.root/'scorecard.json'
+        rows=[]
+        for c in blind['cases']:
+            candidate_a=J.R.a_is_candidate(bytes(range(32)),self.args.packet_sha256,c['id'])
+            rows.append({'id':c['id'],'A':{'grade':'PASS' if candidate_a else 'FAIL','reason':'synthetic grade'},
+                        'B':{'grade':'FAIL' if candidate_a else 'PASS','reason':'synthetic grade'}})
+        self.args.scorecard_sha256=J.R.private_write(self.args.scorecard,
+            {'schema':'mel.mimo-blind-scorecard/v1','blind_sha256':self.args.blind_sha256,'cases':rows})
+        self.args.output=self.root/'summary.json'; self.args.mode='summarize'
+        summarized=J.run(self.args)
+        summary=json.loads(self.args.output.read_text())
+        self.assertEqual(summarized['status'],'MIMO_GGUF_BLIND_SCORECARD_CONSISTENT_UNATTESTED')
+        self.assertEqual(summary['total']['improvements'],48)
+        self.assertEqual(summary['total']['candidate_pass'],48)
+        self.assertTrue(all(summary[k] is False for k in J.R.GATES))
+        self.assertNotIn('synthetic grade',self.args.output.read_text())
+        self.args.output=self.root/'bad.json'
+        log=self.args.paired_dir/'baseline'/'server.log'
+        log.write_bytes(log.read_bytes()+b'changed')
+        with self.assertRaisesRegex(ValueError,'ARM_BYTES'):J.run(self.args)
+        self.assertFalse(self.args.output.exists())
+
+    def test_gguf_scorecard_refuses_rehashed_gate_and_answer(self):
+        result=self.execute()
+        J=P.B.sibling('review-mimo-gguf-pair.py')
+        self.args.paired_dir=self.args.output
+        packetpath=self.args.paired_dir/'paired-answers.json'
+        packet=json.loads(packetpath.read_text())
+        packet['activation_qualified']=True
+        packetpath.write_bytes(J.R.encode(packet))
+        self.args.packet_sha256=J.V.digest(packetpath)
+        with self.assertRaisesRegex(ValueError,'PACKET_PROVENANCE'):J.checked_packet(self.args)
+        packet['activation_qualified']=False
+        packet['arms']['candidate']['rows'][0]['answer']='tampered'
+        packetpath.write_bytes(J.R.encode(packet));self.args.packet_sha256=J.V.digest(packetpath)
+        with self.assertRaisesRegex(ValueError,'PAIR_INVALID'):J.checked_packet(self.args)

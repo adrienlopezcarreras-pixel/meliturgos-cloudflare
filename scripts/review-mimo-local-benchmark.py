@@ -106,8 +106,12 @@ def a_is_candidate(key,packet_sha,case_id):
 
 def blind_packet(packet,packet_sha,holdout,key,bindings):
     validate_packet(packet,holdout,bindings)
+    return blind_rows(packet["baseline"],packet["candidate"],packet_sha,holdout,key)
+
+
+def blind_rows(baseline,candidates,packet_sha,holdout,key):
     rows=[]
-    for c,base,candidate in zip(holdout["cases"],packet["baseline"],packet["candidate"]):
+    for c,base,candidate in zip(holdout["cases"],baseline,candidates):
         a,b=(candidate,base) if a_is_candidate(key,packet_sha,c["id"]) else (base,candidate)
         # No model identity, adapter digest, token counts, or ordering metadata
         # in the reviewer view. Model answers themselves may disclose identity.
@@ -120,6 +124,16 @@ def blind_packet(packet,packet_sha,holdout,key,bindings):
 
 def summarize(packet,packet_sha,holdout,key,bindings,blind,blind_sha,review,review_sha):
     expected=blind_packet(packet,packet_sha,holdout,key,bindings)
+    counts=score_rows(expected,packet_sha,holdout,key,blind,blind_sha,review)
+    return {"schema":"mel.mimo-blind-review-summary/v1","status":"MIMO_BLIND_SCORECARD_CONSISTENT_UNATTESTED",
+            "paired_sha256":packet_sha,"blind_sha256":blind_sha,"review_sha256":review_sha,
+            "holdout_sha256":B.HOLDOUT_SHA,"expected_plan_sha256":bindings["expected_plan_sha256"],
+            "adapter_sha256":bindings["adapter_sha256"],**counts,
+            "reviewer_independence_attested":False,"semantic_separation_verified":False,
+            **{k:False for k in GATES}}
+
+
+def score_rows(expected,packet_sha,holdout,key,blind,blind_sha,review):
     B.require(blind==expected and B.sha_bytes(encode(expected))==blind_sha,"MIMO_REVIEW_BLIND_PACKET_CHANGED")
     B.require(set(review)=={"schema","blind_sha256","cases"} and review["schema"]=="mel.mimo-blind-scorecard/v1"
               and review["blind_sha256"]==blind_sha and isinstance(review["cases"],list)
@@ -152,14 +166,8 @@ def summarize(packet,packet_sha,holdout,key,bindings,blind,blind_sha,review,revi
         total.update(counts)
     keys=("cases","baseline_pass","baseline_fail","baseline_unscorable","candidate_pass","candidate_fail","candidate_unscorable",
           "unscorable_pairs","ties","improvements","regressions")
-    return {"schema":"mel.mimo-blind-review-summary/v1","status":"MIMO_BLIND_SCORECARD_CONSISTENT_UNATTESTED",
-            "paired_sha256":packet_sha,"blind_sha256":blind_sha,"review_sha256":review_sha,
-            "holdout_sha256":B.HOLDOUT_SHA,"expected_plan_sha256":bindings["expected_plan_sha256"],
-            "adapter_sha256":bindings["adapter_sha256"],
-            "groups":{g:{k:v[k] for k in keys} for g,v in groups.items()},
-            "total":{k:total[k] for k in keys},
-            "reviewer_independence_attested":False,"semantic_separation_verified":False,
-            **{k:False for k in GATES}}
+    return {"groups":{g:{k:v[k] for k in keys} for g,v in groups.items()},
+            "total":{k:total[k] for k in keys}}
 
 
 def main():
