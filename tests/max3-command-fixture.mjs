@@ -36,7 +36,7 @@ export async function withCommandDatabase(binding,fn,roadmapId='MEL-LIFE-01'){
   const task=await prepareRoadmapTask(repository,job.id);
   await run("INSERT INTO max3_authorizations VALUES(?,?,?,?,?,?,'ACTIVE',?)",owner,'auth-fixture',binding.device_id,repo,ref,JSON.stringify({[task.roadmapId]:task.contractRevision}),now);
   const deadline=now+90000,plan={schema:'mel.sovereignty.local-command/v1',origin_engine:'MAX3',owner_authorized:true,internal_executor:true,
-    steps:[{action:'sovereignty.ai.invoke',payload:{model:'mimo-v2.6:9b-q4_K_M',model_digest:digest,local_only:true,required_compute_profile:'light',max3_job_id:job.id,owner_inference_deadline_ms:deadline,max3_roadmap_id:task.roadmapId,max3_base_sha:'e'.repeat(40),max3_worker_sha:binding.source_sha}}]};
+    steps:[{action:'sovereignty.ai.invoke',payload:{model:'mimo-v2.6:9b-q4_K_M',model_digest:digest,local_only:true,required_compute_profile:'light',messages:[{role:'user',content:'Synthetic local task '+roadmapId}],temperature:0,max_tokens:256,max3_job_id:job.id,owner_inference_deadline_ms:deadline,max3_roadmap_id:task.roadmapId,max3_base_sha:'e'.repeat(40),max3_worker_sha:binding.source_sha}}]};
   const planJson=JSON.stringify(plan),commandId='lab-command-fixture',session='lab-session-fixture';
   const assignment={owner,device_id:binding.device_id,repository:repo,base_ref:ref,job_created_at:job.created_at,authorization_id:'auth-fixture',owner_control_version:1,task};
   const receipt={command_id:commandId,device_id:binding.device_id,session_id:session,plan_sha256:await planSha256(planJson),deadline_at:deadline};

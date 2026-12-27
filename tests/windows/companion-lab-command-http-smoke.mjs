@@ -75,3 +75,82 @@ Write-Output 'MAX3_LAB_COMMAND_HTTP_WINDOWS_OK'
 test('server cannot be constructed without both independent admission and authority transaction',()=>{
  assert.throws(()=>createLabCommandHttpServer({binding,secret}),/REFUSED/);
 });
+
+// Real authenticated loopback, SQLite authority and Companion command path.
+// No production session or model. Only the device probes, local model and
+// durable delivery adapter are fixtures. The result still crosses HTTP.
+test('PowerShell lab cycle delivers the pinned MiMo response and refuses a different digest',{skip:!process.argv[2]},async()=>{
+ const {withCommandDatabase,configuration}=await import('../max3-command-fixture.mjs');
+ const {createAuthorizedLabCommandListener}=await import('../../scripts/max3-lab-command-server.mjs');
+ for(const mismatch of [false,true]){
+  await withCommandDatabase(binding,async({db,commandId})=>{
+   const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>true});
+   try{
+    await listener.start();
+    const script=`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Net.Http
+. $env:MAX3_LAB_AUTH_FIXTURE
+. $env:MAX3_LAB_HTTP_FIXTURE
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($env:MAX3_ENGINE_FIXTURE,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'ENGINE_PARSE'}
+foreach($fnName in @('Assert-CompanionLabRequest','Convert-CompanionLabResponse','Send-CompanionLabHttp','Invoke-MelJson',
+ 'Assert-ActiveRemoteCommand','Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup',
+ 'Perform-Step','Perform-SovereigntyAi','Assert-SovereigntyAiPreflight')){
+ $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName},$true)
+ if(!$fn){throw ('FUNCTION_MISSING '+$fnName)}
+ . ([scriptblock]::Create($fn.Extent.Text))
+}
+$script:MelExitRequested=$false
+$script:ResultJournal=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$Server='http://127.0.0.1:17693'
+$ComputerId='max3-lab-fixture'
+$script:CompanionContext=[pscustomobject]@{
+ IsLaboratory=$true;RequiredServer=$Server;MimoDigest=('${mismatch?'f':'a'}'*64)
+ CommandBinding=@{lab_id=('a1'*32);pairing_id=('b2'*16);device_id=$ComputerId;source_sha=('c3'*20);key_id=('d4'*16)}
+ CommandKey=[byte[]]@(1..32|ForEach-Object {229})
+}
+function Headers {throw 'NO_PRODUCTION'}
+function Assert-LocalRemoteAccess {if($script:MelExitRequested){throw 'STOP'}}
+function Get-LocalComputeProfile {return 'light'}
+function Get-LocalGpuConsent {return $false}
+function Assert-OllamaCloudDisabled {}
+function Get-StrictLocalOllamaJson {return @{models=@()}}
+function Get-SovereigntyLocalAiState([switch]$NoBootstrap,$Profile,[switch]$RequireLocalOnly,$PinnedModel,$PinnedDigest){
+ if(!$NoBootstrap -or !$RequireLocalOnly -or $PinnedDigest -cne ('a'*64) -or $PinnedModel -cne 'mimo-v2.6:9b-q4_K_M'){throw 'MODEL_SCOPE'}
+ return @{model=$PinnedModel;model_digest=$PinnedDigest;endpoint='http://127.0.0.1:11434'}
+}
+$script:calls=0
+function Invoke-OllamaWithCooperativeCancel($uri,$json,$timeoutSec,$profile,$gpuConsent,$deadlineMs,$strictLocal,$commandId,[switch]$guardLightCpu){
+ $script:calls++
+ $b=$json|ConvertFrom-Json
+ if($uri -cne 'http://127.0.0.1:11434/api/chat' -or !$strictLocal -or $gpuConsent -or $b.options.num_gpu -ne 0 -or
+    $b.messages[0].content -cne 'Synthetic local task MEL-LIFE-01' -or $commandId -cne 'lab-command-fixture'){throw 'REQUEST'}
+ return [pscustomobject]@{model=$b.model;done=$true;done_reason='stop';message=@{content='Synthetic inference answer.'}}
+}
+function Submit-CommandResult($body){
+ if(!$body.ok){throw ('ENGINE_RESULT_FAILED '+$body.error_code)}
+ $receipt=Send-CompanionLabHttp '/api/computer/v1/result' 'POST' $body 5
+ if($receipt.ok -ne $true){throw 'NO_RECEIPT'}
+}
+$denied=$false
+try{Invoke-Max3LabMimoCycle}catch{
+ if($_.Exception.Message -cne 'MAX3_LAB_MIMO_PLAN_REFUSED'){throw}
+ $denied=$true
+}
+if($denied -ne $${mismatch?'true':'false'} -or $script:calls -ne ${mismatch?0:1}){throw 'UNEXPECTED_CYCLE'}
+Write-Output 'MAX3_LAB_MIMO_CYCLE_OK'
+`;
+    const result=await promisify(execFile)(process.argv[2],['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
+     env:{...process.env,MAX3_LAB_AUTH_FIXTURE:resolve('scripts/max3-lab-command-auth.ps1'),
+      MAX3_LAB_HTTP_FIXTURE:resolve('scripts/max3-lab-command-http.ps1'),MAX3_ENGINE_FIXTURE:resolve('assets/MEL-Computer-Companion.ps1')},timeout:30000});
+    assert.match(result.stdout,/MAX3_LAB_MIMO_CYCLE_OK/);
+    const row=await db.prepare('SELECT status,result_json FROM computer_commands WHERE id=?').bind(commandId).first();
+    assert.equal(row.status,mismatch?'RUNNING':'SUCCEEDED');
+    if(mismatch)assert.equal(row.result_json,null);
+    else assert.equal(JSON.parse(row.result_json).outputs[0].text,'Synthetic inference answer.');
+   }finally{await listener.stop();}
+  });
+ }
+});

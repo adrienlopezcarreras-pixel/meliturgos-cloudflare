@@ -58,3 +58,53 @@ function Invoke-Max3LabAuthenticatedHttp($Binding,[byte[]]$Key,[string]$Method,[
     if ($null -ne $payload) {[Array]::Clear($payload,0,$payload.Length)}
   }
 }
+
+# One poll only. Trust comes from the independently initialized lab context,
+# never from the returned command. Keep the engine's normal consent, CPU,
+# cancellation, result journal and final submission checks in Process-Command.
+function Invoke-Max3LabMimoCycle {
+  $ErrorActionPreference='Stop'
+  $ctx=$script:CompanionContext
+  if ($ctx.IsLaboratory -isnot [bool] -or !$ctx.IsLaboratory -or
+      $script:MelExitRequested -isnot [bool] -or $script:MelExitRequested -or
+      $ctx.MimoDigest -isnot [string] -or $ctx.MimoDigest -cnotmatch '\A(?!0{64}\z)[0-9a-f]{64}\z' -or
+      $ctx.CommandBinding.source_sha -isnot [string] -or $ctx.CommandBinding.source_sha -cnotmatch '\A[0-9a-f]{40}\z' -or
+      [string]::IsNullOrWhiteSpace($script:ResultJournal) -or
+      (Test-Path -LiteralPath $script:ResultJournal -ErrorAction Stop)) {
+    throw 'MAX3_LAB_CYCLE_NOT_READY'
+  }
+  Assert-LocalRemoteAccess
+  $profile=Get-LocalComputeProfile
+  if ($profile -cnotin @('light','balanced','performance')) { throw 'MAX3_LAB_COMPUTE_DISABLED' }
+  Assert-OllamaCloudDisabled
+  $reply=Send-CompanionLabHttp '/api/computer/v1/commands' 'GET' $null 5
+  if ($reply -isnot [pscustomobject] -or $reply.ok -isnot [bool] -or !$reply.ok -or
+      $reply.halted -isnot [bool] -or $reply.halted -or $null -eq $reply.PSObject.Properties['command']) {
+    throw 'MAX3_LAB_COMMAND_ENVELOPE_INVALID'
+  }
+  $command=$reply.command
+  if ($null -eq $command) { return }
+  if ($command -isnot [pscustomobject] -or $command.id -isnot [string] -or
+      $command.id -cnotmatch '\A[A-Za-z0-9._~-]{1,128}\z') { throw 'MAX3_LAB_COMMAND_ID_INVALID' }
+  Assert-CompanionLabPlan $command.plan
+  $step=$command.plan.steps[0]
+  $p=$step.payload
+  if ($step.action -isnot [string] -or $step.action -cne 'sovereignty.ai.invoke' -or
+      $p.model -isnot [string] -or $p.model -cne 'mimo-v2.6:9b-q4_K_M' -or
+      $p.model_digest -isnot [string] -or $p.model_digest -cne $ctx.MimoDigest -or
+      $p.local_only -isnot [bool] -or !$p.local_only -or
+      $p.required_compute_profile -isnot [string] -or $p.required_compute_profile -cne $profile -or
+      $p.max3_worker_sha -isnot [string] -or $p.max3_worker_sha -cne $ctx.CommandBinding.source_sha -or
+      $p.max3_base_sha -isnot [string] -or $p.max3_base_sha -cnotmatch '\A[0-9a-f]{40}\z' -or
+      $p.max3_job_id -isnot [string] -or [string]::IsNullOrWhiteSpace($p.max3_job_id) -or
+      $p.max3_roadmap_id -isnot [string] -or [string]::IsNullOrWhiteSpace($p.max3_roadmap_id) -or
+      $p.owner_inference_deadline_ms -isnot [long] -or $p.owner_inference_deadline_ms -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -or
+      $p.messages -isnot [array] -or $p.messages.Count -ne 1 -or
+      $p.messages[0].role -isnot [string] -or $p.messages[0].role -cne 'user' -or
+      $p.messages[0].content -isnot [string] -or [string]::IsNullOrWhiteSpace($p.messages[0].content) -or
+      $p.messages[0].content.Length -gt 12000) {
+    throw 'MAX3_LAB_MIMO_PLAN_REFUSED'
+  }
+  Assert-ActiveRemoteCommand $command.id
+  Process-Command $command
+}
