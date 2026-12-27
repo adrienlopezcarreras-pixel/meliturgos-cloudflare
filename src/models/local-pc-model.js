@@ -102,13 +102,14 @@ function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
         || (out.done_reason != null && typeof out.done_reason !== 'string')
         || out.error) return invalid;
     const reason = String(out.done_reason || '').trim().toLowerCase();
+    if (pinCoder && (out.done !== true || !reason)) return invalid;
     // Older background receipts supply only eval_count. A hit on num_predict
     // without an explicit stop must not certify an unfinished patch.
     const truncated = isTruncationFinishReason(reason) || (!reason && out.eval_count >= LOCAL_PREDICT);
     if (reason && reason !== 'stop' && !truncated) return invalid;
     const text = visibleLocalAnswer(fromBase64Utf8(out.text_b64));
     if (!text) return { ok:false, code:'LOCAL_MODEL_EMPTY' };
-    if (truncated && !interactive) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
+    if (truncated && (!interactive || pinCoder)) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
     return { ok:true, text, model:'pc:' + (out.model || model), ...(truncated ? {truncated:true} : {}) };
   } catch { return invalid; }
 }
@@ -164,7 +165,7 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
       ]),
       "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
       "$t=[string]$r.message.content",
-      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
+      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (pinCoder ? ";done=$r.done;done_reason=[string]$r.done_reason" : interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
     ].join('\n');
   };
   let command = '';
