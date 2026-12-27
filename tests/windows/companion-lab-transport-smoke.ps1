@@ -132,5 +132,9 @@ foreach ($invalid in @('[{"ok":true,"permitted":true}]', '[]', 'null', 'true', '
 # Do not change the response behavior of other laboratory endpoints.
 $parsed = Convert-CompanionLabResponse '/api/computer/v1/commands' '{"commands":[]}'
 Assert-Test ($null -ne $parsed.PSObject.Properties['commands']) 'commands response unchanged'
+$workerTokens=$null;$workerErrors=$null
+$null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\..\scripts\max3-lab-start-worker.ps1'),[ref]$workerTokens,[ref]$workerErrors)
+Assert-Test ($workerErrors.Count -eq 0) ('worker launcher parse: '+($workerErrors|ForEach-Object {$_.Message}|Out-String))
+Write-Output 'MAX3_LAB_WORKER_LAUNCHER_PARSE_OK'
 Write-Output 'COMPANION_LAB_AUTHORITY_ENVELOPE_OK'
 Write-Output 'COMPANION_LAB_TRANSPORT_OK'

@@ -6,7 +6,7 @@ import {roadmapCodeMissionContext,roadmapCodeMissionGoal} from '../src/evolution
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
 import {planSha256} from '../src/portability/atomic-dispatch.mjs';
 import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
-import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
+import {createPinnedLabCommandWorker} from '../scripts/max3-lab-command-worker.mjs';
 import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {randomBytes,generateKeyPairSync,createHash,sign} from 'node:crypto';
 import {LAB_LAUNCH_APPROVAL_SCHEMA,labLaunchApprovalTranscript,LAB_LAUNCH_APPROVAL_TABLE_SQL,verifyLabLaunchApproval,reserveLabLaunchApproval} from '../scripts/max3-lab-owner-approval.mjs';
@@ -77,7 +77,7 @@ async function assertRevokedPortClosed(){
    const socket=createConnection({host:'127.0.0.1',port:17693});
    const timer=setTimeout(()=>{socket.destroy();reject(new Error('MAX3_STOP_PROBE_TIMEOUT'));},500);
    socket.once('connect',()=>{clearTimeout(timer);socket.destroy();resolve(false);});
-   socket.once('error',error=>{clearTimeout(timer);if(error.code==='ECONNREFUSED')resolve(true);else reject(error);});
+   socket.once('error',error=>{clearTimeout(timer);if(error.code==='ECONNREFUSED')resolve(true);else if(error.code==='ECONNRESET')resolve(false);else reject(error);});
   });
   if(closed)return;
   await delay(25);
@@ -197,7 +197,19 @@ export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
  return exercisePersistentCommandHttp(binding, async ({db,...options},databasePath)=>{
   const row=await db.prepare("SELECT id,plan_json FROM computer_commands WHERE status='PENDING'").first();
   const owner=makeFixtureLaunchApproval(binding,publicKeySha256,row.id,row.plan_json,{},options.secret);
-  return createAuthenticatedNativeLabCommandListener({...options,databasePath,publicKeyPem,publicKeySha256,...owner});
+  const manifestBytes=Buffer.from(JSON.stringify({schema:'mel.max3.lab-worker-launch.v1',binding,databasePath,
+    approval:owner.approval,ownerPublicKeyPem:owner.ownerPublicKeyPem,supervisorPublicKeyPem:publicKeyPem}),'utf8');
+  const worker=await createPinnedLabCommandWorker({manifestBytes,manifestSha256:createHash('sha256').update(manifestBytes).digest('hex'),
+    ownerPublicKeySha256:owner.ownerPublicKeySha256,supervisorPublicKeySha256:publicKeySha256,secret:options.secret});
+  return {start:worker.start,async stop(){
+    await worker.stop();
+    const receipt=await worker.receipt();
+    assert.equal(receipt.command_id,row.id);
+    assert.equal(receipt.plan_sha256,owner.approval.plan_sha256);
+    assert.equal(receipt.status,'SUCCEEDED');
+    assert.match(receipt.result_sha256,/^[a-f0-9]{64}$/);
+    console.log('MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK');
+  }};
  },true);
 }
 

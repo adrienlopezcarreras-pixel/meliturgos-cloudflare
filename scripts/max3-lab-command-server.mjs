@@ -24,6 +24,8 @@ function createListener(options={},onClose=()=>{}){
   const nativeAdmission=options.supervisorAdmitted;
   if(typeof nativeAdmission!=='function')throw new Error('MAX3_LAB_SUPERVISOR_REQUIRED');
   let state='NEW', binding=null, closing=null, watchdog=null;
+  let notifyStopped;
+  const stopped=new Promise(resolve=>{notifyStopped=resolve;});
   const live=()=>state==='STARTING'||state==='LISTENING';
   // A non-responsive cross-account admission channel cannot indefinitely
   // authorize the listener or prevent fail-closed startup. Late results
@@ -102,9 +104,10 @@ function createListener(options={},onClose=()=>{}){
       }finally{onClose();}
 
     })();
+    closing.then(()=>notifyStopped(true),()=>notifyStopped(false));
     return closing;
   }
-  return Object.freeze({start,stop});
+  return Object.freeze({start,stop,whenStopped:()=>stopped});
 }
 
 // The injected adapter remains available only as a composition primitive for
