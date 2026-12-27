@@ -1727,22 +1727,42 @@ function syncCycleFeedback(wd,control,resetEpoch){
 }
 // A layout change can expose another button for the same operation.
 const pendingAutonomyActions=new Set();
+function ownerPauseReceipt(reply,reason){
+ const c=reply?.control;
+ return reply?.ok===true&&c?.paused===true&&c.max_autonomy===false&&c.owner_stopped===true&&
+  c.source==='owner-ui'&&c.reason===(reason||'owner-emergency-stop')&&
+  Number.isSafeInteger(c.updated_at)&&c.updated_at>0&&Number.isSafeInteger(c.owner_control_version)&&c.owner_control_version>0;
+}
+function ownerPauseFeedback(reply,observed){
+ const current=observed?.control,receipt=reply.control;
+ if(observed?.ok!==true||typeof current?.paused!=='boolean'||typeof current?.max_autonomy!=='boolean')
+  return 'Mise en pause : reçu serveur confirmé ; état actuel non confirmé. Arrêt physique non confirmé.';
+ if(current.paused!==true||current.max_autonomy!==false||current.owner_stopped!==true||current.updated_at!==receipt.updated_at||current.owner_control_version!==receipt.owner_control_version)
+  return 'Mise en pause : reçu serveur confirmé ; contrôle modifié depuis le reçu. Arrêt physique non confirmé.';
+ return 'Mise en pause : STOP propriétaire confirmé côté serveur. Arrêt physique non confirmé.';
+}
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
   if(!button||pendingAutonomyActions.has(url))return null;
   pendingAutonomyActions.add(url);
-  const previous=button.textContent;
+  const previous=button.textContent,isPause=url==='/api/gen2/autonomy/pause';
   button.disabled=true;button.textContent='…';if(feedback)feedback.textContent=label+'…';
   try{
     const d=await jfetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});
-    renderAutonomy(d?.state||d);
+    if(isPause){
+      if(!ownerPauseReceipt(d,body?.reason))throw Error('Reçu STOP non vérifié');
+      // The write receipt is not a full, current launch snapshot. Never arm
+      // resume from it before the authenticated readback.
+      renderAutonomy({ok:false,control:d.control});
+    }else renderAutonomy(d?.state||d);
     const observed=await reloadAutonomyAfterAction();
-    if(d?.tick?.status==='MISSION_STOP_REQUESTED'){if(feedback)feedback.textContent=label+' : demande enregistrée ; arrêt du Companion et mise à jour de la mission en attente de confirmation.';
+    if(isPause){if(feedback)feedback.textContent=ownerPauseFeedback(d,observed);
+    }else if(d?.tick?.status==='MISSION_STOP_REQUESTED'){if(feedback)feedback.textContent=label+' : demande enregistrée ; arrêt du Companion et mise à jour de la mission en attente de confirmation.';
     }else if(String(url).includes('/api/gen2/autonomy/tick')||d?.mission_request==='RUNTIME_TICK'){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
       if(typeof rememberCycleFeedback==='function')rememberCycleFeedback(feedback,observed);
     }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
   }catch(e){
     await reloadAutonomyAfterAction();
-    if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}
+    if(feedback){feedback.textContent=isPause?'Mise en pause : demande non confirmée · '+e.message:label+' : '+e.message;feedback.title=feedback.textContent}
     throw e;
   }finally{
     pendingAutonomyActions.delete(url);

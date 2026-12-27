@@ -53,7 +53,7 @@ test('desktop and mobile share one pending cycle while owner pause stays indepen
     qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({control:{paused:true}}),
     jfetch:async url=>{
       calls.push(url);
-      return url.endsWith('/tick')?tick:{control:{paused:true}};
+      return url.endsWith('/tick')?tick:{ok:true,control:{paused:true,max_autonomy:false,owner_stopped:true,source:'owner-ui',reason:'owner-emergency-stop',updated_at:1,owner_control_version:1}};
     },
   });
   const cycle='/api/gen2/autonomy/tick',pause='/api/gen2/autonomy/pause';
@@ -213,4 +213,28 @@ test('full-state reader never authorizes a fallback and displays the loss of bot
   response=async()=>full;
   assert.equal(await load.reloadAutonomyAfterAction(),full);
   assert.equal(note.dataset.observation,'confirmed');
+});
+
+test('owner STOP needs an exact write receipt and authenticated current control, never claims a physical stop',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=source.indexOf('const pendingAutonomyActions='),end=source.indexOf('function renderPcMode(',start);
+  const control={paused:true,max_autonomy:false,owner_stopped:true,source:'owner-ui',reason:'owner-control-center-pause',updated_at:123,owner_control_version:123};
+  let reply={ok:true,control},observed={ok:true,control},rendered=[];
+  const action=runInNewContext(source.slice(start,end)+'\nautonomyAction',{
+    qs:()=>null,renderAutonomy:d=>rendered.push(d),reloadAutonomyAfterAction:async()=>observed,jfetch:async()=>reply,
+  });
+  const button={id:'melFullStop',textContent:'Mettre MEL en pause'},feedback={},body={reason:control.reason};
+  const invoke=()=>action(button,'/api/gen2/autonomy/pause',body,'Mise en pause',feedback);
+  await invoke();
+  assert.match(feedback.textContent,/STOP propriétaire confirmé côté serveur/);
+  assert.match(feedback.textContent,/Arrêt physique non confirmé/);
+  assert.equal(rendered[0].ok,false,'write response must not arm resume');
+  for(const patch of [{ok:false},{control:{...control,owner_stopped:false}},{control:{...control,reason:'other'}},{control:{...control,updated_at:null}},{control:{...control,max_autonomy:true}}]){
+    reply={ok:true,control,...patch};
+    await assert.rejects(invoke(),/Reçu STOP non vérifié/);assert.match(feedback.textContent,/demande non confirmée/);
+  }
+  reply={ok:true,control};observed=null;await invoke();
+  assert.match(feedback.textContent,/état actuel non confirmé/);
+  observed={ok:true,control:{...control,updated_at:124}};await invoke();
+  assert.match(feedback.textContent,/contrôle modifié depuis le reçu/);
 });

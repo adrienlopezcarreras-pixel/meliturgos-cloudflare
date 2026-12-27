@@ -34,6 +34,8 @@ const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 let refuseAutonomyReads=false;
+let pauseAuditDB=null,pauseAuditArm=null;
+const pauseAuditReplies=[];
 let holdArchivePreview=false;
 let memoryAuditDB=null;
 let terminalAuditDB=null;
@@ -93,6 +95,21 @@ try{
     watchAuditApprovalArm.delete(data.fingerprint);scopedWatchOperation='WATCH_LOCAL_APPROVAL_WRITE';
    }
    if(scopedWatchOperation)traffic.operation_class=scopedWatchOperation;
+   let scopedPauseOperation=pauseAuditDB&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(req.url)?'AUTONOMY_LOCAL_READ':null;
+   if(req.method==='POST'&&path==='/api/gen2/autonomy/pause'){
+    let data=null;try{data=JSON.parse(body.toString('utf8'))}catch{}
+    const control=pauseAuditDB&&pauseAuditArm?await readAutonomyControl(pauseAuditDB):null;
+    if(!pauseAuditDB||!pauseAuditArm||req.url!==path||!data||Object.keys(data).length!==1||data.reason!==pauseAuditArm||
+       !['owner-control-center-pause','owner-mobile-standby'].includes(data.reason)||
+       control?.paused!==false||control.max_autonomy!==false||control.owner_stopped===true){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_OWNER_PAUSE_DENIED');return;
+    }
+    pauseAuditArm=null;scopedPauseOperation='AUTONOMY_LOCAL_PAUSE_WRITE';
+    // The mobile scenario starts with both reads unavailable; the actual
+    // write must not depend on them, and readback becomes available afterwards.
+    refuseAutonomyReads=false;
+   }
+   if(scopedPauseOperation)traffic.operation_class=scopedPauseOperation;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -127,7 +144,12 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedPauseOperation==='AUTONOMY_LOCAL_PAUSE_WRITE'){
+    const d=await result.clone().json(),c=d.control;
+    pauseAuditReplies.push({status:result.status,ok:d.ok,paused:c?.paused,max:c?.max_autonomy,ownerStopped:c?.owner_stopped,
+     source:c?.source,reason:c?.reason,updated_at:c?.updated_at,owner_control_version:c?.owner_control_version});
+   }
    if(scopedWatchOperation==='WATCH_LOCAL_READ'&&result.status===200)watchAuditReads.push(await result.clone().json());
    if(scopedWatchOperation==='WATCH_LOCAL_APPROVAL_WRITE'){
     const d=await result.clone().json();
@@ -694,6 +716,57 @@ try{
     await navigateAuditDocument({send,evaluate,pause});
     await pause(350);
    }
+   // Two independent disposable DBs, no engine binding and no actual jobs.
+   // First verify normal desktop STOP, then mobile STOP despite failed reads.
+   for(const [id,width,reason,unknown,feedbackId] of [
+    ['melFullStop',1440,'owner-control-center-pause',false,'melFullFeedback'],
+    ['mobilePauseAutonomy',390,'owner-mobile-standby',true,'mobileAutonomyFeedback'],
+   ]){
+    pauseAuditDB=sqliteD1();
+    try{
+     await migrate(pauseAuditDB);
+     await setAutonomyControl(pauseAuditDB,{paused:false,max_autonomy:false,source:'owner-ui'});
+     const before=await readAutonomyControl(pauseAuditDB);
+     if(before.paused!==false||before.max_autonomy!==false||before.owner_stopped===true)throw Error('LOCAL_AUDIT_STOP_FIXTURE_NOT_READY');
+     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+     refuseAutonomyReads=unknown;if(unknown)refusedAutonomyReads.clear();
+     await navigateAuditDocument({send,evaluate,pause});
+     let overviewReached=true;
+     if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+      overviewReached=await pointerClick('#mobileMoreNav')&&await pointerClick('#mobileMoreMenu [data-jump="overview"]')&&await evaluate("document.querySelector('.view.active')?.dataset.panel==='overview'");
+     }
+     let ready=false;
+     for(let i=0;i<120;i++){
+      ready=await evaluate(`(()=>{const b=document.getElementById(${JSON.stringify(id)}),note=document.querySelector('#autonomyNote');return b?.getClientRects().length>0&&!b.disabled&&b.textContent==='Mettre MEL en pause'&&note?.dataset.observation===${JSON.stringify(unknown?'unavailable':'confirmed')}})()`);
+      if(ready&&(!unknown||refusedAutonomyReads.size===2))break;
+      await pause(50);
+     }
+     const initialUnknown=unknown?refusedAutonomyReads.size===2:true;
+     const start=navigationTraffic.length,completed=requests.length,receiptStart=pauseAuditReplies.length;
+     pauseAuditArm=reason;
+     const clicked=overviewReached&&ready&&initialUnknown&&await pointerClick('#'+id);
+     for(let i=0;i<120;i++){
+      if(pauseAuditReplies.length>receiptStart&&await evaluate(`document.getElementById(${JSON.stringify(feedbackId)})?.textContent.includes('Arrêt physique non confirmé')`))break;
+      await pause(50);
+     }
+     const receipt=pauseAuditReplies.slice(receiptStart),after=await readAutonomyControl(pauseAuditDB);
+     const exact=receipt.length===1&&receipt[0].status===200&&receipt[0].ok===true&&receipt[0].paused===true&&receipt[0].max===false&&receipt[0].ownerStopped===true&&
+      receipt[0].source==='owner-ui'&&receipt[0].reason===reason&&after.paused===true&&after.max_autonomy===false&&after.owner_stopped===true&&after.source==='owner-ui'&&after.reason===reason&&
+      after.updated_at===receipt[0].updated_at&&after.owner_control_version===receipt[0].owner_control_version&&after.updated_at>before.updated_at;
+     const jobs=(await pauseAuditDB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
+     const ui=await evaluate(`(()=>({feedback:document.getElementById(${JSON.stringify(feedbackId)})?.textContent,read:document.querySelector('#autonomyNote')?.dataset.observation,paused:document.querySelector('#autonomyBadge')?.textContent==='PAUSE',starts:['melFullCycle','mobileStartCycle'].every(x=>document.getElementById(x)?.disabled),stops:['melFullStop','mobilePauseAutonomy'].every(x=>document.getElementById(x)?.textContent==='Reprendre MEL')}))()`);
+     const observed=ui.feedback?.includes('STOP propriétaire confirmé côté serveur')&&ui.feedback?.includes('Arrêt physique non confirmé')&&ui.read==='confirmed'&&ui.paused&&ui.starts&&ui.stops;
+     const writes=requests.slice(completed).filter(r=>r.method==='POST'),reads=requests.slice(completed).filter(r=>r.method==='GET'&&r.path==='/api/gen2/autonomy/state'&&r.status===200&&r.operation_class==='AUTONOMY_LOCAL_READ').length;
+     const risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','AUTONOMY_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='AUTONOMY_LOCAL_PAUSE_WRITE'))).length;
+     const control=snapshot.controls.filter(c=>c.id===id&&c.tag==='BUTTON');
+     const passed=control.length===1&&ready&&initialUnknown&&clicked&&exact&&jobs===0&&observed&&writes.length===1&&writes[0].status===200&&writes[0].operation_class==='AUTONOMY_LOCAL_PAUSE_WRITE'&&reads>0&&risk===0&&pauseAuditArm===null;
+     const evidence=JSON.stringify({overviewReached,ready,initialUnknown,clicked,exact,jobs,observed,writes:writes.map(r=>r.status),reads,risk,ui});
+     record(path,'autonomy:owner-stop:'+id,'real pointer, scoped authenticated SQLite STOP and full readback','Owner STOP persisted; starts disabled; no job, cycle, resume or physical stop certified',evidence,passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(control[0],passed,'Real isolated STOP and readback only; no physical stop or resume certified',evidence);
+    }finally{pauseAuditArm=null;refuseAutonomyReads=false;pauseAuditDB.close();pauseAuditDB=null;}
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});await pause(350);
    const modeStart=navigationTraffic.length;
    const modeOpened=await pointerClick('#melModeSwitcher');
    const menuOpen=await evaluate("document.querySelector('.mel-mode-switch').open");
@@ -1752,7 +1825,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);
