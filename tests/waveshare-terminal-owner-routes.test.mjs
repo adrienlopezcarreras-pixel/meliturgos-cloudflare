@@ -92,3 +92,21 @@ test('USB installer refuses an OTA-only manifest before opening firmware', async
   assert.equal((await response.json()).code, 'FIRMWARE_NOT_PUBLISHED');
   assert.equal(downloaded, false, 'OTA application must never be opened for USB flashing');
 });
+
+test('owner registry never reports future, missing, stale or revoked heartbeats as online',async()=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const db=sqliteD1(),auth='Basic '+Buffer.from('owner:secret').toString('base64');
+  const status=()=>maybeHandleWaveshareTerminalApi(new Request('https://mel.test/api/device/v1/status',{headers:{authorization:auth}}),{...env,DB:db});
+  try{
+    await status();
+    const now=Date.now();
+    for(const [id,seen,revoked] of [['fresh',now-500,null],['future',now+120000,null],['stale',now-120000,null],['revoked',now-500,now],['missing',0,null]])
+      await db.prepare('INSERT INTO device_tokens(device_id,token_hash,model,created_at,last_seen_at,revoked_at) VALUES(?,?,?,?,?,?)').bind(id,'fixture','fixture',now-240000,seen,revoked).run();
+    const before=(await db.prepare('SELECT * FROM device_tokens ORDER BY device_id').all()).results;
+    const r=await status();assert.equal(r.status,200);
+    const data=await r.json();assert.equal(data.ok,true);
+    assert.deepEqual(Object.fromEntries(data.devices.map(d=>[d.device_id,d.online])),{future:false,fresh:true,revoked:false,stale:false,missing:false});
+    assert.equal(data.devices.find(d=>d.device_id==='revoked').revoked,true);
+    assert.deepEqual((await db.prepare('SELECT * FROM device_tokens ORDER BY device_id').all()).results,before);
+  }finally{db.close();}
+});

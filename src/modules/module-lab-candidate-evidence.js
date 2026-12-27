@@ -95,7 +95,7 @@ async function readCandidate(reader,proof,plan,signal){
     const file=await reader.read(entry.path);
     signal?.throwIfAborted();
     if(file?.path!==entry.path||file.repository!==proof.repository||file.branch!==proof.branch||
-      file.partial===true||(file.source_ref!=null&&file.source_ref!==proof.candidate_sha)||
+      file.partial===true||file.source_ref!==proof.candidate_sha||
       typeof file.content!=='string'||typeof file.sha!=='string'||!SHA.test(file.sha))fail('CANDIDATE_BLOB_INVALID');
     const data=enc.encode(file.content);
     if(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data)!==file.content)fail('CANDIDATE_BLOB_INVALID');
@@ -217,6 +217,9 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
   const plan=await loadPlan(admission,row,signal);
   const {changedPaths,candidateFiles}=await readCandidate(reader,p,plan,signal);
   const reports=await verifyReports(store,p,plan,changedPaths,signal);
+  // Finish all asynchronous digest work before the final trust, receipt,
+  // abort and expiry fences; do not yield again after checking them.
+  const proofSha=await hash(bytes);
   signal?.throwIfAborted();
   // The grant is mutable by its independent custodian; do not certify a
   // withdrawn or replaced envelope using its previously read bytes.
@@ -231,7 +234,7 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
   signal?.throwIfAborted();checkTime(p);
   return {status:'CANDIDATE_EVIDENCE_VERIFIED_RELEASE_UNPROVEN',grant_id:grantId,module_id:p.module_id,
     source_sha:p.source_sha,candidate_sha:p.candidate_sha,candidate_digest:p.candidate_digest,
-    plan_sha256:p.plan_sha256,proof_sha256:await hash(bytes),reports,
+    plan_sha256:p.plan_sha256,proof_sha256:proofSha,reports,
     owner:p.owner,repository:p.repository,branch:p.branch,
     admission_key_sha256:row.key_sha256,qualification_key_sha256:keySha,
     admission_proof_sha256:row.proof_sha256,generation_control_sha256:row.owner_control_sha256,

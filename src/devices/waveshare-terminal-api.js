@@ -243,7 +243,8 @@ async function ownerStatus(request, env) {
     model: row.model,
     paired_at: Number(row.created_at || 0),
     last_seen_at: Number(row.last_seen_at || 0),
-    online: row.revoked_at == null && now - Number(row.last_seen_at || 0) < 30000,
+    online: row.revoked_at == null && Number.isFinite(Number(row.last_seen_at)) &&
+      Number(row.last_seen_at) > 0 && Number(row.last_seen_at) <= now && now - Number(row.last_seen_at) < 30000,
     revoked: row.revoked_at != null,
     status: (() => { try { return JSON.parse(row.payload_json || "{}"); } catch { return {}; } })()
   }));

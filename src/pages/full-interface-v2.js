@@ -1,5 +1,5 @@
 import { ACTION_RECEIPT_RUNTIME } from './action-receipt-runtime.js';
-import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation } from './professor-diagnostic-labels.js';
+import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation, shardVaultStatusPresentation } from './professor-diagnostic-labels.js';
 import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
@@ -1293,7 +1293,13 @@ async function loadChatGPTImportStatus(){
     return null;
   }
 }
-async function loadShardVaultStatus(){try{const d=await jfetch('/api/gen2/shardvault/status');const state=qs('#shardVaultState');if(state){state.textContent=d.ok?'ACTIF':(d.status||'À VÉRIFIER');state.className='tag '+(d.ok?'good':'warn')}const selected=Array.isArray(d.selected_endpoints)?d.selected_endpoints:[];qs('#shardVaultOut').textContent='Sauvegardes réelles : '+selected.length+' cible(s) mémoire · code GitHub '+(d.code_survival?.repository?'identifié':'à vérifier')+' · copie R2 '+(d.code_survival?.status||'—')+'\\nExploration Internet : ouvre ShardVault pour lancer une recherche complète.\\n'+JSON.stringify({status:d.status,storage_mode:d.storage_mode,selected_endpoints:selected,code_survival:d.code_survival,health:d.health,scheme:d.scheme},null,2);return d}catch(e){const state=qs('#shardVaultState');if(state){state.textContent='ERREUR';state.className='tag bad'}qs('#shardVaultOut').textContent='ShardVault indisponible : '+e.message;return null}}
+${shardVaultStatusPresentation.toString()}
+async function loadShardVaultStatus(){try{
+ const d=await jfetch('/api/gen2/shardvault/status',{cache:'no-store'}),p=shardVaultStatusPresentation(d),state=qs('#shardVaultState');
+ if(state){state.textContent=p.label;state.className='tag '+p.kind}
+ const selected=p.available?d.selected_endpoints:null;
+ qs('#shardVaultOut').textContent='Cibles sélectionnées : '+(p.selectedCount??'—')+' · code GitHub '+(p.available&&d.code_survival?.repository?'identifié':'non vérifié')+' · copie R2 '+(p.available?d.code_survival?.status||'—':'—')+'\\nExploration Internet : ouvre ShardVault pour lancer une recherche complète.\\n'+JSON.stringify({status:d.status,enabled:d.enabled,selected_endpoints:selected,storage_mode:p.available?d.storage_mode:null,code_survival:p.available?d.code_survival:null,health:p.healthVerified?d.health:null,scheme:p.available?d.scheme:null},null,2);return d
+ }catch(e){const state=qs('#shardVaultState');if(state){state.textContent='INDISPONIBLE';state.className='tag bad'}qs('#shardVaultOut').textContent='ShardVault indisponible : '+e.message;return null}}
 async function forceShardVaultSnapshot(){const btn=qs('#shardVaultSnapshot');btn.disabled=true;btn.textContent='Sauvegarde en cours…';qs('#shardVaultOut').textContent='Création immédiate du snapshot mémoire + copie du code…';try{const d=await jfetch('/api/gen2/shardvault/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});qs('#shardVaultOut').textContent='Sauvegarde créée · '+(d.snapshot_id||'snapshot')+' · '+(d.shards==null?'nombre de fragments indisponible':Number(d.shards).toLocaleString('fr-FR')+' fragments')+'\\n'+JSON.stringify(d,null,2);await loadShardVaultStatus();return d}catch(e){qs('#shardVaultOut').textContent='Sauvegarde échouée : '+e.message;throw e}finally{btn.disabled=false;btn.textContent='Sauvegarder maintenant'}}
 ${memoryStatusPresentation.toString()}
 async function loadMemory(){
@@ -2830,11 +2836,13 @@ qs('#computerScreen').onclick=async e=>{
 async function loadTerminal(){
   try{
     const d=await jfetch('/api/device/v1/status');
-    const devices=Array.isArray(d.devices)?d.devices:[];
+    if(d?.ok!==true||!Array.isArray(d.devices))throw Error('TERMINAL_STATUS_UNVERIFIED');
+    const devices=d.devices,active=devices.filter(x=>x.revoked===false);
+    const online=x=>x.revoked===false&&x.online===true;
     const state=qs('#terminalState');
-    state.textContent=devices.some(x=>x.online)?'EN LIGNE':devices.length?'APPAIRÉ':'EN ATTENTE';
-    state.className='tag '+(devices.some(x=>x.online)?'good':'warn');
-    qs('#terminalDevices').innerHTML=devices.length?devices.map(x=>'<div class="skill"><div class="skill-head"><div><strong>'+esc(x.status?.name||x.device_id)+'</strong><div class="muted">'+esc(x.device_id)+' · '+esc(x.model)+'</div></div><span class="tag '+(x.online?'good':'warn')+'">'+(x.online?'EN LIGNE':'HORS LIGNE')+'</span></div><div class="status-row"><span>Firmware</span><strong>'+esc(x.status?.firmware||'—')+'</strong></div><div class="status-row"><span>Protocole</span><strong>'+esc(x.status?.protocol_version||'—')+'</strong></div><div class="status-row"><span>Batterie</span><strong>'+(x.status?.battery==null?'—':esc(x.status.battery)+'%')+'</strong></div><div class="status-row"><span>Wi-Fi RSSI</span><strong>'+(x.status?.wifi_rssi==null?'—':esc(x.status.wifi_rssi)+' dBm')+'</strong></div><div class="status-row"><span>Dernier contact</span><strong>'+esc(fmtSeen(x.last_seen_at))+'</strong></div></div>').join(''):'<div class="muted">Aucun terminal appairé.</div>';
+    state.textContent=active.some(online)?'EN LIGNE':active.length?'APPAIRÉ':devices.length?'AUCUN TERMINAL ACTIF':'EN ATTENTE';
+    state.className='tag '+(active.some(online)?'good':'warn');
+    qs('#terminalDevices').innerHTML=devices.length?devices.map(x=>'<div class="skill"><div class="skill-head"><div><strong>'+esc(x.status?.name||x.device_id)+'</strong><div class="muted">'+esc(x.device_id)+' · '+esc(x.model)+'</div></div><span class="tag '+(online(x)?'good':'warn')+'">'+(x.revoked===true?'RÉVOQUÉ':online(x)?'EN LIGNE':'HORS LIGNE')+'</span></div><div class="status-row"><span>Firmware</span><strong>'+esc(x.status?.firmware||'—')+'</strong></div><div class="status-row"><span>Protocole</span><strong>'+esc(x.status?.protocol_version||'—')+'</strong></div><div class="status-row"><span>Batterie</span><strong>'+(x.status?.battery==null?'—':esc(x.status.battery)+'%')+'</strong></div><div class="status-row"><span>Wi-Fi RSSI</span><strong>'+(x.status?.wifi_rssi==null?'—':esc(x.status.wifi_rssi)+' dBm')+'</strong></div><div class="status-row"><span>Dernier contact</span><strong>'+esc(fmtSeen(x.last_seen_at))+'</strong></div></div>').join(''):'<div class="muted">Aucun terminal appairé.</div>';
     (qs('#terminalOut')||{}).textContent=JSON.stringify(d,null,2);
     return d;
   }catch(e){

@@ -52,6 +52,16 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
             WHEN json_extract(metadata, '$.engine_refresh_status') = 'RESTART_FAILED'
               AND json_extract(metadata, '$.engine_refresh_error') IN ('ENGINE_RESTART_UNCONFIRMED','MOTEUR_NON_DEMARRE')
               THEN 'restart_unconfirmed'
+            -- The native VIA downloader emits these exact machine codes, not
+            -- exception type prefixes. Classify them without exposing the code,
+            -- its numeric status, or any raw exception text.
+            WHEN json_extract(metadata, '$.engine_refresh_status') = 'FAILED'
+              AND json_extract(metadata, '$.engine_refresh_error') = 'ENGINE_DOWNLOAD_HTTP_404'
+              THEN 'distribution_unavailable'
+            WHEN json_extract(metadata, '$.engine_refresh_status') = 'FAILED'
+              AND (json_extract(metadata, '$.engine_refresh_error') = 'ENGINE_DOWNLOAD_TRANSPORT_FAILED'
+                OR json_extract(metadata, '$.engine_refresh_error') GLOB 'ENGINE_DOWNLOAD_HTTP_[1-5][0-9][0-9]')
+              THEN 'network_or_http'
             ELSE CASE
               CASE json_extract(metadata, '$.engine_refresh_status')
                 WHEN 'FAILED' THEN substr(json_extract(metadata, '$.engine_refresh_error'),1,
@@ -178,7 +188,7 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
               ...(['FAILED','RESTART_FAILED'].includes(row.engine_refresh_status) &&
                 ['network_or_http','access_denied','storage_or_io','path_unavailable',
                   'cryptographic_failure','security_denied','timeout','native_operation',
-                  'operation_failure','restart_unconfirmed','unclassified'].includes(row.engine_refresh_error_category)
+                  'operation_failure','restart_unconfirmed','distribution_unavailable','unclassified'].includes(row.engine_refresh_error_category)
                 ? { engine_refresh_error_category: row.engine_refresh_error_category } : {}) } : {}) } : {}),
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})

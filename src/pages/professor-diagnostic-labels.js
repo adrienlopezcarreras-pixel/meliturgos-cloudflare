@@ -27,3 +27,27 @@ export function memoryStatusPresentation(data){
  return {...data,counts_verified:verified,memory_count:verified?data.memory_count:null,
   archive_count:verified?data.archive_count:null,conversation_count:verified?data.conversation_count:null};
 }
+
+// A successful HTTP/JSON read is not proof of a recoverable backup.
+// Missing inventory is unknown, not an observed zero, and configuration alone
+// cannot confer a positive health badge.
+export function shardVaultStatusPresentation(data){
+ const unavailable={available:false,kind:'warn',label:'NON VÉRIFIÉ',selectedCount:null,externalCount:null,healthVerified:false,recoverable:null};
+ if(data?.ok===true&&data?.enabled===false&&data?.status==='DISABLED')return {...unavailable,label:'DÉSACTIVÉ'};
+ if(data?.ok!==true||data?.enabled!==true){
+  const label=data?.status==='CONFIG_MISSING'?'CONFIGURATION MANQUANTE':data?.status==='CONFIG_INVALID'?'CONFIGURATION INVALIDE':data?.status==='ERROR'?'ERREUR':'NON VÉRIFIÉ';
+  return {...unavailable,label,kind:label==='ERREUR'?'bad':'warn'};
+ }
+ if(!['NO_SNAPSHOT','ONLINE'].includes(data.status)||!Array.isArray(data.selected_endpoints))return unavailable;
+ const selected=data.selected_endpoints;
+ if(selected.some(e=>!e||typeof e.id!=='string'||!e.id||typeof e.backend!=='string')||new Set(selected.map(e=>e.id)).size!==selected.length)return unavailable;
+ const present={...unavailable,available:true,selectedCount:selected.length};
+ if(data.status==='NO_SNAPSHOT')return {...present,label:'AUCUN SNAPSHOT'};
+ const externalCount=selected.filter(e=>e.backend==='http'&&e.active===true).length;
+ const h=data.health,counts=[h?.healthy_shards,h?.total_shards,h?.data_shards];
+ const healthVerified=typeof data.latest?.snapshot_id==='string'&&data.latest.snapshot_id.length>0&&
+  counts.every(n=>Number.isSafeInteger(n)&&n>=0)&&h.data_shards>0&&h.data_shards<=h.total_shards&&h.healthy_shards<=h.total_shards&&
+  typeof h.recoverable==='boolean'&&h.recoverable===(h.healthy_shards>=h.data_shards);
+ if(!healthVerified)return {...present,label:'RÉCUPÉRATION NON VÉRIFIÉE',externalCount};
+ return {...present,label:h.recoverable?'RÉCUPÉRABLE':'DÉGRADÉ',kind:h.recoverable?'good':'bad',externalCount,healthVerified,recoverable:h.recoverable};
+}

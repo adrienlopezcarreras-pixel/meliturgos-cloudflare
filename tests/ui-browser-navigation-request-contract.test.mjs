@@ -390,3 +390,24 @@ test('memory counts distinguish absent or malformed evidence from verified zero;
  for(const delta of [{observed:false},{unchanged:false},{controls:[control,control]},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[]}])
   assert.equal(localMemoryPortableReceipt({...receipt,...delta}).passed,false);
 });
+
+test('terminal receipt permits only exact SQL status read with unchanged rows',async()=>{
+ const {localTerminalOperation,localTerminalReceipt}=await import('../scripts/ui-browser-checks.mjs');
+ assert.equal(localTerminalOperation('GET','/api/device/v1/status'),'TERMINAL_LOCAL_READ');
+ for(const [method,path] of [['POST','/api/device/v1/status'],['GET','/api/device/v1/status?x=1'],['GET','/api/device/v1/pair-code']])assert.equal(localTerminalOperation(method,path),null);
+ const read={method:'GET',path:'/api/device/v1/status',operation_class:'TERMINAL_LOCAL_READ',status:200};
+ const valid={controls:[{id:'terminalRefresh',tag:'BUTTON',panel:'terminal',disabled:false}],clicked:true,observed:true,unchanged:true,traffic:[read],completed:[read]};
+ assert.equal(localTerminalReceipt(valid).passed,true);
+ for(const patch of [{unchanged:false},{observed:false},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[{...read,status:503}]},{controls:[]}])assert.equal(localTerminalReceipt({...valid,...patch}).passed,false);
+});
+
+test('ShardVault refresh receipt requires two actual distinct fail-closed statuses and no command',async()=>{
+ const {localShardVaultOperation,localShardVaultReceipt}=await import('../scripts/ui-browser-checks.mjs');
+ assert.equal(localShardVaultOperation('GET','/api/gen2/shardvault/status'),'SHARDVAULT_LOCAL_STATUS_READ');
+ assert.equal(localShardVaultOperation('POST','/api/gen2/shardvault/status'),null);
+ assert.equal(localShardVaultOperation('GET','/api/gen2/shardvault/status?refresh=1'),null);
+ const read={method:'GET',path:'/api/gen2/shardvault/status',operation_class:'SHARDVAULT_LOCAL_STATUS_READ',status:200};
+ const valid={controls:[{id:'shardVaultRefresh',tag:'BUTTON',panel:'memory',disabled:false}],id:'shardVaultRefresh',observations:['DISABLED','CONFIG_MISSING'].map(status=>({status,clicked:true,exact:true})),traffic:[read,read],completed:[read,read]};
+ assert.equal(localShardVaultReceipt(valid).passed,true);
+ for(const patch of [{observations:[valid.observations[0],valid.observations[0]]},{traffic:[read,read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[read]},{controls:[]}])assert.equal(localShardVaultReceipt({...valid,...patch}).passed,false);
+});

@@ -1,6 +1,8 @@
 // deployment trigger: ShardVault dashboard
 import { getShardVaultStatus, searchAutonomousShardVaultRepositories, runShardVaultCycle, setPreferredShardVaultEndpoint, activateValidatedShardVaultEndpoint, syncShardVaultCodeExternally, verifyShardVaultCodeReconstruction, storeCriticalCodeBundle, bootstrapIsolatedShardVaultSnapshot } from '../continuity/shardvault-runtime.js';
 
+import { shardVaultStatusPresentation } from './professor-diagnostic-labels.js';
+
 function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
 function page(){
@@ -96,30 +98,32 @@ function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
  $('results').innerHTML='<h3>Sources Internet parcourues</h3>'+(sources||'<div class="muted">Aucune source chargée.</div>')+'<h3>Nouvelles pistes trouvées</h3>'+(leads||'<div class="muted">Aucune piste générique.</div>')+'<h3>Cibles compatibles retenues</h3>'+sel+'<h3>Rejets techniques</h3>'+(rej||'<div class="muted">Aucun rejet.</div>');
  bindPreferenceButtons();
 }
+${shardVaultStatusPresentation.toString()}
 async function load(){
  $('refresh').disabled=true;
  try{
   const r=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}),d=await r.json();
-  const h=d.health||{},s=d.scheme||{};
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const p=shardVaultStatusPresentation(d),h=p.healthVerified?d.health:{},s=p.available?d.scheme||{}:{};
   $('summary').innerHTML=[
-   card('État',d.status||'—',d.ok?'ok':'bad'),
-   card('Fragments sains',h.healthy_shards!=null?fmt(h.healthy_shards)+' / '+fmt(h.total_shards):'—',h.recoverable===false?'bad':'ok'),
+   card('État',p.label,p.kind==='good'?'ok':p.kind),
+   card('Fragments sains',p.healthVerified?fmt(h.healthy_shards)+' / '+fmt(h.total_shards):'—',p.healthVerified?(p.recoverable?'ok':'bad'):'warn'),
    card('Seuil de récupération',s.data_shards!=null?fmt(s.data_shards)+' / '+fmt(s.total_shards):'—',''),
    card('Pertes tolérées',s.tolerated_losses!=null?fmt(s.tolerated_losses):'—','warn'),
-   card('Dépôts externes actifs',(d.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).length+' / 7',(d.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).length>=7?'ok':'warn'),
-   card('Mode autonome',d.autonomous_enabled?'ACTIF':'INACTIF',d.autonomous_enabled?'ok':'warn')
+   card('Dépôts externes actifs',p.externalCount==null?'—':p.externalCount+' / 7',p.externalCount>=7?'ok':'warn'),
+   card('Mode autonome',p.available&&typeof d.autonomous_enabled==='boolean'?(d.autonomous_enabled?'ACTIF':'INACTIF'):'—',p.available&&d.autonomous_enabled===true?'ok':'warn')
   ].join('');
-  const l=d.latest;
-  $('snapshotInfo').innerHTML=l?'<div class="row"><span>ID</span><b>'+safe(l.snapshot_id)+'</b></div><div class="row"><span>Révision</span><b>'+fmt(l.revision)+'</b></div><div class="row"><span>Créé</span><b>'+safe(l.created_at||'—')+'</b></div><div class="row"><span>Taille fragment</span><b>'+fmt(l.shard_size)+' octets</b></div>':'Aucun snapshot valide trouvé.';
-  const allSelected=d.selected_endpoints||[];
+  const l=p.available?d.latest:null;
+  $('snapshotInfo').innerHTML=l?'<div class="row"><span>ID</span><b>'+safe(l.snapshot_id)+'</b></div><div class="row"><span>Révision</span><b>'+fmt(l.revision)+'</b></div><div class="row"><span>Créé</span><b>'+safe(l.created_at||'—')+'</b></div><div class="row"><span>Taille fragment</span><b>'+fmt(l.shard_size)+' octets</b></div>':p.available?'Aucun snapshot valide trouvé.':'État du snapshot non vérifié.';
+  const allSelected=p.available?d.selected_endpoints:[];
   const externalSelected=allSelected.filter(e=>e.backend==='http');
   const internalSelected=allSelected.filter(e=>e.backend!=='http');
   $('endpoints').innerHTML=
-   '<h3>Dépôts externes actifs · '+fmt(externalSelected.filter(e=>e.active===true).length)+' / 7</h3>'+
-   (externalSelected.length?externalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">Aucun dépôt externe actif.</div>')+
+   '<h3>Dépôts externes actifs · '+(p.externalCount==null?'—':fmt(p.externalCount)+' / 7')+'</h3>'+
+   (externalSelected.length?externalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">'+(p.externalCount==null?'État des dépôts non vérifié.':'Aucun dépôt externe actif.')+'</div>')+
    '<h3>Fallbacks internes · hors quota 7/7</h3>'+
-   (internalSelected.length?internalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">Aucun fallback interne utilisé par le dernier snapshot.</div>');
-  const code=d.code_survival||{},ext=code.external||{};
+   (internalSelected.length?internalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">'+(p.available?'Aucun fallback interne utilisé par le dernier snapshot.':'État des fallbacks non vérifié.')+'</div>');
+  const code=p.available?d.code_survival||{}:{},ext=code.external||{};
   const extEndpoints=Array.isArray(ext.endpoints)?ext.endpoints:[];
   $('codeBackup').innerHTML=
    '<div class="row"><span>Source GitHub</span><b>'+safe(code.repository||'non identifié')+(code.sha?' · '+safe(String(code.sha).slice(0,12)):'')+'</b></div>'+
@@ -129,9 +133,10 @@ async function load(){
    (ext.snapshot_id?'<div class="row"><span>Snapshot code</span><span class="muted">'+safe(ext.snapshot_id)+'</span></div>':'')+
    (code.key?'<div class="row"><span>Objet cache R2</span><span class="muted">'+safe(code.bucket||'')+' / '+safe(code.key)+'</span></div>':'');
   const actualActiveIds=(d.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).map(e=>e.id);
-  if(d.last_discovery)renderDiscovery(d.last_discovery,'Dernière exploration automatique',d.preferred_endpoint?.endpoint_id||null,actualActiveIds);
+  if(p.available&&d.last_discovery)renderDiscovery(d.last_discovery,'Dernière exploration automatique',d.preferred_endpoint?.endpoint_id||null,actualActiveIds);
+  else if(!p.available){$('results').innerHTML='';$('searchStatus').textContent='État des recherches non vérifié.';}
   $('raw').textContent=JSON.stringify(d,null,2);
- }catch(e){$('summary').innerHTML=card('Erreur',e.message,'bad');$('raw').textContent=String(e)}
+ }catch(e){$('summary').innerHTML=card('Erreur',e.message,'bad');$('raw').textContent=String(e);for(const id of ['snapshotInfo','endpoints','codeBackup','searchStatus'])$(id).textContent='État non vérifié.';$('results').innerHTML=''}
  finally{$('refresh').disabled=false}
 }
 async function snapshot(){

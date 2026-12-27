@@ -2,11 +2,13 @@ import { inspectIndependentTeacherCandidate, captureIndependentInspectionTrust }
 import { independentTeacherSigningTuple } from './independent-teacher-exchange.js';
 import { independentKeyIdentity, receiptBytes, receiptSha256, verifyIndependentSignature } from '../security/independent-signed-receipt.js';
 
+import { createCompanionTeacherReviewer, COMPANION_TEACHER_TRUST_FIELDS } from './companion-teacher-review.js';
+
 const URL='https://teacher.internal/v1/review';
 const SHA=/^[a-f0-9]{40}$/, HEX=/^[a-f0-9]{64}$/, ID=/^[a-zA-Z0-9_-]{1,80}$/;
 const MAX_REQUEST=96*1024, MAX_RESPONSE=16*1024, MAX_EVIDENCE=64*1024;
 const FIELDS=['MEL_INDEPENDENT_TEACHER_SERVICE_ENABLED','MEL_INDEPENDENT_TEACHER_REVIEW_DB',
-  'MEL_INDEPENDENT_TEACHER_PUBLIC_JWK','MEL_INDEPENDENT_TEACHER_KEY_SHA256'];
+  'MEL_INDEPENDENT_TEACHER_PUBLIC_JWK','MEL_INDEPENDENT_TEACHER_KEY_SHA256',...COMPANION_TEACHER_TRUST_FIELDS];
 const fail=(status)=>{throw Object.assign(new Error('TEACHER_PRIVATE_REVIEW_REFUSED'),{status});};
 const reject=status=>Response.json({error:'TEACHER_PRIVATE_REVIEW_REFUSED'},{status});
 const encoder=new TextEncoder();
@@ -41,8 +43,9 @@ export function createIndependentTeacherPrivateEndpoint({env={},authorize,review
   return {async fetch(request) {
     if(!(request instanceof Request)||request.url!==URL||request.method!=='POST')return reject(404);
     if(request.headers.get('content-type')!=='application/json')return reject(415);
+    const selectedReview = env.MEL_COMPANION_TEACHER_ENABLED==='true' ? createCompanionTeacherReviewer({env}) : review;
     if(env.MEL_INDEPENDENT_TEACHER_SERVICE_ENABLED!=='true'||typeof authorize!=='function'||
-      typeof review!=='function'||typeof sign!=='function'||!env.MEL_INDEPENDENT_TEACHER_REVIEW_DB?.prepare||
+      typeof selectedReview!=='function'||typeof sign!=='function'||!env.MEL_INDEPENDENT_TEACHER_REVIEW_DB?.prepare||
       !env.MEL_GITHUB_REPOSITORY||!env.MEL_GITHUB_BRANCH||!HEX.test(env.MEL_INDEPENDENT_TEACHER_KEY_SHA256||''))return reject(503);
     const db=env.MEL_INDEPENDENT_TEACHER_REVIEW_DB, keySha=env.MEL_INDEPENDENT_TEACHER_KEY_SHA256;
     const captured=FIELDS.map(field=>env[field]), gitGuard=captureIndependentInspectionTrust(env);
@@ -94,7 +97,7 @@ export function createIndependentTeacherPrivateEndpoint({env={},authorize,review
       await authorized();
       // Review receives verified metadata, not arbitrary client prompt or proof.
       // Its implementation must review the exact pinned source via its own read-only access.
-      const result=await review({identity,candidate:verified.candidate,inspection:verified.inspection,signal});
+      const result=await selectedReview({identity,candidate:verified.candidate,inspection:verified.inspection,signal});
       guard();
       if(!['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(result?.verdict)||
         typeof result.feedback!=='string'||result.feedback.length>4000||
