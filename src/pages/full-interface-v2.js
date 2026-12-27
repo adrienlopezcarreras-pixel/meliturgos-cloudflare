@@ -2115,7 +2115,7 @@ if(clearActivityMobile)clearActivityMobile.onclick=()=>clearActivityList(clearAc
 async function loadWork(){try{const d=await jfetch('/api/work/health');const online=d?.ok===true&&d?.available===true&&String(d?.status||'').toUpperCase()==='ONLINE';const mode=String(d?.mode||'').toLowerCase();qs('#bridgeState').textContent=online?(mode==='preflight-only'?'Préflight disponible':'Disponible'):'Indisponible';qs('#workOut').textContent=JSON.stringify(d,null,2)}catch(e){qs('#bridgeState').textContent='Indisponible';qs('#workOut').textContent='État Work indisponible : '+e.message}try{await loadWorkComputer()}catch(e){qs('#workComputerState').textContent='INDISPONIBLE';qs('#workComputerOut').textContent='Companion inaccessible : '+e.message}}
 qs('#workRefresh').onclick=loadWork;
 let workComputerSnapshot=null,workComputerLastView=null,workComputerInterpretation=null,workComputerStopTarget=null;let workComputerControlExpiresAt=0;
-let workComputerContextEpoch=0,workComputerCapturePending=null,workComputerReadEpoch=0,workComputerSelectionPending=false,workComputerSelectionRequired=false,workComputerConsentEpoch=0;
+let workComputerContextEpoch=0,workComputerCapturePending=null,workComputerReadEpoch=0,workComputerSelectionPending=false,workComputerSelectionRequired=false,workComputerConsentEpoch=0,workComputerStopPending=false;
 function workComputerContextCurrent(epoch,id){return epoch===workComputerContextEpoch&&selectedWorkComputer()?.id===id}
 function assertWorkComputerContext(epoch,id){if(!workComputerContextCurrent(epoch,id))throw Error('WORK_CONTEXT_REPLACED')}
 function clearWorkComputerView(){workComputerLastView=null;workComputerInterpretation=null;qs('#workComputerInterpretConsent').checked=false;qs('#workComputerInterpretConsent').disabled=true;qs('#workComputerScreen').removeAttribute('src');qs('#workComputerScreen').style.display='none';qs('#workComputerAnalysis').style.display='none';qs('#workComputerAnalysis').textContent='';qs('#workComputerAnalyze').disabled=true;qs('#workComputerAnalyze').textContent='Faire analyser la capture par MEL';qs('#workComputerRevokeConsent').setAttribute('aria-disabled','true');qs('#workComputerRevokeConsent').textContent='Révoquer le consentement et supprimer la capture';qs('#workComputerScreenState').textContent='AUCUNE CAPTURE';qs('#workComputerScreenState').className='tag warn';setWorkComputerControlEnabled(qs('#workComputerControlConsent')?.checked===true&&workComputerControlExpiresAt>Date.now())}
@@ -2126,7 +2126,7 @@ function workComputerHeartbeats(pc,now=Date.now()){
 }
 function workComputerReady(pc,now=Date.now()){
  const f=workComputerHeartbeats(pc,now);
- return Boolean(pc&&pc.halted===false&&pc.metadata?.remote_access_enabled===true&&f.device&&f.engine&&f.direct);
+ return Boolean(!workComputerStopPending&&pc&&pc.halted===false&&pc.metadata?.remote_access_enabled===true&&f.device&&f.engine&&f.direct);
 }
 function invalidateWorkComputerRead(error){
  const previous=selectedWorkComputer();if(previous)workComputerStopTarget={id:previous.id,name:previous.name};
@@ -2309,14 +2309,20 @@ qs('#workComputerSendKey').onclick=async()=>{
  catch(err){qs('#workComputerControlOut').textContent='Touche non confirmée : '+err.message}
 };
 qs('#workComputerStop').onclick=async()=>{
+ if(workComputerStopPending)return;
  const pc=selectedWorkComputer()||workComputerStopTarget;if(!pc){qs('#workComputerControlOut').textContent='Aucun Companion sélectionné. Utilise le Stop local.';return}
- ++workComputerContextEpoch;qs('#workComputerControlConsent').checked=false;qs('#workComputerInterpretConsent').checked=false;qs('#workComputerAnalyze').disabled=true;workComputerControlExpiresAt=0;setWorkComputerControlEnabled(false);
+ const epoch=++workComputerContextEpoch;++workComputerReadEpoch;workComputerStopPending=true;
+ qs('#workComputerControlConsent').checked=false;qs('#workComputerControlConsent').disabled=true;qs('#workComputerInterpretConsent').checked=false;qs('#workComputerAnalyze').disabled=true;workComputerControlExpiresAt=0;setWorkComputerControlEnabled(false);clearWorkComputerView();
+ qs('#workComputerView').setAttribute('aria-disabled','true');qs('#workComputerRefreshScreen').disabled=true;qs('#workComputerControlOut').textContent='HALT demandé pour '+pc.id+'…';
  try{
   const d=await jfetch('/api/computer/v1/halt',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});
-  if(!d?.ok)throw Error(d?.code||'OWNER_HALT_NOT_CONFIRMED');
-  qs('#workComputerControlOut').textContent='ARRÊT CONFIRMÉ. Le serveur a activé HALT pour '+pc.id+'.';
-  await loadWorkComputer();
- }catch(err){qs('#workComputerControlOut').textContent='HALT non confirmé côté serveur : '+err.message+'. Utilise aussi le Stop local dans Companion Windows.'}
+  if(d?.ok!==true||d.computer?.id!==pc.id||d.computer?.halted!==true)throw Error(d?.code||'OWNER_HALT_NOT_CONFIRMED');
+  qs('#workComputerControlOut').textContent='ARRÊT CONFIRMÉ CÔTÉ SERVEUR pour '+pc.id+'. Arrêt physique non confirmé.';
+  workComputerStopPending=false;await loadWorkComputer();
+ }catch(err){
+  if(epoch===workComputerContextEpoch)invalidateWorkComputerRead(err);
+  qs('#workComputerControlOut').textContent='HALT non confirmé côté serveur pour '+pc.id+' : '+err.message+'. Utilise aussi le Stop local dans Companion Windows.';
+ }finally{workComputerStopPending=false}
 };
 qs('#workComputerSelect').onchange=()=>{
  ++workComputerContextEpoch;workComputerControlExpiresAt=0;workComputerSelectionRequired=!qs('#workComputerSelect').value;qs('#workComputerControlText').value='';qs('#workComputerControlKey').value='ENTER';
@@ -2695,8 +2701,8 @@ qs('#abliterationRefresh').onclick=()=>experimentalTrainingRefresh('abliteration
 
 
 let computerCache={devices:[],selected_id:null,commands:[]},computerStopTarget=null;
-let computerReadEpoch=0,computerContextEpoch=0,computerSelectionPending=false,computerSelectionRequired=false;
-function selectedComputer(){if(computerSelectionPending)return null;const id=qs('#computerSelect')?.value||'';const list=Array.isArray(computerCache?.devices)?computerCache.devices:[];return list.find(x=>x.id===id)||null}
+let computerReadEpoch=0,computerContextEpoch=0,computerSelectionPending=false,computerSelectionRequired=false,computerHaltPending=false;
+function selectedComputer(){if(computerSelectionPending||computerHaltPending)return null;const id=qs('#computerSelect')?.value||'';const list=Array.isArray(computerCache?.devices)?computerCache.devices:[];return list.find(x=>x.id===id)||null}
 function fmtSeen(ts){if(!ts)return'—';const d=Math.max(0,Date.now()-Number(ts));if(d<15000)return'à l’instant';if(d<60000)return Math.round(d/1000)+' s';if(d<3600000)return Math.round(d/60000)+' min';return new Date(Number(ts)).toLocaleString('fr-FR')}
 function invalidateComputerScreen(img=qs('#computerScreen')){
  if(!img)return;
@@ -2808,6 +2814,7 @@ function renderComputer(d){
   }
 }
 async function loadComputer(){
+ if(computerHaltPending)return null;
  const id=qs('#computerSelect')?.value||'',epoch=++computerReadEpoch;
  try{
   const d=await jfetch('/api/computer/v1/status'+(id?'?computer_id='+encodeURIComponent(id):''),{cache:'no-store'});
@@ -2872,8 +2879,35 @@ qs('#computerSelect').onchange=()=>{
  const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';
  qs('#computerState').textContent='ACTUALISATION';qs('#computerState').className='tag warn';qs('#computerScreenState').textContent='ACTUALISATION';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';qs('#computerOut').textContent='Actualisation de l’ordinateur sélectionné…';return loadComputer();
 };
-qs('#computerHalt').onclick=async()=>{const out=qs('#computerOut');const pc=selectedComputer()||computerStopTarget;if(!pc){if(out)out.textContent='Aucun ordinateur appairé.';return}try{await jfetch('/api/computer/v1/halt',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});if(out)out.textContent='Contrôle arrêté sur '+(pc.name||pc.id)+'.';await loadComputer()}catch(e){if(out)out.textContent='Erreur : '+e.message}};
-qs('#computerResume').onclick=async()=>{const out=qs('#computerOut');const pc=selectedComputer();if(!pc){if(out)out.textContent='Aucun ordinateur appairé.';return}try{await jfetch('/api/computer/v1/resume',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});if(out)out.textContent='Contrôle réactivé sur '+(pc.name||pc.id)+'.';await loadComputer()}catch(e){if(out)out.textContent='Erreur : '+e.message}};
+async function setComputerHalt(halted){
+ const out=qs('#computerOut');if(computerHaltPending)return;
+ const pc=selectedComputer()||(halted?computerStopTarget:null);
+ if(!pc){if(out)out.textContent='Aucun ordinateur sélectionné.';return}
+ if(!halted&&pc.halted!==true){out.textContent='Reprise refusée : HALT non vérifié pour la cible.';return}
+ const epoch=++computerContextEpoch;++computerReadEpoch;computerHaltPending=true;
+ const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';
+ qs('#computerState').textContent=halted?'ARRÊT DEMANDÉ':'REPRISE DEMANDÉE';qs('#computerState').className='tag warn';
+ out.textContent=(halted?'HALT':'Reprise')+' demandé pour '+pc.id+'…';
+ let receipt='',confirmed=false;
+ try{
+  const d=await jfetch('/api/computer/v1/'+(halted?'halt':'resume'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});
+  if(d?.ok!==true||d.computer?.id!==pc.id||d.computer?.halted!==halted)throw Error(d?.code||'COMPUTER_HALT_RECEIPT_UNVERIFIED');
+  confirmed=true;receipt=(halted?'HALT confirmé côté serveur':'Reprise confirmée côté serveur')+' pour '+pc.id+'. État physique non confirmé.';
+ }catch(e){receipt=(halted?'HALT non confirmé':'Reprise non confirmée')+' pour '+pc.id+' : '+e.message;}
+ finally{
+  computerHaltPending=false;
+  if(halted&&!confirmed&&epoch===computerContextEpoch){
+   computerSelectionRequired=true;computerSelectionPending=false;computerCache={devices:[],selected_id:null,commands:[]};
+   qs('#computerSelect').innerHTML='<option value="">HALT non confirmé</option>';qs('#computerSelect').value='';
+   qs('#computerState').textContent='INDISPONIBLE';qs('#computerState').className='tag bad';qs('#computerScreenState').textContent='INDISPONIBLE';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';out.textContent=receipt+' · Utilise également le STOP local.';
+  }else{
+   await loadComputer();
+   if(epoch===computerContextEpoch)out.textContent=receipt;
+  }
+ }
+}
+qs('#computerHalt').onclick=()=>setComputerHalt(true);
+qs('#computerResume').onclick=()=>setComputerHalt(false);
 qs('#computerShot').onclick=()=>computerCommand([{action:'screen.capture'}]).catch(e=>qs('#computerOut').textContent='Erreur : '+e.message);
 qsa('[data-pc-app]').forEach(b=>b.onclick=()=>computerCommand([{action:'app.open',app:b.dataset.pcApp}],true).catch(e=>qs('#computerOut').textContent='Erreur : '+e.message));
 qs('#computerType').onclick=()=>{const t=qs('#computerText').value;if(!t)return;computerCommand([{action:'keyboard.type',text:t}],true).catch(e=>qs('#computerOut').textContent='Erreur : '+e.message)};
