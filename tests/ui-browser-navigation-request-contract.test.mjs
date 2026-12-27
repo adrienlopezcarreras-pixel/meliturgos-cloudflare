@@ -182,6 +182,8 @@ test('one setup retry may follow only exact read polling, never pass that attemp
  const attempt={initialEmpty:true,focused:true,edited:true,restored:true,
   traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'HTTP_READ'}]};
  assert.equal(setupFieldRetryAllowed(attempt),true);
+ assert.equal(setupFieldRetryAllowed({...attempt,traffic:[{method:'GET',path:'/sw.js',operation_class:'HTTP_READ'}]}),true);
+ assert.equal(setupFieldRetryAllowed({...attempt,traffic:[{method:'POST',path:'/sw.js',operation_class:'COMMAND_OR_UNKNOWN'}]}),false);
  assert.equal(setupFieldReceipt({...attempt,path:'/professor',key:'androidConnectHost',controls:[
   {id:'androidConnectHost',tag:'INPUT',type:'text',panel:'terminal',disabled:false,accessibleName:true}
  ]}).passed,false);
@@ -191,4 +193,20 @@ test('one setup retry may follow only exact read polling, never pass that attemp
   {traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'COMMAND_OR_UNKNOWN'}]},
   {traffic:[...attempt.traffic,{method:'POST',path:'/api/secret',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(setupFieldRetryAllowed({...attempt,...delta}),false);
+});
+
+import {attachmentPickerReceipt} from '../scripts/ui-browser-checks.mjs';
+test('file picker inventory requires exact two completed isolated uploads, both removals and no other command',()=>{
+ for(const [path,id] of [['/','fileInput'],['/professor','chatFileInput']]){
+  const control={id,tag:'INPUT',type:'file',disabled:false,accessibleName:true};
+  const upload={method:'POST',path:'/api/files/upload',operation_class:'COMMAND_OR_UNKNOWN'};
+  const valid={path,controls:[control],initialEmpty:true,staged:true,removed:true,reselected:true,restored:true,
+   traffic:[upload,upload],completed:[{...upload,status:200},{...upload,status:200}]};
+  assert.deepEqual(attachmentPickerReceipt(valid),{control,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control,control]},{controls:[{...control,type:'text'}]},
+   {initialEmpty:false},{staged:false},{removed:false},{reselected:false},{restored:false},
+   {traffic:[upload]},{traffic:[upload,upload,{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]},
+   {completed:[{...upload,status:200},{...upload,status:503}]},{completed:[{...upload,status:200}]}])
+   assert.equal(attachmentPickerReceipt({...valid,...delta}).passed,false);
+ }
 });

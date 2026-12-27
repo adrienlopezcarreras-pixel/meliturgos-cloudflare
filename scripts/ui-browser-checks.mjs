@@ -380,8 +380,25 @@ export function setupFieldReceipt({path,key,controls,initialEmpty,focused,edited
 export function setupFieldRetryAllowed({initialEmpty,focused,edited,restored,traffic}={}) {
  const polling=new Set(['/api/gen2/autonomy/activity','/api/gen2/autonomy/state',
   '/api/gen2/autonomy/control','/api/gen2/dashboard-summary','/api/mel/owner-requests',
-  '/api/mel/conversations/by-id','/api/computer/v1/status']);
+  '/api/mel/conversations/by-id','/api/computer/v1/status','/sw.js']);
  return initialEmpty===true&&focused===true&&edited===true&&restored===true&&
   Array.isArray(traffic)&&traffic.length>0&&traffic.every(r=>r?.method==='GET'&&
    r.operation_class==='HTTP_READ'&&polling.has(r.path));
+}
+
+// An intentional isolated synthetic upload is a narrow exception, not a
+// navigation allowlist entry and never proof of live persistence or chat send.
+export function attachmentPickerReceipt({path,controls,initialEmpty,staged,removed,reselected,restored,traffic,completed}={}){
+ const id=path==='/'?'fileInput':path==='/professor'?'chatFileInput':null;
+ const matches=id&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+ const control=matches.length===1&&matches[0].tag==='INPUT'&&matches[0].type==='file'&&
+   matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const upload=r=>r?.method==='POST'&&r.path==='/api/files/upload'&&r.operation_class==='COMMAND_OR_UNKNOWN';
+ const exact=Array.isArray(traffic)&&traffic.filter(upload).length===2&&
+   traffic.every(r=>upload(r)||(r?.method==='GET'&&r.operation_class==='HTTP_READ'));
+ const succeeded=Array.isArray(completed)&&completed.filter(upload).length===2&&
+   completed.filter(upload).every(r=>r.status===200)&&
+   completed.every(r=>upload(r)||(r?.method==='GET'&&r.operation_class==='HTTP_READ'));
+ return {control,passed:Boolean(control&&initialEmpty===true&&staged===true&&removed===true&&
+   reselected===true&&restored===true&&exact&&succeeded)};
 }

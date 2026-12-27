@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -324,17 +324,29 @@ try{
 
   if(path==='/'||path==='/professor'){
    const attachmentSelector=path==='/'?'#attachments':'#chatAttachments';
+   const inputSelector=path==='/'?'#fileInput':'#chatFileInput';
+   const start=navigationTraffic.length, completedStart=requests.length;
+   const initialEmpty=await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
-   const dom=await send('DOM.getDocument');const inputNode=await send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:path==='/'?'#fileInput':'#chatFileInput'});
+   const dom=await send('DOM.getDocument');const inputNode=await send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:inputSelector});
    const uploads=()=>requests.filter(r=>r.path==='/api/files/upload'&&r.method==='POST').length;
    await send('DOM.setFileInputFiles',{nodeId:inputNode.nodeId,files:[fixture]});
    for(let i=0;i<100;i++){if(await evaluate(`!!document.querySelector('${attachmentSelector} button')`))break;await pause(50);}
    const staged=await evaluate(`document.querySelector('${attachmentSelector}')?.textContent.includes('attachment-reselect.txt')`);
    record(path,'attachment:first-selection','real Chromium file selection','Text file uploaded and staged',staged,staged?'PASS':'FAIL','browser-results.json');
-   await pointerClick(attachmentSelector+' button');const initial=uploads();
+   const removedClick=await pointerClick(attachmentSelector+' button');
+   const removed=removedClick&&await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
+   const initial=uploads();
    await send('DOM.setFileInputFiles',{nodeId:inputNode.nodeId,files:[fixture]});await pause(700);
    const reselected=await evaluate(`document.querySelector('${attachmentSelector}')?.textContent.includes('attachment-reselect.txt')`);
    record(path,'attachment:same-file-reselection','remove then select same local file again','Second upload and staged attachment',JSON.stringify({staged:reselected,requests:uploads()-initial}),reselected&&uploads()>initial?'PASS':'FAIL','browser-results.json');
+   const finalRemove=await pointerClick(attachmentSelector+' button');
+   const restored=finalRemove&&await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
+   const localTraffic=navigationTraffic.slice(start),completed=requests.slice(completedStart);
+   const receipt=attachmentPickerReceipt({path,controls:snapshot.controls,initialEmpty,staged,removed,reselected,restored,traffic:localTraffic,completed});
+   const evidence=JSON.stringify({initialEmpty,staged,removed,reselected,restored,uploads:completed.filter(r=>r.method==='POST'&&r.path==='/api/files/upload').map(r=>r.status),otherWrites:localTraffic.filter(r=>r.method!=='GET'&&r.path!=='/api/files/upload').length});
+   record(path,'attachment:picker-inventory','two actual Chromium selections and removals','Two successful isolated uploads, no other write, restored empty attachment area',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Isolated local file upload and reversible staging only; no chat submission or durable production storage certified',evidence);
   }
   if(path==='/'){
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
