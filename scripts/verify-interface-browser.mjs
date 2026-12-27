@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -103,6 +103,37 @@ try{
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
   };
 
+  // Exercise an actual draft via Chromium input, not a synthetic assignment.
+  // Immediately restore the isolated fixture and never press Enter/send.
+  const checkDraft=async(id,logSelector,countId=null)=>{
+   const selector='#'+id;
+   const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?{value:e.value,users:document.querySelectorAll(${JSON.stringify(logSelector)}).length}:null})()`);
+   const fixture='Local audit draft 27';
+   const start=navigationTraffic.length;
+   const clicked=!!initial&&initial.value!==fixture&&await pointerClick(selector);
+   const focus=clicked&&await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(document.activeElement!==e||e.disabled||e.readOnly)return false;e.select();return true;})()`);
+   const countMatches=value=>countId?`&&document.getElementById(${JSON.stringify(countId)}).textContent.startsWith((${value.length}).toLocaleString('fr-FR')+' / ')`:'';
+   let edited=false,restored=false;
+   if(focus){
+    await send('Input.insertText',{text:fixture});
+    edited=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return document.activeElement===e&&e.value===${JSON.stringify(fixture)}${countMatches(fixture)}})()`);
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);
+    if(initial.value)await send('Input.insertText',{text:initial.value});
+    else{
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+    }
+    restored=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return document.activeElement===e&&e.value===${JSON.stringify(initial.value)}${countMatches(initial.value)}})()`);
+   }
+   await pause(100);
+   const unchangedLog=!!initial&&await evaluate(`document.querySelectorAll(${JSON.stringify(logSelector)}).length===${initial.users}`);
+   const receipt=draftEditReceipt({path,controls:snapshot.controls,clicked,edited,restored,unchangedLog,traffic:navigationTraffic.slice(start)});
+   const evidence=JSON.stringify({clicked,edited,restored,unchangedLog,commandRisk:receipt.commandRisk});
+   record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without sending or altering the chat log',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Local draft editing only; no message sent or service result certified',evidence);
+  };
+
+  if(path==='/')await checkDraft('promptInput','#messages .user','charCount');
   if(path==='/fides'){
    const check=async(control,selector,observation,expected)=>{
     const start=navigationTraffic.length;
@@ -143,6 +174,7 @@ try{
        !document.querySelector('.chat-head details').open && !document.querySelector('#chatlog .user');
     })()`,'Insert exact example, close choices and focus draft without sending');
    }
+   await checkDraft('message','#chatlog .user');
   }
 
   // Exercise only explicit same-origin document links in the isolated browser.
@@ -348,6 +380,7 @@ try{
     linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(receipt));
    }
    await pointerClick('#nav [data-view="chat"]');await pause(100);
+   await checkDraft('chatInput','#chatlog .user');
     await pointerClick('#melRoleAssistant');await pause(100);
     const codeWasInactive=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='false'");
     const codeStart=navigationTraffic.length;
