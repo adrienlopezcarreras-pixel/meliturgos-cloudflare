@@ -156,8 +156,62 @@ effect, including signature; they must never come from the request body.
 
 Neither pending status nor a verified receipt grants activation/development/
 release. These migrations and callbacks must be provisioned independently.
-The hosted Companion relay/OAuth tools and actual ChatGPT reviewer are still
-operational prerequisites, not instantiated by the client/Teacher endpoint
-implementation. Local qualification uses real separate SQLite stores and
+The dedicated Companion relay/OAuth implementation below must still be
+provisioned and connected to the actual ChatGPT reviewer. Local qualification uses real separate SQLite stores and
 P-256 signatures and simulated relay/Git/OAuth identity. No physical
 qualification, actual credentials, deployment or provider invocation is claimed.
+
+
+## Dedicated Companion relay and isolated OAuth mode
+
+The relay Worker composition is `src/teachers/companion-teacher-relay-worker.js`.
+Its default entrypoint accepts only the dedicated protected MCP resource and
+protected-resource metadata; bind its named `CompanionTeacherPrivateRelay`
+entrypoint privately to the independent Teacher. No public dispatch/complete
+route, no ordinary Companion capability bus. Its operational prerequisites are:
+
+- Enable `MEL_COMPANION_TEACHER_RELAY_ENABLED` only in a dedicated isolated
+  relay, with its own `MEL_COMPANION_TEACHER_RELAY_DB` migrated by
+  `scripts/sql/companion-teacher-relay.sql`. Configure the relay and independent
+  signer's distinct public pins, Git read-only repository/branch, OAuth issuer,
+  audience ending in `/mcp/teacher`, pinned reviewer subject and exact registered
+  ChatGPT OAuth client ID. Do not copy production credentials or enable Windows
+  scopes. The independent endpoint and client stores remain separate.
+- Privately bind `AUTH_SERVER` to an independently provisioned authorization
+  Worker using `MEL_TEACHER_OAUTH_ONLY=true`, `MCP_OAUTH_ISOLATED=true`, its own
+  OAuth KV namespace, issuer and GitHub OAuth callback/credentials, exact
+  configured owner and reviewer client. This mode advertises only
+  `mel:teacher:review` and optional `offline_access` (refresh), refuses mixed
+  scopes and remembered consent, and denies production issuer/resource.
+  Browser owner consent and PKCE still use the maintained OAuth Provider.
+  Private token validation requires exact client, subject, resource and scope;
+  grant and specific access-token revocation are checked again at completion.
+  Because the maintained provider 1.2.4 exposes no token-ID lookup via public
+  API, its private issuer additionally checks the version-pinned KV token record
+  by SHA-256 token fingerprint (not a bearer credential). Any changed layout
+  fails closed. Requalify on provider upgrades. No token is persisted in the relay.
+- Bind `MEL_COMPANION_TEACHER_RELAY_AUTHORITY` privately. Its
+  `authorizeTeacherPrivate({phase,identity})` and `getTeacherEpoch()` must
+  verify the current authorized job and STOP state, including durable epoch
+  rotation across STOP/rearm and revocation. A constant allow or static epoch
+  is not acceptable. Bind `MEL_COMPANION_TEACHER_RELAY_SIGNER` privately to a
+  separately controlled P-256 signer exposing only
+  `signTeacherAttestation({bytes,request_id})`, not the final Teacher key.
+- Connect the actual ChatGPT MCP client to the dedicated resource URL with
+  explicit owner consent. Only three review tools are presented: claim,
+  read pinned file and answer. Every source read is limited to the exact
+  independently verified manifest and recorded. A claim belongs to one
+  OAuth grant; only that grant can answer, and all manifest files must have
+  been read. The answer is immutable; completing a review does not invoke
+  the model again and has no activation/development/release authority.
+  Missing authority, expiry, altered Git, wrong OAuth identity/scope,
+  revocation and STOP fail closed.
+
+The relay and OAuth mode are implementation code, not a deployed service.
+Local tests use actual SQLite, independent Git hash verification, ephemeral
+P-256 signatures and controlled OAuth/Git responses. A separate CI test
+exercises the pinned real OAuth provider with isolated KV and mocked GitHub
+sign-in, including browser consent, PKCE and access-token revocation. It
+requires the repository dependency; neither test proves the live ChatGPT
+connection. Real provisionment and physical end-to-end qualification remain
+mandatory before release. No production flags or manifests are changed.
