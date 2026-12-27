@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import {testFileDeadlineMs, DEFAULT_TEST_FILE_MS, MAX2_101_RECOVERY_CHILD_MS} from '../scripts/test-file-deadline.mjs';
+import {testFileDeadlineMs, DEFAULT_TEST_FILE_MS, MAX2_101_RECOVERY_CHILD_MS, MAX2_LOCAL_TEACHER_REVIEW_FILE_MS} from '../scripts/test-file-deadline.mjs';
 
 const runner = readFileSync(new URL('../scripts/run-tests.mjs', import.meta.url), 'utf8');
 
@@ -33,12 +33,15 @@ test('incomplete or timed-out test files fail closed instead of hanging the rele
   assert.ok(runner.includes('(closed.code ?? 1)'));
 });
 
-test('only the exact 101-recovery file gets a longer bounded deadline', () => {
+test('only the two exact measured MAX2 regression files get longer bounded deadlines', () => {
   assert.equal(DEFAULT_TEST_FILE_MS,180_000);
   assert.equal(MAX2_101_RECOVERY_CHILD_MS,300_000);
   assert.equal(testFileDeadlineMs('tests/gen2/max2-101-retries.test.mjs'),315_000);
   assert.equal(testFileDeadlineMs('tests\\gen2\\max2-101-retries.test.mjs'),315_000);
-  for(const file of ['tests/other.test.mjs','tests/max2-101-retries.test.mjs','tests/gen2/max2-101-retries.test.mjs.extra'])
+  assert.equal(MAX2_LOCAL_TEACHER_REVIEW_FILE_MS,240_000);
+  assert.equal(testFileDeadlineMs('tests/gen2/max2-local-teacher-review.test.mjs'),240_000);
+  assert.equal(testFileDeadlineMs('tests\\gen2\\max2-local-teacher-review.test.mjs'),240_000);
+  for(const file of ['tests/other.test.mjs','tests/max2-101-retries.test.mjs','tests/gen2/max2-101-retries.test.mjs.extra','tests/max2-local-teacher-review.test.mjs','tests/gen2/max2-local-teacher-review.test.mjs.extra'])
     assert.equal(testFileDeadlineMs(file),180_000);
   assert.ok(runner.includes('const deadlineMs = testFileDeadlineMs(file)'));
   assert.ok(runner.includes('}, deadlineMs);'));

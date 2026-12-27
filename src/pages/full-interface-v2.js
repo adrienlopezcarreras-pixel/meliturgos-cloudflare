@@ -1751,9 +1751,28 @@ function ownerPauseFeedback(reply,observed){
   return 'Mise en pause : reçu serveur confirmé ; contrôle modifié depuis le reçu. Arrêt physique non confirmé.';
  return 'Mise en pause : STOP propriétaire confirmé côté serveur. Arrêt physique non confirmé.';
 }
+function missionActionFeedback(url,label,reply,observed){
+ const deleting=url==='/api/gen2/autonomy/delete-mission',tick=reply?.tick;
+ if(reply?.ok!==true||!tick||typeof tick!=='object')return label+' : demande non confirmée.';
+ if(!deleting&&reply.mission_request==='RUNTIME_TICK')return autonomyCycleFeedback(label,tick);
+ if(typeof tick.mission_job_id!=='string'||!tick.mission_job_id.trim())return label+' : demande non confirmée.';
+ if(tick.status==='MISSION_STOP_REQUESTED')return label+' : demande enregistrée ; arrêt du Companion et mise à jour de la mission en attente de confirmation.';
+ const expected=deleting?'CANCELLED':'QUEUED';
+ if(tick.status!==(deleting?'MISSION_CANCELLED':'MISSION_SKIPPED'))return label+' : demande non confirmée.';
+ const matches=state=>state?.ok===true&&Array.isArray(state.recent_activity)&&
+  state.recent_activity.filter(job=>job?.id===tick.mission_job_id).length===1&&
+  state.recent_activity.some(job=>job?.id===tick.mission_job_id&&job.status===expected&&job.requested_by==='mel-autonomy');
+ if(!matches(reply.state))return label+' : reçu de mission incomplet ou discordant ; résultat non confirmé.';
+ if(!matches(observed))return label+' : reçu serveur confirmé ; état actuel de la mission non confirmé.';
+ const action=deleting?'mission annulée, trace conservée.':'mission remise en file.';
+ const next=observed.control?.paused===true?' MEL reste en pause.': ' Aucune exécution suivante confirmée.';
+ return label+' : '+action+next;
+}
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
-  if(!button||pendingAutonomyActions.has(url))return null;
-  pendingAutonomyActions.add(url);
+  const isMission=url==='/api/gen2/autonomy/next-mission'||url==='/api/gen2/autonomy/delete-mission';
+  const actionKey=isMission?'owner-mission-mutation':url;
+  if(!button||pendingAutonomyActions.has(actionKey))return null;
+  pendingAutonomyActions.add(actionKey);
   const previous=button.textContent,isPause=url==='/api/gen2/autonomy/pause';
   button.disabled=true;button.textContent='…';if(feedback)feedback.textContent=label+'…';
   try{
@@ -1766,16 +1785,16 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
     }else renderAutonomy(d?.state||d);
     const observed=await reloadAutonomyAfterAction();
     if(isPause){if(feedback)feedback.textContent=ownerPauseFeedback(d,observed);
-    }else if(d?.tick?.status==='MISSION_STOP_REQUESTED'){if(feedback)feedback.textContent=label+' : demande enregistrée ; arrêt du Companion et mise à jour de la mission en attente de confirmation.';
+    }else if(isMission){if(feedback)feedback.textContent=missionActionFeedback(url,label,d,observed);
     }else if(String(url).includes('/api/gen2/autonomy/tick')||d?.mission_request==='RUNTIME_TICK'){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick);
       if(typeof rememberCycleFeedback==='function')rememberCycleFeedback(feedback,observed);
-    }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
+    }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));else if(isMission&&qs('#mobileActivityPanel')&&!qs('#mobileActivityPanel').hidden)showActivity(qs('#mobileActivityPanel'));return d;
   }catch(e){
     await reloadAutonomyAfterAction();
     if(feedback){feedback.textContent=isPause?'Mise en pause : demande non confirmée · '+e.message:label+' : '+e.message;feedback.title=feedback.textContent}
     throw e;
   }finally{
-    pendingAutonomyActions.delete(url);
+    pendingAutonomyActions.delete(actionKey);
     // Managed controls already reflect the complete snapshot, including its
     // watchdog and pause restrictions. A bare control would erase those.
     if(!['melFullStop','mobilePauseAutonomy','melFullMax','mobileMax'].includes(button.id)){

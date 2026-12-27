@@ -134,8 +134,8 @@ async function runFile(file, writeLog = null) {
   });
 
   // A file that never produces a complete TAP summary must fail, not hang the
-  // production release indefinitely. Only the exact long recovery regression
-  // receives its separately bounded budget; every other file gets 3 minutes.
+  // production release indefinitely. Only the two exact measured MAX2 regressions
+  // receive separately bounded budgets; every other file gets 3 minutes.
   const deadlineMs = testFileDeadlineMs(file);
   fileDeadlineTimer = setTimeout(() => {
     if (cp.exitCode === null && cp.signalCode === null) {

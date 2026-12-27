@@ -38,6 +38,9 @@ let pauseAuditDB=null,pauseAuditArm=null;
 const pauseAuditReplies=[];
 let activityAuditDB=null,activityAuditArmed=false;
 const activityAuditReplies=[];
+let missionAuditDB=null,missionAuditArm=null;
+const missionAuditReplies=[];
+const missionFixtureId='local-audit-owner-mission';
 const activityFixtureIds=['local-audit-reset-max','local-audit-reset-chat','local-audit-reset-done','local-audit-reset-other'];
 let holdArchivePreview=false;
 let memoryAuditDB=null;
@@ -124,6 +127,17 @@ try{
     activityAuditArmed=false;scopedActivityOperation='ACTIVITY_LOCAL_RESET_WRITE';
    }
    if(scopedActivityOperation)traffic.operation_class=scopedActivityOperation;
+   let scopedMissionOperation=missionAuditDB&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control','/api/gen2/autonomy/activity'].includes(req.url)?'MISSION_LOCAL_READ':null;
+   if(req.method==='POST'&&['/api/gen2/autonomy/next-mission','/api/gen2/autonomy/delete-mission'].includes(path)){
+    const arm=missionAuditArm,control=missionAuditDB&&arm?await readAutonomyControl(missionAuditDB):null;
+    const rows=control?(await missionAuditDB.prepare('SELECT id,status,requested_by FROM dev_jobs').all()).results:[];
+    if(!missionAuditDB||!arm||req.url!==arm.path||body.toString('utf8')!=='{}'||control?.paused!==true||control.owner_stopped!==true||control.max_autonomy!==false||
+       rows.length!==1||rows[0].id!==missionFixtureId||rows[0].requested_by!=='mel-autonomy'||rows[0].status!==arm.status){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_MISSION_MUTATION_DENIED');return;
+    }
+    missionAuditArm=null;scopedMissionOperation='MISSION_LOCAL_WRITE';
+   }
+   if(scopedMissionOperation)traffic.operation_class=scopedMissionOperation;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -158,7 +172,10 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedMissionOperation==='MISSION_LOCAL_WRITE'){
+    const d=await result.clone().json();missionAuditReplies.push({status:result.status,ok:d.ok,code:d.code,tick:d.tick,state:d.state?.recent_activity?.find(j=>j.id===missionFixtureId)});
+   }
    if(scopedActivityOperation==='ACTIVITY_LOCAL_RESET_WRITE'){
     const d=await result.clone().json();activityAuditReplies.push({status:result.status,ok:d.ok,reset:d.reset,epoch:d.activity?.activity_list_epoch,jobIds:d.activity?.jobs?.map(j=>j.id)});
    }
@@ -226,14 +243,14 @@ try{
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
 
- const confirmPointer=async(selector,accept)=>{
+ const confirmPointer=async(selector,accept,expectedText='Rien n’est effacé de la base.')=>{
   const start=dialogEvents.length;
   const click=pointerClick(selector);
   try{
    for(let i=0;i<100&&dialogEvents.length===start;i++)await pause(50);
    const dialog=dialogEvents[start];
    if(!dialog)return {clicked:await click,confirmed:false};
-   const expected=dialog.type==='confirm'&&dialog.message.includes('Rien n’est effacé de la base.');
+   const expected=dialog.type==='confirm'&&dialog.message.includes(expectedText);
    await send('Page.handleJavaScriptDialog',{accept:expected&&accept});
    return {clicked:await click,confirmed:expected};
   }finally{if(dialogEvents.length>start+1)throw Error('UNEXPECTED_MULTIPLE_ACTIVITY_DIALOGS');}
@@ -841,6 +858,68 @@ try{
      linkLocalReceipt(snapshot.controls.find(c=>c.id===id),passed,'Actual local reset only, no production data or physical interruption certified',evidence);
     }finally{activityAuditArmed=false;activityAuditDB.close();activityAuditDB=null;}
    }
+   // The two controls move between desktop/mobile panels; each viewport and
+   // operation receives its own single synthetic mission, owner STOP and
+   // one-shot exact route. A second request with no active mission must be
+   // refused by the genuine API, never invoke a runtime tick.
+   const missionPasses=new Map();
+   for(const [width,trigger,panel,feedback] of [
+    [1440,'melFullActivity','desktopActivityBody','activityResetResult'],
+    [390,'mobileActivityAutonomy','mobileActivityPanel','mobileAutonomyFeedback'],
+   ])for(const [id,action,expectedStatus,expectedTick,marker,feedbackText,denial] of [
+    ['melFullNextMission','next-mission','QUEUED','MISSION_SKIPPED','autonomy_owner_skip','mission remise en file.','AUTONOMY_PAUSED'],
+    ['melFullDeleteMission','delete-mission','CANCELLED','MISSION_CANCELLED','autonomy_owner_cancel','mission annulée, trace conservée.','NO_ACTIVE_ROADMAP_MISSION'],
+   ]){
+    missionAuditDB=sqliteD1();
+    try{
+     await migrate(missionAuditDB);
+     await setAutonomyControl(missionAuditDB,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+     const control=await readAutonomyControl(missionAuditDB),old=Date.now()-60000,route='/api/gen2/autonomy/'+action;
+     const fixture={preserved_receipt:'fixture',teacher_bridge:{status:'ANSWERED'}};
+     await missionAuditDB.prepare('INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,result_json,files_json,tests_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(missionFixtureId,old,old,'TEACHER_APPROVED','mel-autonomy','isolated owner mission fixture','{}',JSON.stringify(fixture),'[]','[]').run();
+     const rows=async()=>(await missionAuditDB.prepare('SELECT * FROM dev_jobs').all()).results;
+     const before=await rows();
+     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+     await navigateAuditDocument({send,evaluate,pause});await pause(350);
+     if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+      await pointerClick('#mobileMoreNav');await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+     }
+     const opened=await pointerClick('#'+trigger);
+     const panelState=()=>evaluate(`(()=>{const p=document.getElementById(${JSON.stringify(panel)}),b=document.getElementById(${JSON.stringify(id)});return {loaded:!!p?.querySelector('.act-sec'),visible:b?.getClientRects().length>0&&!b.disabled,ownerPaused:document.querySelector('#autonomyBadge')?.textContent==='PAUSE',feedback:document.getElementById(${JSON.stringify(feedback)})?.textContent,queued:p?.textContent.includes('QUEUED : 1'),cancelled:p?.textContent.includes('CANCELLED : 1')}})()`);
+     let initial;
+     for(let i=0;i<120;i++){initial=await panelState();if(initial.loaded&&initial.visible&&initial.ownerPaused)break;await pause(50);}
+     const start=navigationTraffic.length,completed=requests.length,receiptStart=missionAuditReplies.length,egressBefore=blockedWorkerFetches;
+     const deleting=action==='delete-mission',dialogText='Sa trace d’audit sera conservée.';
+     let cancelled=null,unchanged=true;
+     if(deleting){
+      cancelled=await confirmPointer('#'+id,false,dialogText);await pause(100);
+      unchanged=cancelled.clicked&&cancelled.confirmed&&JSON.stringify(await rows())===JSON.stringify(before)&&!requests.slice(completed).some(x=>x.method==='POST');
+     }
+     missionAuditArm={path:route,status:'TEACHER_APPROVED'};
+     const clicked=deleting?await confirmPointer('#'+id,true,dialogText):{clicked:await pointerClick('#'+id),confirmed:true};
+     let ui;
+     for(let i=0;i<120;i++){ui=await panelState();if(ui.feedback?.includes(feedbackText)&&ui.visible&&(deleting?ui.cancelled:ui.queued))break;await pause(50);}
+     const after=await rows(),changed=after[0],data=JSON.parse(changed?.result_json||'{}');
+     const preserved=after.length===1&&changed.id===missionFixtureId&&changed.status===expectedStatus&&changed.goal===before[0].goal&&changed.created_at===old&&data.preserved_receipt===fixture.preserved_receipt&&data.teacher_bridge?.status==='ANSWERED'&&data[marker]?.previous_status==='TEACHER_APPROVED';
+     const first=missionAuditReplies[receiptStart],firstExact=first?.status===200&&first.ok===true&&first.tick?.status===expectedTick&&first.tick?.mission_job_id===missionFixtureId&&first.tick?.next_job_id===null&&first.state?.status===expectedStatus;
+     const firstUi=ui?.feedback?.includes(feedbackText)&&ui.feedback.includes('MEL reste en pause.')&&ui.ownerPaused&&(deleting?ui.cancelled:ui.queued);
+     const firstWrites=requests.slice(completed).filter(r=>r.method==='POST');
+     const freshRead=requests.slice(completed).some(r=>r.method==='GET'&&r.path==='/api/gen2/autonomy/state'&&r.status===200&&r.operation_class==='MISSION_LOCAL_READ');
+     missionAuditArm={path:route,status:expectedStatus};
+     const rejected=deleting?await confirmPointer('#'+id,true,dialogText):{clicked:await pointerClick('#'+id),confirmed:true};
+     let deniedUi;
+     for(let i=0;i<120;i++){deniedUi=await panelState();if(missionAuditReplies.length===receiptStart+2&&deniedUi.visible&&!deniedUi.feedback?.includes(feedbackText))break;await pause(50);}
+     const second=missionAuditReplies[receiptStart+1],denied=second?.status===409&&second.ok===false&&second.code===denial&&deniedUi.ownerPaused&&!deniedUi.feedback?.includes(' : OK')&&deniedUi.feedback?.includes(denial)&&JSON.stringify(await rows())===JSON.stringify(after);
+     const stopped=JSON.stringify(await readAutonomyControl(missionAuditDB))===JSON.stringify(control)&&control.paused===true&&control.owner_stopped===true&&control.max_autonomy===false;
+     const writes=requests.slice(completed).filter(r=>r.method==='POST'),risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','MISSION_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='MISSION_LOCAL_WRITE'))).length;
+     const passed=opened&&initial?.visible&&initial.loaded&&initial.ownerPaused&&unchanged&&clicked.clicked&&clicked.confirmed&&preserved&&firstExact&&firstUi&&freshRead&&firstWrites.length===1&&rejected.clicked&&rejected.confirmed&&denied&&stopped&&writes.length===2&&risk===0&&missionAuditArm===null&&blockedWorkerFetches===egressBefore;
+     const evidence=JSON.stringify({opened,initial,cancelled,unchanged,clicked,preserved,firstExact,firstUi,ui,freshRead,rejected,denied,deniedUi,stopped,receipts:[first&&{status:first.status,tick:first.tick,jobStatus:first.state?.status},second],writes:writes.map(x=>x.status),risk,noEgress:blockedWorkerFetches===egressBefore});
+     record(path,'mission:'+id+':'+width,'real pointer, native confirm for delete, authenticated SQLite action and refusal','Exact mission changes with preserved receipts, STOP and no next job; second command safely refused',evidence,passed?'PASS':'FAIL','browser-results.json');
+     const previous=missionPasses.get(id)||[];previous.push({passed,evidence});missionPasses.set(id,previous);
+    }finally{missionAuditArm=null;missionAuditDB.close();missionAuditDB=null;}
+   }
+   for(const [id,receipts] of missionPasses)linkLocalReceipt(snapshot.controls.find(c=>c.id===id),receipts.length===2&&receipts.every(r=>r.passed),'Real isolated mission mutation and refusal across both layouts; not physical execution',JSON.stringify(receipts));
    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
    await navigateAuditDocument({send,evaluate,pause});await pause(350);
    const modeStart=navigationTraffic.length;
@@ -1901,7 +1980,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();missionAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);
