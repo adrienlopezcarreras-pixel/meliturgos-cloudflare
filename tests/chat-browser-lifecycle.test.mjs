@@ -510,3 +510,22 @@ test('Professor cannot dispatch queued work on a late reply after abort',async t
   assert.equal(w.chatActiveController,null);
 });
 
+
+test('Professor voluntary interruption is not a retryable failure and preserves a new draft',async t=>{
+  for(const partial of [false,true]){
+    const first=Promise.withResolvers();
+    const {w,calls,input,files}=await professorDrafts(t,()=>first.promise);
+    input.value='Submitted fixture';files.push({name:'sent.txt',preview:'fixture'});
+    const active=w.sendChat();
+    input.value='Unsent draft';const newer={name:'new.txt',preview:'private fixture'};files.push(newer);
+    w.chatActiveController.abort();
+    if(partial)first.resolve({ok:false,streamed:true,text:'partial fixture',outcome:'PARTIAL_ERROR',stream_error:'STREAM_INTERRUPTED'});
+    else first.reject(new Error('Réponse interrompue par le propriétaire'));
+    await active;
+    assert.equal(calls.length,1);
+    assert.equal(input.value,'Unsent draft');assert.deepEqual(files,[newer]);
+    assert.match(w.qs('#chatStatus').textContent,/interrompue localement.*résultat serveur non confirmé.*MAX inchangée/);
+    assert.equal(w.qs('#chatlog button[data-restore-draft]'),null);
+    assert.equal(w.qs('#chatlog [data-outcome="ERROR"]'),null);
+  }
+});

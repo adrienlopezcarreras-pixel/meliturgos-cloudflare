@@ -40,6 +40,9 @@ let activityAuditDB=null,activityAuditArmed=false;
 const activityAuditReplies=[];
 let missionAuditDB=null,missionAuditArm=null;
 const missionAuditReplies=[];
+let chatAbortAuditActive=false,chatAbortAuditArm=null;
+const chatAbortAuditEvents=[];
+const chatAbortFixturePrefix='Local audit interruption fixture ';
 const missionFixtureId='local-audit-owner-mission';
 const activityFixtureIds=['local-audit-reset-max','local-audit-reset-chat','local-audit-reset-done','local-audit-reset-other'];
 let holdArchivePreview=false;
@@ -82,6 +85,26 @@ try{
    const bytes=[];for await(const chunk of req)bytes.push(chunk);
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
    traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
+   // Explicitly synthetic transport, not a provider fixture. No dispatch
+   // of a chat request to the Worker, and no fabricated completed response.
+   if(req.method==='POST'&&path==='/api/chat'&&(chatAbortAuditActive||body.toString('utf8').includes(chatAbortFixturePrefix))){
+    let data=null;try{data=JSON.parse(body.toString('utf8'))}catch{}
+    const arm=chatAbortAuditArm;
+    if(!chatAbortAuditActive||!arm||req.url!==path||data?.text!==arm.text||data?.intent_context?.surface!==arm.surface||data?.stream!==true||
+       typeof data.client_message_id!=='string'||!data.client_message_id||typeof data.conversation_id!=='string'||!data.conversation_id){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_CHAT_TRANSPORT_DENIED');return;
+    }
+    chatAbortAuditArm=null;traffic.operation_class='CHAT_LOCAL_ABORT_TRANSPORT';
+    const receipt={surface:arm.surface,partial:arm.partial,closed:false,timedOut:false};
+    chatAbortAuditEvents.push(receipt);
+    const timer=setTimeout(()=>{receipt.timedOut=true;res.destroy()},12000);
+    res.once('close',()=>{clearTimeout(timer);receipt.closed=true;requests.push({...traffic,status:0,aborted:!receipt.timedOut});});
+    if(arm.partial){
+     res.writeHead(200,{'content-type':'application/x-ndjson','cache-control':'no-store'});
+     res.write(JSON.stringify({type:'start'})+'\n'+JSON.stringify({type:'delta',text:'Local synthetic partial transport fixture'})+'\n');
+    }
+    return;
+   }
    // In the local audit alone, exercise a real HTTP read failure at the
    // isolated server boundary. Never simulate a successful provider/state.
    if(refuseAutonomyReads&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(path)){
@@ -670,6 +693,38 @@ try{
    await checkSetupField('app_password','#blueskyForm input[name="app_password"]','local-audit-fixture');
   }
 
+  const checkChatInterruption=async(normal,partial)=>{
+   const input=normal?'#promptInput':'#chatInput',submit=normal?'#send':'#chatSend',interrupt=normal?'#interrupt':'#chatInterrupt',status=normal?'#status':'#chatStatus',log=normal?'#messages':'#chatlog';
+   const surface=normal?'mel-normal':'mel-full',fixture=chatAbortFixturePrefix+surface+(partial?' partial':' waiting'),queued='Local synthetic queued turn fixture',draft='Local synthetic unsent draft fixture';
+   const read=()=>evaluate(`(()=>{const q=s=>document.querySelector(s),l=q(${JSON.stringify(log)});return {draft:q(${JSON.stringify(input)}).value,status:q(${JSON.stringify(status)})?.textContent||'',pending:${normal?"l.querySelectorAll('.pending').length":"q('#chatPendingCount')?.textContent||''"},busy:${normal?"q('#send').textContent==='Ajouter'":"!q('#chatSendAfter').disabled"},cancelled:l.querySelectorAll('[data-outcome=CANCELLED]').length,partial:l.querySelectorAll('[data-outcome=PARTIAL_ERROR]').length,partialText:l.textContent.includes('Local synthetic partial transport fixture'),errors:l.querySelectorAll('[data-outcome=ERROR]').length,restore:l.querySelectorAll('[data-restore-draft]').length,auto:${normal?"false":"q('#melCodeAutoContinue').checked"}}})()`);
+   const enter=async value=>{if(!await pointerClick(input))return false;await evaluate(`document.querySelector(${JSON.stringify(input)}).select()`);await send('Input.insertText',{text:value});return await evaluate(`document.querySelector(${JSON.stringify(input)}).value===${JSON.stringify(value)}`)};
+   const initial=await read(),start=navigationTraffic.length,completed=requests.length,r0=chatAbortAuditEvents.length,egressBefore=blockedWorkerFetches;
+   chatAbortAuditActive=true;
+   try{
+    let autoOn=true;
+    if(!normal){autoOn=await pointerClick('#melCodeAutoContinue')&&(await read()).auto;}
+    chatAbortAuditArm={surface,text:fixture,partial};
+    const sent=await enter(fixture)&&await pointerClick(submit);
+    let active;
+    for(let i=0;i<120;i++){active=await read();if(chatAbortAuditEvents.length===r0+1&&active.busy&&(!partial||active.partialText))break;await pause(50)}
+    const enqueued=active?.busy&&await enter(queued)&&await pointerClick(normal?submit:'#chatSendAfter');
+    let waiting;
+    for(let i=0;i<40;i++){waiting=await read();if(normal?waiting.pending>0:waiting.pending.includes('1 message'))break;await pause(50)}
+    const draftEntered=await enter(draft),clicked=draftEntered&&await pointerClick(interrupt);
+    let final;
+    for(let i=0;i<120;i++){final=await read();if(!final.busy&&chatAbortAuditEvents[r0]?.closed)break;await pause(50)}
+    await pause(1700);final=await read();
+    const event=chatAbortAuditEvents[r0],posts=navigationTraffic.slice(start).filter(r=>r.method==='POST'),risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&r.operation_class==='HTTP_READ')||(r.method==='POST'&&r.operation_class==='CHAT_LOCAL_ABORT_TRANSPORT'))).length;
+    const passed=autoOn&&sent&&active?.busy&&(!partial||active.partialText)&&enqueued&&(normal?waiting.pending>0:waiting.pending.includes('1 message'))&&draftEntered&&clicked&&
+     final.draft===draft&&!final.busy&&(normal?final.pending===0:!final.pending)&&!final.auto&&final.errors===initial.errors&&final.restore===initial.restore&&
+     (normal?final.cancelled===initial.cancelled+2:final.status.includes('interrompue localement')&&final.status.includes('résultat serveur non confirmé')&&final.status.includes('MAX inchangée'))&&(!partial||(final.partial===initial.partial+1&&final.partialText))&&
+     chatAbortAuditEvents.length===r0+1&&event?.closed&&!event.timedOut&&posts.length===1&&risk===0&&blockedWorkerFetches===egressBefore&&chatAbortAuditArm===null&&requests.slice(completed).filter(r=>r.operation_class==='CHAT_LOCAL_ABORT_TRANSPORT'&&r.aborted).length===1;
+    const evidence=JSON.stringify({normal,partial,autoOn,sent,active,enqueued,waiting,draftEntered,clicked,final,event,posts:posts.length,risk,noEgress:blockedWorkerFetches===egressBefore});
+    record(path,'chat:local-transport-interrupt:'+(partial?'partial':'waiting'),'real pointer, real local HTTP transport abort, queue and new draft','One transport disconnected; queued turn cancelled, new draft kept, no replay, no provider or remote stop claimed',evidence,passed?'PASS':'FAIL','browser-results.json');
+    if(normal)linkLocalReceipt(snapshot.controls.find(c=>c.id==='interrupt'),passed,'Real local transport interruption only, not remote execution cancellation',evidence);
+    return {passed,evidence};
+   }finally{chatAbortAuditArm=null;chatAbortAuditActive=false;}
+  };
   if(path==='/')await checkDraft('promptInput','#messages .user','charCount');
   if(path==='/public/wordpress-chat')await checkDraft('q','#answer,#status,#sources',null,true);
   if(path==='/fides'){
@@ -1012,6 +1067,8 @@ try{
   }
   if(path==='/'){
    await checkComputePreference();
+   await checkChatInterruption(true,false);
+   await navigateAuditDocument({send,evaluate,pause});await pause(350);
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
    const originalTheme=await evaluate('document.documentElement.dataset.theme');
@@ -1964,6 +2021,17 @@ try{
     }finally{chatArchiveAuditActive=false;memoryAuditDB.close();memoryAuditDB=null;}
    }
   }
+  if(path==='/professor'){
+   const interruptionReceipts=[];
+   for(const partial of [false,true]){
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await navigateAuditDocument({send,evaluate,pause});await pause(350);
+    await pointerClick('#nav button[data-view="chat"]');await pointerClick('#melRoleCode');
+    interruptionReceipts.push(await checkChatInterruption(false,partial));
+   }
+   for(const id of ['chatInterrupt','chatSendAfter','melCodeAutoContinue'])linkLocalReceipt(snapshot.controls.find(c=>c.id===id),interruptionReceipts.every(r=>r.passed),'Actual local queue/interrupt/auto disarm only; no provider result or remote cancellation certified',JSON.stringify(interruptionReceipts));
+   await navigateAuditDocument({send,evaluate,pause});await pause(350);
+  }
   for(const width of [390,768]){await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});await pause(100);const layout=await evaluate('({width:innerWidth,document:document.documentElement.scrollWidth})');record(path,'viewport:'+width,'resize','No page-wide horizontal overflow',JSON.stringify(layout),layout.document<=width+1?'PASS':'FAIL','browser-results.json');}
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   const shot=await send('Page.captureScreenshot',{format:'png'});await writeFile(join(output,(path==='/'?'normal':path.slice(1).replaceAll('/','-'))+'.png'),Buffer.from(shot.data,'base64'));
@@ -1971,7 +2039,7 @@ try{
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
  for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
  await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));await writeFile(join(output,'navigation-traffic.json'),JSON.stringify(navigationTraffic,null,2));
- const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,isolated_memory_sqlite_verified:memoryAuditVerified,isolated_chat_archive_verified:chatArchiveAuditVerified,isolated_memory_portable_verified:memoryPortableAuditVerified,external_network_blocked:true,worker_fetch_denied:true,blocked_worker_fetches:blockedWorkerFetches,matrix};
+ const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,synthetic_chat_abort_transport:true,database_available:false,isolated_memory_sqlite_verified:memoryAuditVerified,isolated_chat_archive_verified:chatArchiveAuditVerified,isolated_memory_portable_verified:memoryPortableAuditVerified,external_network_blocked:true,worker_fetch_denied:true,blocked_worker_fetches:blockedWorkerFetches,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
  await writeFile(join(output,'matrix.md'),'# Local Chromium interface audit\n\nLocal UI only; blocked integrations are never certified.\n\nPage | Élément | Action | Résultat attendu | Résultat obtenu | PASS/FAIL/BLOCKED | Preuve\n--- | --- | --- | --- | --- | --- | ---\n'+matrix.map(r=>[r.page,r.element,r.action,r.expected,r.obtained,r.status,r.proof].map(cell).join(' | ')).join('\n')+'\n');
