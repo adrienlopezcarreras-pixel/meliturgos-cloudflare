@@ -15,7 +15,7 @@ export const configuration={MEL_PERMISSION_OWNER_ID:owner,MELITURGOS_USER:owner,
  MEL_GITHUB_REPOSITORY:repo,MEL_GITHUB_BRANCH:ref};
 const body=value=>new TextEncoder().encode(JSON.stringify(value));
 const parse=r=>JSON.parse(new TextDecoder().decode(r.body));
-export async function withCommandDatabase(binding,fn){
+export async function withCommandDatabase(binding,fn,roadmapId='MEL-LIFE-01'){
  const db=sqliteD1();
  const run=(s,...a)=>db.prepare(s).bind(...a).run();
  try{
@@ -30,7 +30,7 @@ export async function withCommandDatabase(binding,fn){
     local_compute_telemetry:{observed_at:now,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await run("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,'LAB','windows','[]','[]',0,?,?,?)",binding.device_id,'synthetic-hash',now,now,JSON.stringify(metadata));
   await run("INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at) VALUES(?,?,?,?,NULL)",binding.device_id,owner,'synthetic-hash',now);
-  const item=flattenRoadmap().find(row=>row.id==='MEL-LIFE-01');
+  const item=flattenRoadmap().find(row=>row.id===roadmapId);
   const context={roadmap_id:item.id,...roadmapCodeMissionContext(item),work_mode:item.mode,required_proof:item.required_proof,source:'autonomy-supervisor'};
   const job=await repository.create({id:'lab-job-fixture',requested_by:'mel-autonomy',goal:roadmapCodeMissionGoal(item),optional_context:context});
   const task=await prepareRoadmapTask(repository,job.id);
@@ -55,7 +55,7 @@ export const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-lo
 
 // One in-memory command. The Windows worker supplies the real native listener.
 // No model is run and no production credentials or database are used.
-export async function exerciseCommandHttp(binding,open){
+export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01'){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
   const listener=open({binding,secret,db,configuration});
@@ -78,7 +78,16 @@ export async function exerciseCommandHttp(binding,open){
     }
     return {status:raw.status,body:(await verifyLabCommandResponse({binding,secret,request,requestBody:bytes,response,status:raw.status,body:received})).body};
    }
-   assert.equal(parse(await send('GET','/api/computer/v1/commands')).command.id,commandId);
+   const {command}=parse(await send('GET','/api/computer/v1/commands'));
+   assert.equal(command.id,commandId);
+   assert.equal(command.plan.steps.length,1);
+   const step=command.plan.steps[0];
+   assert.equal(step.action,'sovereignty.ai.invoke');
+   assert.equal(step.payload.max3_roadmap_id,roadmapId);
+   assert.equal(step.payload.max3_worker_sha,binding.source_sha);
+   assert.equal(step.payload.model,answer.outputs[0].model);
+   assert.equal(step.payload.model_digest,digest);
+   assert.equal(step.payload.local_only,true);
    assert.equal(parse(await send('GET','/api/computer/v1/control-state?command_id='+commandId)).permitted,true);
    assert.equal(parse(await send('POST','/api/computer/v1/result',body({command_id:commandId,ok:true,result:answer}))).ok,true);
    assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'SUCCEEDED');
@@ -86,7 +95,7 @@ export async function exerciseCommandHttp(binding,open){
    await send('GET','/api/computer/v1/commands',new Uint8Array(),true);
   }finally{await listener.stop();}
   await assert.rejects(listener.start(),/ONE_SHOT/);
- });
+ },roadmapId);
 }
 
 export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){

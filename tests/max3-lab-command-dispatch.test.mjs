@@ -180,3 +180,57 @@ test('idle listener closes on native loss without an HTTP request',{skip:process
   await assert.rejects(listener.start(),/ONE_SHOT/);
  }finally{await listener.stop();}
 }));
+
+for(const [reason,sql] of [
+ ['owner STOP',"UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.owner_stopped',1)"],
+ ['revoked owner',"UPDATE max3_authorizations SET status='REVOKED'"],
+ ['expired admission','UPDATE max3_lab_command_admission SET expires_at=0'],
+ ['disabled device','UPDATE computer_devices SET halted=1'],
+ ['withdrawn compute consent',"UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_enabled',0)"],
+ ['changed launch revision',"UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha','other')"],
+ ['stalled database',null],
+]){
+ test('idle supervisor closes permanently on '+reason,{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>fixture(async({db,run})=>{
+  const {createConnection}=await import('node:net');
+  const {setTimeout:delay}=await import('node:timers/promises');
+  const listener=createAuthorizedLabCommandListener({binding,secret:'e5'.repeat(32),db,configuration,supervisorAdmitted:async()=>true});
+  let socket;
+  const prepare=db.prepare;
+  try{
+   await listener.start();
+   socket=createConnection({host:'127.0.0.1',port:17693});
+   await new Promise((ok,fail)=>{socket.once('connect',ok);socket.once('error',fail);});
+   const closed=new Promise(ok=>socket.once('close',()=>ok(true)));
+   socket.on('error',()=>{});
+   if(sql)await run(sql);
+   else db.prepare=()=>({bind(){return this;},first:()=>new Promise(()=>{})});
+   assert.equal(await Promise.race([closed,delay(4000,false,{ref:false})]),true,reason);
+   db.prepare=prepare;
+   await listener.stop();
+   await assert.rejects(listener.start(),/ONE_SHOT/);
+   assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+   assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM max3_lab_command_nonces').first()).count,0);
+  }finally{db.prepare=prepare;socket?.destroy();await listener.stop();}
+ }));
+}
+
+for(const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02',
+ 'MEL-AUDIT-06','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01']){
+ test('authenticated MiMo HTTP transport with synthetic response for '+roadmapId,
+  {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
+  ()=>exerciseCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true}),roadmapId));
+}
+
+test('startup refuses a stalled authority read and discards late permission',()=>fixture(async({db})=>{
+ const prepare=db.prepare;
+ let finish;
+ const pending=new Promise(resolve=>{finish=resolve;});
+ db.prepare=()=>({bind(){return this;},first:()=>pending});
+ const listener=createAuthorizedLabCommandListener({binding,secret:'e5'.repeat(32),db,configuration,supervisorAdmitted:async()=>true});
+ try{
+  await assert.rejects(listener.start(),/NOT_ADMITTED/);
+  finish({allowed:1});
+  db.prepare=prepare;
+  await assert.rejects(listener.start(),/ONE_SHOT/);
+ }finally{db.prepare=prepare;finish(null);await listener.stop();}
+}));

@@ -38,15 +38,26 @@ export function createAuthorizedLabCommandListener(options={}){
     return live();
   }
   const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative});
-  // Requests already recheck admission independently. Also monitor the
-  // idle listener, so loss of the exact native process closes the port even
-  // when no client is polling. One watchdog call at a time; no automatic
-  // rearm, and no secret/identity is inferred from a live TCP connection.
+  // The job can stay alive after an owner STOP. Recheck the same SQL
+  // gate as the command path, even while idle. Bound the full check so a
+  // blocked database cannot leave a port open or extend startup forever.
+  async function checkAuthority(){
+    if(!live())return false;
+    let timer;
+    try{
+      const admitted=await Promise.race([
+        isAdmitted(),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve(false),2000);})
+      ]);
+      return admitted===true&&live();
+    }catch{return false;}finally{clearTimeout(timer);}
+  }
   function scheduleWatchdog(){
     if(state!=='LISTENING')return;
     watchdog=setTimeout(async()=>{
       watchdog=null;
-      if(await checkNative()===true)scheduleWatchdog();
+      if(await checkAuthority())scheduleWatchdog();
+      else await stop().catch(()=>{});
     },250);
   }
   // Transport errors must not revive or silently restart a listener.
@@ -55,7 +66,7 @@ export function createAuthorizedLabCommandListener(options={}){
     if(state!=='NEW')throw new Error('MAX3_LAB_LISTENER_ONE_SHOT');
     state='STARTING';
     try{
-      if(await isAdmitted()!==true||state!=='STARTING')throw new Error('MAX3_LAB_LISTENER_NOT_ADMITTED');
+      if(!await checkAuthority()||state!=='STARTING')throw new Error('MAX3_LAB_LISTENER_NOT_ADMITTED');
       binding=new Promise((resolve,reject)=>{
         const error=e=>{server.off('listening',ready);reject(e);};
         const ready=()=>{server.off('error',error);resolve();};
@@ -64,7 +75,7 @@ export function createAuthorizedLabCommandListener(options={}){
         server.listen({host:'127.0.0.1',port:17693,exclusive:true});
       });
       await binding;
-      if(state!=='STARTING'||await isAdmitted()!==true||state!=='STARTING')throw new Error('MAX3_LAB_LISTENER_NOT_ADMITTED');
+      if(state!=='STARTING'||!await checkAuthority()||state!=='STARTING')throw new Error('MAX3_LAB_LISTENER_NOT_ADMITTED');
       state='LISTENING';
       scheduleWatchdog();
     }catch(error){await stop();throw error;}
