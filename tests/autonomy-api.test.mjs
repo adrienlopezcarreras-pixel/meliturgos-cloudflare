@@ -844,6 +844,11 @@ test('generic MAX status preserves a disabled-runtime veto without exposing reti
   assert.doesNotMatch([...elements.values()].map(element=>element.textContent||'').join(' '),/MAX2|MAX3/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  assert.match(qs('#autonomyMode').textContent,/Dernier veto moteur.*état actuel non confirmé/);
+  assert.equal(qs('#melFullCycle').disabled,true);
+  assert.equal(qs('#mobileStartCycle').disabled,true);
+  assert.equal(qs('#melFullMax').disabled,true);
+  assert.equal(qs('#mobileMax').disabled,true);
   const note=paint.runtimeConfigurationText(runtime);
   assert.match(note,/SHA distincts/);
   assert.match(note,/moteur indisponible/);

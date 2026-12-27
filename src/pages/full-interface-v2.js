@@ -1414,7 +1414,8 @@ function renderAutonomy(state){
   let badgeText='SUPERVISÉE',badgeKind='warn',modeText='Autonomie supervisée';
   const awaitingOwnerLaunch=autonomyControl.paused===true&&autonomyControl.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
   const releasePause=autonomyControl.paused===true&&!awaitingOwnerLaunch&&isReleaseAutonomyPause(autonomyControl);
-  if(!observed){badgeText='NON CONFIRMÉ';modeText='État autonomie à vérifier'}
+  if(!observed&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Dernier veto moteur · état actuel non confirmé · '+runtimeBlock}
+  else if(!observed){badgeText='NON CONFIRMÉ';modeText='État autonomie à vérifier'}
   else if(awaitingOwnerLaunch){badgeText='À ACTIVER';modeText='Release terminée. reprendre le cycle MEL.'}
   else if(releasePause){badgeText='MISE EN PROD';modeText='Pause de release · validation requise'+(autonomyControl.max_remembered?' · choix MAX conservé':'')}
   else if(autonomyControl.paused===true){badgeText='PAUSE';modeText='En pause'+(autonomyControl.reason?' · '+autonomyReasonText(autonomyControl.reason):'')}
