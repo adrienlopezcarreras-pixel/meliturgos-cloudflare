@@ -1,3 +1,4 @@
+import { loraTrainingProfileStatus } from './learning/lora-training-profile.js';
 import { acquireD1WorkRunLease, releaseD1WorkRunLease } from './work/d1-work-run-lease.js';
 import { maybeHandleArchitectureAuditInternal } from './diagnostics/architecture-audit-store.js';
 import app from './ui-entry.js';
@@ -194,6 +195,10 @@ async function experimentalTrainingStatus(request,env){
 async function freeLoraStatusResponse(request, env) {
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+  const trainingProfile = loraTrainingProfileStatus(env);
+  if (!trainingProfile.legacy_actions_allowed) {
+    return json({ ok: true, mode: 'NON_LEGACY_PROFILE', training_profile: trainingProfile });
+  }
 
   const hfBase = `https://huggingface.co/${FREE_LORA_HF_REPO}/resolve/main/`;
   const fileChecks = await Promise.all(FREE_LORA_REQUIRED_FILES.map(async (name) => {
@@ -389,6 +394,7 @@ async function freeLoraStatusResponse(request, env) {
   return json({
     ok: true,
     mode: 'FREE_KAGGLE_CHECKPOINT_BENCHMARK',
+    training_profile: trainingProfile,
     cost_policy: 'NO_PAID_GPU_TRIGGER',
     colab_url: 'https://colab.research.google.com/github/adrienlopezcarreras-pixel/meliturgos-cloudflare/blob/candidate/mel-clean-autonomy/notebooks/MEL-QLORA-UNCENSORED-MAX-COLAB.ipynb',
     agentic_colab_url: 'https://colab.research.google.com/github/adrienlopezcarreras-pixel/meliturgos-cloudflare/blob/candidate/mel-clean-autonomy/notebooks/MEL-QLORA-AGENTIC-MAX-COLAB.ipynb',
@@ -511,6 +517,8 @@ async function operatorBenchmarkResponse(request, env) {
 async function operatorLoraBenchmarkResponse(request, env) {
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+  const refusal = legacyLoraTrainingProfileRefusal(env);
+  if (refusal) return json({ ok: false, ...refusal, code: refusal.status }, 409);
   try {
     const body = await safeJsonBody(request);
     const result = await runOperatorLoraBenchmark(env, {
@@ -535,6 +543,8 @@ async function operatorLoraBenchmarkResponse(request, env) {
 async function operatorLoraPrepareResponse(request, env) {
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+  const refusal = legacyLoraTrainingProfileRefusal(env);
+  if (refusal) return json({ ok: false, ...refusal, code: refusal.status }, 409);
   try {
     const body = await safeJsonBody(request);
     const result = await prepareOperatorLora(env, {

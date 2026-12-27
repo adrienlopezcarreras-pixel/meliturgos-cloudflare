@@ -3,6 +3,8 @@ import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-developm
 import { discoverLoraDatasets } from './lora-dataset-discovery.js';
 import { observeLoraObjectives } from './lora-objective-observer.js';
 import { createLearningEngine } from './learning-engine.js';
+import { legacyLoraTrainingProfileRefusal } from './lora-training-profile.js';
+export { legacyLoraTrainingProfileRefusal } from './lora-training-profile.js';
 
 const DEFAULT_REPOSITORY = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 // LoRA must train from the canonical reviewed code, not the mutable autonomy candidate.
@@ -397,23 +399,6 @@ export const LORA_TRAINING_HEARTBEAT_DEFAULTS = Object.freeze({
 
 // Manual and scheduled launches share the same atomic short lease. Retain it
 // after dispatch until the new GitHub run becomes visible in the run listing.
-// One admission policy for all legacy training dispatch paths.
-export function legacyLoraTrainingProfileRefusal(env = {}) {
-  // The legacy Kaggle workflow has a different base model and checkpoint
-  // lineage. MiMo cannot resume it; select the existing trainer's local
-  // profile explicitly and never dispatch a legacy training cycle for it.
-  const profile = String(env?.MEL_LORA_TRAINING_PROFILE ?? 'legacy-kaggle');
-  if (profile === 'mimo') {
-    return { status: 'MIMO_LOCAL_TRAINING_REQUIRED', dispatched: false,
-      model_profile: 'mimo', runtime_model: 'mimo-v2.6:9b-q4_K_M',
-      reason: 'LOCAL_TRAINER_REQUIRES_QUALIFICATION', zero_cost_only: true };
-  }
-  if (profile !== 'legacy-kaggle') {
-    return { status: 'LORA_TRAINING_PROFILE_UNSUPPORTED', dispatched: false };
-  }
-  return null;
-}
-
 export async function runLoraTrainingHeartbeat(env = {}, options = {}) {
   // The scheduled training toggle must not disable the authenticated owner's
   // explicit one-cycle button. The manual path still enforces GitHub auth,

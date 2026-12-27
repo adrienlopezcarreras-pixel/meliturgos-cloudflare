@@ -5,6 +5,7 @@ import {
   ensureZeroCostBenchmarkBaseline,
   prepareOperatorLora,
   runOperatorBenchmark,
+  runOperatorLoraBenchmark,
 } from '../src/learning/operator-actions.js';
 
 test('operator benchmark fails closed when Workers AI is unavailable', async () => {
@@ -225,4 +226,16 @@ test('each benchmark case keeps input, version, tools, result and metrics, and o
   assert.deepEqual({ ...aggregateBenchmarkScore(records) }, { overall: 0.5, scored_cases: 2, fixture_cases: 1, unavailable_cases: 1 });
   assert.equal(aggregateBenchmarkScore([records[2], records[3]]).overall, null, 'no real answer, no score');
   assert.throws(() => benchmarkCaseRecord({ caseId: 'x', version: 'v', source: 'guess' }), /SOURCE_INVALID/);
+});
+
+
+test('MiMo and unsupported profiles block legacy preparation and benchmark before any engine or provider access',async()=>{
+  for(const profile of ['mimo','wrong']){
+    const code=profile==='mimo'?'MIMO_LOCAL_TRAINING_REQUIRED':'LORA_TRAINING_PROFILE_UNSUPPORTED';
+    const env={MEL_LORA_TRAINING_PROFILE:profile, get AI(){throw Error('provider read forbidden');},
+      get DB(){throw Error('DB read forbidden');}};
+    const deps={createLearningEngine(){throw Error('engine construction forbidden');}};
+    await assert.rejects(prepareOperatorLora(env,{},deps),{code});
+    await assert.rejects(runOperatorLoraBenchmark(env,{activate:true},deps),{code});
+  }
 });

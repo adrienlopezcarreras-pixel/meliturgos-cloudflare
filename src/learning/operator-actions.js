@@ -1,3 +1,4 @@
+import { assertLegacyLoraTrainingProfile } from './lora-training-profile.js';
 import { createLearningEngine } from './learning-engine.js';
 import { MEL_LEARNING_BENCHMARK_CASES, runLearningBenchmark, scoreBenchmarkResponse } from './benchmark-suite.js';
 import { extractModelText } from '../models/ModelRouter.js';
@@ -277,6 +278,7 @@ export async function runOperatorBenchmark(env = {}, options = {}, deps = {}) {
 }
 
 export async function runOperatorLoraBenchmark(env = {}, options = {}, deps = {}) {
+  assertLegacyLoraTrainingProfile(env);
   const ai = deps.ai || env.AI;
   if (!ai || typeof ai.run !== 'function') {
     const error = new Error('ai_binding_unavailable');
@@ -456,6 +458,7 @@ export async function runOperatorLoraBenchmark(env = {}, options = {}, deps = {}
 }
 
 export async function prepareOperatorLora(env = {}, options = {}, deps = {}) {
+  assertLegacyLoraTrainingProfile(env);
   const createEngine = deps.createLearningEngine || createLearningEngine;
   const engine = createEngine(env);
   const baseModel = cleanModelId(options.base_model || env.MEL_LORA_BASE_MODEL, undefined);
