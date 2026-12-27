@@ -102,7 +102,7 @@ test('a pending Companion stop is displayed as awaiting confirmation, not comple
   const end=source.indexOf('function renderPcMode(',start);
   const action=runInNewContext(source.slice(start,end)+'\nautonomyAction',{
     qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({}),
-    jfetch:async()=>({tick:{status:'MISSION_STOP_REQUESTED'},state:{}}),
+    jfetch:async()=>({ok:true,tick:{status:'MISSION_STOP_REQUESTED',mission_job_id:'fixture'},state:{}}),
   });
   const button={id:'next',textContent:'Suivante'},feedback={};
   await action(button,'/api/gen2/autonomy/next-mission',{},'Mission suivante',feedback);
@@ -237,4 +237,37 @@ test('owner STOP needs an exact write receipt and authenticated current control,
   assert.match(feedback.textContent,/état actuel non confirmé/);
   observed={ok:true,control:{...control,updated_at:124}};await invoke();
   assert.match(feedback.textContent,/contrôle modifié depuis le reçu/);
+});
+
+test('mission feedback requires the matching receipt and authenticated current mission state',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const f=runInNewContext(source.slice(source.indexOf('function missionActionFeedback('),source.indexOf('async function autonomyAction('))+'\nmissionActionFeedback');
+ const next='/api/gen2/autonomy/next-mission',del='/api/gen2/autonomy/delete-mission';
+ const state=(status,id='fixture')=>({ok:true,control:{paused:true},recent_activity:[{id,status,requested_by:'mel-autonomy'}]});
+ const reply=(status,tick)=>({ok:true,state:state(status),tick:{status:tick,mission_job_id:'fixture',next_job_id:null}});
+ for(const [url,status,tick,expected] of [[next,'QUEUED','MISSION_SKIPPED','mission remise en file'],[del,'CANCELLED','MISSION_CANCELLED','mission annulée, trace conservée']]){
+  const d=reply(status,tick);
+  assert.match(f(url,'Action',d,state(status)),new RegExp(expected+'.*pause'));
+  assert.match(f(url,'Action',d,state(status,'wrong')),/état actuel.*non confirmé/);
+  assert.match(f(url,'Action',{...d,state:state('PLANNING')},state(status)),/discordant.*non confirmé/);
+  assert.match(f(url,'Action',{...d,ok:false},state(status)),/demande non confirmée/);
+  assert.match(f(url,'Action',{...d,tick:{status:tick}},state(status)),/demande non confirmée/);
+ }
+ assert.match(f(del,'Action',reply('QUEUED','MISSION_SKIPPED'),state('QUEUED')),/demande non confirmée/);
+});
+
+test('next and delete share one mission mutation lock without blocking STOP',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const start=source.indexOf('const pendingAutonomyActions='),end=source.indexOf('function renderPcMode(',start);
+ let resolveNext;const pending=new Promise(resolve=>{resolveNext=resolve}),calls=[];
+ const action=runInNewContext(source.slice(start,end)+'\nautonomyAction',{
+  qs:()=>null,renderAutonomy:()=>{},reloadAutonomyAfterAction:async()=>({}),
+  jfetch:async url=>{calls.push(url);return url.endsWith('/next-mission')?pending:{ok:true,control:{paused:true,max_autonomy:false,owner_stopped:true,source:'owner-ui',reason:'owner-stop',updated_at:1,owner_control_version:1}};},
+ });
+ const next='/api/gen2/autonomy/next-mission',del='/api/gen2/autonomy/delete-mission',stop='/api/gen2/autonomy/pause';
+ const first=action({id:'next',textContent:'Suivante'},next,{},'Suivante',{});
+ assert.equal(await action({id:'delete',textContent:'Supprimer'},del,{},'Supprimer',{}),null);
+ await action({id:'melFullStop',textContent:'STOP'},stop,{reason:'owner-stop'},'STOP',{});
+ resolveNext({ok:true,tick:{status:'MISSION_STOP_REQUESTED',mission_job_id:'fixture'}});
+ await first;assert.deepEqual(calls,[next,stop]);
 });
