@@ -1,15 +1,15 @@
 {
   "schema": "mel-mimo-business-supplement/v1",
   "status": "DRAFT_PENDING_INDEPENDENT_REVIEW",
-  "dataset_sha256": "sha256:9c22d156fbe8db32a22bb07c0fcc2abaa961e3886eafd679f9ed628c3f7019eb",
-  "examples": 48,
+  "dataset_sha256": "sha256:29133547abdbedd38532eb394c0ce56a43b4e659f91e4b7afc40290b3583fc17",
+  "examples": 44,
   "source_snapshot": "aab7ea40cbf44b43073345de99658b17cc35933c",
   "sources": [
     {
       "id": "transport",
-      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "revision": "f1cae6943986dcb490813ffc7f6775b9e3c225cc",
       "path": "docs/MAX3_LAB_COMMAND_TRANSPORT.md",
-      "git_blob": "cc71d2d7ea9799af5540ec84ea864a823505fb4a",
+      "git_blob": "adce870f36437560af9984cb52cd1d28701d5191",
       "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
     },
     {
@@ -90,5 +90,25 @@
     "normalized_exact_overlap_train": 0,
     "normalized_exact_overlap_eval": 0,
     "normalized_exact_overlap_external_holdout": 0
+  },
+  "source_snapshot_semantics": "Historical baseline for nine contracts; transport explicitly re-anchored to its independent newer revision. Per-source revision is authoritative.",
+  "revision_review": {
+    "previous_dataset_sha256": "sha256:9c22d156fbe8db32a22bb07c0fcc2abaa961e3886eafd679f9ed628c3f7019eb",
+    "independent_feedback": "https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4414#issuecomment-8121421151",
+    "transport_feedback": "https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4414#issuecomment-8121441755",
+    "excluded_ids": [
+      "mel-business-v1-02",
+      "mel-business-v1-11",
+      "mel-business-v1-33",
+      "mel-business-v1-42"
+    ],
+    "clarified_ids": [
+      "mel-business-v1-01",
+      "mel-business-v1-04",
+      "mel-business-v1-29",
+      "mel-business-v1-41",
+      "mel-business-v1-46"
+    ],
+    "status": "CORRECTED_PENDING_INDEPENDENT_RE_REVIEW"
   }
 }
