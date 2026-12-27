@@ -20,8 +20,8 @@ test('MEL Work exposes explicit time-limited Windows desktop interaction control
   assert.match(page, /workComputerControlExpiresAt=now\+10\*60\*1000/);
   assert.match(page, /consent\?\.checked!==true/);
   assert.match(page, /remote_access_enabled!==true/);
-  assert.match(page, /now-heartbeat>20000/);
-  assert.match(page, /now-engine>20000/);
+  assert.match(page, /ts<=now&&now-ts<=20000/);
+  assert.match(page, /f.device&&f.engine&&f.direct/);
 });
 
 test('interactive desktop commands use the authenticated existing Companion relay only', () => {

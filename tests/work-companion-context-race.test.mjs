@@ -151,3 +151,24 @@ test('superseded same-device refresh cannot restore a status after a newer failu
   assert.equal(f.qs('#workComputerState').textContent,'INDISPONIBLE');
   assert.equal(f.qs('#workComputerView').getAttribute('aria-disabled'),'true');
 });
+
+test('Work selection is not actionable before its exact status arrives',async()=>{
+  const read=deferred();
+  const f=fixture(()=>read.promise);
+  f.qs('#workComputerSelect').value='b';const pending=f.qs('#workComputerSelect').onchange();
+  assert.equal(f.qs('#workComputerState').textContent,'ACTUALISATION');
+  assert.equal(f.qs('#workComputerRefreshScreen').disabled,true);
+  await assert.rejects(f.api.captureWorkComputerView(),/Aucun Companion/);
+  read.resolve({ok:true,devices:f.devices,selected_id:'b'});await pending;
+  assert.equal(f.qs('#workComputerView').getAttribute('aria-disabled'),'false');
+  assert.equal(f.calls.length,1);
+});
+test('Work does not silently select another PC after the target disappears',async()=>{
+  const f=fixture(()=>Promise.resolve({ok:true,devices:[f.devices[1]],selected_id:'a'}));
+  await f.api.loadWorkComputer();
+  assert.equal(f.qs('#workComputerSelect').value,'');
+  assert.equal(f.qs('#workComputerState').textContent,'SÉLECTION REQUISE');
+  assert.equal(f.api.stopTarget().id,'a');
+  await assert.rejects(f.api.captureWorkComputerView(),/Aucun Companion/);
+  assert.equal(f.calls.length,1);
+});

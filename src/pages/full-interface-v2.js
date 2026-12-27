@@ -2115,11 +2115,11 @@ if(clearActivityMobile)clearActivityMobile.onclick=()=>clearActivityList(clearAc
 async function loadWork(){try{const d=await jfetch('/api/work/health');const online=d?.ok===true&&d?.available===true&&String(d?.status||'').toUpperCase()==='ONLINE';const mode=String(d?.mode||'').toLowerCase();qs('#bridgeState').textContent=online?(mode==='preflight-only'?'Préflight disponible':'Disponible'):'Indisponible';qs('#workOut').textContent=JSON.stringify(d,null,2)}catch(e){qs('#bridgeState').textContent='Indisponible';qs('#workOut').textContent='État Work indisponible : '+e.message}try{await loadWorkComputer()}catch(e){qs('#workComputerState').textContent='INDISPONIBLE';qs('#workComputerOut').textContent='Companion inaccessible : '+e.message}}
 qs('#workRefresh').onclick=loadWork;
 let workComputerSnapshot=null,workComputerLastView=null,workComputerInterpretation=null,workComputerStopTarget=null;let workComputerControlExpiresAt=0;
-let workComputerContextEpoch=0,workComputerCapturePending=null,workComputerReadEpoch=0;
+let workComputerContextEpoch=0,workComputerCapturePending=null,workComputerReadEpoch=0,workComputerSelectionPending=false,workComputerSelectionRequired=false;
 function workComputerContextCurrent(epoch,id){return epoch===workComputerContextEpoch&&selectedWorkComputer()?.id===id}
 function assertWorkComputerContext(epoch,id){if(!workComputerContextCurrent(epoch,id))throw Error('WORK_CONTEXT_REPLACED')}
 function clearWorkComputerView(){workComputerLastView=null;workComputerInterpretation=null;qs('#workComputerInterpretConsent').checked=false;qs('#workComputerScreen').removeAttribute('src');qs('#workComputerScreen').style.display='none';qs('#workComputerAnalysis').style.display='none';qs('#workComputerAnalysis').textContent='';qs('#workComputerAnalyze').disabled=true;qs('#workComputerAnalyze').textContent='Faire analyser la capture par MEL';qs('#workComputerRevokeConsent').setAttribute('aria-disabled','true');qs('#workComputerRevokeConsent').textContent='Révoquer le consentement et supprimer la capture';qs('#workComputerScreenState').textContent='AUCUNE CAPTURE';qs('#workComputerScreenState').className='tag warn'}
-function selectedWorkComputer(){const id=qs('#workComputerSelect')?.value||'';return (workComputerSnapshot?.devices||[]).find(x=>x.id===id)||null}
+function selectedWorkComputer(){if(workComputerSelectionPending)return null;const id=qs('#workComputerSelect')?.value||'';return (workComputerSnapshot?.devices||[]).find(x=>x.id===id)||null}
 function workComputerHeartbeats(pc,now=Date.now()){
  const fresh=ts=>Number.isSafeInteger(ts)&&ts>0&&ts<=now&&now-ts<=20000;
  return {device:pc?.online===true&&fresh(Number(pc.last_seen_at)),engine:fresh(Number(pc?.metadata?.engine_heartbeat_at)),direct:fresh(Number(pc?.metadata?.engine_direct_heartbeat_at))};
@@ -2130,6 +2130,7 @@ function workComputerReady(pc,now=Date.now()){
 }
 function invalidateWorkComputerRead(error){
  const previous=selectedWorkComputer();if(previous)workComputerStopTarget={id:previous.id,name:previous.name};
+ if(qs('#workComputerSelect')?.value)workComputerSelectionRequired=true;workComputerSelectionPending=false;
  ++workComputerContextEpoch;workComputerSnapshot={devices:[]};workComputerControlExpiresAt=0;
  qs('#workComputerSelect').innerHTML='<option value="">État Companion indisponible</option>';qs('#workComputerSelect').value='';
  qs('#workComputerControlConsent').checked=false;setWorkComputerControlEnabled(false);clearWorkComputerView();
@@ -2141,14 +2142,18 @@ function renderWorkComputer(d){
  if(d?.ok!==true||!Array.isArray(d.devices)){invalidateWorkComputerRead(Error('COMPANION_STATUS_UNVERIFIED'));return}
  workComputerSnapshot=d;
  const select=qs('#workComputerSelect'),previousId=select?.value||'',all=Array.isArray(workComputerSnapshot.devices)?workComputerSnapshot.devices:[],devices=all.filter(x=>String(x.platform||'').toLowerCase()==='windows');
- const wanted=select?.value||workComputerSnapshot.selected_id||devices[0]?.id||'';
- if(select){select.innerHTML=devices.length?devices.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name||x.id)+(x.online?' · en ligne':' · hors ligne')+'</option>').join(''):'<option value="">Aucun Companion Windows appairé</option>';if(wanted&&devices.some(x=>x.id===wanted))select.value=wanted}
+ const requested=previousId||(!workComputerSelectionRequired?(workComputerSnapshot.selected_id||devices[0]?.id||''):'');
+ const missing=Boolean(requested&&!devices.some(x=>x.id===requested));
+ if(missing)workComputerSelectionRequired=true;
+ const wanted=missing?'':requested;
+ workComputerSelectionPending=false;
+ if(select){select.innerHTML=devices.length?'<option value="">Choisir un Companion Windows</option>'+devices.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name||x.id)+(x.online?' · en ligne':' · hors ligne')+'</option>').join(''):'<option value="">Aucun Companion Windows appairé</option>';select.value=wanted}
  const pc=selectedWorkComputer(),state=qs('#workComputerState'),permission=qs('#workComputerPermission'),active=qs('#workComputerWindow'),view=qs('#workComputerView'),now=Date.now();
  if(previousId&&pc?.id!==previousId){++workComputerContextEpoch;workComputerControlExpiresAt=0;qs('#workComputerControlConsent').checked=false;setWorkComputerControlEnabled(false);clearWorkComputerView()}
  const heartbeats=workComputerHeartbeats(pc,now),heartbeatFresh=heartbeats.device,engineFresh=heartbeats.engine&&heartbeats.direct;
- workComputerStopTarget=pc?{id:pc.id,name:pc.name}:null;
+ if(pc)workComputerStopTarget={id:pc.id,name:pc.name};
  const localGrant=pc?.metadata?.remote_access_enabled===true;
- if(!pc){qs('#workComputerRefreshScreen').disabled=true;qs('#workComputerControlConsent').disabled=true;state.textContent='NON APPAIRÉ';state.className='tag warn';permission.textContent='Aucun PC';active.textContent='—';view.setAttribute('aria-disabled','true');qs('#workComputerAnalyze').disabled=true;qs('#workComputerRevokeConsent').setAttribute('aria-disabled','true');qs('#workComputerOut').textContent='Appaire le Companion Windows dans la section Ordinateur MEL. Aucun accès n’a été demandé.';return}
+ if(!pc){clearWorkComputerView();qs('#workComputerRefreshScreen').disabled=true;qs('#workComputerControlConsent').disabled=true;state.textContent=devices.length?'SÉLECTION REQUISE':'NON APPAIRÉ';state.className='tag warn';permission.textContent='Aucun PC';active.textContent='—';view.setAttribute('aria-disabled','true');qs('#workComputerAnalyze').disabled=true;qs('#workComputerRevokeConsent').setAttribute('aria-disabled','true');qs('#workComputerOut').textContent=devices.length?'Choisis explicitement un Companion Windows. Aucun changement de cible automatique.':'Appaire le Companion Windows dans la section Ordinateur MEL. Aucun accès n’a été demandé.';return}
  const canView=workComputerReady(pc,now);
  if(!canView){qs('#workComputerControlConsent').checked=false;workComputerControlExpiresAt=0;setWorkComputerControlEnabled(false);clearWorkComputerView()}
  qs('#workComputerRefreshScreen').disabled=!canView;qs('#workComputerControlConsent').disabled=!canView;
@@ -2164,7 +2169,7 @@ async function loadWorkComputer(){
  try{
   const d=await jfetch('/api/computer/v1/status'+(id?'?computer_id='+encodeURIComponent(id):''),{cache:'no-store'});
   if(readEpoch!==workComputerReadEpoch||epoch!==workComputerContextEpoch||id!==(select?.value||''))return null;
-  if(d?.ok!==true||!Array.isArray(d.devices))throw Error('COMPANION_STATUS_UNVERIFIED');
+  if(d?.ok!==true||!Array.isArray(d.devices)||(id&&d.selected_id!=null&&d.selected_id!==id))throw Error('COMPANION_STATUS_UNVERIFIED');
   renderWorkComputer(d);return d;
  }catch(error){if(readEpoch!==workComputerReadEpoch||epoch!==workComputerContextEpoch||id!==(select?.value||''))return null;invalidateWorkComputerRead(error);return null}
 
@@ -2305,7 +2310,14 @@ qs('#workComputerStop').onclick=async()=>{
   await loadWorkComputer();
  }catch(err){qs('#workComputerControlOut').textContent='HALT non confirmé côté serveur : '+err.message+'. Utilise aussi le Stop local dans Companion Windows.'}
 };
-qs('#workComputerSelect').onchange=()=>{const epoch=++workComputerContextEpoch;workComputerControlExpiresAt=0;qs('#workComputerControlConsent').checked=false;setWorkComputerControlEnabled(false);clearWorkComputerView();qs('#workComputerOut').textContent='Actualisation du Companion sélectionné…';qs('#workComputerView').setAttribute('aria-disabled','true');loadWorkComputer().catch(e=>{if(epoch===workComputerContextEpoch)qs('#workComputerOut').textContent='Erreur : '+e.message})};
+qs('#workComputerSelect').onchange=()=>{
+ ++workComputerContextEpoch;workComputerControlExpiresAt=0;workComputerSelectionRequired=!qs('#workComputerSelect').value;
+ const target=(workComputerSnapshot?.devices||[]).find(x=>x.id===qs('#workComputerSelect').value);
+ if(target)workComputerStopTarget={id:target.id,name:target.name};
+ workComputerSelectionPending=true;
+ qs('#workComputerControlConsent').checked=false;qs('#workComputerControlConsent').disabled=true;setWorkComputerControlEnabled(false);clearWorkComputerView();
+ qs('#workComputerState').textContent='ACTUALISATION';qs('#workComputerState').className='tag warn';qs('#workComputerOut').textContent='Actualisation du Companion sélectionné…';qs('#workComputerRefreshScreen').disabled=true;qs('#workComputerView').setAttribute('aria-disabled','true');return loadWorkComputer();
+};
 qs('#workComputerOpen').onclick=e=>{e.preventDefault();qs('[data-view="computer"]')?.click()};
 qs('#workComputerState').title='Cliquer pour actualiser le Companion';qs('#workComputerState').style.cursor='pointer';qs('#workComputerState').onclick=()=>loadWorkComputer().catch(()=>{});
 qs('#workComputerView').onclick=e=>{e.preventDefault();if(e.currentTarget.getAttribute('aria-disabled')==='true')return;captureWorkComputerView().catch(()=>{})};
@@ -2675,8 +2687,8 @@ qs('#abliterationRefresh').onclick=()=>experimentalTrainingRefresh('abliteration
 
 
 let computerCache={devices:[],selected_id:null,commands:[]},computerStopTarget=null;
-let computerReadEpoch=0;
-function selectedComputer(){const id=qs('#computerSelect')?.value||computerCache?.selected_id;const list=Array.isArray(computerCache?.devices)?computerCache.devices:[];return list.find(x=>x.id===id)||list[0]||null}
+let computerReadEpoch=0,computerContextEpoch=0,computerSelectionPending=false,computerSelectionRequired=false;
+function selectedComputer(){if(computerSelectionPending)return null;const id=qs('#computerSelect')?.value||'';const list=Array.isArray(computerCache?.devices)?computerCache.devices:[];return list.find(x=>x.id===id)||null}
 function fmtSeen(ts){if(!ts)return'—';const d=Math.max(0,Date.now()-Number(ts));if(d<15000)return'à l’instant';if(d<60000)return Math.round(d/1000)+' s';if(d<3600000)return Math.round(d/60000)+' min';return new Date(Number(ts)).toLocaleString('fr-FR')}
 function invalidateComputerScreen(img=qs('#computerScreen')){
  if(!img)return;
@@ -2759,11 +2771,17 @@ function companionDesktopReadiness(pc,now=Date.now()){
 }
 function renderComputer(d){
   computerCache=d||computerCache;
-  const devices=computerCache.devices||[],sel=qs('#computerSelect'),wanted=computerCache.selected_id||sel?.value||devices[0]?.id||'';
-  if(sel){sel.innerHTML=devices.length?devices.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name||x.id)+(x.online?' · en ligne':' · hors ligne')+'</option>').join(''):'<option value="">Aucun ordinateur</option>';if(wanted&&devices.some(x=>x.id===wanted))sel.value=wanted}
+  const devices=computerCache.devices||[],sel=qs('#computerSelect'),previousId=sel?.value||'';
+  const requested=previousId||(!computerSelectionRequired?(computerCache.selected_id||devices[0]?.id||''):'');
+  const missing=Boolean(requested&&!devices.some(x=>x.id===requested));
+  if(missing)computerSelectionRequired=true;
+  const wanted=missing?'':requested;
+  if(previousId&&previousId!==wanted)++computerContextEpoch;
+  computerSelectionPending=false;
+  if(sel){sel.innerHTML=devices.length?'<option value="">Choisir un ordinateur</option>'+devices.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name||x.id)+(x.online?' · en ligne':' · hors ligne')+'</option>').join(''):'<option value="">Aucun ordinateur</option>';sel.value=wanted}
   const pc=selectedComputer(),state=qs('#computerState');
-  computerStopTarget=pc?{id:pc.id,name:pc.name}:null;
-  if(!pc){const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';qs('#computerScreenState').textContent='AUCUN PC APPAIRÉ';qs('#computerScreenState').className='tag warn';state.textContent='NON INSTALLÉ';state.className='tag warn';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';qs('#computerOut').textContent='Télécharge puis lance l’installation Windows.';return}
+  if(pc)computerStopTarget={id:pc.id,name:pc.name};
+  if(!pc){const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';qs('#computerScreenState').textContent='AUCUN PC APPAIRÉ';qs('#computerScreenState').className='tag warn';state.textContent=devices.length?'SÉLECTION REQUISE':'NON INSTALLÉ';state.className='tag warn';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';qs('#computerOut').textContent=devices.length?'Choisis explicitement un ordinateur. Aucun changement de cible automatique.':'Télécharge puis lance l’installation Windows.';return}
   const readiness=companionDesktopReadiness(pc);
   state.textContent=readiness.label;state.className='tag '+(readiness.ok?'good':readiness.code==='OWNER_HALT_ACTIVE'?'bad':'warn');
   state.title=readiness.code;
@@ -2786,10 +2804,11 @@ async function loadComputer(){
  try{
   const d=await jfetch('/api/computer/v1/status'+(id?'?computer_id='+encodeURIComponent(id):''),{cache:'no-store'});
   if(epoch!==computerReadEpoch)return null;
-  if(d?.ok!==true||!Array.isArray(d.devices))throw Error('COMPANION_STATUS_UNVERIFIED');
+  if(d?.ok!==true||!Array.isArray(d.devices)||(id&&d.selected_id!==id))throw Error('COMPANION_STATUS_UNVERIFIED');
   renderComputer(d);return d;
  }catch(e){if(epoch!==computerReadEpoch)return null;
   const previous=selectedComputer();if(previous)computerStopTarget={id:previous.id,name:previous.name};
+  if(qs('#computerSelect')?.value)computerSelectionRequired=true;computerSelectionPending=false;++computerContextEpoch;
   computerCache={devices:[],selected_id:null,commands:[]};qs('#computerSelect').innerHTML='<option value="">État indisponible</option>';qs('#computerSelect').value='';
   const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';
   qs('#computerScreenState').textContent='INDISPONIBLE';qs('#computerScreenState').className='tag bad';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';
@@ -2801,9 +2820,11 @@ async function computerCommand(steps,approveSensitive=false){
  if(!pc)throw Error('Aucun ordinateur appairé');
  const readiness=companionDesktopReadiness(pc);
  if(!readiness.ok)throw Error(readiness.code);
- const capture=steps.some(step=>step?.action==='screen.capture');
+ const capture=steps.some(step=>step?.action==='screen.capture'),epoch=computerContextEpoch;
+ const assertCurrent=()=>{if(epoch!==computerContextEpoch||selectedComputer()?.id!==pc.id)throw Error('COMPUTER_CONTEXT_REPLACED')};
  const output=qs('#computerOut');
  const queued=await jfetch('/api/computer/v1/commands',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id,steps,approve_sensitive:approveSensitive})});
+ assertCurrent();
  if(queued?.ok!==true||!queued.command_id||queued.status!=='PENDING')throw Error(queued?.code||'COMPUTER_COMMAND_QUEUE_UNCONFIRMED');
  output.textContent=JSON.stringify({command_id:queued.command_id,status:'PENDING',computer_id:pc.id},null,2);
  if(capture){
@@ -2815,14 +2836,17 @@ async function computerCommand(steps,approveSensitive=false){
  }
  for(let attempt=0;attempt<30;attempt++){
   await new Promise(resolve=>setTimeout(resolve,1000));
+  assertCurrent();
   const snapshot=await jfetch('/api/computer/v1/status?computer_id='+encodeURIComponent(pc.id)+'&command_id='+encodeURIComponent(queued.command_id)+'&command_poll='+Date.now());
+  assertCurrent();
+  if(snapshot?.ok!==true||snapshot.selected_id!==pc.id)throw Error('COMPANION_STATUS_UNVERIFIED');
   const command=(snapshot?.commands||[]).find(entry=>entry?.id===queued.command_id);
   if(!command)continue;
   if(command.status==='FAILED'||command.status==='CANCELLED')throw Error(command.error_code||'COMPUTER_COMMAND_FAILED');
   if(command.status!=='SUCCEEDED')continue;
   const current=(snapshot?.devices||[]).find(device=>device?.id===pc.id);
   if(!current||current.halted||current.metadata?.remote_access_enabled!==true)throw Error('COMPUTER_PERMISSION_REVOKED');
-  renderComputer(snapshot);
+  renderComputer(snapshot);assertCurrent();
   if(capture){
    const proof=(command.result?.outputs||[]).find(entry=>entry?.action==='screen.capture'&&typeof entry?.view_url==='string');
    if(!proof)throw Error('COMPUTER_CAPTURE_PROOF_MISSING');
@@ -2834,7 +2858,12 @@ async function computerCommand(steps,approveSensitive=false){
  throw Error('COMPUTER_COMMAND_NOT_CONFIRMED_WITHIN_30S');
 }
 qs('#computerRefresh').onclick=()=>loadComputer();
-qs('#computerSelect').onchange=()=>loadComputer();
+qs('#computerSelect').onchange=()=>{
+ ++computerContextEpoch;computerSelectionRequired=!qs('#computerSelect').value;computerSelectionPending=true;
+ const target=(computerCache?.devices||[]).find(x=>x.id===qs('#computerSelect').value);if(target)computerStopTarget={id:target.id,name:target.name};
+ const img=qs('#computerScreen');invalidateComputerScreen(img);img.removeAttribute('src');img.style.display='none';
+ qs('#computerState').textContent='ACTUALISATION';qs('#computerState').className='tag warn';qs('#computerScreenState').textContent='ACTUALISATION';qs('#computerLastSeen').textContent='—';qs('#computerActiveWindow').textContent='—';qs('#computerOut').textContent='Actualisation de l’ordinateur sélectionné…';return loadComputer();
+};
 qs('#computerHalt').onclick=async()=>{const out=qs('#computerOut');const pc=selectedComputer()||computerStopTarget;if(!pc){if(out)out.textContent='Aucun ordinateur appairé.';return}try{await jfetch('/api/computer/v1/halt',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});if(out)out.textContent='Contrôle arrêté sur '+(pc.name||pc.id)+'.';await loadComputer()}catch(e){if(out)out.textContent='Erreur : '+e.message}};
 qs('#computerResume').onclick=async()=>{const out=qs('#computerOut');const pc=selectedComputer();if(!pc){if(out)out.textContent='Aucun ordinateur appairé.';return}try{await jfetch('/api/computer/v1/resume',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({computer_id:pc.id})});if(out)out.textContent='Contrôle réactivé sur '+(pc.name||pc.id)+'.';await loadComputer()}catch(e){if(out)out.textContent='Erreur : '+e.message}};
 qs('#computerShot').onclick=()=>computerCommand([{action:'screen.capture'}]).catch(e=>qs('#computerOut').textContent='Erreur : '+e.message);

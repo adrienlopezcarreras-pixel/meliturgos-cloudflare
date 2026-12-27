@@ -38,7 +38,8 @@ let terminalAuditDB=null;
 let computerAuditDB=null;
 const computerAuditReads=[];
 const computerAuditId='local-audit-pc';
-const localComputerStatusOperation=(method,url)=>method==='GET'&&['/api/computer/v1/status','/api/computer/v1/status?computer_id='+computerAuditId].includes(url)?'COMPUTER_LOCAL_STATUS_READ':null;
+const computerAuditSecondId='local-audit-pc-second';
+const localComputerStatusOperation=(method,url)=>method==='GET'&&['/api/computer/v1/status','/api/computer/v1/status?computer_id='+computerAuditId,'/api/computer/v1/status?computer_id='+computerAuditSecondId].includes(url)?'COMPUTER_LOCAL_STATUS_READ':null;
 const terminalReads=[];
 let shardAuditMode=null;
 const shardAuditReads=[];
@@ -205,6 +206,53 @@ try{
    const evidence=JSON.stringify({observations,failedClick,failureObserved,statuses,risk});
    record(path,'companion:refresh:'+id,'real pointer, scoped authenticated SQLite status GET','Direct engine proof required; missing DB clears stale status; no command or row mutation',evidence,passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(control,passed,'Actual local status refresh; synthetic heartbeat fixture, no physical Companion certified',evidence);
+  };
+
+  // Real keyboard selection, with a second synthetic registry device and
+  // a disappearance between reads. No command, capture or physical consent.
+  const checkComputerSelection=async(work)=>{
+   const prefix=work?'workComputer':'computer', id=prefix+'Select', refresh=work?'workRefresh':'computerRefresh';
+   await pause(450);computerAuditDB=sqliteD1();
+   const start=navigationTraffic.length,completed=requests.length,observations=[];
+   try{
+    await migrate(computerAuditDB);
+    const now=Date.now();
+    const meta=JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:now-500,engine_direct_heartbeat_at:now-500});
+    for(const [device,seen] of [[computerAuditId,now-500],[computerAuditSecondId,now-1000]])
+     await computerAuditDB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(device,'synthetic-audit-hash',device,'windows','[]','[]',0,now-1500,seen,meta).run();
+    const rows=async()=>JSON.stringify({devices:(await computerAuditDB.prepare('SELECT * FROM computer_devices ORDER BY id').all()).results,commands:(await computerAuditDB.prepare('SELECT * FROM computer_commands ORDER BY id').all()).results});
+    const render=()=>evaluate(`(()=>({selected:document.querySelector('#${id}').value,state:document.querySelector('#${prefix}State').textContent,screen:document.querySelector('#${prefix}Screen').style.display,options:[...document.querySelector('#${id}').options].map(x=>x.value)}))()`);
+    const read=async(action,expected,selectedId=null)=>{
+     const before=await rows(), readStart=computerAuditReads.length;
+     const acted=await action();
+     for(let i=0;i<100;i++){if(computerAuditReads.length>readStart)break;await pause(50)}
+     await pause(150);
+     const received=computerAuditReads.slice(readStart),rendered=await render();
+     const exact=received.length===1&&received[0]?.ok===true&&(!selectedId||received[0].selected_id===selectedId)&&rendered.selected===expected&&rendered.state===(expected?(work?'CONNECTÉ':'CONTRÔLE PC PRÊT'):'SÉLECTION REQUISE')&&rendered.screen==='none';
+     observations.push({acted,expected,selectedId,exact,unchanged:before===await rows(),rendered});
+    };
+    const next=async()=>{
+     const focused=await evaluate(`(()=>{const e=document.querySelector('#${id}');if(!e?.getClientRects().length||e.disabled)return false;e.focus();return document.activeElement===e})()`);
+     if(!focused)return false;
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+     return true;
+    };
+    await read(()=>pointerClick('#'+refresh),'');
+    await read(next,computerAuditId,computerAuditId);
+    await read(next,computerAuditSecondId,computerAuditSecondId);
+    await computerAuditDB.prepare('DELETE FROM computer_devices WHERE id=?').bind(computerAuditSecondId).run();
+    await read(()=>pointerClick('#'+refresh),'',computerAuditSecondId);
+    await read(next,computerAuditId,computerAuditId);
+   }finally{computerAuditDB.close();computerAuditDB=null;}
+   const statuses=requests.slice(completed).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
+   const risk=navigationTraffic.slice(start).filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
+   const control=snapshot.controls.find(c=>c.id===id&&c.tag==='SELECT'&&!c.disabled&&c.panel===(work?'multi':'computer'));
+   const passed=Boolean(control&&observations.length===5&&observations.every(o=>o.acted&&o.exact&&o.unchanged)&&risk===0&&statuses.length===5&&statuses.every(x=>x===200));
+   const evidence=JSON.stringify({observations,statuses,risk});
+   record(path,'companion:selection:'+id,'real keyboard, exact authenticated SQLite status GET','Explicit selection, no fallback on disappearance, explicit reselection and no command',evidence,passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(control,passed,'Local exact device selection only; no physical control certified',evidence);
   };
 
   // Actual service reads under two fail-closed configurations with no storage,
@@ -741,6 +789,7 @@ try{
     }
     else{
      await checkComputerRefresh('workRefresh');
+     await checkComputerSelection(true);
      await checkDraft('workGoal','#workOut',null,true);
      const blank=await evaluate("document.querySelector('#workGoal').value.trim()===''");
      const emptyStart=navigationTraffic.length;
@@ -749,6 +798,16 @@ try{
      await pause(100);
      const emptyRisk=navigationTraffic.slice(emptyStart).filter(r=>r.operation_class!=='HTTP_READ').length;
      record(path,'work:empty-goal','click prepare with empty goal','Local validation and focus; no job, not proof of preparation',JSON.stringify({blank,emptyClicked,emptyRefused,commandRisk:emptyRisk}),blank&&emptyClicked&&emptyRefused&&emptyRisk===0?'PASS':'FAIL','browser-results.json');
+     const openStart=navigationTraffic.length;
+     const openClicked=await pointerClick('#workComputerOpen');await pause(450);
+     const openObserved=await evaluate("document.querySelector('.view.active')?.dataset.panel==='computer'");
+     const openRisk=navigationTraffic.slice(openStart).filter(r=>r.method!=='GET'||r.operation_class!=='HTTP_READ').length;
+     const openControl=snapshot.controls.find(c=>c.id==='workComputerOpen'&&!c.disabled&&c.panel==='multi');
+     const openPassed=Boolean(openControl&&openClicked&&openObserved&&openRisk===0);
+     const openEvidence=JSON.stringify({openClicked,openObserved,openRisk});
+     record(path,'companion:open-computer','real pointer navigation','Computer panel opened; no command',openEvidence,openPassed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(openControl,openPassed,'Navigation only, no command or physical proof',openEvidence);
+
     }
    }
    await navigateAuditDocument({send,evaluate,pause});
@@ -1051,6 +1110,7 @@ try{
    linkLocalReceipt(skillsReceipt.control,skillsReceipt.passed,'Local registry refresh only; no capability execution certified',skillsEvidence);
    await pointerClick('#nav button[data-view="computer"]');await pause(450);
    await checkComputerRefresh('computerRefresh');
+   await checkComputerSelection(false);
    // Pairing endpoint drafts only. RFC 5737 documentation addresses never
    // leave this local browser: no Android command or connection is attempted.
    await pointerClick('#nav button[data-view="terminal"]');await pause(450);
