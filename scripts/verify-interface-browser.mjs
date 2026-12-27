@@ -330,6 +330,26 @@ try{
    const mutations=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length-beforeWork;
    record(path,'cleanup:development-keyboard','ArrowLeft and ArrowRight through tabs','Keyboard focus and selected panel agree, no job or consultation submitted',JSON.stringify({consultation,returned,mutations}),
      consultation&&returned&&mutations===0?'PASS':'FAIL','browser-results.json');
+   // Qualify each exact tab as a local selection, separately from any real
+   // model consultation or job execution. The keyboard test above leaves
+   // Development selected, so both pointer clicks must change state.
+   for(const [id,mode] of [['melUnifiedMeetingTab','meeting'],['melUnifiedDevelopmentTab','development']]){
+    const before=await evaluate("document.querySelector('#melUnifiedTabs [aria-selected=true]')?.dataset.mode");
+    const start=navigationTraffic.length;
+    const clicked=await pointerClick('#'+id);await pause(100);
+    const observed=await evaluate(`(()=>{const mode=${JSON.stringify(mode)};
+      const tabs=[...document.querySelectorAll('#melUnifiedTabs [data-mode]')];
+      const panels=[...document.querySelectorAll('[data-mode-panel]')];
+      return document.querySelector('.view.active')?.dataset.panel==='multi' &&
+        tabs.length===2 && tabs.every(t=>t.getAttribute('aria-selected')===String(t.dataset.mode===mode)&&t.tabIndex===(t.dataset.mode===mode?0:-1)) &&
+        panels.length===2 && panels.every(p=>p.hidden===(p.dataset.modePanel!==mode) && Boolean(p.getClientRects().length)===(p.dataset.modePanel===mode));
+    })()`);
+    const changed=before!==mode&&observed;
+    const receipt=localControlReceipt({controls:snapshot.controls,id,clicked,observed:changed,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({before,mode,clicked,observed,commandRisk:receipt.commandRisk});
+    record(path,'tab:'+id,'real browser pointer click','Exact active tab, visible matching panel, no command-risk request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local tab selection only; no consultation or job executed',evidence);
+   }
    await navigateAuditDocument({send,evaluate,pause});
    await pause(100);
   }
