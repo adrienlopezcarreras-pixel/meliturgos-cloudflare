@@ -150,6 +150,13 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
   if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
   const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
+  // A loopback Ollama daemon may itself relay to cloud. The pinned Code
+  // path requires the same explicit boolean status as the isolated Lab.
+  // Reserve two bounded status checks inside the existing command window.
+  const localOnlyCodeProbe = [
+    "$localStatus=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/status' -Method Get -TimeoutSec 3 -MaximumRedirection 0",
+    "if(($localStatus.cloud.disabled -isnot [bool]) -or (-not $localStatus.cloud.disabled)){throw 'LOCAL_CODE_CLOUD_DISABLED_UNCONFIRMED'}",
+  ];
   const encode = compact => {
     const payload = toBase64Utf8(JSON.stringify({
       model,
@@ -168,7 +175,9 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
       "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + ('local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       ]),
-      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
+      ...(pinCoder ? localOnlyCodeProbe : []),
+      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10) + (pinCoder ? " -MaximumRedirection 0" : ""),
+      ...(pinCoder ? localOnlyCodeProbe : []),
       "$t=[string]$r.message.content",
       "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (pinCoder ? ";done=$r.done;done_reason=[string]$r.done_reason" : interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
     ].join('\n');
