@@ -287,6 +287,30 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
+    if (pinCoder) {
+      // A completed device receipt is historical evidence, not ongoing consent.
+      // Re-read the exact grant and local controls before consuming a Code result.
+      // Do not change the terminal receipt: STOP/revocation fences consumption only.
+      let consent;
+      try {
+        consent = await db.prepare(`SELECT 1 AS terminal_consent, pg.expires_at AS terminal_consent_expires_at
+          FROM computer_devices d JOIN permission_grants pg ON pg.device_id=d.id AND pg.resource=d.id
+          WHERE d.id=? AND d.platform='windows' AND d.halted=0
+          AND json_type(d.metadata,'$.remote_access_enabled')='true'
+          AND json_type(d.metadata,'$.local_compute_enabled')='true'
+          AND EXISTS (SELECT 1 FROM json_each(d.allowed_apps) WHERE value='powershell' AND type='text')
+          AND pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell'
+          AND pg.status='ACTIVE' AND pg.expires_at>?`)
+          .bind(device.id, grant.grant_id, owner, now()).first();
+      } catch {
+        if (now() >= deadline) break;
+        return { ok:false, code:'LOCAL_CODE_TERMINAL_CONSENT_UNAVAILABLE' };
+      }
+      if (now() >= deadline) break;
+      if (consent?.terminal_consent !== 1 || !Number.isSafeInteger(consent.terminal_consent_expires_at) ||
+          consent.terminal_consent_expires_at <= now())
+        return { ok:false, code:'LOCAL_CODE_TERMINAL_CONSENT_CHANGED' };
+    }
     return decodeLocalAnswer(row.result_json, model, interactive, pinCoder);
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});
