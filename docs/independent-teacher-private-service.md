@@ -97,12 +97,67 @@ review relay, actual ChatGPT connection and independently controlled
 keys are NOT provisioned by this patch. The OAuth assertion is verified as a
 signed statement of the trusted relay, not as direct OAuth token introspection.
 The actual relay must qualify that upstream authentication separately.
-This is the bounded synchronous response leg; a pending interactive review
-returns a refusal (20-second adapter cap, within the 25-second private
-endpoint cap). Do not extend the deadline or retry the claim to simulate an
-interactive review. A separately authorized durable asynchronous dispatch /
-completion protocol is needed for conversations exceeding that deadline.
+The synchronous response leg still refuses pending replies. The opt-in
+asynchronous protocol below supports a separate bounded dispatch and
+completion call without extending either HTTP deadline.
 Keep flags off until the full real path is configured and qualified. The
 isolated integration tests exercise separate actual ephemeral P-256 signatures,
 SQLite and Request/Response with a simulated relay and Git; they are not an
 external ChatGPT or real OAuth qualification.
+
+
+## Durable asynchronous protocol (opt-in)
+
+Client server jobs set `MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED=true` and bind a
+server-only D1-compatible client request store
+`MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB` migrated with
+`scripts/sql/independent-teacher-async-client.sql`. A server job must have
+an immutable ID, candidate branch and exact `optional_context.target_sha`.
+Call `qualifyIndependentTeacher({...,phase:'dispatch'})` once. The request
+bytes, SHA-256, signer pin, job ID and expiry are stored before external
+dispatch; repeat dispatch for the same job is refused even after a lost
+response. No raw request body is returned in a public response.
+
+The independent service explicitly opts in with
+`MEL_COMPANION_TEACHER_ASYNC_ENABLED=true` and migrates its own isolated
+database using `scripts/sql/independent-teacher-async-ledger.sql` as well as
+the original ledger. It supplies `getAuthorizationEpoch({request,identity,signal})`,
+an independently administered, durable non-repeating revocation generation.
+The epoch must change on STOP, revoke, rearm or a trust/permission rotation,
+and authorization must fail while stopped. Never use a constant epoch.
+Both authorization and epoch are checked again before and after each
+effect, including signature; they must never come from the request body.
+
+- POST private `/v1/review/dispatch` with original bytes: the service checks
+  Git/authority, inserts the original non-replayable claim and then a
+  DISPATCHING reservation. The relay accepts exactly one dispatch
+  `https://companion-teacher.internal/v1/review/dispatch` and returns HTTP
+  202 with precisely schema, provider, request_id, target_sha,
+  request_sha256, manifest_sha256, status=PENDING. A matching
+  acknowledgement becomes PENDING, not evidence or release permission.
+- The reviewer can work separately. The relay must implement durable,
+  authorized dispatch and a read-only `/v1/review/complete` operation:
+  HTTP 202 with the same correlation when pending, or HTTP 200 with the
+  signed assertion described above once actual OAuth authorization and
+  review evidence have been revalidated. No new model work may be triggered
+  by completion polling. Relay responses remain independently pinned.
+- The server calls `continueIndependentTeacherQualification({env,job,signal})`
+  to reload the immutable original request from the client store and send
+  it to private `/v1/review/complete`. On every completion, the independent
+  endpoint repeats exact Git inspection and verifies the durable
+  authorization epoch/trust digest/expiry (30 minutes maximum). A final
+  assertion must be fresh, after the original claim, and cryptographically
+  correlated. A single conditional transition PENDING -> FINALIZING precedes
+  the final signer. Only durable ledger recording and reauthorization
+  produce a final receipt; FINALIZED or an ambiguous FINALIZING claim
+  cannot be replayed. A lost dispatch acknowledgement remains DISPATCHING
+  and cannot be retried or completed automatically. Reconciliation requires
+  a new independently authorized job; never delete claims to retry.
+
+Neither pending status nor a verified receipt grants activation/development/
+release. These migrations and callbacks must be provisioned independently.
+The hosted Companion relay/OAuth tools and actual ChatGPT reviewer are still
+operational prerequisites, not instantiated by the client/Teacher endpoint
+implementation. Local qualification uses real separate SQLite stores and
+P-256 signatures and simulated relay/Git/OAuth identity. No physical
+qualification, actual credentials, deployment or provider invocation is claimed.

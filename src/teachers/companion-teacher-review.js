@@ -4,6 +4,7 @@ import { independentKeyIdentity, receiptBytes, receiptSha256, sameReceiptKeys,
 // Private operator-provisioned binding. Neither an ordinary owner consultation
 // nor a Windows command receipt can satisfy this protocol.
 const RELAY_URL = 'https://companion-teacher.internal/v1/review';
+const PENDING_FIELDS = ['schema','provider','request_id','target_sha','request_sha256','manifest_sha256','status'];
 const DOMAIN = 'mel.teacher.companion-review/v1';
 const SCOPE = 'mel:teacher:review';
 const MAX = 48 * 1024;
@@ -25,8 +26,8 @@ const exactHttps = value => {
 export const companionTeacherSigningTuple = r => [DOMAIN,r.provider,r.key_sha256,r.request_id,r.target_sha,
   r.request_sha256,r.manifest_sha256,r.issuer,r.audience,r.subject,r.scope,r.verdict,r.feedback,r.evidence,r.issued_at,r.expires_at];
 
-async function readReply(response, signal) {
-  if (response?.status !== 200 || response.redirected || !response.body?.getReader ||
+async function readReply(response, signal, status=200) {
+  if (response?.status !== status || response.redirected || !response.body?.getReader ||
     response.headers.get('content-type')?.split(';')[0] !== 'application/json') fail('COMPANION_TEACHER_RESPONSE_INVALID');
   const reader = response.body.getReader(), bytes = new Uint8Array(MAX); let n = 0;
   const cancel = () => { void reader.cancel(signal.reason).catch(() => {}); };
@@ -48,7 +49,9 @@ async function readReply(response, signal) {
 // This adapter does not issue OAuth credentials, sign final receipts or grant
 // authority. A pending/expired interactive review is a refusal, never retried.
 export function createCompanionTeacherReviewer({env={},now=()=>Date.now(),timeoutMs=20_000}={}) {
-  return async ({identity,candidate,inspection,signal:callerSignal}={}) => {
+  return async ({identity,candidate,inspection,signal:callerSignal,phase='sync',claimedAt}={}) => {
+    if(!['sync','dispatch','complete'].includes(phase))fail('COMPANION_TEACHER_PHASE_INVALID');
+    if(phase!=='sync'&&(!Number.isSafeInteger(claimedAt)||claimedAt<=0||claimedAt>now()))fail('COMPANION_TEACHER_CLAIM_INVALID');
     const captured=COMPANION_TEACHER_TRUST_FIELDS.map(k=>env[k]);
     const [enabled,service,keyConfig,key,issuer,audience,subject,signerKey]=captured;
     if(enabled!=='true'||typeof service?.fetch!=='function'||!HEX.test(key||'')||!HEX.test(signerKey||'')||key===signerKey||
@@ -83,16 +86,26 @@ export function createCompanionTeacherReviewer({env={},now=()=>Date.now(),timeou
       const request={schema:DOMAIN,provider:'chatgpt-companion',request_id:identity.request_id,target_sha:identity.target_sha,
         request_sha256:identity.request_sha256,manifest_sha256:manifestSha,manifest};
       const started=now();guard();
-      const response=await service.fetch(RELAY_URL,{method:'POST',headers:{'content-type':'application/json'},
+      const response=await service.fetch(RELAY_URL+(phase==='sync'?'':'/'+phase),{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify(request),signal,redirect:'manual'});
-      guard();const r=await readReply(response,signal);guard();
+      guard();
+      const pending=response?.status===202;
+      if(pending&&phase==='sync')fail('COMPANION_TEACHER_RESPONSE_INVALID');
+      if(!pending&&phase==='dispatch')fail('COMPANION_TEACHER_RESPONSE_INVALID');
+      const r=await readReply(response,signal,pending?202:200);guard();
+      if(pending){
+        if(!sameReceiptKeys(r,PENDING_FIELDS)||r.schema!==DOMAIN||r.provider!=='chatgpt-companion'||
+          r.request_id!==request.request_id||r.target_sha!==request.target_sha||r.request_sha256!==request.request_sha256||
+          r.manifest_sha256!==manifestSha||r.status!=='PENDING')fail('COMPANION_TEACHER_PROOF_MISMATCH');
+        return {status:'PENDING'};
+      }
       if(!sameReceiptKeys(r,FIELDS)||r.schema!==DOMAIN||r.provider!=='chatgpt-companion'||r.key_sha256!==key||
         r.request_id!==request.request_id||r.target_sha!==request.target_sha||r.request_sha256!==request.request_sha256||
         r.manifest_sha256!==manifestSha||r.issuer!==issuer||r.audience!==audience||r.subject!==subject||r.scope!==SCOPE||
         !['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(r.verdict)||typeof r.feedback!=='string'||r.feedback.length>4000||
         typeof r.evidence!=='string'||!r.evidence.trim())fail('COMPANION_TEACHER_PROOF_MISMATCH');
       checkReceiptLifetime(r.issued_at,r.expires_at,now(),60_000);
-      if(r.issued_at<started)fail('COMPANION_TEACHER_PROOF_STALE');
+      if(r.issued_at<(phase==='complete'?claimedAt:started))fail('COMPANION_TEACHER_PROOF_STALE');
       await verifyIndependentSignature({jwk,expectedKeySha256:key,tuple:companionTeacherSigningTuple(r),signature:r.signature});
       guard();
       // Persist the signed relay assertion in the outer independent ledger,

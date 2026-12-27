@@ -10,8 +10,8 @@ const FIELDS=['schema','key_sha256','request_id','target_sha','request_sha256','
 export function independentTeacherSigningTuple(r) {
   return [DOMAIN,r.key_sha256,r.request_id,r.target_sha,r.request_sha256,r.verdict,r.feedback,r.evidence_sha256,r.issued_at,r.expires_at];
 }
-async function boundedResponse(response,signal) {
-  if(response.status!==200||response.redirected||!response.body?.getReader)fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
+async function boundedResponse(response,signal,status=200) {
+  if(response.status!==status||response.redirected||!response.body?.getReader)fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
   const reader=response.body.getReader(), bytes=new Uint8Array(MAX_RESPONSE);let total=0;
   // Abort must settle a pending read even if the underlying transport ignores
   // its signal. Do not await cancellation: its own cleanup may be stalled.
@@ -35,7 +35,10 @@ async function boundedResponse(response,signal) {
 // Private service binding only; no arbitrary URL, provider fallback or write.
 // Trust anchor and explicit qualification switch are operator configurations,
 // not fields of a request or proof. A successful exchange only reports review.
-export async function requestIndependentTeacherReview({env={},request,signal,now=()=>Date.now(),timeoutMs=MAX_TIME}={}) {
+export async function requestIndependentTeacherReview({env={},request,signal,now=()=>Date.now(),timeoutMs=MAX_TIME,phase='sync'}={}) {
+  if(!['sync','dispatch','complete'].includes(phase))fail('TEACHER_EXCHANGE_PHASE_INVALID');
+  if(phase!=='sync'&&env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED!=='true')fail('TEACHER_EXCHANGE_ASYNC_NOT_CONFIGURED');
+  const asyncFlag=env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED;
   const service=env.MEL_INDEPENDENT_TEACHER_SERVICE;
   if(env.MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED!=='true'||typeof service?.fetch!=='function'||
     !HEX.test(env.MEL_INDEPENDENT_TEACHER_KEY_SHA256||''))fail('TEACHER_EXCHANGE_NOT_CONFIGURED');
@@ -45,7 +48,7 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
   try{jwk=JSON.parse(keyConfig);}catch{fail('TEACHER_EXCHANGE_NOT_CONFIGURED');}
   const requireCurrentTrust=()=>{
     if(env.MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED!=='true'||
-      env.MEL_INDEPENDENT_TEACHER_SERVICE!==service||
+      env.MEL_INDEPENDENT_TEACHER_SERVICE!==service||env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED!==asyncFlag||
       env.MEL_INDEPENDENT_TEACHER_PUBLIC_JWK!==keyConfig||
       env.MEL_INDEPENDENT_TEACHER_KEY_SHA256!==keySha256)
       fail('TEACHER_EXCHANGE_TRUST_CHANGED');
@@ -77,11 +80,22 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
     const read=async()=>{
       controller.signal.throwIfAborted();
       requireCurrentTrust();
-      const response=await service.fetch('https://teacher.internal/v1/review',{
+      const response=await service.fetch('https://teacher.internal/v1/review'+(phase==='sync'?'':'/'+phase),{
         method:'POST',headers:{'content-type':'application/json','x-mel-request-sha256':digest},body,
         signal:controller.signal,redirect:'manual'
       });
-      const r=await boundedResponse(response,controller.signal);
+      const pending=response.status===202;
+      if(pending&&phase==='sync'||!pending&&phase==='dispatch')fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
+      const r=await boundedResponse(response,controller.signal,pending?202:200);
+      if(pending){
+        if(!sameReceiptKeys(r,['status','request_id','target_sha','request_sha256'])||
+          r.status!=='PENDING'||r.request_id!==request.request_id||r.target_sha!==request.target_sha||r.request_sha256!==digest)
+          fail('TEACHER_EXCHANGE_PROOF_MISMATCH');
+        controller.signal.throwIfAborted();requireCurrentTrust();
+        if(now()-started>=timeoutMs)fail('TEACHER_EXCHANGE_DEADLINE');
+        return {status:'PENDING',request_id:r.request_id,target_sha:r.target_sha,request_sha256:digest,
+          development_allowed:false,activation_allowed:false,release_allowed:false};
+      }
       if(!sameReceiptKeys(r,FIELDS)||r.schema!==DOMAIN||r.key_sha256!==keySha256||
         r.request_id!==request.request_id||r.target_sha!==request.target_sha||r.request_sha256!==digest||
         !['APPROVE_PLAN','NEEDS_CHANGES','REJECT'].includes(r.verdict)||typeof r.feedback!=='string'||
