@@ -244,3 +244,16 @@ test('Normal full mode requires exact control and committed destination with rea
   {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(normalFullNavigationReceipt({...valid,...delta}).passed,false);
 });
+
+import {coreJumpReceipt} from '../scripts/ui-browser-checks.mjs';
+test('CORE jump qualifies only exact local anchor, rendered fixture, real focus and unchanged read state',()=>{
+ const control={id:'coreJump',tag:'A',href:'#chatlog',disabled:false,accessibleName:true};
+ const valid={controls:[control],fixtureRendered:true,visibleBefore:true,clicked:true,targetFocused:true,targetVisible:true,
+  scrollChanged:true,readUnchanged:true,restored:true,traffic:[]};
+ assert.deepEqual(coreJumpReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{controls:[{...control,href:'/api/chat'}]},
+  {fixtureRendered:false},{visibleBefore:false},{clicked:false},{targetFocused:false},{targetVisible:false},
+  {scrollChanged:false},{readUnchanged:false},{restored:false},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(coreJumpReceipt({...valid,...delta}).passed,false);
+});

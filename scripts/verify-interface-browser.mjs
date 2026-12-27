@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -757,6 +757,50 @@ try{
       if(saved===null)localStorage.removeItem('mel.chat.channel.v1');else localStorage.setItem('mel.chat.channel.v1',saved);
     })()`);
    }
+   // Deliver explicitly synthetic notices through the real local UI renderer.
+   // Preserve the original feed and read-state; do not mark any message read.
+   const coreModeBefore=await evaluate("document.querySelector('#chatlog').dataset.channelView");
+   const coreModeSaved=await evaluate("localStorage.getItem('mel.chat.channel.v1')");
+   if(coreModeBefore!=='all')await pointerClick('#chatChannelFilter [data-chat-channel="all"]');
+   const coreStart=navigationTraffic.length;
+   let fixtureRendered=false,visibleBefore=false,clicked=false,targetFocused=false,targetVisible=false,scrollChanged=false,readUnchanged=false,restored=false;
+   const coreBefore=await evaluate(`(()=>{const log=document.querySelector('#chatlog');
+     if(log.querySelector('[data-core-key]')||log.dataset.channelView!=='all')return null;
+     window.__melAuditCorePrior={feed:coreFeed,scroll:log.scrollTop,read:localStorage.getItem('mel.core.read.v1'),nodes:[...log.children]};
+     const now=Date.now();
+     showCoreMessages(Array.from({length:6},(_,i)=>({key:'local-audit-core-'+i,title:'Fixture locale '+i,text:('Notice locale sans livraison réelle. '.repeat(16)),at:now-i})),now);
+     log.scrollTop=log.scrollHeight;syncCoreJump();
+     const jump=document.querySelector('#coreJump'),box=log.getBoundingClientRect();
+     const nodes=[...log.querySelectorAll('[data-core-key]')];
+     const target=nodes.find(node=>{const r=node.getBoundingClientRect();return r.top<box.top-3||r.top>=box.bottom-18;});
+     return {count:nodes.length,allFixture:nodes.every(n=>n.dataset.coreKey.startsWith('local-audit-core-')),
+       visible:!jump.hidden&&jump.getClientRects().length>0,target:target?.dataset.coreKey,scroll:log.scrollTop,
+       labelMatches:target&&jump.textContent.includes(target.dataset.coreTitle)};
+   })()`);
+   try{
+    fixtureRendered=coreBefore?.count===6&&coreBefore.allFixture===true;
+    visibleBefore=fixtureRendered&&coreBefore.visible===true&&coreBefore.labelMatches===true&&!!coreBefore.target;
+    clicked=visibleBefore&&await pointerClick('#coreJump');
+    const coreAfter=await evaluate(`(()=>{const log=document.querySelector('#chatlog'),target=[...log.querySelectorAll('[data-core-key]')].find(n=>n.dataset.coreKey===${JSON.stringify(coreBefore?.target||'')});
+     const box=log.getBoundingClientRect(),r=target?.getBoundingClientRect();
+     return {focused:document.activeElement===target,visible:!!r&&r.top>=box.top-3&&r.top<box.bottom-18,
+       scroll:log.scrollTop,readUnchanged:!!window.__melAuditCorePrior&&localStorage.getItem('mel.core.read.v1')===window.__melAuditCorePrior.read};})()`);
+    targetFocused=coreAfter.focused===true;targetVisible=coreAfter.visible===true;
+    scrollChanged=!!coreBefore&&coreAfter.scroll!==coreBefore.scroll;readUnchanged=coreAfter.readUnchanged===true;
+   }finally{
+    restored=await evaluate(`(()=>{const prior=window.__melAuditCorePrior,log=document.querySelector('#chatlog');if(!prior)return false;
+     const fixtures=[...log.querySelectorAll('[data-core-key]')].filter(n=>n.dataset.coreKey.startsWith('local-audit-core-'));
+     fixtures.forEach(n=>n.remove());coreFeed=prior.feed;log.scrollTop=prior.scroll;syncCoreJump();
+     const ok=prior.nodes.every(n=>n.parentNode===log)&&!log.querySelector('[data-core-key]')&&
+       document.querySelector('#coreJump').hidden&&localStorage.getItem('mel.core.read.v1')===prior.read;
+     delete window.__melAuditCorePrior;return ok;})()`);
+    if(coreModeBefore!=='all')await pointerClick('#chatChannelFilter [data-chat-channel="'+coreModeBefore+'"]');
+    if(coreModeSaved===null)await evaluate("localStorage.removeItem('mel.chat.channel.v1')");
+   }
+   const coreReceipt=coreJumpReceipt({controls:snapshot.controls,fixtureRendered,visibleBefore,clicked,targetFocused,targetVisible,scrollChanged,readUnchanged,restored,traffic:navigationTraffic.slice(coreStart)});
+   const coreEvidence=JSON.stringify({fixtureRendered,visibleBefore,clicked,targetFocused,targetVisible,scrollChanged,readUnchanged,restored,commandRisk:coreReceipt.commandRisk});
+   record(path,'chat:core-notice-jump','real local renderer and pointer','Synthetic offscreen notice becomes visible/focused, untouched read-state, fixture removed, no command',coreEvidence,coreReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(coreReceipt.control,coreReceipt.passed,'Local synthetic notice navigation only; no authenticated feed delivery certified',coreEvidence);
    await checkDraft('chatInput','#chatlog .user');
     await pointerClick('#melRoleAssistant');await pause(100);
     const codeWasInactive=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='false'");

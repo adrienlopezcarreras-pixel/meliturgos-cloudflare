@@ -432,3 +432,14 @@ export function normalFullNavigationReceipt({controls,clicked,destination,traffi
  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
  return {control,commandRisk,passed:Boolean(control&&clicked===true&&destination===true&&commandRisk===0)};
 }
+
+// A synthetic, explicitly local CORE notice can prove the jump interaction,
+// never real feed delivery or durable read state.
+export function coreJumpReceipt({controls,fixtureRendered,visibleBefore,clicked,targetFocused,targetVisible,scrollChanged,readUnchanged,restored,traffic}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='coreJump'):[];
+ const control=matches.length===1&&matches[0].tag==='A'&&matches[0].href==='#chatlog'&&
+   matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&fixtureRendered===true&&visibleBefore===true&&clicked===true&&
+   targetFocused===true&&targetVisible===true&&scrollChanged===true&&readUnchanged===true&&restored===true&&commandRisk===0)};
+}
