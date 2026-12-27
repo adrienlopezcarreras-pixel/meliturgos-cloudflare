@@ -87,3 +87,71 @@ test('authenticated ciphertext swapped under canonical path is not a valid recov
   await assert.rejects(f.service.verify({id:'first'}),/BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH/);
   await assert.rejects(createRestoreService({storage}).plan({id:'first'}),/BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH/);
 });
+
+// A filesystem-backed R2 conditional-write adapter. The exclusive create is
+// the local analogue of R2's atomic If-None-Match: * contract.
+function conditionalBucket(f, {rendezvous=false}={}) {
+  const original=f.env.MEDIA_BUCKET;
+  let entered=0,release;
+  const barrier=new Promise(resolve=>{release=resolve});
+  let deletes=0;
+  return { ...original, get deletes(){return deletes},
+    async put(key,value,options) {
+      if(rendezvous){if(++entered===2)release();await barrier;}
+      const path=f.objectPath(key);
+      mkdirSync(dirname(path),{recursive:true});
+      const condition=new Headers(options?.onlyIf).get('if-none-match');
+      try{writeFileSync(path,value,condition==='*'?{flag:'wx'}:undefined);}
+      catch(error){if(condition==='*'&&error.code==='EEXIST')return null;throw error;}
+      return {key};
+    },
+    async delete(key){deletes++;return original.delete(key)}
+  };
+}
+
+test('concurrent same-ID backup cannot overwrite or delete the winning ciphertext',async t=>{
+  const f=await fixture(t),bucket=conditionalBucket(f,{rendezvous:true});
+  const env={...f.env,MEDIA_BUCKET:bucket},service=createSystemBackupService(env);
+  const a=service.create({id:'collision',createdAt:'2026-09-20T01:00:00Z'});
+  const b=service.create({id:'collision',createdAt:'2026-09-20T02:00:00Z'});
+  const results=await Promise.allSettled([a,b]);
+  const committed=results.filter(x=>x.status==='fulfilled'),rejected=results.filter(x=>x.status==='rejected');
+  assert.equal(committed.length,1);assert.equal(rejected.length,1);
+  const stored=await backupStorageForEnv(env).get('collision');
+  assert.ok(stored,'the winning backup must remain recoverable');
+  assert.equal(stored.integritySha256,committed[0].value.integritySha256);
+  assert.equal(bucket.deletes,0);
+  assert.equal(rejected[0].reason.code,'BACKUP_ID_EXISTS');
+  assert.equal((await service.verify({id:'collision'})).ok,true);
+});
+
+test('ambiguous index commit never removes the already-indexed backup',async t=>{
+  const f=await fixture(t),bucket=conditionalBucket(f),realDb=f.env.DB;
+  const db={prepare(sql){
+    const query=realDb.prepare(sql);
+    if(!sql.startsWith('INSERT INTO backup_objects'))return query;
+    return {bind(...args){const bound=query.bind(...args);return {async run(){
+      await bound.run();throw new Error('simulated lost D1 commit acknowledgement');
+    }}}};
+  }};
+  const env={...f.env,DB:db,MEDIA_BUCKET:bucket};
+  await assert.rejects(createSystemBackupService(env).create({id:'uncertain'}),/lost D1 commit acknowledgement/);
+  const storage=backupStorageForEnv({...env,DB:realDb});
+  const stored=await storage.get('uncertain');
+  assert.ok(stored,'a committed index must never be left pointing at deleted bytes');
+  assert.equal(bucket.deletes,0);
+  assert.equal((await createRestoreService({storage}).verify({id:'uncertain'})).ok,true);
+});
+
+test('a pre-existing unindexed ciphertext is never overwritten by a retry',async t=>{
+  const f=await fixture(t),bucket=conditionalBucket(f);
+  const env={...f.env,MEDIA_BUCKET:bucket},service=createSystemBackupService(env);
+  const created=await service.create({id:'orphan'});
+  const path=f.objectPath(f.key('orphan')),original=readFileSync(path);
+  f.src.prepare('DELETE FROM backup_objects WHERE id=?').run('orphan');
+  await assert.rejects(service.create({id:'orphan',createdAt:'2026-09-20T03:00:00Z'}),{code:'BACKUP_ID_EXISTS'});
+  assert.deepEqual(readFileSync(path),original);
+  assert.equal(bucket.deletes,0);
+  assert.equal(f.src.prepare('SELECT id FROM backup_objects WHERE id=?').get('orphan'),undefined);
+  assert.ok(created.integritySha256);
+});

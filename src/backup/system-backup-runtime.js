@@ -171,32 +171,39 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
       const objectKey = `${SYSTEM_BACKUP_PREFIX}${id}${encrypted ? '.enc' : ''}.json`;
       const storedValue = encrypted ? await encryptionCodec.seal(snapshot) : snapshot;
       const payload = JSON.stringify(storedValue);
-      await bucket.put(objectKey, payload, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
-      try {
-        await db.prepare('INSERT INTO backup_objects(id, object_key, metadata_json, created_at) VALUES(?,?,?,?)')
-          .bind(id, objectKey, JSON.stringify({
-            schema: snapshot.schema,
-            createdAt: snapshot.createdAt,
-            integritySha256: snapshot.integritySha256,
-            sourceCount: snapshot.sourceCount,
-            verified: cryptographicVerification?.ok === true || snapshot.verified === true,
-            encrypted,
-            encryptionSchema: encrypted ? encryptionCodec.schema : null,
-            encryptionAlgorithm: encrypted ? encryptionCodec.algorithm : null,
-            encryptionKeyId: encrypted ? encryptionCodec.key_id : null,
-            restoreVerified: restoreProof?.ok === true,
-            restoreCode: restoreProof?.code || null,
-            restoreIntegritySha256: restoreProof?.ok === true ? snapshot.integritySha256 : null,
-            restoreDeployedGitSha: restoreProof?.ok === true ? (restoreProof?.runtime?.deployedGitSha || null) : null,
-            restoreTableCount: restoreProof?.ok === true ? Number(restoreProof?.database?.tableCount || 0) : null,
-            restoreRowCount: restoreProof?.ok === true ? Number(restoreProof?.database?.rowCount || 0) : null,
-            restoreR2ObjectCount: restoreProof?.ok === true ? Number(restoreProof?.r2?.objectCount || 0) : null,
-          }), Date.parse(snapshot.createdAt) || Date.now())
-          .run();
-      } catch (error) {
-        await bucket.delete(objectKey);
-        throw error;
-      }
+      // The D1 precheck is not a lock. Two writers may see the same absent ID.
+      // Let R2 atomically reserve the key; never replace any existing ciphertext,
+      // including an orphan left by an interrupted index write.
+      const written = await bucket.put(objectKey, payload, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        httpMetadata: { contentType: 'application/json; charset=utf-8' },
+      });
+      requireValue(written !== null, 'BACKUP_ID_EXISTS', 409);
+
+      // D1 may commit before its acknowledgement is lost. Deleting the object
+      // on failure would then destroy a committed backup. Leave the immutable
+      // object for explicit reconciliation instead of guessing or retrying.
+      const indexed = await db.prepare('INSERT INTO backup_objects(id, object_key, metadata_json, created_at) VALUES(?,?,?,?)')
+        .bind(id, objectKey, JSON.stringify({
+          schema: snapshot.schema,
+          createdAt: snapshot.createdAt,
+          integritySha256: snapshot.integritySha256,
+          sourceCount: snapshot.sourceCount,
+          verified: cryptographicVerification?.ok === true || snapshot.verified === true,
+          encrypted,
+          encryptionSchema: encrypted ? encryptionCodec.schema : null,
+          encryptionAlgorithm: encrypted ? encryptionCodec.algorithm : null,
+          encryptionKeyId: encrypted ? encryptionCodec.key_id : null,
+          restoreVerified: restoreProof?.ok === true,
+          restoreCode: restoreProof?.code || null,
+          restoreIntegritySha256: restoreProof?.ok === true ? snapshot.integritySha256 : null,
+          restoreDeployedGitSha: restoreProof?.ok === true ? (restoreProof?.runtime?.deployedGitSha || null) : null,
+          restoreTableCount: restoreProof?.ok === true ? Number(restoreProof?.database?.tableCount || 0) : null,
+          restoreRowCount: restoreProof?.ok === true ? Number(restoreProof?.database?.rowCount || 0) : null,
+          restoreR2ObjectCount: restoreProof?.ok === true ? Number(restoreProof?.r2?.objectCount || 0) : null,
+        }), Date.parse(snapshot.createdAt) || Date.now())
+        .run();
+      requireValue(indexed?.success !== false, 'BACKUP_INDEX_WRITE_UNCONFIRMED', 503);
     },
 
     async get(id) {
