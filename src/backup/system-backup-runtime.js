@@ -200,9 +200,14 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
     },
 
     async get(id) {
-      const row = await db.prepare('SELECT object_key FROM backup_objects WHERE id=?').bind(String(id || '')).first();
+      const requestedId = String(id || '');
+      const row = await db.prepare('SELECT object_key FROM backup_objects WHERE id=?').bind(requestedId).first();
       if (!row?.object_key) return null;
       if (readOnly === true && !String(row.object_key).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
+      // The index cannot redirect a recovery request to another authentic object.
+      requireValue(/^[A-Za-z0-9._-]{1,160}$/.test(requestedId) &&
+        [`${SYSTEM_BACKUP_PREFIX}${requestedId}.json`, `${SYSTEM_BACKUP_PREFIX}${requestedId}.enc.json`].includes(row.object_key),
+        'BACKUP_STORAGE_OBJECT_KEY_MISMATCH', 409);
       const object = await bucket.get(row.object_key);
       if (!object) return null;
       let parsed;
@@ -210,11 +215,14 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
       catch { return null; }
       if (parsed?.schema === ENCRYPTED_BACKUP_SCHEMA) {
         requireValue(encryptionCodec?.open, 'BACKUP_ENCRYPTION_CODEC_REQUIRED', 503);
-        return encryptionCodec.open(parsed);
+        const snapshot = await encryptionCodec.open(parsed);
+        requireValue(snapshot?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
+        return snapshot;
       }
       if (encryptionCodec || String(row.object_key).endsWith('.enc.json')) {
         throw Object.assign(new Error('BACKUP_ENCRYPTION_EXPECTED'), { code: 'BACKUP_ENCRYPTION_EXPECTED', status: 409 });
       }
+      requireValue(parsed?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
       return parsed;
     },
 
