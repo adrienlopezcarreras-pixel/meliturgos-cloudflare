@@ -4,13 +4,14 @@ import {generateKeyPairSync,createHash,sign as cryptoSign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createIndependentTeacherPrivateEndpoint} from '../src/teachers/independent-teacher-private-endpoint.js';
+import {companionTeacherSigningTuple} from '../src/teachers/companion-teacher-review.js';
 import {qualifyIndependentTeacher} from '../src/teachers/independent-teacher-qualification.js';
 
 const sha='a'.repeat(40), repository='fixture/teacher-review', branch='candidate/isolated',path='src/example.js';
 const source='export const value = 42;\n', evidence='review fixture: exact pinned candidate';
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const blob=createHash('sha1').update('blob '+Buffer.byteLength(source)+'\0').update(source).digest('hex');
-function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook}={}){
+function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,companion=false,relayHook}={}){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   db.exec(readFileSync(new URL('../scripts/sql/independent-teacher-review-ledger.sql',import.meta.url),'utf8'));
   const d1={prepare(sql){return {bind(...args){return {async run(){return {success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}};}};}};
@@ -20,7 +21,32 @@ function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook}={}){
     MEL_INDEPENDENT_TEACHER_PUBLIC_JWK:JSON.stringify(jwk),MEL_INDEPENDENT_TEACHER_KEY_SHA256:key};
   const serviceEnv={...common,MEL_GITHUB_TOKEN:'separate-service-fixture-token',
     MEL_INDEPENDENT_TEACHER_SERVICE_ENABLED:'true',MEL_INDEPENDENT_TEACHER_REVIEW_DB:d1};
-  const stats={clientGit:0,serviceGit:0,auth:0,review:0,sign:0};let original;
+  const stats={clientGit:0,serviceGit:0,auth:0,review:0,sign:0,relay:0};let original;
+  if(companion){
+    const relay=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    const relayJwk=relay.publicKey.export({format:'jwk'});
+    const relayKey=hash(JSON.stringify(['EC','P-256',relayJwk.x,relayJwk.y]));
+    Object.assign(serviceEnv,{MEL_COMPANION_TEACHER_ENABLED:'true',
+      MEL_COMPANION_TEACHER_PUBLIC_JWK:JSON.stringify(relayJwk),MEL_COMPANION_TEACHER_KEY_SHA256:relayKey,
+      MEL_COMPANION_TEACHER_OAUTH_ISSUER:'https://preview-issuer.example',MEL_COMPANION_TEACHER_OAUTH_AUDIENCE:'https://teacher.example/mcp',
+      MEL_COMPANION_TEACHER_OAUTH_SUBJECT:'fixture-reviewer',
+      MEL_COMPANION_TEACHER_SERVICE:{async fetch(url,opt){
+        stats.relay++;assert.equal(url,'https://companion-teacher.internal/v1/review');assert.equal(opt.redirect,'manual');
+        assert.equal(opt.method,'POST');assert.ok(opt.signal);assert.deepEqual(Object.keys(opt.headers),['content-type']);
+        const input=JSON.parse(opt.body);assert.equal(input.provider,'chatgpt-companion');
+        assert.equal(input.target_sha,sha);assert.equal(input.manifest_sha256,hash(JSON.stringify(input.manifest)));
+        assert.deepEqual(input.manifest.files,[{path,sha:blob,bytes:Buffer.byteLength(source)}]);
+        const issued=Date.now();const reply={schema:input.schema,provider:input.provider,key_sha256:relayKey,
+          request_id:input.request_id,target_sha:input.target_sha,request_sha256:input.request_sha256,manifest_sha256:input.manifest_sha256,
+          issuer:serviceEnv.MEL_COMPANION_TEACHER_OAUTH_ISSUER,audience:serviceEnv.MEL_COMPANION_TEACHER_OAUTH_AUDIENCE,
+          subject:serviceEnv.MEL_COMPANION_TEACHER_OAUTH_SUBJECT,scope:'mel:teacher:review',verdict:'NEEDS_CHANGES',
+          feedback:'fixture relay review',evidence:'fixture read exact blob',issued_at:issued,expires_at:issued+60_000};
+        const signReply=()=>{reply.signature=cryptoSign('sha256',Buffer.from(JSON.stringify(companionTeacherSigningTuple(reply))),
+          {key:relay.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64');};
+        if(relayHook){const result=await relayHook({reply,signReply,env:serviceEnv,signal:opt.signal});if(result)return result;}
+        signReply();return Response.json(reply);
+      }}});
+  }
   const git=(kind,hook)=>async (url,opt)=>{
     stats[kind]++;hook?.(stats[kind],serviceEnv);
     assert.ok(opt.signal);
@@ -120,4 +146,68 @@ test('Teacher legitimate fragmented request and signed response preserve normal 
   const f=setup(t,{mutate:o=>({...o,body:framedBytes(o.body,false,true),duplex:'half'})}),service=f.params.env.MEL_INDEPENDENT_TEACHER_SERVICE,fetch=service.fetch.bind(service);
   service.fetch=async(...args)=>{const response=await fetch(...args);return new Response(framedBytes(await response.text(),false,true),{headers:response.headers,status:response.status})};
   const r=await qualifyIndependentTeacher(f.params);assert.equal(r.status,'SIGNED_REVIEW_VERIFIED');assert.equal(r.release_allowed,false);assert.equal(f.stats.review,1);
+});
+
+
+test('Companion private relay + exact Git + two distinct P256 keys + SQLite ledger; no fallback or release grant',async t=>{
+  const f=setup(t,{companion:true});const result=await qualifyIndependentTeacher(f.params);
+  assert.equal(result.status,'SIGNED_REVIEW_VERIFIED');assert.equal(result.release_allowed,false);
+  assert.equal(f.stats.review,0);assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,1);
+  const [row]=f.rows();const proof=JSON.parse(row.evidence);
+  assert.equal(proof.provider,'chatgpt-companion');assert.equal(proof.scope,'mel:teacher:review');
+  assert.equal(proof.target_sha,sha);assert.equal(proof.request_sha256,row.request_sha256);
+  assert.equal(hash(row.evidence),result.evidence_sha256);
+  assert.equal((await f.replay()).status,409);assert.equal(f.stats.relay,1);
+});
+for (const [field,value] of [
+  ['target_sha','f'.repeat(40)],['request_sha256','f'.repeat(64)],['request_id','wrong'],
+  ['manifest_sha256','f'.repeat(64)],['issuer','https://production.example'],['audience','https://wrong.example'],
+  ['subject','other'],['scope','companion:powershell'],['provider','other'],['evidence',''],
+  ['expires_at',1],['issued_at',1],
+]) test('signed relay assertion with wrong '+field+' cannot sign outer receipt',async t=>{
+  const f=setup(t,{companion:true,relayHook:({reply})=>{reply[field]=value;}});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);
+  assert.equal(f.stats.review,0);assert.equal(f.stats.sign,0);
+  assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+test('tampered relay feedback after signing rejected',async t=>{
+  const f=setup(t,{companion:true,relayHook:({reply,signReply})=>{signReply();reply.feedback='changed';return Response.json(reply);}});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.sign,0);
+});
+test('missing relay or same key as final signer refuses without calling alternate reviewer',async t=>{
+  const f=setup(t,{companion:true});
+  f.serviceEnv.MEL_COMPANION_TEACHER_KEY_SHA256=f.serviceEnv.MEL_INDEPENDENT_TEACHER_KEY_SHA256;
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,0);assert.equal(f.stats.review,0);assert.equal(f.stats.sign,0);
+});
+test('relay pending is not an authenticated returned review and is not retried',async t=>{
+  const f=setup(t,{companion:true,relayHook:()=>Response.json({status:'PENDING'},{status:202})});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,0);
+  assert.equal((await f.replay()).status,409);assert.equal(f.stats.relay,1);
+});
+test('relay trust rotation during review prevents outer signature',async t=>{
+  const f=setup(t,{companion:true,relayHook:({env})=>{env.MEL_COMPANION_TEACHER_OAUTH_SUBJECT='changed';}});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.sign,0);assert.equal(f.stats.review,0);
+});
+test('STOP during relay request prevents returned proof even when transport ignores abort',async t=>{
+  const aborter=new AbortController();
+  const f=setup(t,{companion:true,relayHook:()=>{aborter.abort(new Error('STOP'));return new Promise(()=>{});}});
+  await assert.rejects(qualifyIndependentTeacher({...f.params,signal:aborter.signal}));assert.equal(f.stats.sign,0);
+  assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+test('Companion relay cannot add authority fields even with valid signature',async t=>{
+  const f=setup(t,{companion:true,relayHook:({reply})=>{reply.release_allowed=true;}});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,0);
+});
+test('Companion response size is enforced before verification',async t=>{
+  const f=setup(t,{companion:true,relayHook:({reply})=>{reply.evidence='x'.repeat(49*1024);}});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,0);
+});
+test('missing private service binding cannot fall back to advisory reviewer',async t=>{
+  const f=setup(t,{companion:true});delete f.serviceEnv.MEL_COMPANION_TEACHER_SERVICE;
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.review,0);assert.equal(f.stats.sign,0);
+});
+test('authority revocation after authenticated Companion review refuses outer signature',async t=>{
+  const f=setup(t,{companion:true,authorizeHook:n=>n<=3});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,0);
+  assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
 });

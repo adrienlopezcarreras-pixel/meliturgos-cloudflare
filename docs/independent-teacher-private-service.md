@@ -54,3 +54,55 @@ inference is asserted. Global network calls are denied by the test preload.
 The real external service binding, credentials, actual reviewer and independently
 controlled signer remain an operational prerequisite; no deployment or activation
 is performed by this change.
+
+## ChatGPT via Companion — selected private reviewer
+
+The owner selected ChatGPT via Companion on 2026-12-27. The existing private
+Teacher endpoint can select the Companion relay adapter instead of its generic
+review callback. It is not an ordinary owner consultation. Explicit operator
+configuration is required:
+
+- `MEL_COMPANION_TEACHER_ENABLED=true`
+- `MEL_COMPANION_TEACHER_SERVICE`: private authenticated binding to the separately
+  operated Companion review relay, with fixed POST
+  `https://companion-teacher.internal/v1/review`. No public or alternate URL.
+- `MEL_COMPANION_TEACHER_PUBLIC_JWK` and `MEL_COMPANION_TEACHER_KEY_SHA256`:
+  out-of-band public P-256 relay attestation key, **different** from the final
+  independent Teacher signer. The relay never receives the final signing key.
+- `MEL_COMPANION_TEACHER_OAUTH_ISSUER`, `MEL_COMPANION_TEACHER_OAUTH_AUDIENCE`,
+  `MEL_COMPANION_TEACHER_OAUTH_SUBJECT`: exact expected reviewer OAuth identity
+  values. The dedicated scope contract is `mel:teacher:review`, not Windows
+  status/control/PowerShell and not the full MEL CapabilityBus scope.
+
+The relay must independently authenticate the private caller and actual
+reviewer, validate current consent, token issuer/audience/subject/scope,
+expiry/revocation, perform an actual ChatGPT review using read-only pinned
+Git access, verify every manifest blob, and attest the actual result.
+It must not sign a reply from the generic owner advisory queue, a local
+fixture, or an arbitrary client-provided identity. Its signed JSON reply
+uses the exact fields and canonical tuple in
+`src/teachers/companion-teacher-review.js`. The client sends only repository,
+branch, SHA, verified file paths/blob SHA/byte counts and request correlation;
+no raw source, bearer token, Windows permission, or release grant is sent
+through this binding. The adapter verifies the manifest digest, response
+identity, scope, fresh lifetime and relay signature, then the existing
+independent endpoint rechecks authority and signs its own review tuple.
+The complete signed relay assertion is preserved as the outer ledger evidence.
+An enabled but absent/invalid relay fails closed; the generic callback is not
+called as fallback. Trust changes or STOP refuse the result; already started
+effects cannot be undone. The durable outer claim is never replayed.
+
+**Remaining operational work:** The binding, narrowly scoped OAuth issuer/client,
+review relay, actual ChatGPT connection and independently controlled
+keys are NOT provisioned by this patch. The OAuth assertion is verified as a
+signed statement of the trusted relay, not as direct OAuth token introspection.
+The actual relay must qualify that upstream authentication separately.
+This is the bounded synchronous response leg; a pending interactive review
+returns a refusal (20-second adapter cap, within the 25-second private
+endpoint cap). Do not extend the deadline or retry the claim to simulate an
+interactive review. A separately authorized durable asynchronous dispatch /
+completion protocol is needed for conversations exceeding that deadline.
+Keep flags off until the full real path is configured and qualified. The
+isolated integration tests exercise separate actual ephemeral P-256 signatures,
+SQLite and Request/Response with a simulated relay and Git; they are not an
+external ChatGPT or real OAuth qualification.
