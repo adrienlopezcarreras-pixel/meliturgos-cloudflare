@@ -368,3 +368,25 @@ test('isolated chat archive grants only exact reads and local new conversation c
  assert.equal(chatArchiveSessionReceipt(fresh).passed,true);
  assert.equal(chatArchiveSessionReceipt({...fresh,traffic:[read]}).passed,false);
 });
+
+import {memoryStatusPresentation} from '../src/pages/professor-diagnostic-labels.js';
+import {localMemoryPortableOperation,localMemoryPortableReceipt} from '../scripts/ui-browser-checks.mjs';
+test('memory counts distinguish absent or malformed evidence from verified zero; export scope is exact and read-only',()=>{
+ const valid={ok:true,db_bound:true,counts_verified:true,status:'ONLINE',memory_count:0,archive_count:2,conversation_count:1};
+ assert.deepEqual(memoryStatusPresentation(valid),valid);
+ for(const delta of [{db_bound:false},{counts_verified:false},{status:'DEGRADED'},{memory_count:'0'},{archive_count:null}]){
+  const out=memoryStatusPresentation({...valid,...delta});
+  assert.equal(out.counts_verified,false);
+  assert.deepEqual([out.memory_count,out.archive_count,out.conversation_count],[null,null,null]);
+ }
+ assert.equal(localMemoryPortableOperation('GET','/api/export'),'MEMORY_LOCAL_PORTABLE_READ');
+ assert.equal(localMemoryPortableOperation('GET','/api/memory/status'),'MEMORY_LOCAL_PORTABLE_READ');
+ for(const [method,path] of [['POST','/api/export'],['GET','/api/export?x=1'],['GET','/api/memory/consolidate']])
+  assert.equal(localMemoryPortableOperation(method,path),null);
+ const read={method:'GET',path:'/api/export',operation_class:'MEMORY_LOCAL_PORTABLE_READ'};
+ const control={id:'',tag:'A',panel:'memory',href:'/api/export',disabled:false};
+ const receipt={controls:[control],id:'export',clicked:true,observed:true,unchanged:true,traffic:[read],completed:[{...read,status:200}]};
+ assert.equal(localMemoryPortableReceipt(receipt).passed,true);
+ for(const delta of [{observed:false},{unchanged:false},{controls:[control,control]},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[]}])
+  assert.equal(localMemoryPortableReceipt({...receipt,...delta}).passed,false);
+});

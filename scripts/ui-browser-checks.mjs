@@ -558,3 +558,19 @@ export function chatArchiveSessionReceipt({controls,id,clicked,observed,unchange
  const expected=id==='resumeLatestChat'?1:0;
  return {control,risk,reads,statuses,passed:Boolean(control&&clicked===true&&observed===true&&unchanged===true&&risk===0&&reads===expected&&statuses.length===expected&&statuses.every(s=>s===200))};
 }
+
+
+export function localMemoryPortableOperation(method,path){
+ return method==='GET'&&['/api/memory/status','/api/export'].includes(path)?'MEMORY_LOCAL_PORTABLE_READ':null;
+}
+export function localMemoryPortableReceipt({controls,id,clicked,observed,unchanged,traffic,completed}={}){
+ const exportLink=id==='export';
+ const matches=Array.isArray(controls)?controls.filter(c=>exportLink?c?.tag==='A'&&c.href==='/api/export'&&c.panel==='memory':
+  id==='memoryRefresh'&&c?.id===id&&c.tag==='BUTTON'&&c.panel==='memory'):[];
+ const control=matches.length===1&&matches[0].disabled===false?matches[0]:null;
+ const path=exportLink?'/api/export':'/api/memory/status';
+ const risk=Array.isArray(traffic)?traffic.filter(r=>!(r?.method==='GET'&&['HTTP_READ','ARCHIVE_LOCAL_READ','MEMORY_LOCAL_PORTABLE_READ'].includes(r.operation_class))).length:null;
+ const reads=Array.isArray(traffic)?traffic.filter(r=>r?.method==='GET'&&r.path===path&&r.operation_class==='MEMORY_LOCAL_PORTABLE_READ').length:null;
+ const statuses=Array.isArray(completed)?completed.filter(r=>r?.method==='GET'&&r.path===path&&r.operation_class==='MEMORY_LOCAL_PORTABLE_READ').map(r=>r.status):[];
+ return {control,risk,reads,statuses,passed:Boolean(control&&clicked===true&&observed===true&&unchanged===true&&risk===0&&reads===1&&statuses.length===1&&statuses[0]===200)};
+}
