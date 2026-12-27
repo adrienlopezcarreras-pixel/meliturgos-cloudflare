@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 import { onRequestGet } from '../src/pages/full-interface-v2.js';
 
 const html = await (await onRequestGet()).text();
-function panel(t, jfetch, query = '') {
+function panel(t, jfetch, query = '', legacyProfileObserved = true) {
   const dom = new JSDOM(html, { url: 'https://mel.example/professor' + query });
   t.after(() => dom.window.close());
   const { document, location } = dom.window;
@@ -12,9 +12,9 @@ function panel(t, jfetch, query = '') {
   const extract = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
   const code = extract('async function syncQwenTrainingState()', 'function syncTrainingGlance') +
     extract('const connectionUiMap=', 'async function connectViaPipedream(');
-  const api = new Function('document', 'location', 'qs', 'qsa', 'jfetch', code +
+  const api = new Function('document', 'location', 'qs', 'qsa', 'jfetch', 'legacyLoraProfileObserved', code +
     '\nreturn { loadConnections, syncQwenTrainingState, testConnection, testPipedream };');
-  return { ...api(document, location, qs, qsa, jfetch), qs };
+  return { ...api(document, location, qs, qsa, jfetch, legacyProfileObserved), qs };
 }
 const google = { ok: true, provider: 'google', app_configured: true, connectors: { gmail: { authorized: true, refreshable: true } } };
 const pd = { ok: true, provider: 'pipedream', configured: true };
@@ -138,4 +138,11 @@ test('positive project tests require both applications and a real receipt', asyn
   await ui.testPipedream();
   assert.equal(ui.qs('#connStatePipedream').textContent, 'TEST RÉEL OK');
   assert.equal(ui.qs('#pipedreamTest').disabled, false);
+});
+
+test('nonlegacy profile never consults a historical GitHub training status', async t=>{
+  let calls=0;
+  const ui=panel(t,async()=>{calls++;throw Error('legacy query forbidden');},'',false);
+  await ui.syncQwenTrainingState();
+  assert.equal(calls,0);
 });

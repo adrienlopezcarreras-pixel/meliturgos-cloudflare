@@ -30,6 +30,20 @@ Le prévol retourne `TRAINING_PLAN_VALIDATED_UNTRAINED`; il ne crée ni adaptate
 5. Mesurer les benchmarks métier MEL contre la même base et un holdout indépendant. Qualifier la conversion/merge et le runtime candidat Ollama sous un tag distinct à provenance exacte (la compatibilité d'un adaptateur PEFT MiMo avec l'API ADAPTER n'est pas établie). Aucune activation automatique ; préserver base, arrêt, consentements, mécanisme de retour et politique zéro surcoût.
 6. Raccorder le dispatch Companion, le registre LearningEngine et l'UI LoRA existante au reçu local vérifié. Réconcilier la chaîne legacy sans effacer son historique. Aucun lancement de MAX3 ni laboratoire, aucune fusion/deploy.
 
+## Réception locale de l'adaptateur (avant registre)
+
+Le trainer MiMo lie désormais le plan et son reçu à l'empreinte SHA-256 du fichier trainer. Pour les deux profils BF16 et T4 expérimental, un pas d'optimisation non ignoré avec tenseurs LoRA FP32 finis et empreintes avant/après différentes est obligatoire ; un simple compteur de pas ne suffit pas. L'état GPU et les pertes restent des déclarations locales à attester indépendamment.
+
+Sur un checkout exact et indépendant, produire le plan avec les paramètres **identiques** à l'exécution pilote (notamment `--max-steps 1 --max-length 512 --rank 8 --alpha 16`) en ajoutant `--dry-run` ; conserver son JSON et calculer son empreinte SHA-256 hors du répertoire candidat. Vérifier ensuite les fichiers en lecture seule :
+
+```text
+python scripts/verify-mimo-local-artifacts.py candidate-mimo --expected-plan independent/plan.json --expected-plan-sha256 sha256:EMPREINTE_DU_PLAN_VERIFIE
+```
+
+La commande ne charge aucun modèle, n'exécute pas de code PEFT, ne lance aucun GPU, ne contacte aucun service et ne modifie aucun registre. Elle contrôle identité et provenance du plan, trainer exact, pas d'optimisation déclaré, prévol déclaré, pertes finies, empreintes des fichiers, configuration limitée à LoRA q/v textuels, paires de tenseurs FP32 de rang exact, dimensions, offsets contigus, valeurs finies et absence de modification observée pendant la lecture. Elle ne s'appuie pas sur un booléen `verified` fourni par le candidat.
+
+Un succès indique seulement `MIMO_ARTIFACT_BYTES_MATCH_PLAN_UNATTESTED`. Même un paquet synthétique cohérent ne peut pas prouver l'entraînement physique, la garde de signature, la vérité GPU, un benchmark ou la compatibilité Ollama ; `registry_admitted`, `physical_training_verified`, `gpu_qualified`, `activated` et les autres gates restent false. La qualification des vrais octets PEFT du pilote (notamment noms de clés et config) et l'intégration au canal Companion authentifié et au registre restent requises. Ne pas utiliser le vérificateur Qwen historique pour des artefacts MiMo.
+
 ## Preuves du lot
 
 - Contrats CPU du trainer historique et MiMo : dry run, hash du holdout, chevauchement, périmètre des cibles et labels, refus de troncature.

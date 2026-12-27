@@ -161,29 +161,41 @@ def t4_gpu_preflight(torch):
             "fp16_kernel_observed": True}
 
 
-def trainable_fingerprint(model, torch):
+def trainable_fingerprint(model, torch, *, t4=True):
     """Fingerprint actual finite FP32 LoRA tensors, not global_step alone."""
+    prefix = "MIMO_T4" if t4 else "MIMO"
     h = hashlib.sha256()
     count = 0
     for name, parameter in sorted(model.named_parameters(), key=lambda pair: pair[0]):
         if not parameter.requires_grad:
             continue
         if ".lora_" not in name or parameter.dtype != torch.float32:
-            raise RuntimeError("MIMO_T4_FP32_LORA_REQUIRED")
+            raise RuntimeError(prefix + "_FP32_LORA_REQUIRED")
         value = parameter.detach().to("cpu").contiguous()
         if not bool(torch.isfinite(value).all().item()):
-            raise RuntimeError("MIMO_T4_NONFINITE_ADAPTER")
+            raise RuntimeError(prefix + "_NONFINITE_ADAPTER")
         h.update(json.dumps([name, list(value.shape)], ensure_ascii=False).encode("utf-8"))
         h.update(value.numpy().tobytes())
         count += 1
     if not count:
-        raise RuntimeError("MIMO_T4_NO_TRAINABLE_ADAPTER")
+        raise RuntimeError(prefix + "_NO_TRAINABLE_ADAPTER")
     return "sha256:" + h.hexdigest()
 
 
 def validate_t4_update(before, after, global_step, skipped):
     if global_step != 1 or skipped is not False or before == after:
         raise RuntimeError("MIMO_T4_OPTIMIZER_UPDATE_NOT_PROVED")
+
+
+def validate_mimo_update(before, after, global_step, skipped, expected_steps):
+    """A step counter alone is not evidence that an adapter was changed."""
+    if (type(global_step) is not int or type(expected_steps) is not int
+            or expected_steps < 1 or global_step != expected_steps
+            or skipped is not False
+            or any(not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value)
+                   for value in (before, after))
+            or before == after):
+        raise RuntimeError("MIMO_OPTIMIZER_UPDATE_NOT_PROVED")
 
 
 def parse_args(argv=None):
@@ -280,6 +292,7 @@ def run(argv=None):
             "eval_source_count": len(eval_sources),
             "target_modules_policy": "language_model_self_attention_q_v_only",
             "local_files_only": True, "activation_qualified": False,
+            "trainer_sha256": sha256(Path(__file__)),
             "labels_policy": "final_assistant_only", "resumes_other_adapter": False,
             "gpu_qualified": False, "promoted": False, "activated": False})
     if mimo:
@@ -311,9 +324,13 @@ def run(argv=None):
             raise RuntimeError("MIMO_BFLOAT16_GPU_REQUIRED")
         # No download, cloud dispatch, CPU offload or implicit model substitution.
         # This conservative memory floor is a precheck, not proof of feasibility.
-        free, _total = torch.cuda.mem_get_info(0)
+        free, total = torch.cuda.mem_get_info(0)
         if free < 10 * 1024**3:
             raise RuntimeError("MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
+        if not t4:
+            plan["gpu_preflight"] = {"gpu_name": torch.cuda.get_device_name(0),
+                                     "free_gpu_bytes": free, "total_gpu_bytes": total,
+                                     "bf16_supported": True}
         try:
             snapshot = Path(snapshot_download(repo_id=MIMO_MODEL, revision=MIMO_REVISION,
                                               local_files_only=True))
@@ -360,8 +377,7 @@ def run(argv=None):
                 f"{target}.lora_" in name for target in targets) for name in trainable):
             raise RuntimeError("MIMO_TRAINABLE_PARAMETER_SCOPE_MISMATCH")
         plan["target_modules"] = targets
-        if t4:
-            before = trainable_fingerprint(model, torch)
+        before = trainable_fingerprint(model, torch, t4=t4)
 
     def encode(item):
         if mimo:
@@ -404,13 +420,15 @@ def run(argv=None):
                       train_dataset=train_ds, eval_dataset=eval_ds,
                       data_collator=PaddedCausalCollator())
     baseline = trainer.evaluate()
-    if t4 and not math.isfinite(float(baseline.get("eval_loss", float("nan")))):
-        raise RuntimeError("MIMO_T4_BASELINE_LOSS_NOT_FINITE")
+    if mimo and not math.isfinite(float(baseline.get("eval_loss", float("nan")))):
+        raise RuntimeError("MIMO_T4_BASELINE_LOSS_NOT_FINITE" if t4 else "MIMO_BASELINE_LOSS_NOT_FINITE")
     trained = trainer.train()
-    if t4:
-        after_fingerprint = trainable_fingerprint(model, torch)
+    if mimo:
+        after_fingerprint = trainable_fingerprint(model, torch, t4=t4)
         skipped = getattr(trainer.accelerator, "optimizer_step_was_skipped", None)
-        validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+        if t4:
+            validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+        validate_mimo_update(before, after_fingerprint, trainer.state.global_step, skipped, args.max_steps)
         plan.update({"adapter_before_sha256": before, "adapter_after_sha256": after_fingerprint,
                      "optimizer_step_skipped": skipped, "optimizer_update_observed": True})
     after = trainer.evaluate()

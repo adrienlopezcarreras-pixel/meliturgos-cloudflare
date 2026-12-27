@@ -101,7 +101,7 @@ test('real LoRA button double click shares the launch acknowledgement',async()=>
   const nodes=new Map(),qs=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);};
   let calls=0;
   const ui=await browser(async()=>{calls++;return Response.json({ok:true,dispatched:true,status:'DISPATCH_ACCEPTED'});});
-  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),new Map(),async()=>{});
+  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus','legacyLoraProfileObserved',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),new Map(),async()=>{},true);
   await Promise.all([qs('#freeLoraTrain').onclick(),qs('#freeLoraTrain').onclick()]);
   assert.equal(calls,1);assert.match(qs('#freeLoraTrainResult').textContent,/Entraînement demandé/);assert.match(ui.text(),/DISPATCH_ACCEPTED/);
 });

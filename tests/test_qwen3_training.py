@@ -164,6 +164,7 @@ class TestQwen3Training(unittest.TestCase):
         self.assertEqual(result["base_revision"], "1f09ddcc1a0ea45751ae0dfe2af20d533168c46f")
         self.assertEqual(result["runtime_model"], "mimo-v2.6:9b-q4_K_M")
         self.assertEqual(result["runtime_model_digest"], MOD.MIMO_RUNTIME_DIGEST)
+        self.assertEqual(result["trainer_sha256"], MOD.sha256(Path(MOD.__file__)))
         self.assertEqual(result["train_examples"], 60)
         self.assertEqual(result["validation_examples"], 6)
         self.assertFalse(result["activated"])
@@ -237,6 +238,16 @@ class TestQwen3Training(unittest.TestCase):
                      ("before","after",1,True),("before","after",1,None)):
             with self.assertRaisesRegex(RuntimeError, "MIMO_T4_OPTIMIZER_UPDATE_NOT_PROVED"):
                 MOD.validate_t4_update(*args)
+
+    def test_all_mimo_profiles_require_actual_changed_adapter_and_exact_steps(self):
+        a,b = "sha256:"+"a"*64,"sha256:"+"b"*64
+        MOD.validate_mimo_update(a,b,1,False,1)
+        MOD.validate_mimo_update(a,b,2,False,2)
+        for args in ((a,a,1,False,1),(a,b,0,False,1),(a,b,1,True,1),
+                     (a,b,1,None,1),(a,b,1,False,2),("bad",b,1,False,1),
+                     (a,b,True,False,1)):
+            with self.assertRaisesRegex(RuntimeError,"MIMO_OPTIMIZER_UPDATE_NOT_PROVED"):
+                MOD.validate_mimo_update(*args)
 
     def test_t4_device_refuses_non_t4_shared_gpu_and_low_memory(self):
         from types import SimpleNamespace
