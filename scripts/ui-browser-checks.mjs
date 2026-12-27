@@ -402,3 +402,16 @@ export function attachmentPickerReceipt({path,controls,initialEmpty,staged,remov
  return {control,passed:Boolean(control&&initialEmpty===true&&staged===true&&removed===true&&
    reselected===true&&restored===true&&exact&&succeeded)};
 }
+
+// A reversible local-compute checkbox interaction, not proof of Companion
+// availability, model selection or permission to run inference.
+export function computePreferenceReceipt({path,controls,initial,adapterSelected,localSelected,restored,traffic}={}){
+ const adapterId=path==='/'?'uncensored':path==='/professor'?'chatLoraMode':null;
+ const exact=(id,tag,type)=>{const a=Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+  return a.length===1&&a[0].tag===tag&&a[0].type===type&&a[0].disabled===false&&a[0].accessibleName===true?a[0]:null;};
+ const control=adapterId?exact('melLocalChat','INPUT','checkbox'):null;
+ const adapter=adapterId?exact(adapterId,'BUTTON','button'):null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,adapter,commandRisk,passed:Boolean(control&&adapter&&initial===true&&adapterSelected===true&&
+   localSelected===true&&restored===true&&commandRisk===0)};
+}

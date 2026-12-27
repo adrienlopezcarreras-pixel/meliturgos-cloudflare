@@ -210,3 +210,18 @@ test('file picker inventory requires exact two completed isolated uploads, both 
    assert.equal(attachmentPickerReceipt({...valid,...delta}).passed,false);
  }
 });
+
+import {computePreferenceReceipt} from '../scripts/ui-browser-checks.mjs';
+test('local compute preference credits only exact checkbox and conflicting adapter, with restoration and no command',()=>{
+ for(const [path,id] of [['/','uncensored'],['/professor','chatLoraMode']]){
+  const control={id:'melLocalChat',tag:'INPUT',type:'checkbox',disabled:false,accessibleName:true};
+  const adapter={id,tag:'BUTTON',type:'button',disabled:false,accessibleName:true};
+  const valid={path,controls:[control,adapter],initial:true,adapterSelected:true,localSelected:true,restored:true,traffic:[]};
+  assert.deepEqual(computePreferenceReceipt(valid),{control,adapter,commandRisk:0,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control]},{controls:[control,control,adapter]},
+   {controls:[{...control,type:'text'},adapter]},{controls:[control,{...adapter,disabled:true}]},
+   {initial:false},{adapterSelected:false},{localSelected:false},{restored:false},{traffic:null},
+   {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(computePreferenceReceipt({...valid,...delta}).passed,false);
+ }
+});

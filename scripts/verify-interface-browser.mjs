@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -109,6 +109,35 @@ try{
    const row=matrix.find(r=>r.page===path&&r.element===name&&r.action==='inventory / functional execution');
    if(!row)throw Error('UI_LOCAL_RECEIPT_INVENTORY_MISSING');
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
+  };
+
+  const checkComputePreference=async()=>{
+   const adapter=path==='/'?'#uncensored':'#chatLoraMode';
+   const readState=()=>evaluate(`(()=>{const box=document.querySelector('#melLocalChat'),adapter=document.querySelector('${adapter}'),hint=document.querySelector('#melLocalChatHint');return {
+    checked:box.checked,disabled:box.disabled,visible:box.getClientRects().length>0,adapterPressed:adapter.getAttribute('aria-pressed'),
+    adapterDisabled:adapter.disabled,hintHidden:hint.hidden,saved:sessionStorage.getItem('mel.tab.localChat')};})()`);
+   const first=await readState(),start=navigationTraffic.length;
+   const initial=first.checked===false&&first.disabled===false&&first.visible===true&&first.adapterPressed==='false'&&
+    first.adapterDisabled===false&&first.hintHidden===true&&(first.saved===null||first.saved==='0');
+   const clicked=initial&&await pointerClick(adapter);
+   const armed=await readState();
+   const adapterSelected=clicked&&armed.adapterPressed==='true'&&!armed.checked&&!armed.adapterDisabled;
+   const localClicked=adapterSelected&&await pointerClick('#melLocalChat');
+   const selected=await readState();
+   const localSelected=localClicked&&selected.checked===true&&selected.saved==='1'&&selected.hintHidden===false&&
+    selected.adapterPressed==='false'&&selected.adapterDisabled===true;
+   // Restore by real pointer; no send, no change of server-side authority.
+   const offClicked=selected.checked&&await pointerClick('#melLocalChat');
+   const off=await readState();
+   if(first.saved===null&&off.saved==='0')await evaluate("sessionStorage.removeItem('mel.tab.localChat')");
+   const final=await readState();
+   const restored=offClicked&&off.saved==='0'&&JSON.stringify(final)===JSON.stringify(first);
+   const receipt=computePreferenceReceipt({path,controls:snapshot.controls,initial,adapterSelected,localSelected,restored,
+    traffic:navigationTraffic.slice(start)});
+   const evidence=JSON.stringify({initial,adapterSelected,localSelected,restored,first,armed,selected,off,final,commandRisk:receipt.commandRisk});
+   record(path,'chat:local-compute-preference','real pointer selection then restoration','PC-only hint and tab preference toggle, disables conflicting adapter, no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Local compute tab preference only; no Companion availability or execution certified',evidence);
+   if(path==='/')linkLocalReceipt(receipt.adapter,receipt.passed,'Local required-adapter button only, reset by PC preference; no inference or permissions certified',evidence);
   };
 
   // Exercise an actual draft via Chromium input, not a synthetic assignment.
@@ -349,6 +378,7 @@ try{
    linkLocalReceipt(receipt.control,receipt.passed,'Isolated local file upload and reversible staging only; no chat submission or durable production storage certified',evidence);
   }
   if(path==='/'){
+   await checkComputePreference();
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
    const originalTheme=await evaluate('document.documentElement.dataset.theme');
@@ -713,6 +743,7 @@ try{
    const assistantSelected=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#chatLoraMode').getClientRects().length>0");
    const assistantReceipt=localControlReceipt({controls:snapshot.controls,id:'melRoleAssistant',clicked:assistantClicked,observed:assistantSelected,traffic:navigationTraffic.slice(assistantStart)});
    linkLocalReceipt(assistantReceipt.control,assistantReceipt.passed,'Local Assistant mode selection only',JSON.stringify({assistantSelected,commandRisk:assistantReceipt.commandRisk}));
+   await checkComputePreference();
    const loraWasAutomatic=await evaluate("document.querySelector('#chatLoraMode').value==='automatic'&&document.querySelector('#chatLoraMode').getAttribute('aria-pressed')==='false'");
    const loraStart=navigationTraffic.length;
    const loraClicked=await pointerClick('#chatLoraMode');
