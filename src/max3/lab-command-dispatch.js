@@ -41,7 +41,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     'MEL_GITHUB_REPOSITORY','MEL_GITHUB_BRANCH','MAX3_GIT_SIGNER_FINGERPRINT'];
   if(Object.keys(configuration).some(k=>!allowed.includes(k)))throw fail();
   const env=Object.freeze({...configuration,DB:db});
-  const values=[scope.lab_id,scope.source_sha,scope.lab_id,scope.pairing_id,scope.device_id,scope.source_sha,scope.key_id,owner,owner,scope.device_id];
+  const values=[scope.lab_id,scope.source_sha,scope.lab_id,scope.pairing_id,scope.device_id,scope.source_sha,scope.key_id,owner,owner,scope.device_id,scope.source_sha];
   const gate=` AND EXISTS (SELECT 1 FROM max3_lab_database_identity WHERE singleton=1
     AND lab_id=? AND source_sha=? AND scope='MAX3_LAB_COMMAND_ONLY')
     AND EXISTS (SELECT 1 FROM max3_lab_command_admission WHERE singleton=1 AND lab_id=? AND pairing_id=?
@@ -50,10 +50,12 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
       JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
       JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
       WHERE a.owner_id=? AND a.device_id=? AND a.status='ACTIVE' AND b.revoked_at IS NULL
-      AND d.halted=0 AND json_valid(d.metadata) AND json_extract(d.metadata,'$.remote_access_enabled')=1)
+      AND d.halted=0 AND json_valid(d.metadata) AND json_extract(d.metadata,'$.remote_access_enabled')=1
+      AND json_extract(d.metadata,'$.local_compute_enabled')=1)
     AND EXISTS (SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
       AND c.status='MAX_AUTONOMY' AND json_valid(c.metadata_json)
       AND json_extract(c.metadata_json,'$.max_autonomy')=1
+      AND json_extract(c.metadata_json,'$.launch_approved_sha')=?
       AND COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
       AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
       AND json_extract(c.metadata_json,'$.repair') IS NULL

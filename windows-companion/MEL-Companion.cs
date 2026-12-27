@@ -885,6 +885,84 @@ internal sealed class CompanionLabChildJob : IDisposable
     }
 }
 
+// One admitted engine, one protected pipe, one bounded lifetime. The caller
+// retains the job and image leases until this supervisor is disposed. This
+// component cannot issue a grant, load an engine or select a production path.
+internal sealed class CompanionLabNativeSupervisor : IDisposable
+{
+    readonly CompanionLabChildJob job;
+    readonly CompanionLabNativeAdmissionPipe pipe;
+    readonly object gate = new object();
+    readonly int lifetimeMs;
+    Thread monitor;
+    bool started, stopped, confirmed;
+    volatile string stopFailure;
+    internal bool StopConfirmed { get { lock (gate) return confirmed; } }
+    internal bool DiagnosticStopped { get { lock (gate) return stopped || pipe.DiagnosticStopped; } }
+    internal string DiagnosticFailure { get { return stopFailure ?? pipe.DiagnosticFailure; } }
+
+    internal CompanionLabNativeSupervisor(CompanionLabChildJob admitted, string scope, string workerSid, int maximumLifetimeMs)
+    {
+        if (admitted == null) throw new ArgumentNullException("admitted");
+        job = admitted;
+        try {
+            if (maximumLifetimeMs <= 0 || maximumLifetimeMs > 180000 || !job.IsExactEngineAdmissionLive())
+                throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ADMISSION_REQUIRED");
+            lifetimeMs = maximumLifetimeMs;
+            pipe = new CompanionLabNativeAdmissionPipe(job, scope, workerSid);
+        } catch { job.StopAndConfirm(); throw; }
+    }
+
+    internal void Start()
+    {
+        lock (gate) {
+            if (started || stopped) throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ONE_SHOT");
+            started = true;
+            try {
+                var elapsed = Stopwatch.StartNew();
+                pipe.Start();
+                var thread = new Thread(delegate() {
+                    try {
+                        while (elapsed.ElapsedMilliseconds < lifetimeMs && !DiagnosticStopped &&
+                               job.IsExactEngineAdmissionLive()) Thread.Sleep(50);
+                    } finally {
+                        // Never let an unconfirmed background stop count as a
+                        // receipt. The owner observes failure via StopAndConfirm.
+                        try { StopAndConfirm(); } catch (Exception error) { stopFailure = error.GetType().Name; }
+                    }
+                }) { IsBackground = true, Name = "MAX3 lab engine lifetime" };
+                thread.Start();
+                monitor = thread;
+            } catch { StopAndConfirm(); throw; }
+        }
+    }
+
+    internal void StopAndConfirm()
+    {
+        lock (gate) {
+            if (confirmed) return;
+            if (stopped) throw new IOException("MAX3_LAB_SUPERVISOR_STOP_UNCONFIRMED");
+            stopped = true;
+            // Revoke job liveness first. Pipe shutdown must not delay the
+            // termination of a running engine or any of its descendants.
+            try { job.StopAndConfirm(); }
+            finally { pipe.Dispose(); }
+            confirmed = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        try { StopAndConfirm(); }
+        finally {
+            Thread running;
+            lock (gate) running = monitor;
+            if (running != null && !running.Join(5000))
+                throw new IOException("MAX3_LAB_SUPERVISOR_MONITOR_UNCONFIRMED");
+        }
+    }
+}
+
 // Read-only challenge service for the separate worker. The key must already
 // exist under the isolated supervisor account; this class never provisions
 // credentials or starts a process, server or mission without explicit Start.

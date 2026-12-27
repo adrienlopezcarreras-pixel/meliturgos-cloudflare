@@ -163,7 +163,7 @@ public static class CompanionExecutionContextSmoke
     // Inert hosted fixture: separate admission key, no release certificate,
     // no worker HTTP listener and no mission. First prove native bytes, then
     // hold the real pipe open for the separately authenticated worker.
-    static void CheckNativeAdmissionPipe(CompanionLabChildJob job, System.Security.Principal.SecurityIdentifier current, string parent, string worker)
+    static void CheckNativeAdmissionPipe(CompanionLabChildJob job, CompanionLabChildJob.Child shell, string temp, System.Security.Principal.SecurityIdentifier current, string parent, string worker)
     {
         var labBytes=new byte[32];var nonce=new byte[32];
         using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create()){rng.GetBytes(labBytes);rng.GetBytes(nonce);}
@@ -187,7 +187,7 @@ public static class CompanionExecutionContextSmoke
         using(var key=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,keyName,parameters)){
             try{
                 using(var signer=new System.Security.Cryptography.RSACng(key))
-                using(var listener=new CompanionLabNativeAdmissionPipe(job,hex,worker)){
+                using(var listener=new CompanionLabNativeSupervisor(job,hex,worker,150000)){
                     listener.Start();
                     using(var client=new System.IO.Pipes.NamedPipeClientStream(".","MEL-Max3-Admission-v1-"+hex,
                         System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.Asynchronous)){
@@ -250,6 +250,18 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(parent,"native-admission-worker-done.txt")),"cross-account worker probe timeout");
                     Check(job.IsExactEngineAdmissionLive(),"engine stopped during cross-account probe");
+                    File.WriteAllText(Path.Combine(temp,"ps51.release"), "release");
+                    Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
+                    uint exitCode = shell.ExitCode();
+                    Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
+                    Check(!job.IsExactEngineAdmissionLive(), "exited engine must not admit transport");
+                    var stopClock=System.Diagnostics.Stopwatch.StartNew();
+                    while(!listener.StopConfirmed && stopClock.ElapsedMilliseconds<18000)
+                        System.Threading.Thread.Sleep(50);
+                    Check(listener.StopConfirmed,"supervisor must close automatically after engine exit");
+                    Reject(() => listener.Start(),"MAX3_LAB_SUPERVISOR_ONE_SHOT");
+                    listener.StopAndConfirm();
+                    Console.WriteLine("MAX3_NATIVE_SUPERVISOR_EXIT_CONFIRMED_OK");
                 }
             }finally{key.Delete();}
         }
@@ -347,6 +359,7 @@ public static class CompanionExecutionContextSmoke
             // The handles were released; the inert file is accessible again.
             using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
             Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
+            string psHash, scriptHash;
             using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
                 Reject(() => {
                     using (var duplicate = new CompanionLabChildJob(context, current.Value, other.Value)) {}
@@ -370,7 +383,6 @@ public static class CompanionExecutionContextSmoke
                 // account, using a local inert script at the exact engine path.
                 // No network, execution-policy override or production data.
                 string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                string psHash;
                 using (var stream = File.OpenRead(ps))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     psHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
@@ -398,7 +410,6 @@ public static class CompanionExecutionContextSmoke
                 // exceed the inert child budget. Still fail closed at a bounded
                 // deadline; the enclosing job kills every descendant on failure.
                 File.WriteAllText(context.EnginePath, command, System.Text.Encoding.UTF8);
-                string scriptHash;
                 using (var stream = File.OpenRead(context.EnginePath))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     scriptHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
@@ -414,12 +425,8 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
                     Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
-                    CheckNativeAdmissionPipe(job,current,parent,worker);
-                    File.WriteAllText(Path.Combine(temp,"ps51.release"), "release");
-                    Check(shell.WaitForExit(45000), "native PowerShell context probe timeout (45s)");
-                    uint exitCode = shell.ExitCode();
-                    Check(exitCode == 0, "native PowerShell context probe exit code " + exitCode);
-                    Check(!job.IsExactEngineAdmissionLive(), "exited engine must not admit transport");
+                    Reject(() => job.StartPowerShellEngine(psHash, scriptHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
+                    CheckNativeAdmissionPipe(job,shell,temp,current,parent,worker);
                 }
                 Check(!job.IsExactEngineAdmissionLive(), "disposed engine handle must not admit transport");
                 Console.WriteLine("MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK");
@@ -430,7 +437,6 @@ public static class CompanionExecutionContextSmoke
                 Console.WriteLine("MAX3_NATIVE_POWERSHELL51_CONTEXT_OK");
                 // Even after the child handle was disposed, the script cannot
                 // be edited or replaced, and a second engine is rejected.
-                Reject(() => job.StartPowerShellEngine(psHash, scriptHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
                 bool scriptWriteBlocked = false;
                 try { using (var writer = new FileStream(context.EnginePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
                 catch (IOException) { scriptWriteBlocked = true; }
@@ -441,6 +447,38 @@ public static class CompanionExecutionContextSmoke
                 catch (IOException) { scriptRenameBlocked = true; }
                 finally { if (File.Exists(movedScript)) File.Move(movedScript, context.EnginePath); }
                 Check(scriptRenameBlocked, "script rename refused for job lifetime");
+            }
+            // No worker and no graceful release on this second launch. The
+            // supervisor must stop its exact engine without any caller polling it.
+            File.Delete(Path.Combine(temp,"ps51.release"));
+            string timeoutScope=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
+            var creation=new System.Security.Cryptography.CngKeyCreationParameters{
+                Provider=System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+                ExportPolicy=System.Security.Cryptography.CngExportPolicies.None,
+                KeyUsage=System.Security.Cryptography.CngKeyUsages.Signing};
+            creation.Parameters.Add(new System.Security.Cryptography.CngProperty("Length",BitConverter.GetBytes(3072),
+                System.Security.Cryptography.CngPropertyOptions.None));
+            using(var timeoutKey=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,
+                "MEL-MAX3-LAB-ADMISSION-"+timeoutScope,creation)){
+                try{
+                    using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+                    using(var shell=job.StartPowerShellEngine(psHash,scriptHash))
+                    using(var supervisor=new CompanionLabNativeSupervisor(job,timeoutScope,worker,1000)){
+                        supervisor.Start();
+                        Check(shell.WaitForExit(15000),"supervisor deadline did not stop the child");
+                        Check(shell.ExitCode()==2,"expected explicit job termination");
+                        var timeoutClock=System.Diagnostics.Stopwatch.StartNew();
+                        while(!supervisor.StopConfirmed && timeoutClock.ElapsedMilliseconds<18000)
+                            System.Threading.Thread.Sleep(50);
+                        Check(supervisor.StopConfirmed && !job.IsExactEngineAdmissionLive(),"deadline stop not confirmed");
+                        Reject(()=>supervisor.Start(),"MAX3_LAB_SUPERVISOR_ONE_SHOT");
+                        Console.WriteLine("MAX3_NATIVE_SUPERVISOR_DEADLINE_OK");
+                    }
+                }finally{timeoutKey.Delete();}
+            }
+            // The previous job is terminal after engine exit. Use a fresh
+            // fixture for the independent kill-on-close descendant check.
+            using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
                 using (var child = job.Start(image, new[] { "--job-child", temp, "space \"quote\" trailing\\", current.Value, other.Value }, expectedImageSha)) {
                     string ready = Path.Combine(temp, "child.ready"), second = Path.Combine(temp, "grandchild.ready");
                     var clock = System.Diagnostics.Stopwatch.StartNew();
