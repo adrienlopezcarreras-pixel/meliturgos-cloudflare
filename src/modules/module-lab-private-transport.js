@@ -40,21 +40,26 @@ async function readBounded(message,signal){
   if(length!==null&&(!/^\d+$/.test(length)||Number(length)>LIMIT))
     fail('MODULE_LAB_PRIVATE_TRANSPORT_BUDGET');
   if(!message.body?.getReader)fail('MODULE_LAB_PRIVATE_TRANSPORT_FORMAT');
-  const reader=message.body.getReader(), chunks=[];
-  let total=0;
+  const reader=message.body.getReader();
+  // Retain a single bounded byte buffer, not an array of transport fragments.
+  let bytes=new Uint8Array(8192),total=0;
   try{
     while(true){
       signal?.throwIfAborted();
       const {done,value}=await withAbort(reader.read(),signal);
       signal?.throwIfAborted();
       if(done)break;
-      total+=value.byteLength;
-      if(total>LIMIT)fail('MODULE_LAB_PRIVATE_TRANSPORT_BUDGET');
-      chunks.push(value);
+      if(!(value instanceof Uint8Array)||!value.byteLength)fail('MODULE_LAB_PRIVATE_TRANSPORT_FORMAT');
+      if(value.byteLength>LIMIT-total)fail('MODULE_LAB_PRIVATE_TRANSPORT_BUDGET');
+      const needed=total+value.byteLength;
+      if(needed>bytes.length){
+        const grown=new Uint8Array(Math.min(LIMIT,Math.max(needed,bytes.length*2)));
+        grown.set(bytes.subarray(0,total));bytes=grown;
+      }
+      bytes.set(value,total);total=needed;
     }
   }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
-  const bytes=new Uint8Array(total);let offset=0;
-  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+  bytes=bytes.subarray(0,total);
   let value;
   try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
   catch{fail('MODULE_LAB_PRIVATE_TRANSPORT_FORMAT');}

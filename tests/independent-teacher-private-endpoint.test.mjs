@@ -101,3 +101,23 @@ test('concurrent duplicate cannot dispatch while first reviewer is active',async
   assert.equal(f.stats.review,1);release();
   assert.equal((await pending).status,'SIGNED_REVIEW_VERIFIED');assert.equal(f.stats.sign,1);
 });
+
+function framedBytes(body,empty=false,tiny=false){
+  const bytes=new TextEncoder().encode(body);
+  return new ReadableStream({start(c){if(empty)c.enqueue(new Uint8Array());if(tiny){for(const b of bytes)c.enqueue(Uint8Array.of(b))}else c.enqueue(bytes);c.close()}});
+}
+test('Teacher empty request fragment is refused before authority or durable claim',async t=>{
+  const f=setup(t,{mutate:o=>({...o,body:framedBytes(o.body,true),duplex:'half'})});
+  await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.auth,0);assert.equal(f.stats.review,0);assert.equal(f.rows().length,0);
+});
+test('Teacher empty fragment in signed correlated response is refused by client',async t=>{
+  const f=setup(t),service=f.params.env.MEL_INDEPENDENT_TEACHER_SERVICE,fetch=service.fetch.bind(service);
+  service.fetch=async(...args)=>{const response=await fetch(...args);return new Response(framedBytes(await response.text(),true),{headers:response.headers,status:response.status})};
+  await assert.rejects(qualifyIndependentTeacher(f.params),{code:'TEACHER_EXCHANGE_RESPONSE_INVALID'});
+  assert.equal(f.stats.review,1);assert.equal(f.stats.sign,1);assert.equal(f.rows()[0].state,'REVIEWED_DIAGNOSTIC');
+});
+test('Teacher legitimate fragmented request and signed response preserve normal review',async t=>{
+  const f=setup(t,{mutate:o=>({...o,body:framedBytes(o.body,false,true),duplex:'half'})}),service=f.params.env.MEL_INDEPENDENT_TEACHER_SERVICE,fetch=service.fetch.bind(service);
+  service.fetch=async(...args)=>{const response=await fetch(...args);return new Response(framedBytes(await response.text(),false,true),{headers:response.headers,status:response.status})};
+  const r=await qualifyIndependentTeacher(f.params);assert.equal(r.status,'SIGNED_REVIEW_VERIFIED');assert.equal(r.release_allowed,false);assert.equal(f.stats.review,1);
+});

@@ -14,7 +14,7 @@ const exact=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.k
 
 async function readBounded(request,signal) {
   if(!request.body?.getReader)fail(400);
-  const reader=request.body.getReader(), chunks=[];let total=0;
+  const reader=request.body.getReader(), bytes=new Uint8Array(MAX_REQUEST);let total=0;
   // Abort must settle a pending read even if the underlying transport ignores
   // its signal. Do not await cancellation: its own cleanup may be stalled.
   const cancel=()=>{void reader.cancel(signal.reason).catch(()=>{});};
@@ -25,13 +25,12 @@ async function readBounded(request,signal) {
       const {done,value}=await reader.read();
       signal.throwIfAborted();
       if(done)break;
-      total+=value.byteLength;if(total>MAX_REQUEST)fail(413);
-      chunks.push(value);
+      if(!(value instanceof Uint8Array)||!value.byteLength)fail(400);
+      if(value.byteLength>MAX_REQUEST-total)fail(413);
+      bytes.set(value,total);total+=value.byteLength;
     }
   }finally{signal.removeEventListener('abort',cancel);void reader.cancel().catch(()=>{});reader.releaseLock();}
-  const bytes=new Uint8Array(total);let offset=0;
-  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-  return bytes;
+  return bytes.subarray(0,total);
 }
 
 // Composition root for an independently administered, private service only.
