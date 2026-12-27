@@ -172,3 +172,32 @@ test('Work does not silently select another PC after the target disappears',asyn
   await assert.rejects(f.api.captureWorkComputerView(),/Aucun Companion/);
   assert.equal(f.calls.length,1);
 });
+
+test('late consent read cannot rearm a superseded local interactive session',async()=>{
+  const first=deferred(), second=deferred();let count=0;
+  const f=fixture(()=>++count===1?first.promise:second.promise);
+  const el=f.qs('#workComputerControlConsent');
+  el.checked=true;const old=el.onchange({currentTarget:el});
+  el.checked=false;await el.onchange({currentTarget:el});
+  el.checked=true;const latest=el.onchange({currentTarget:el});
+  first.resolve({ok:true,devices:f.devices,selected_id:'a'});await old;
+  assert.equal(f.qs('#workComputerControlText').disabled,true);
+  assert.equal(f.qs('#workComputerSendText').disabled,true);
+  second.resolve({ok:true,devices:f.devices,selected_id:'a'});await latest;
+  assert.equal(f.qs('#workComputerControlText').disabled,false);
+  assert.equal(f.qs('#workComputerControlKey').disabled,false);
+  assert.equal(f.qs('#workComputerSendText').disabled,true);
+  assert.equal(f.qs('#workComputerSendKey').disabled,true);
+  assert.equal(f.qs('#workComputerControlState').textContent,'CONSENTEMENT LOCAL · CAPTURE REQUISE');
+  el.checked=false;await el.onchange({currentTarget:el});
+  assert.equal(f.qs('#workComputerControlText').disabled,true);
+  assert.equal(f.calls.length,2);
+});
+test('switching a Work device clears the remote text and key drafts',async()=>{
+  const f=fixture(()=>Promise.resolve({ok:true,devices:f.devices,selected_id:'b'}));
+  f.qs('#workComputerControlText').value='draft for a';f.qs('#workComputerControlKey').value='TAB';
+  f.qs('#workComputerSelect').value='b';await f.qs('#workComputerSelect').onchange();
+  assert.equal(f.qs('#workComputerControlText').value,'');
+  assert.equal(f.qs('#workComputerControlKey').value,'ENTER');
+  assert.equal(f.qs('#workComputerSendText').disabled,true);
+});

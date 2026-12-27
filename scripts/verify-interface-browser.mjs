@@ -213,7 +213,7 @@ try{
   const checkComputerSelection=async(work)=>{
    const prefix=work?'workComputer':'computer', id=prefix+'Select', refresh=work?'workRefresh':'computerRefresh';
    await pause(450);computerAuditDB=sqliteD1();
-   const start=navigationTraffic.length,completed=requests.length,observations=[];
+   const start=navigationTraffic.length,completed=requests.length,observations=[];let selectionEnd,selectionCompleted;
    try{
     await migrate(computerAuditDB);
     const now=Date.now();
@@ -245,9 +245,47 @@ try{
     await computerAuditDB.prepare('DELETE FROM computer_devices WHERE id=?').bind(computerAuditSecondId).run();
     await read(()=>pointerClick('#'+refresh),'',computerAuditSecondId);
     await read(next,computerAuditId,computerAuditId);
+    selectionEnd=navigationTraffic.length;selectionCompleted=requests.length;
+    if(work){
+     const readState=()=>evaluate(`(()=>({checked:document.querySelector('#workComputerControlConsent').checked,consentDisabled:document.querySelector('#workComputerControlConsent').disabled,state:document.querySelector('#workComputerControlState').textContent,draft:document.querySelector('#workComputerControlText').value,key:document.querySelector('#workComputerControlKey').value,draftDisabled:document.querySelector('#workComputerControlText').disabled,keyDisabled:document.querySelector('#workComputerControlKey').disabled,sendDisabled:document.querySelector('#workComputerSendText').disabled&&document.querySelector('#workComputerSendKey').disabled,interpretDisabled:document.querySelector('#workComputerInterpretConsent').disabled,screen:document.querySelector('#workComputerScreen').style.display}))()`);
+     const before=await rows(), readStart=computerAuditReads.length, consentStart=navigationTraffic.length,consentCompleted=requests.length;
+     const initial=await readState();
+     const on=await pointerClick('#workComputerControlConsent');
+     for(let i=0;i<100;i++){if(computerAuditReads.length>readStart)break;await pause(50)}
+     await pause(150);
+     const armed=await readState(),received=computerAuditReads.slice(readStart);
+     const draftStart=navigationTraffic.length;
+     const clicked=await pointerClick('#workComputerControlText');
+     const focused=clicked&&await evaluate("document.activeElement?.id==='workComputerControlText'&&!document.activeElement.disabled");
+     if(focused)await send('Input.insertText',{text:'Local audit draft only'});
+     const edited=await readState();
+     if(focused){await evaluate("document.querySelector('#workComputerControlText').select()");await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8})}
+     const restored=await readState();
+     const keyFocus=await evaluate("(()=>{const e=document.querySelector('#workComputerControlKey');e.focus();return document.activeElement===e&&!e.disabled})()");
+     if(keyFocus){await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40})}
+     const keyChanged=await readState();
+     if(keyFocus){await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38})}
+     const keyRestored=await readState();
+     const draftTraffic=navigationTraffic.slice(draftStart).length;
+     const off=await pointerClick('#workComputerControlConsent');await pause(100);
+     const final=await readState();
+     const statuses=requests.slice(consentCompleted).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
+     const risk=navigationTraffic.slice(consentStart).filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
+     const gated=armed.checked&&armed.state==='CONSENTEMENT LOCAL · CAPTURE REQUISE'&&!armed.draftDisabled&&!armed.keyDisabled&&armed.sendDisabled&&armed.interpretDisabled&&armed.screen==='none';
+     const safe=on&&off&&!initial.checked&&!initial.consentDisabled&&initial.draftDisabled&&initial.keyDisabled&&initial.sendDisabled&&gated&&!final.checked&&final.draftDisabled&&final.keyDisabled&&final.sendDisabled&&final.interpretDisabled&&final.state==='DÉSACTIVÉ'&&before===await rows()&&risk===0&&draftTraffic===0&&received.length===1&&received[0].selected_id===computerAuditId&&statuses.length===1&&statuses[0]===200;
+     const draftOk=safe&&focused&&edited.draft==='Local audit draft only'&&edited.sendDisabled&&restored.draft===initial.draft;
+     const keyOk=safe&&keyFocus&&keyChanged.key==='TAB'&&keyChanged.sendDisabled&&keyRestored.key===initial.key;
+     for(const [controlId,tag,observed] of [['workComputerControlConsent','INPUT',safe],['workComputerControlText','TEXTAREA',draftOk],['workComputerControlKey','SELECT',keyOk]]){
+      const control=snapshot.controls.find(c=>c.id===controlId&&c.tag===tag&&c.panel==='multi');
+      const passed=Boolean(control&&observed);
+      const evidence=JSON.stringify({on,off,initial,armed,edited,restored,keyChanged,keyRestored,final,statuses,risk,draftTraffic});
+      record(path,'companion:local-consent:'+controlId,'real pointer or keyboard; scoped synthetic registry status GET','Local consent and reversible drafts, send stays disabled without capture, no command',evidence,passed?'PASS':'FAIL','browser-results.json');
+      linkLocalReceipt(control,passed,'Local consent or draft only, no physical consent or command certified',evidence);
+     }
+    }
    }finally{computerAuditDB.close();computerAuditDB=null;}
-   const statuses=requests.slice(completed).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
-   const risk=navigationTraffic.slice(start).filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
+   const statuses=requests.slice(completed,selectionCompleted).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
+   const risk=navigationTraffic.slice(start,selectionEnd).filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
    const control=snapshot.controls.find(c=>c.id===id&&c.tag==='SELECT'&&!c.disabled&&c.panel===(work?'multi':'computer'));
    const passed=Boolean(control&&observations.length===5&&observations.every(o=>o.acted&&o.exact&&o.unchanged)&&risk===0&&statuses.length===5&&statuses.every(x=>x===200));
    const evidence=JSON.stringify({observations,statuses,risk});
@@ -1111,6 +1149,7 @@ try{
    await pointerClick('#nav button[data-view="computer"]');await pause(450);
    await checkComputerRefresh('computerRefresh');
    await checkComputerSelection(false);
+   await checkDraft('computerText','#computerOut',null,true);
    // Pairing endpoint drafts only. RFC 5737 documentation addresses never
    // leave this local browser: no Android command or connection is attempted.
    await pointerClick('#nav button[data-view="terminal"]');await pause(450);
