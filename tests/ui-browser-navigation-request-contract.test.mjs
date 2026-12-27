@@ -77,3 +77,29 @@ test('exact learning disclosure needs real pointer and keyboard effect and no co
   assert.equal(learningDisclosureReceipt({...valid,...change}).passed,false);
  }
 });
+
+import {observePointerDocument,professorDocumentLinkReceipt} from '../scripts/ui-browser-checks.mjs';
+
+test('Professor document link proof is bound to the exact allowed scope and destination',()=>{
+ const control={tag:'A',linkScope:'desktop-mode',href:'/professor?mode=workshop',disabled:false};
+ const valid={controls:[control],scope:control.linkScope,href:control.href,clicked:true,destination:true,traffic:[{operation_class:'HTTP_READ'}]};
+ assert.deepEqual(professorDocumentLinkReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const patch of [{scope:'mobile-mode'},{href:'/professor'},{href:'/api/export'},{scope:'__proto__'},
+  {controls:[control,control]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,disabled:true}]},
+  {controls:[{...control,href:'/api/export'}],href:'/api/export'},{clicked:false},{destination:false},{traffic:null},
+  {traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},{traffic:[{}]}])
+  assert.equal(professorDocumentLinkReceipt({...valid,...patch}).passed,false,JSON.stringify(patch));
+});
+
+test('pointer document proof requires changed stable loader, exact search and destination marker',async()=>{
+ const marker="document.querySelector('h1')?.textContent==='Mode Workshop'";
+ const previous='old';
+ const href='/professor?mode=workshop';
+ const context=(loaders,accepted)=>({send:async()=>({frameTree:{frame:{loaderId:loaders.shift()||'old'}}}),
+   evaluate:async expression=>{assert.match(expression,/location\.pathname\+location\.search==="\/professor\?mode=workshop"/);assert.match(expression,/Mode Workshop/);return accepted;},pause:async()=>{}});
+ assert.equal(await observePointerDocument(context(['new','new'],true),previous,href,marker),true);
+ assert.equal(await observePointerDocument(context(['old'],true),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context(['new','other'],true),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context(['new','new'],false),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context([],true),'',href,marker),false);
+});

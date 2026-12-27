@@ -523,6 +523,20 @@ mobileMoreNav?.addEventListener('keydown',dismissMoreOnEscape);
 document.addEventListener('click',event=>{
   if(!event.target?.closest('#mobileMoreMenu,#mobileMoreNav'))dismissMoreMenu();
 });
+// Native details supplies the summary toggle; Escape and outside dismissal
+// mirror the other navigation disclosure without stealing outside-click focus.
+function bindModeDisclosure(doc){
+  const summary=doc.getElementById('melModeSwitcher'),details=summary?.closest('details');
+  if(!details)return;
+  details.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||!details.open)return;
+    event.preventDefault();details.open=false;summary.focus({preventScroll:true});
+  });
+  doc.addEventListener('click',event=>{
+    if(details.open&&!details.contains(event.target))details.open=false;
+  });
+}
+bindModeDisclosure(document);
 function stableId(key){try{let v=localStorage.getItem(key);if(!v){v=crypto.randomUUID();localStorage.setItem(key,v)}return v}catch{return crypto.randomUUID()}}
 ${CHAT_SESSION_SOURCE}
 const initialConversation=melTabConversation();

@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -85,7 +85,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -200,6 +200,50 @@ try{
     linkLocalReceipt(c,passed,'Local document navigation only; no command-risk request observed',evidence);
     await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
    }
+  }
+
+  if(path==='/professor'){
+   const modeStart=navigationTraffic.length;
+   const modeOpened=await pointerClick('#melModeSwitcher');
+   const menuOpen=await evaluate("document.querySelector('.mel-mode-switch').open");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const modeClosed=await evaluate("!document.querySelector('.mel-mode-switch').open&&document.activeElement?.id==='melModeSwitcher'");
+   const modeRisk=navigationTraffic.slice(modeStart).filter(r=>r.operation_class!=='HTTP_READ').length;
+   record(path,'mode-switch:escape','open mode selector and press Escape','Local dismissal and focus return, no command',JSON.stringify({modeOpened,menuOpen,modeClosed,commandRisk:modeRisk}),modeOpened&&menuOpen&&modeClosed&&modeRisk===0?'PASS':'FAIL','browser-results.json');
+   const linkCases=[
+    ['desktop-mode','/','.mel-mode-menu a[href="/"]',1440,"document.querySelector('#promptInput')"],
+    ['desktop-mode','/professor?mode=workshop','.mel-mode-menu a[href="/professor?mode=workshop"]',1440,"document.querySelector('h1')?.textContent==='Mode Workshop'&&document.querySelector('.notice')?.textContent.includes('indisponibles')"],
+    ['mobile-mode','/','#mobileMoreMenu a[href="/"]',390,"document.querySelector('#promptInput')"],
+    ['mobile-mode','/professor?mode=workshop','#mobileMoreMenu a[href="/professor?mode=workshop"]',390,"document.querySelector('h1')?.textContent==='Mode Workshop'&&document.querySelector('.notice')?.textContent.includes('indisponibles')"],
+    ['primary-nav','/revenus','#nav a[href="/revenus"]',1440,"document.querySelector('h1')?.textContent==='MEL WORK'"],
+    ['primary-nav','/test/contingence','#nav a[href="/test/contingence"]',1440,"document.title==='Test de contingence MEL'"],
+    ['home','/','a.home[href="/"]',1440,"document.querySelector('#promptInput')"],
+    ['desktop-watch','/veille','a.canonical-watch-link[href="/veille"]',1440,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+    ['mobile-watch','/veille','a.mobile-watch-link[href="/veille"]',390,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+   ];
+   for(const [scope,href,selector,width,marker] of linkCases){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+    await pause(350);
+    const start=navigationTraffic.length;
+    let exposed=true;
+    if(scope==='desktop-mode')exposed=await pointerClick('#melModeSwitcher');
+    if(scope==='mobile-mode'||scope==='mobile-watch')exposed=await pointerClick('#mobileMoreNav');
+    if(scope==='mobile-watch')exposed=exposed&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+    const exact=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?.tagName==='A'&&e.getAttribute('href')===${JSON.stringify(href)}&&(!e.target||e.target==='_self')})()`);
+    const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
+    const clicked=Boolean(exposed&&exact&&await pointerClick(selector));
+    const destination=clicked&&await observePointerDocument({send,evaluate,pause},previous,href,marker);
+    await pause(100);
+    const receipt=professorDocumentLinkReceipt({controls:snapshot.controls,scope,href,clicked,destination,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({scope,href,exposed,clicked,destination,commandRisk:receipt.commandRisk});
+    record(path,'document-link:'+scope+':'+href,'real pointer navigation','Exact local document committed and rendered; no operational command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local document navigation only; no engine or service action certified',evidence);
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+   await pause(350);
   }
 
   if(path==='/'||path==='/professor'){

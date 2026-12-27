@@ -23,6 +23,42 @@ export async function navigateAuditDocument({ send, evaluate, pause }, url) {
   throw new Error('AUDIT_NAVIGATION_TIMEOUT');
 }
 
+// A pointer navigation must observe a new committed document, including its
+// exact query string and destination marker. A pre-existing ready page is not
+// evidence of clicking a document link.
+export async function observePointerDocument({send,evaluate,pause},previous,href,marker) {
+  if(typeof previous!=='string'||!previous||typeof href!=='string'||!href.startsWith('/')||
+      typeof marker!=='string'||!marker)return false;
+  const loader=async ()=>(await send('Page.getFrameTree')).frameTree.frame.loaderId;
+  for(let attempt=0;attempt<100;attempt++){
+    try{
+      const current=await loader();
+      if(current&&current!==previous&&await evaluate(
+        'location.pathname+location.search==='+JSON.stringify(href)+
+        '&&document.readyState==="complete"&&Boolean('+marker+')'
+      )===true&&await loader()===current)return true;
+    }catch{ /* navigation may temporarily replace the execution context */ }
+    await pause(50);
+  }
+  return false;
+}
+
+const PROFESSOR_DOCUMENT_LINKS=Object.freeze({
+  'desktop-mode':['/','/professor?mode=workshop'],
+  'mobile-mode':['/','/professor?mode=workshop'],
+  'primary-nav':['/revenus','/test/contingence'],
+  'home':['/'],
+  'desktop-watch':['/veille'],
+  'mobile-watch':['/veille'],
+});
+export function professorDocumentLinkReceipt({controls,scope,href,clicked,destination,traffic}={}){
+  const allowed=Object.hasOwn(PROFESSOR_DOCUMENT_LINKS,scope)&&PROFESSOR_DOCUMENT_LINKS[scope].includes(href);
+  const matches=allowed&&Array.isArray(controls)?controls.filter(c=>c?.linkScope===scope&&c.href===href):[];
+  const control=matches.length===1&&matches[0].tag==='A'&&matches[0].disabled===false?matches[0]:null;
+  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r?.operation_class)).length:null;
+  return {control,commandRisk,passed:Boolean(control&&clicked===true&&destination===true&&commandRisk===0)};
+}
+
 export function objectivePositionRestored(moved, observed) {
   return observed.visible === true && ['left', 'top'].every(axis =>
     Number.isFinite(moved[axis]) && Number.isFinite(observed.stored?.[axis]) && Number.isFinite(observed[axis])

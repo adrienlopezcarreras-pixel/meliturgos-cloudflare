@@ -349,3 +349,25 @@ test('mobile Activity exposes its disclosure state and never refreshes on close'
  assert.deepEqual(states,[['aria-expanded','true'],['aria-expanded','false']]);
  assert.match(source,/<span id="learningChip" role="button" tabindex="0" aria-controls="learningDetails" aria-expanded="false"/);
 });
+
+test('desktop mode disclosure dismisses on Escape with focus and outside click without focus theft',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const start=source.indexOf('function bindModeDisclosure(doc)');
+ const end=source.indexOf('bindModeDisclosure(document);',start);
+ assert.ok(start>=0&&end>start);
+ let restored=0,prevented=0;
+ const handlers={},docHandlers={};
+ const inside={};
+ const details={open:true,contains:n=>n===inside,addEventListener:(k,fn)=>handlers[k]=fn};
+ const summary={closest:()=>details,focus:()=>restored++};
+ const doc={getElementById:()=>summary,addEventListener:(k,fn)=>docHandlers[k]=fn};
+ runInNewContext(source.slice(start,end)+';bindModeDisclosure(doc)',{doc});
+ handlers.keydown({key:'Enter',preventDefault:()=>prevented++});
+ assert.equal(details.open,true);
+ handlers.keydown({key:'Escape',preventDefault:()=>prevented++});
+ assert.equal(details.open,false);assert.equal(restored,1);assert.equal(prevented,1);
+ handlers.keydown({key:'Escape',preventDefault:()=>prevented++});
+ assert.equal(restored,1);
+ details.open=true;docHandlers.click({target:inside});assert.equal(details.open,true);
+ docHandlers.click({target:{}});assert.equal(details.open,false);assert.equal(restored,1);
+});
