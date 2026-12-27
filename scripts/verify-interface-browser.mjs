@@ -37,6 +37,7 @@ let memoryAuditDB=null;
 let terminalAuditDB=null;
 let computerAuditDB=null;
 const computerAuditReads=[];
+let computerAuditAuthorityArm=null;const computerAuditAuthorityReplies=[];
 const computerAuditId='local-audit-pc';
 const computerAuditSecondId='local-audit-pc-second';
 const localComputerStatusOperation=(method,url)=>method==='GET'&&['/api/computer/v1/status','/api/computer/v1/status?computer_id='+computerAuditId,'/api/computer/v1/status?computer_id='+computerAuditSecondId].includes(url)?'COMPUTER_LOCAL_STATUS_READ':null;
@@ -74,6 +75,17 @@ try{
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
+   // One explicitly armed write to an exact fixture ID, never a real
+   // device, lease authority, owner token or production binding.
+   let authorityOperation=null;
+   if(req.method==='POST'&&['/api/computer/v1/halt','/api/computer/v1/resume'].includes(path)){
+    const arm=computerAuditAuthorityArm;let data=null;
+    try{data=JSON.parse(body.toString('utf8'))}catch{}
+    if(!computerAuditDB||!arm||req.url!==arm.path||!data||Object.keys(data).length!==1||data.computer_id!==arm.id||![computerAuditId,computerAuditSecondId].includes(arm.id)){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_PC_AUTHORITY_DENIED');return;
+    }
+    computerAuditAuthorityArm=null;authorityOperation='COMPUTER_LOCAL_AUTHORITY_WRITE';traffic.operation_class=authorityOperation;
+   }
    const scopedComputerOperation=computerAuditDB?localComputerStatusOperation(req.method,req.url):null;
    if(scopedComputerOperation)traffic.operation_class=scopedComputerOperation;
    const scopedTerminalOperation=terminalAuditDB?localTerminalOperation(req.method,req.url):null;
@@ -88,8 +100,9 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:scopedComputerOperation?{...env,DB:computerAuditDB}:scopedTerminalOperation?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:scopedTerminalOperation?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
    if(scopedShardOperation&&result.status===200)shardAuditReads.push(await result.clone().json());
+   if(authorityOperation)computerAuditAuthorityReplies.push({path,status:result.status,data:await result.clone().json()});
    if(scopedComputerOperation&&result.status===200)computerAuditReads.push(await result.clone().json());
    if(scopedTerminalOperation&&result.status===200)terminalReads.push(await result.clone().json());
    if(diagnosticCapture&&req.method==='GET'&&['/api/gen2/roadmap','/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
@@ -208,6 +221,60 @@ try{
    linkLocalReceipt(control,passed,'Actual local status refresh; synthetic heartbeat fixture, no physical Companion certified',evidence);
   };
 
+  const checkComputerAuthority=async(work)=>{
+   const now=Date.now(),prefix=work?'workComputer':'computer',haltId=work?'workComputerStop':'computerHalt';
+   const db=computerAuditDB;
+   for(const path of ['0020_companion_proposal_queue.sql','0021_companion_mission_leases.sql']){
+    const sql=await readFile(new URL('../migrations/'+path,import.meta.url),'utf8');
+    for(const stmt of sql.replace(/^--.*$/gm,'').split(';').map(x=>x.trim()).filter(Boolean))await db.prepare(stmt).run();
+   }
+   const meta=JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:now-500,engine_direct_heartbeat_at:now-500});
+   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(computerAuditSecondId,'synthetic-audit-hash',computerAuditSecondId,'windows','[]','[]',1,now-1500,now-1000,meta).run();
+   for(const [command,target,status] of [['audit-pending',computerAuditId,'PENDING'],['audit-running',computerAuditId,'RUNNING'],['audit-other',computerAuditSecondId,'FAILED']])
+    await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)').bind(command,target,'synthetic-audit-session','{}',status,now-1000).run();
+   await db.prepare('INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)').bind('local-audit-nonce',computerAuditId,'synthetic','{}',now-1000,now+30000,'PENDING').run();
+   await db.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind('local-audit-lease-001',computerAuditId,'local-audit-mission','a'.repeat(64),'ACTIVE',now-1000,now+30000,now-500,now-1000,now-500).run();
+   const state=async()=>({devices:(await db.prepare('SELECT id,halted FROM computer_devices ORDER BY id').all()).results,commands:(await db.prepare('SELECT id,status,error_code FROM computer_commands ORDER BY id').all()).results,lease:(await db.prepare('SELECT state FROM companion_mission_leases').first())?.state,proposal:(await db.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind('local-audit-nonce').first())?.status});
+   const readUI=()=>evaluate(`(()=>({selected:document.querySelector('#${prefix}Select').value,state:document.querySelector('#${prefix}State').textContent,screen:document.querySelector('#${prefix}Screen').style.display,message:document.querySelector('${work?"#workComputerControlOut":"#computerOut"}').textContent}))()`);
+   const hit=async(controlId,operation,target)=>{
+    const start=navigationTraffic.length,completed=requests.length,r0=computerAuditAuthorityReplies.length;
+    computerAuditAuthorityArm={path:'/api/computer/v1/'+operation,id:target};
+    const clicked=await pointerClick('#'+controlId);
+    for(let i=0;i<100;i++){if(computerAuditAuthorityReplies.length>r0&&requests.slice(completed).some(x=>x.path==='/api/computer/v1/status'))break;await pause(50)}
+    await pause(150);computerAuditAuthorityArm=null;
+    const replies=computerAuditAuthorityReplies.slice(r0);
+    const traffic=navigationTraffic.slice(start),risk=traffic.filter(r=>!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ','COMPUTER_LOCAL_AUTHORITY_WRITE'].includes(r.operation_class)||r.method!=='GET'&&r.operation_class!=='COMPUTER_LOCAL_AUTHORITY_WRITE').length;
+    const writes=traffic.filter(r=>r.operation_class==='COMPUTER_LOCAL_AUTHORITY_WRITE').length;
+    return {clicked,risk,writes,replies:replies.map(x=>({status:x.status,ok:x.data?.ok,code:x.data?.code,id:x.data?.computer?.id,halted:x.data?.computer?.halted,cancelled_pending:x.data?.cancelled_pending,cancelled_running:x.data?.cancelled_running})),db:await state(),ui:await readUI()};
+   };
+   const halt=await hit(haltId,'halt',computerAuditId);
+   const r=halt.replies[0], halted=halt.clicked&&halt.risk===0&&halt.writes===1&&halt.replies.length===1&&r.status===200&&r.ok===true&&r.id===computerAuditId&&r.halted===true&&r.cancelled_pending===1&&r.cancelled_running===1&&halt.db.lease==='RELEASING'&&halt.db.proposal==='REVOKED'&&halt.db.devices.every(x=>x.halted===1)&&halt.db.commands.filter(x=>x.id!=='audit-other').every(x=>x.status==='FAILED'&&x.error_code==='OWNER_HALT_ACTIVE')&&halt.db.commands.find(x=>x.id==='audit-other')?.error_code===null&&halt.ui.selected===computerAuditId&&halt.ui.state===(work?'ARRÊTÉ':'CONTRÔLE ARRÊTÉ')&&halt.ui.screen==='none'&&halt.ui.message.includes(work?'ARRÊT CONFIRMÉ CÔTÉ SERVEUR':'HALT confirmé côté serveur');
+   const control=snapshot.controls.find(c=>c.id===haltId&&c.tag==='BUTTON'&&!c.disabled&&c.panel===(work?'multi':'computer'));
+   const haltEvidence=JSON.stringify(halt);
+   record(path,'companion:authority:'+haltId,'real pointer, scoped real authenticated STOP','Synthetic pending/running cancelled, proposal revoked, lease quarantined, no device execution',haltEvidence,halted&&control?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(control,halted,'STOP server-side on isolated SQL fixture; physical STOP not certified',haltEvidence);
+   if(work)return;
+   const locked=await hit('computerResume','resume',computerAuditId);
+   const denied=locked.clicked&&locked.risk===0&&locked.writes===1&&locked.replies.length===1&&locked.replies[0].status===409&&locked.replies[0].code==='COMPANION_MISSION_RESUME_LEASE_LOCKED'&&JSON.stringify(locked.db)===JSON.stringify(halt.db)&&locked.ui.state==='CONTRÔLE ARRÊTÉ'&&locked.ui.message.includes('Reprise non confirmée');
+   const selectionStart=navigationTraffic.length,selectionReadStart=computerAuditReads.length;
+   const focused=await evaluate(`(()=>{const e=document.querySelector('#computerSelect');e.focus();return {focused:document.activeElement===e&&!e.disabled,from:e.selectedIndex,to:[...e.options].findIndex(x=>x.value===${JSON.stringify(computerAuditSecondId)})}})()`);
+   const next=focused.focused&&focused.to>=0&&Math.abs(focused.from-focused.to)===1;
+   if(next){const up=focused.to<focused.from,key=up?'ArrowUp':'ArrowDown',code=up?38:40;await send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code})}
+   for(let i=0;i<100;i++){if(computerAuditReads.length>selectionReadStart)break;await pause(50)}
+   await pause(150);
+   const preResume=await readUI(),selectionReads=computerAuditReads.slice(selectionReadStart);
+   const selectionExact=next&&preResume.selected===computerAuditSecondId&&preResume.state==='CONTRÔLE ARRÊTÉ'&&selectionReads.length===1&&selectionReads[0].selected_id===computerAuditSecondId&&navigationTraffic.slice(selectionStart).every(x=>x.method==='GET'&&['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(x.operation_class));
+   // Never dispatch when the real selected fixture is not the expected one.
+   const resume=selectionExact?await hit('computerResume','resume',computerAuditSecondId):{clicked:false,risk:0,writes:0,replies:[]};
+   const rr=resume.replies[0],resumed=selectionExact&&resume.clicked&&resume.risk===0&&resume.writes===1&&resume.replies.length===1&&rr.status===200&&rr.ok===true&&rr.id===computerAuditSecondId&&rr.halted===false&&resume.db.devices.find(x=>x.id===computerAuditId)?.halted===1&&resume.db.devices.find(x=>x.id===computerAuditSecondId)?.halted===0&&JSON.stringify(resume.db.commands)===JSON.stringify(halt.db.commands)&&resume.db.lease==='RELEASING'&&resume.db.proposal==='REVOKED'&&resume.ui.selected===computerAuditSecondId&&resume.ui.state==='CONTRÔLE PC PRÊT'&&resume.ui.message.includes('Reprise confirmée côté serveur');
+   const resumeControl=snapshot.controls.find(c=>c.id==='computerResume'&&c.tag==='BUTTON'&&!c.disabled&&c.panel==='computer');
+   const evidence=JSON.stringify({locked,denied,preResume,selectionExact,resume,resumed});
+   record(path,'companion:authority:computerResume','real pointer, isolated synthetic lease','Resume refused locked A; only explicit unlocked B resumes, prior work not revived',evidence,denied&&resumed&&resumeControl?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(resumeControl,denied&&resumed,'Server-side resume guard and isolated fixture only; no physical operation',evidence);
+  };
+
   // Real keyboard selection, with a second synthetic registry device and
   // a disappearance between reads. No command, capture or physical consent.
   const checkComputerSelection=async(work)=>{
@@ -283,7 +350,8 @@ try{
       linkLocalReceipt(control,passed,'Local consent or draft only, no physical consent or command certified',evidence);
      }
     }
-   }finally{computerAuditDB.close();computerAuditDB=null;}
+    await checkComputerAuthority(work);
+   }finally{computerAuditAuthorityArm=null;computerAuditDB.close();computerAuditDB=null;}
    const statuses=requests.slice(completed,selectionCompleted).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
    const risk=navigationTraffic.slice(start,selectionEnd).filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
    const control=snapshot.controls.find(c=>c.id===id&&c.tag==='SELECT'&&!c.disabled&&c.panel===(work?'multi':'computer'));

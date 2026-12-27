@@ -201,3 +201,15 @@ test('switching a Work device clears the remote text and key drafts',async()=>{
   assert.equal(f.qs('#workComputerControlKey').value,'ENTER');
   assert.equal(f.qs('#workComputerSendText').disabled,true);
 });
+
+test('Work STOP rejects a successful-looking receipt for a different device',async()=>{
+  const f=fixture((url,opts)=>{
+    assert.equal(opts.method,'POST');
+    return Promise.resolve({ok:true,computer:{id:'b',halted:true}});
+  });
+  await f.qs('#workComputerStop').onclick();
+  assert.match(f.qs('#workComputerControlOut').textContent,/HALT non confirmé/);
+  assert.equal(f.qs('#workComputerState').textContent,'INDISPONIBLE');
+  assert.equal(f.qs('#workComputerView').getAttribute('aria-disabled'),'true');
+  assert.equal(f.calls.length,1);
+});

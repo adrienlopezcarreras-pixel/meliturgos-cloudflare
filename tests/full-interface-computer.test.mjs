@@ -47,8 +47,8 @@ test('software-only recipe executes the real UI guards without dispatching hardw
  ];
  let requests=0;
  for(const [code,device] of cases){
-  const context={computerCache:{devices:[device]},Date,Number,Error,
-   qs:()=>({value:''}),jfetch:async()=>{requests++;throw Error('MUST_NOT_DISPATCH');}};
+  const context={computerCache:{devices:[device]},computerSelectionPending:false,computerHaltPending:false,computerContextEpoch:0,Date,Number,Error,
+   qs:()=>({value:device.id}),jfetch:async()=>{requests++;throw Error('MUST_NOT_DISPATCH');}};
   const api=runInNewContext(selected+'\n'+readiness+'\n'+command+'\n({computerCommand,companionDesktopReadiness})',context,{timeout:1000});
   assert.equal(api.companionDesktopReadiness(device,now).code,code);
   for(const steps of [[{action:'screen.capture'}],[{action:'app.open',app:'notepad'}],
@@ -59,4 +59,41 @@ test('software-only recipe executes the real UI guards without dispatching hardw
  }
  // This is a software guard recipe over the real UI source, not a PC capture.
  assert.equal(requests,0);
+});
+
+test('ordinary Computer selection uses only the explicit device, never another registered PC',async()=>{
+ const html=await(await onRequestGet()).text();
+ const a=html.indexOf('let computerCache='),b=html.indexOf("qs('#computerHalt').onclick=",a);
+ const elements=new Map(),calls=[];
+ const qs=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',style:{},dataset:{},removeAttribute(){}});return elements.get(id)};
+ const now=Date.now(),pc=id=>({id,name:id,online:true,halted:false,last_seen_at:now,metadata:{remote_access_enabled:true,engine_heartbeat_at:now,engine_direct_heartbeat_at:now}});
+ const devices=[pc('a'),pc('b')];let resolveRead;
+ const api=runInNewContext(html.slice(a,b)+'\n({renderComputer,selectedComputer,loadComputer,computerCommand})',{qs,esc:String,Date,JSON,Number,Error,jfetch:(url,opts={})=>{calls.push({url,opts});return new Promise(r=>resolveRead=r)}});
+ api.renderComputer({ok:true,devices,selected_id:'a',commands:[]});
+ assert.equal(api.selectedComputer().id,'a');
+ qs('#computerSelect').value='b';let pending=qs('#computerSelect').onchange();
+ assert.equal(api.selectedComputer(),null);
+ await assert.rejects(api.computerCommand([{action:'screen.capture'}]),/Aucun ordinateur/);
+ resolveRead({ok:true,devices,selected_id:'b',commands:[]});await pending;
+ assert.equal(api.selectedComputer().id,'b');
+ pending=api.loadComputer();resolveRead({ok:true,devices:[devices[0]],selected_id:'b',commands:[]});await pending;
+ assert.equal(api.selectedComputer(),null);assert.equal(qs('#computerState').textContent,'SÉLECTION REQUISE');
+ await assert.rejects(api.computerCommand([{action:'screen.capture'}]),/Aucun ordinateur/);
+ assert.equal(calls.length,2);
+});
+
+test('ordinary STOP does not report success or keep command authority after a wrong-target receipt',async()=>{
+ const html=await(await onRequestGet()).text();
+ const a=html.indexOf('let computerCache='),b=html.indexOf("qs('#computerHalt').onclick=",a);
+ const elements=new Map(),calls=[];
+ const qs=id=>{if(!elements.has(id))elements.set(id,{value:'',textContent:'',style:{},dataset:{},removeAttribute(){}});return elements.get(id)};
+ const now=Date.now(),device={id:'a',name:'a',online:true,halted:false,last_seen_at:now,metadata:{remote_access_enabled:true,engine_heartbeat_at:now,engine_direct_heartbeat_at:now}};
+ const api=runInNewContext(html.slice(a,b)+'\n({renderComputer,selectedComputer,setComputerHalt,computerCommand})',{qs,esc:String,Date,JSON,Number,Error,jfetch:async(url,opts={})=>{calls.push({url,opts});return {ok:true,computer:{id:'b',halted:true}}}});
+ api.renderComputer({ok:true,devices:[device],selected_id:'a',commands:[]});
+ await api.setComputerHalt(true);
+ assert.equal(api.selectedComputer(),null);
+ assert.equal(qs('#computerState').textContent,'INDISPONIBLE');
+ assert.match(qs('#computerOut').textContent,/HALT non confirmé/);
+ await assert.rejects(api.computerCommand([{action:'screen.capture'}]),/Aucun ordinateur/);
+ assert.equal(calls.length,1);
 });
