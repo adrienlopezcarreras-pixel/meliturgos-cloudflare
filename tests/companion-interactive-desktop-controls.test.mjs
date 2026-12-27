@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {runInNewContext} from 'node:vm';
 
 const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 
@@ -20,8 +21,21 @@ test('MEL Work exposes explicit time-limited Windows desktop interaction control
   assert.match(page, /workComputerControlExpiresAt=now\+10\*60\*1000/);
   assert.match(page, /consent\?\.checked!==true/);
   assert.match(page, /remote_access_enabled!==true/);
-  assert.match(page, /now-heartbeat>20000/);
-  assert.match(page, /now-engine>20000/);
+  const start = page.indexOf('function workComputerHeartbeats(');
+  const end = page.indexOf('function invalidateWorkComputerRead(', start);
+  assert.ok(start >= 0 && end > start);
+  const ready = runInNewContext(page.slice(start, end) + '\nworkComputerReady', {workComputerStopPending:false});
+  const now = 100000;
+  const pc = (device, engine, direct) => ({online:true, halted:false, last_seen_at:device,
+    metadata:{remote_access_enabled:true, engine_heartbeat_at:engine, engine_direct_heartbeat_at:direct}});
+  assert.equal(ready(pc(now,now,now),now),true);
+  assert.equal(ready(pc(now-20000,now-20000,now-20000),now),true);
+  for (const invalid of [now-20001,now+1,0,undefined]) {
+    assert.equal(ready(pc(invalid,now,now),now),false);
+    assert.equal(ready(pc(now,invalid,now),now),false);
+    assert.equal(ready(pc(now,now,invalid),now),false);
+  }
+  assert.match(page, /if\(!workComputerReady\(pc,now\)\)throw Error/);
 });
 
 test('interactive desktop commands use the authenticated existing Companion relay only', () => {

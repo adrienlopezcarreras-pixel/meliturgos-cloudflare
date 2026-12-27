@@ -2960,14 +2960,32 @@ async function loadTerminal(){
     (qs('#terminalOut')||{}).textContent='Erreur : '+e.message;return null;
   }
 }
+let terminalPairExpiryTimer=null,terminalPairGeneration=0;
+function clearTerminalPairCode(note){
+  if(terminalPairExpiryTimer!==null)clearTimeout(terminalPairExpiryTimer);
+  terminalPairExpiryTimer=null;
+  qs('#terminalPairCode').textContent='—';
+  qs('#terminalPairNote').textContent=note;
+}
 qs('#terminalPairCreate').onclick=async()=>{
-  const b=qs('#terminalPairCreate');b.disabled=true;
+  const b=qs('#terminalPairCreate');
+  if(b.disabled)return;
+  b.disabled=true;
+  const generation=++terminalPairGeneration;
+  clearTerminalPairCode('Création du code en cours…');
   try{
     const d=await jfetch('/api/device/v1/pair-code',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
-    qs('#terminalPairCode').textContent=String(d.code||'—').match(/.{1,4}/g)?.join(' ')||String(d.code||'—');
-    qs('#terminalPairNote').textContent='Code valable jusqu’à '+new Date(Number(d.expires_at)).toLocaleTimeString('fr-FR')+'. Saisis-le directement sur l’écran tactile de MINI via l’icône de liaison.';
-  }catch(e){(qs('#terminalOut')||{}).textContent='Erreur : '+e.message}
-  finally{b.disabled=false}
+    const remaining=d?.expires_at-Date.now();
+    if(d?.ok!==true||typeof d.code!=='string'||!/^[A-HJ-NP-Z2-9]{8}$/.test(d.code)||
+       d.ttl_seconds!==600||!Number.isSafeInteger(d.expires_at)||remaining<=0||remaining>605000)throw Error('INVALID_PAIR_CODE_RECEIPT');
+    qs('#terminalPairCode').textContent=d.code.slice(0,4)+' '+d.code.slice(4);
+    qs('#terminalPairNote').textContent='Code valable jusqu’à '+new Date(d.expires_at).toLocaleTimeString('fr-FR')+'. Saisis-le directement sur l’écran tactile de MINI via l’icône de liaison.';
+    terminalPairExpiryTimer=setTimeout(()=>{
+      if(generation===terminalPairGeneration)clearTerminalPairCode('Code expiré. Crée un nouveau code d’appairage.');
+    },remaining);
+  }catch{
+    clearTerminalPairCode('Code indisponible. Réessaie la création du code d’appairage.');
+  }finally{b.disabled=false}
 };
 async function flashMiniViaCompanion(){
  const out=qs('#miniFlashOut'),button=qs('#miniFlashCompanion');out.hidden=false;

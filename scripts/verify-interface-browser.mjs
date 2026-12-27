@@ -1,6 +1,7 @@
 // Local browser acceptance against the production entrypoint. No production
 // identity, provider or device is simulated as a successful integration.
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm,mkdir,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -42,6 +43,8 @@ const computerAuditId='local-audit-pc';
 const computerAuditSecondId='local-audit-pc-second';
 const localComputerStatusOperation=(method,url)=>method==='GET'&&['/api/computer/v1/status','/api/computer/v1/status?computer_id='+computerAuditId,'/api/computer/v1/status?computer_id='+computerAuditSecondId].includes(url)?'COMPUTER_LOCAL_STATUS_READ':null;
 const terminalReads=[];
+let terminalPairAuditArmed=false;
+const terminalPairReceipts=[];
 let shardAuditMode=null;
 const shardAuditReads=[];
 let memoryAuditActive=false;
@@ -88,6 +91,13 @@ try{
    }
    const scopedComputerOperation=computerAuditDB?localComputerStatusOperation(req.method,req.url):null;
    if(scopedComputerOperation)traffic.operation_class=scopedComputerOperation;
+   let scopedPairOperation=null;
+   if(req.method==='POST'&&path==='/api/device/v1/pair-code'&&terminalAuditDB){
+    if(!terminalPairAuditArmed||req.url!==path||body.toString('utf8')!=='{}'){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_PAIR_CODE_DENIED');return;
+    }
+    terminalPairAuditArmed=false;scopedPairOperation='TERMINAL_LOCAL_PAIR_CODE_WRITE';traffic.operation_class=scopedPairOperation;
+   }
    const scopedTerminalOperation=terminalAuditDB?localTerminalOperation(req.method,req.url):null;
    if(scopedTerminalOperation)traffic.operation_class=scopedTerminalOperation;
    const scopedMemoryOperation=memoryAuditActive?(localMemoryArchiveOperation(req.method,req.url,body)||(memoryPortableAuditActive?localMemoryPortableOperation(req.method,req.url):null)):chatArchiveAuditActive?localChatArchiveOperation(req.method,req.url):null;
@@ -100,11 +110,16 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:scopedTerminalOperation?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
    if(scopedShardOperation&&result.status===200)shardAuditReads.push(await result.clone().json());
    if(authorityOperation)computerAuditAuthorityReplies.push({path,status:result.status,data:await result.clone().json()});
    if(scopedComputerOperation&&result.status===200)computerAuditReads.push(await result.clone().json());
    if(scopedTerminalOperation&&result.status===200)terminalReads.push(await result.clone().json());
+   if(scopedPairOperation&&result.status===200){
+    const data=await result.clone().json();
+    terminalPairReceipts.push({ok:data.ok===true,format:typeof data.code==='string'&&/^[A-HJ-NP-Z2-9]{8}$/.test(data.code),
+     hash:createHash('sha256').update(String(data.code)).digest('hex'),expires_at:data.expires_at,ttl_seconds:data.ttl_seconds});
+   }
    if(diagnosticCapture&&req.method==='GET'&&['/api/gen2/roadmap','/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
     const data=await result.clone().json();
     diagnosticReads.push({path:req.url,status:result.status,summary:data.summary??null,capabilities:Array.isArray(data.capabilities)?data.capabilities.map(x=>({id:x.id,enabled:x.enabled,health:x.health})):null,ok:data.ok});
@@ -1214,7 +1229,15 @@ try{
    const skillsEvidence=JSON.stringify({skillsClicked,reads:skillsResponses.length,expected:expectedSkills.length,rendered:skillsRendered?.items?.length,skillsExact,commandRisk:skillsReceipt.commandRisk});
    record(path,'skills:registry-refresh','real pointer, authenticated local registry read','Exact capability IDs rendered and no command',skillsEvidence,skillsReceipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(skillsReceipt.control,skillsReceipt.passed,'Local registry refresh only; no capability execution certified',skillsEvidence);
-   await pointerClick('#nav button[data-view="computer"]');await pause(450);
+   const pcModeStart=navigationTraffic.length;
+   const pcModeBefore=await evaluate("document.querySelector('.view.active')?.dataset.panel");
+   const pcModeClicked=await pointerClick('#pcMode');await pause(450);
+   const pcModeObserved=pcModeBefore==='skills'&&await evaluate("document.querySelector('.view.active')?.dataset.panel==='computer'");
+   const pcModeReceipt=localControlReceipt({controls:snapshot.controls,id:'pcMode',clicked:pcModeClicked,observed:pcModeObserved,traffic:navigationTraffic.slice(pcModeStart)});
+   const pcModeEvidence=JSON.stringify({pcModeClicked,pcModeObserved,risk:pcModeReceipt.commandRisk});
+   record(path,'computer:header-navigation','real pointer on Companion badge','Computer view opens; no command sent',pcModeEvidence,pcModeReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(pcModeReceipt.control,pcModeReceipt.passed,'Local navigation only; no Companion connection certified',pcModeEvidence);
+   if(!pcModeObserved){await pointerClick('#nav button[data-view="computer"]');await pause(450);}
    await checkComputerRefresh('computerRefresh');
    await checkComputerSelection(false);
    await checkDraft('computerText','#computerOut',null,true);
@@ -1222,7 +1245,8 @@ try{
    // leave this local browser: no Android command or connection is attempted.
    await pointerClick('#nav button[data-view="terminal"]');await pause(450);
    // Read a disposable SQL registry through the real authenticated Worker.
-   // No hardware, pair code, heartbeat, or command is manufactured by HTTP.
+   // No hardware, heartbeat, or command is manufactured by HTTP.
+   let pairSuccess=null;
    terminalAuditDB=sqliteD1();
    try{
     await migrate(terminalAuditDB);
@@ -1251,7 +1275,36 @@ try{
     const evidence=JSON.stringify({clicked,observed,labels:rendered.items?.map(x=>[x.name,x.tag]),reads:receipt.reads,risk:receipt.risk,statuses:receipt.statuses});
     record(path,'terminal:verified-registry-refresh','real pointer, scoped authenticated SQL GET','Fresh/stale/future/revoked distinguished; rows unchanged',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(receipt.control,receipt.passed,'Actual isolated terminal registry read only; physical hardware not certified',evidence);
-   }finally{terminalAuditDB.close();terminalAuditDB=null;}
+    // Issue exactly one actual owner code in disposable SQL; never pair a device.
+    const pairStart=navigationTraffic.length,pairCompleted=requests.length,pairReceiptStart=terminalPairReceipts.length;
+    terminalPairAuditArmed=true;
+    const pairClicked=await pointerClick('#terminalPairCreate');
+    for(let i=0;i<100;i++){if(requests.slice(pairCompleted).some(r=>r.path==='/api/device/v1/pair-code')&&await evaluate("!document.querySelector('#terminalPairCreate').disabled"))break;await pause(50);}
+    const pairData=terminalPairReceipts.slice(pairReceiptStart),pairRow=(await terminalAuditDB.prepare('SELECT * FROM device_pair_codes').all()).results;
+    const displayed=await evaluate("document.querySelector('#terminalPairCode').textContent");
+    const formatted=/^[A-HJ-NP-Z2-9]{4} [A-HJ-NP-Z2-9]{4}$/.test(displayed);
+    const digest=createHash('sha256').update(displayed.replace(/ /g,'')).digest('hex');
+    const exact=pairData.length===1&&pairData[0].ok&&pairData[0].format&&pairData[0].hash===digest&&pairRow.length===1&&pairRow[0].code_hash===digest&&
+     pairData[0].ttl_seconds===600&&pairRow[0].expires_at===pairData[0].expires_at&&pairRow[0].expires_at-pairRow[0].created_at===600000&&pairRow[0].used_at===null&&pairRow[0].expires_at>Date.now();
+    const expiryLabel=await evaluate("document.querySelector('#terminalPairNote').textContent.includes('Code valable jusqu’à ')");
+    const pairWrites=requests.slice(pairCompleted).filter(r=>r.method==='POST');
+    const risk=navigationTraffic.slice(pairStart).filter(r=>!(r.method==='GET'&&r.operation_class==='HTTP_READ')&&r.operation_class!=='TERMINAL_LOCAL_PAIR_CODE_WRITE').length;
+    const registryUnchanged=before===await terminalRows();
+    pairSuccess={clicked:pairClicked,formatted,exact,expiryLabel,registryUnchanged,writeStatuses:pairWrites.map(r=>r.status),risk,
+     passed:pairClicked&&formatted&&exact&&expiryLabel&&registryUnchanged&&risk===0&&pairWrites.length===1&&pairWrites[0].status===200&&pairWrites[0].operation_class==='TERMINAL_LOCAL_PAIR_CODE_WRITE'};
+   }finally{terminalPairAuditArmed=false;terminalAuditDB.close();terminalAuditDB=null;}
+   // Real unavailable response without DB must erase the previously displayed code.
+   const pairFailStart=navigationTraffic.length,pairFailCompleted=requests.length;
+   const pairFailClicked=await pointerClick('#terminalPairCreate');
+   for(let i=0;i<100;i++){if(requests.slice(pairFailCompleted).some(r=>r.path==='/api/device/v1/pair-code')&&await evaluate("!document.querySelector('#terminalPairCreate').disabled"))break;await pause(50);}
+   const pairFailObserved=await evaluate("document.querySelector('#terminalPairCode').textContent==='—'&&document.querySelector('#terminalPairNote').textContent.includes('Code indisponible')");
+   const pairFailWrites=requests.slice(pairFailCompleted).filter(r=>r.method==='POST');
+   const pairFailRisk=navigationTraffic.slice(pairFailStart).filter(r=>!(r.method==='GET'&&r.operation_class==='HTTP_READ')&&!(r.method==='POST'&&r.path==='/api/device/v1/pair-code')).length;
+   const pairControl=snapshot.controls.filter(c=>c.id==='terminalPairCreate'&&c.tag==='BUTTON'&&!c.disabled);
+   const pairPassed=pairControl.length===1&&pairSuccess?.passed&&pairFailClicked&&pairFailObserved&&pairFailRisk===0&&pairFailWrites.length===1&&pairFailWrites[0].path==='/api/device/v1/pair-code'&&pairFailWrites[0].status===503;
+   const pairEvidence=JSON.stringify({success:pairSuccess,failure:{clicked:pairFailClicked,cleared:pairFailObserved,statuses:pairFailWrites.map(r=>r.status),risk:pairFailRisk}});
+   record(path,'terminal:pair-code-generation','real pointer, scoped authenticated SQL POST then missing DB','Hashed unused code, 600s TTL, no device changes; unavailable clears UI',pairEvidence,pairPassed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(pairControl[0],pairPassed,'Actual local pair code issuance only; no physical pairing',pairEvidence);
    const terminalFailureStart=navigationTraffic.length,terminalFailureCompleted=requests.length;
    const terminalFailureClick=await pointerClick('#terminalRefresh');
    for(let i=0;i<100;i++){if(requests.slice(terminalFailureCompleted).some(r=>r.path==='/api/device/v1/status'))break;await pause(50);}
