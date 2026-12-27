@@ -25,3 +25,14 @@ CREATE TABLE IF NOT EXISTS companion_teacher_relay_read (
   blob_sha TEXT NOT NULL,
   PRIMARY KEY(request_id,path)
 );
+
+-- Additive migration: the reservation is permanent even when signing, STOP,
+-- revocation, or transport failure prevents the receipt from being delivered.
+-- Do not remove reservations or use a legacy relay schema for live reviews.
+CREATE TABLE IF NOT EXISTS companion_teacher_relay_finalization (
+  request_id TEXT PRIMARY KEY NOT NULL,
+  request_sha256 TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  trust_sha256 TEXT NOT NULL,
+  reserved_at INTEGER NOT NULL
+);
