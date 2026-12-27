@@ -34,10 +34,45 @@ try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response 
 $response.status=302
 try { Assert-Max3LabCommandResponseProof $binding $key $request $body $response $responseBytes ${now} 200 } catch { $rejected=$_.Exception.Message -ceq 'MAX3_LAB_COMMAND_RESPONSE_INVALID' }
 if (-not $rejected){throw 'MAX3_COMMAND_REDIRECT_ACCEPTED'}
+
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+try { $labSid=$identity.User.Value } finally { $identity.Dispose() }
+$prodSid='S-1-5-21-111-222-333-1001'
+$digest='7a'*32
+$bootstrap=New-Max3LabCommandBootstrap $binding $key $labSid $prodSid $digest
+$pin=Get-Max3LabCommandBodySha $bootstrap
+$opened=Read-Max3LabCommandBootstrap $bootstrap $pin
+try {
+  if ((Get-Max3LabCommandHex $opened.CommandKey) -cne (Get-Max3LabCommandHex $key) -or $opened.MimoDigest -cne $digest -or
+      $opened.LabSid -cne $labSid -or $opened.CommandBinding.source_sha -cne $binding.source_sha) { throw 'MAX3_BOOTSTRAP_ROUNDTRIP_FAILED' }
+} finally { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) }
+function Assert-BootstrapRefused([byte[]]$candidate,[string]$expected) {
+  $accepted=$false
+  try { $opened=Read-Max3LabCommandBootstrap $candidate $expected; $accepted=$true }
+  catch {}
+  finally { if ($accepted) { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) } }
+  if ($accepted) { throw 'MAX3_BOOTSTRAP_TAMPER_ACCEPTED' }
+}
+Assert-BootstrapRefused $bootstrap ('a'*64)
+$json=[Text.Encoding]::UTF8.GetString($bootstrap)
+foreach ($change in @(
+    $json.Replace($digest,('8b'*32)),
+    $json.Replace($labSid,$prodSid),
+    $json.Replace($binding.source_sha,('a9'*20)),
+    $json.Replace((Get-Max3LabCommandBodySha $key),('1a'*32)),
+    ($json+' '))) {
+  if ($change -ceq $json) { throw 'MAX3_BOOTSTRAP_TEST_INVALID' }
+  $modified=[Text.Encoding]::UTF8.GetBytes($change)
+  Assert-BootstrapRefused $modified (Get-Max3LabCommandBodySha $modified)
+}
+Write-Output 'MAX3_LAB_BOOTSTRAP_DPAPI_WINDOWS_OK'
+
 Write-Output 'MAX3_LAB_COMMAND_AUTH_WINDOWS_OK'
 `;
 const child=spawnSync(shell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
   env:{...process.env,LAB_COMMAND_AUTH_PS:resolve('scripts/max3-lab-command-auth.ps1')},encoding:'utf8',timeout:20000});
 assert.equal(child.status,0,child.stderr+'\n'+child.stdout);
 assert.match(child.stdout,/MAX3_LAB_COMMAND_AUTH_WINDOWS_OK/);
+assert.match(child.stdout,/MAX3_LAB_BOOTSTRAP_DPAPI_WINDOWS_OK/);
+console.log('MAX3_LAB_BOOTSTRAP_DPAPI_WINDOWS_OK');
 console.log('MAX3_LAB_COMMAND_AUTH_WINDOWS_OK');

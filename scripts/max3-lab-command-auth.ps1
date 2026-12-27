@@ -103,3 +103,86 @@ function Assert-Max3LabCommandResponseProof($Binding,[byte[]]$Key,$Request,[byte
   $expected=Get-Max3LabCommandMac $Key (Get-Max3LabCommandTranscript $Binding $Request 'response' $Response)
   if (-not (Test-Max3LabCommandMac $expected $Response.proof)) { throw 'MAX3_LAB_COMMAND_RESPONSE_PROOF_INVALID' }
 }
+
+# Offline bootstrap only. Its file hash must be supplied independently.
+# DPAPI is not owner authorization or a substitute for native SID/ACL admission.
+function Get-Max3LabBootstrapEntropy($Binding,[string]$LabSid,[string]$ProductionSid,[string]$MimoDigest,[string]$KeySha) {
+  Assert-Max3LabCommandBinding $Binding
+  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    if ($LabSid -cne $identity.User.Value -or $LabSid -ceq $ProductionSid -or
+        $ProductionSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+        ([Security.Principal.SecurityIdentifier]::new($ProductionSid)).Value -cne $ProductionSid) {
+      throw 'MAX3_LAB_BOOTSTRAP_IDENTITY_INVALID'
+    }
+  } finally { $identity.Dispose() }
+  foreach ($value in @($MimoDigest,$KeySha)) {
+    if ($value -cnotmatch '\A[a-f0-9]{64}\z' -or $value -cmatch '\A0+\z') {
+      throw 'MAX3_LAB_BOOTSTRAP_DIGEST_INVALID'
+    }
+  }
+  $parts=@('mel.max3.lab-command-bootstrap/v1',$LabSid,$ProductionSid,$MimoDigest,$KeySha,
+    $Binding.lab_id,$Binding.pairing_id,$Binding.device_id,$Binding.source_sha,$Binding.key_id)
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return ,($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($parts -join '|')))) }
+  finally { $sha.Dispose() }
+}
+function ConvertTo-Max3LabBootstrapJson($Binding,[string]$LabSid,[string]$ProductionSid,[string]$MimoDigest,[string]$KeySha,[string]$ProtectedKey) {
+  $record=[ordered]@{
+    schema='mel.max3.lab-command-bootstrap.v1';lab_sid=$LabSid;production_sid=$ProductionSid
+    binding=[ordered]@{lab_id=$Binding.lab_id;pairing_id=$Binding.pairing_id;device_id=$Binding.device_id;source_sha=$Binding.source_sha;key_id=$Binding.key_id}
+    mimo_digest=$MimoDigest;transport_key_sha256=$KeySha;key_protected=$ProtectedKey
+  }
+  return (ConvertTo-Json -InputObject $record -Compress -Depth 4)
+}
+function New-Max3LabCommandBootstrap($Binding,[byte[]]$Key,[string]$LabSid,[string]$ProductionSid,[string]$MimoDigest) {
+  $null=Get-Max3LabCommandMac $Key 'mel.max3.bootstrap-key-check/v1'
+  $keySha=Get-Max3LabCommandBodySha $Key
+  $entropy=Get-Max3LabBootstrapEntropy $Binding $LabSid $ProductionSid $MimoDigest $keySha
+  Add-Type -AssemblyName System.Security
+  $protected=[Security.Cryptography.ProtectedData]::Protect($Key,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $json=ConvertTo-Max3LabBootstrapJson $Binding $LabSid $ProductionSid $MimoDigest $keySha ([Convert]::ToBase64String($protected))
+  return ,([Text.Encoding]::UTF8.GetBytes($json))
+}
+function Read-Max3LabCommandBootstrap([byte[]]$Bytes,[string]$ExpectedSha256) {
+  if ($null -eq $Bytes -or $Bytes.Length -lt 1 -or $Bytes.Length -gt 8192 -or
+      $ExpectedSha256 -inotmatch '\A[a-f0-9]{64}\z' -or $ExpectedSha256 -match '\A0+\z' -or
+      (Get-Max3LabCommandBodySha $Bytes) -ne $ExpectedSha256) {
+    throw 'MAX3_LAB_BOOTSTRAP_SHA_MISMATCH'
+  }
+  $json=([Text.UTF8Encoding]::new($false,$true)).GetString($Bytes)
+  $record=ConvertFrom-Json -InputObject $json -ErrorAction Stop
+  if ($null -eq $record -or $record -isnot [PSCustomObject]) { throw 'MAX3_LAB_BOOTSTRAP_FIELDS_INVALID' }
+  $fields=@{}
+  foreach ($p in $record.PSObject.Properties) { $fields.Add($p.Name,$p.Value) }
+  Assert-Max3LabCommandFields $fields @('schema','lab_sid','production_sid','binding','mimo_digest','transport_key_sha256','key_protected')
+  foreach ($name in @('schema','lab_sid','production_sid','mimo_digest','transport_key_sha256','key_protected')) {
+    if ($fields[$name] -isnot [string]) { throw 'MAX3_LAB_BOOTSTRAP_FIELDS_INVALID' }
+  }
+  if ($fields.schema -cne 'mel.max3.lab-command-bootstrap.v1' -or $fields.binding -isnot [PSCustomObject]) {
+    throw 'MAX3_LAB_BOOTSTRAP_FIELDS_INVALID'
+  }
+  $binding=@{}
+  foreach ($p in $fields.binding.PSObject.Properties) { $binding.Add($p.Name,$p.Value) }
+  $entropy=Get-Max3LabBootstrapEntropy $binding $fields.lab_sid $fields.production_sid $fields.mimo_digest $fields.transport_key_sha256
+  $protected=[Convert]::FromBase64String($fields.key_protected)
+  if ($protected.Length -lt 1 -or ([Convert]::ToBase64String($protected)) -cne $fields.key_protected -or
+      (ConvertTo-Max3LabBootstrapJson $binding $fields.lab_sid $fields.production_sid $fields.mimo_digest $fields.transport_key_sha256 $fields.key_protected) -cne $json) {
+    throw 'MAX3_LAB_BOOTSTRAP_FIELDS_INVALID'
+  }
+  Add-Type -AssemblyName System.Security
+  $plain=$null
+  try {
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $null=Get-Max3LabCommandMac $plain 'mel.max3.bootstrap-key-check/v1'
+    if ((Get-Max3LabCommandBodySha $plain) -cne $fields.transport_key_sha256) {
+      throw 'MAX3_LAB_BOOTSTRAP_KEY_MISMATCH'
+    }
+    $result=[PSCustomObject]@{CommandBinding=$binding;CommandKey=$plain;MimoDigest=$fields.mimo_digest;
+      LabSid=$fields.lab_sid;ProductionSid=$fields.production_sid;TransportKeySha256=$fields.transport_key_sha256}
+    $plain=$null # caller owns the byte array and must clear it
+    return $result
+  } finally {
+    if ($null -ne $plain) { [Array]::Clear($plain,0,$plain.Length) }
+  }
+}

@@ -359,16 +359,19 @@ public static class CompanionExecutionContextSmoke
             // The handles were released; the inert file is accessible again.
             using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
             Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
-            string psHash, scriptHash, authHash, httpHash;
+            string psHash, scriptHash, authHash, httpHash, bootstrapHash;
             string authPath = Path.Combine(context.DataDirectory,"max3-lab-command-auth.ps1");
             string httpPath = Path.Combine(context.DataDirectory,"max3-lab-command-http.ps1");
+            string bootstrapPath = Path.Combine(context.DataDirectory,"lab-command-bootstrap-v1.json");
+            File.WriteAllText(bootstrapPath,"{\"fixture\":true}");
             File.WriteAllText(authPath,"# inert authentication fixture");
             File.WriteAllText(httpPath,"# inert HTTP fixture");
-            foreach(string path in new[]{authPath,httpPath})
+            foreach(string path in new[]{authPath,httpPath,bootstrapPath})
                 File.SetAccessControl(path, PrivateFileAcl(current));
             using (var digest = System.Security.Cryptography.SHA256.Create()) {
                 authHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(authPath))).Replace("-", "").ToLowerInvariant();
                 httpHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(httpPath))).Replace("-", "").ToLowerInvariant();
+                bootstrapHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(bootstrapPath))).Replace("-", "").ToLowerInvariant();
             }
             using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
                 Reject(() => {
@@ -399,7 +402,7 @@ public static class CompanionExecutionContextSmoke
                 Reject(() => job.Start(ps, new[] {"-NoProfile","-NonInteractive","-Command","exit 0"}, psHash),
                     "MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
                 Console.WriteLine("MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED");
-                string command = "param([switch]$Max3Lab);if(-not $Max3Lab){exit 15};$ErrorActionPreference='Stop';" +
+                string command = "param([switch]$Max3Lab,[string]$LabBootstrapSha256);if(-not $Max3Lab -or $LabBootstrapSha256 -cne '" + bootstrapHash + "'){exit 15};$ErrorActionPreference='Stop';" +
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
                     "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
@@ -423,15 +426,16 @@ public static class CompanionExecutionContextSmoke
                 using (var stream = File.OpenRead(context.EnginePath))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     scriptHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-                Reject(() => job.StartPowerShellEngine(psHash, new string('0',64), authHash, httpHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, new string('0',64), httpHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                // A failed second-module pin must unwind all earlier leases.
-                foreach(string path in new[]{context.EnginePath,authPath,httpPath})
+                Reject(() => job.StartPowerShellEngine(psHash, new string('0',64), authHash, httpHash, bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, new string('0',64), httpHash, bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, new string('0',64), bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                // A failed bootstrap pin must unwind all earlier leases.
+                foreach(string path in new[]{context.EnginePath,authPath,httpPath,bootstrapPath})
                     using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.None)) {}
                 Check(!File.Exists(Path.Combine(temp,"ps51.temp")), "invalid script digest launched no engine");
                 Check(!job.IsExactEngineAdmissionLive(), "no engine must not admit transport");
-                using (var shell = job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash)) {
+                using (var shell = job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, bootstrapHash)) {
                     Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
                     var readyClock = System.Diagnostics.Stopwatch.StartNew();
                     while (!File.Exists(Path.Combine(temp,"ps51.temp")) && readyClock.ElapsedMilliseconds < 45000) {
@@ -440,7 +444,7 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
                     Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
-                    Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
+                    Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, bootstrapHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
                     CheckNativeAdmissionPipe(job,shell,temp,current,parent,worker);
                 }
                 Check(!job.IsExactEngineAdmissionLive(), "disposed engine handle must not admit transport");
@@ -462,7 +466,7 @@ public static class CompanionExecutionContextSmoke
                 catch (IOException) { scriptRenameBlocked = true; }
                 finally { if (File.Exists(movedScript)) File.Move(movedScript, context.EnginePath); }
                 Check(scriptRenameBlocked, "script rename refused for job lifetime");
-                foreach(string path in new[]{authPath,httpPath}) {
+                foreach(string path in new[]{authPath,httpPath,bootstrapPath}) {
                     bool writeBlocked=false, renameBlocked=false;
                     try { using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite)) {} }
                     catch(IOException) { writeBlocked=true; }
@@ -473,6 +477,8 @@ public static class CompanionExecutionContextSmoke
                     Check(renameBlocked,"transport module rename refused");
                 }
             }
+            using (var reopened = new FileStream(bootstrapPath,FileMode.Open,FileAccess.Write,FileShare.None)) {}
+            Console.WriteLine("MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK");
             // No worker and no graceful release on this second launch. The
             // supervisor must stop its exact engine without any caller polling it.
             File.Delete(Path.Combine(temp,"ps51.release"));
@@ -487,7 +493,7 @@ public static class CompanionExecutionContextSmoke
                 "MEL-MAX3-LAB-ADMISSION-"+timeoutScope,creation)){
                 try{
                     using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
-                    using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash))
+                    using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash))
                     using(var supervisor=new CompanionLabNativeSupervisor(job,timeoutScope,worker,1000)){
                         supervisor.Start();
                         Check(shell.WaitForExit(15000),"supervisor deadline did not stop the child");
@@ -547,7 +553,7 @@ public static class CompanionExecutionContextSmoke
             File.Move(context.EnginePath, context.EnginePath + ".moved");
             File.Move(context.EnginePath + ".moved", context.EnginePath);
             Console.WriteLine("MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK");
-            foreach (string path in new[]{authPath,httpPath}) {
+            foreach (string path in new[]{authPath,httpPath,bootstrapPath}) {
                 using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.None)) {}
                 File.Move(path,path+".released"); File.Move(path+".released",path);
             }

@@ -298,7 +298,7 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(entry, /lock \(gate\)/);
   assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
   assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
-  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256, true/);
+  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab", "-LabBootstrapSha256", expectedBootstrapSha256 \}, expectedPowerShellSha256, true/);
   assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
   assert.match(entry, /engineLease = lease;[\s\S]*finally \{ lease\.Dispose\(\); \}/);
   assert.match(entry, /"max3-lab-command-auth\.ps1"\), expectedAuthModuleSha256, true\)/);
@@ -307,8 +307,11 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(job,/authModuleLease == null \|\| httpModuleLease == null/);
   assert.match(fixture,/transport module remained pinned after child exit/);
   assert.match(harness,/'MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK'/);
+  assert.match(entry, /"lab-command-bootstrap-v1\.json"\), expectedBootstrapSha256, true\)/);
+  assert.ok(entry.indexOf('expectedBootstrapSha256, true)') < entry.indexOf('StartCore(powershell'));
+  assert.match(harness,/'MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK'/);
   assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
-  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\), authHash, httpHash\)/);
+  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\), authHash, httpHash, bootstrapHash\)/);
   assert.match(fixture, /script remained pinned after child exit/);
   assert.match(fixture, /MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK/);
   assert.match(harness, /'MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK'/);
@@ -378,9 +381,9 @@ test('native transport liveness requires the exact pinned engine handle and curr
   const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
   const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
   const check = job.slice(job.indexOf('internal bool IsExactEngineAdmissionLive()'), job.indexOf('internal bool Contains('));
-  assert.match(job,/engineLease = lease;\s*authModuleLease = auth;\s*httpModuleLease = http;\s*engineChild = child;/);
+  assert.match(job,/engineLease = lease;\s*authModuleLease = auth;\s*httpModuleLease = http;\s*bootstrapLease = bootstrap;\s*engineChild = child;/);
   assert.match(check,/job\.IsClosed \|\| job\.IsInvalid \|\| stopConfirmed/);
-  assert.match(check,/engineLease == null \|\| authModuleLease == null \|\| httpModuleLease == null \|\| engineChild == null/);
+  assert.match(check,/engineLease == null \|\| authModuleLease == null \|\| httpModuleLease == null \|\| bootstrapLease == null \|\| engineChild == null/);
   assert.match(check,/AssertLaunchIdentity\(labSid, productionSid\)/);
   assert.match(check,/engineChild\.IsLiveMember\(job, labSid\)/);
   assert.doesNotMatch(check,/GetProcessById|Environment\.GetEnvironmentVariable|StartCore/);
