@@ -4654,7 +4654,7 @@ function Get-SovereigntyLocalAiState {
 
 function Get-LocalComputeProfile {
   if ($script:CompanionContext.IsLaboratory) {
-    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
     if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
     return $live.local_compute_profile
   }
@@ -4672,7 +4672,7 @@ function Get-LocalComputeProfile {
 
 function Get-LocalGpuConsent {
   if ($script:CompanionContext.IsLaboratory) {
-    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
     if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
     return $live.local_compute_gpu_enabled
   }
@@ -5541,7 +5541,7 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
 
 function Assert-LocalRemoteAccess {
   if ($script:CompanionContext.IsLaboratory) {
-    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
     if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
     return
   }
