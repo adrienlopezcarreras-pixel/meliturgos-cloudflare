@@ -35,14 +35,16 @@ const AFFIRMATIVE_AFTER = new RegExp(`(?:\\bmais\\b|\\bpuis\\b|\\bensuite\\b|\\b
 export function ownerForbidsExecution(text) {
   const value = fold(text);
   if (!value) return false;
-  let match = null;
+  // Each new explicit prohibition supersedes any earlier positive order.
+  // Search all occurrences, including repeated uses of the same expression.
+  let lastVetoEnd = -1;
   for (const re of FORBIDS) {
-    const m = re.exec(value);
-    if (m && (!match || m.index < match.index)) match = m;
+    for (const m of value.matchAll(new RegExp(re.source, re.flags + 'g'))) {
+      lastVetoEnd = Math.max(lastVetoEnd, m.index + m[0].length);
+    }
   }
-  if (!match) return false;
-  const tail = value.slice(match.index + match[0].length);
-  return !AFFIRMATIVE_AFTER.test(tail);
+  if (lastVetoEnd < 0) return false;
+  return !AFFIRMATIVE_AFTER.test(value.slice(lastVetoEnd));
 }
 
 const GREETING = /\b(?:bonjour|bonsoir|bonne\s+(?:journee|soiree|nuit)|salut|coucou|hello|hey|hi|yo|slt)\b/g;
@@ -69,7 +71,7 @@ export function isDiscussionOnlyRequest(text) {
   if (!value) return false;
   const discussion = /\b(?:ton\s+avis|ton\s+opinion|qu'en\s+penses[- ]tu|que\s+penses[- ]tu|qu'est[- ]ce\s+que\s+tu\s+penses|donne[- ]moi\s+(?:ton|un)\s+avis|ce\s+que\s+tu\s+en\s+penses|discutons|parlons|reflechissons|dis[- ]moi\s+ce\s+que\s+tu)\b/.test(value);
   if (!discussion) return false;
-  return !/(?:\bpuis\b|\bensuite\b|\bet\s+(?:ensuite\s+)?)(?:lance|execute|cree|ajoute|corrige|repare|modifie|supprime|deploie|demarre|developpe|implemente)\b/.test(value);
+  return !/(?:\bpuis\b|\bensuite\b|\bet\s+(?:ensuite\s+)?)\s*(?:lance|execute|cree|ajoute|corrige|repare|modifie|supprime|deploie|demarre|developpe|implemente)\b/.test(value);
 }
 
 /** Pleasantry or opinion request: conversation only, no tool at all. */
