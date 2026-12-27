@@ -234,6 +234,9 @@ jobs:
           tests/lora-runtime-pipeline.test.mjs
           tests/lora-training-heartbeat.test.mjs
           tests/lora-daily-trace.test.mjs
+          tests/lora-mimo-receipt-projection.test.mjs
+          tests/lora-mimo-training-profile.test.mjs
+          tests/lora-training-profile-policy.test.mjs
           tests/learning-engine.test.mjs
 
       - name: Canonical plan digest parity

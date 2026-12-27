@@ -1,4 +1,5 @@
 import { loraTrainingProfileStatus } from './learning/lora-training-profile.js';
+import { readMimoCandidateReceipt } from './learning/mimo-candidate-receipt.js';
 import { acquireD1WorkRunLease, releaseD1WorkRunLease } from './work/d1-work-run-lease.js';
 import { maybeHandleArchitectureAuditInternal } from './diagnostics/architecture-audit-store.js';
 import app from './ui-entry.js';
@@ -197,7 +198,8 @@ async function freeLoraStatusResponse(request, env) {
   if (!auth.ok) return auth.response;
   const trainingProfile = loraTrainingProfileStatus(env);
   if (!trainingProfile.legacy_actions_allowed) {
-    return json({ ok: true, mode: 'NON_LEGACY_PROFILE', training_profile: trainingProfile });
+    return json({ ok: true, mode: 'NON_LEGACY_PROFILE', training_profile: trainingProfile,
+      ...(trainingProfile.model_profile === 'mimo' ? { candidate_receipt: await readMimoCandidateReceipt(env) } : {}) });
   }
 
   const hfBase = `https://huggingface.co/${FREE_LORA_HF_REPO}/resolve/main/`;
