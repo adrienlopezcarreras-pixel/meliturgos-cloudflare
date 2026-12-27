@@ -89,10 +89,15 @@ function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
     const outputs = JSON.parse(receipt)?.outputs;
     if (!Array.isArray(outputs) || outputs.length !== 1) return invalid;
     const [output] = outputs;
+    if (output?.ok === false || output?.timed_out === true)
+      return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
+    if (output?.action !== undefined && output.action !== 'system.exec') return invalid;
+    if (pinCoder && output?.exit_code === undefined) return invalid;
     if (output.exit_code !== undefined && output.exit_code !== 0)
       return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
     if (output.stdout_truncated === true) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
     const out = JSON.parse(output.stdout.trim());
+    if (pinCoder && out?.action !== 'local.model.chat') return invalid;
     if(pinCoder && out?.model!==LOCAL_PC_CODER_MODEL)return {ok:false,code:'LOCAL_CODE_MODEL_MISMATCH'};
     if (typeof out?.text_b64 !== 'string'
         || (out.action !== undefined && out.action !== 'local.model.chat')
@@ -237,7 +242,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
   if (interactive && deadline > deadlineAt) return { ok:false, code:'LOCAL_WINDOW_TOO_SHORT' };
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
     permission_owner_id: owner, permission_grant_id: grant.grant_id,
-    steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
+    steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true, ...(pinCoder ? {require_success_exit:true} : {}) } }] };
   // Atomic creation fence: revoke, STOP, opt-out or stale heartbeat between
   // the grant lookup and enqueue must leave no orphan command.
   try {
