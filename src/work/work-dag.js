@@ -201,6 +201,8 @@ export function validateWorkDag(dag) {
 }
 
 export function createWorkDag({ id = crypto.randomUUID(), jobId, goal, conversationId = null, candidateBranch = null, candidateSha = null, nodes = [] } = {}) {
+  // Recovery rejects a DAG created later than its first audit event.
+  const createdAt = Date.now();
   const dag = {
     schema: 'mel.work-dag',
     version: 1,
@@ -226,9 +228,9 @@ export function createWorkDag({ id = crypto.randomUUID(), jobId, goal, conversat
       teacher_review: null,
     })),
     artifacts: [],
-    audit: [{ event: 'WORK_DAG_CREATED', at: Date.now() }],
-    created_at: Date.now(),
-    updated_at: Date.now(),
+    audit: [{ event: 'WORK_DAG_CREATED', at: createdAt }],
+    created_at: createdAt,
+    updated_at: createdAt,
   };
   validateWorkDag(dag);
   return dag;
