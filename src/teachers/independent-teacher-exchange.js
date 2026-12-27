@@ -13,15 +13,20 @@ export function independentTeacherSigningTuple(r) {
 async function boundedResponse(response,signal) {
   if(response.status!==200||response.redirected||!response.body?.getReader)fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
   const reader=response.body.getReader(), chunks=[];let total=0;
+  // Abort must settle a pending read even if the underlying transport ignores
+  // its signal. Do not await cancellation: its own cleanup may be stalled.
+  const cancel=()=>{void reader.cancel(signal.reason).catch(()=>{});};
+  signal.addEventListener('abort',cancel,{once:true});
   try{
     while(true){
       signal.throwIfAborted();
       const {done,value}=await reader.read();
+      signal.throwIfAborted();
       if(done)break;
       total+=value.byteLength;if(total>MAX_RESPONSE)fail('TEACHER_EXCHANGE_RESPONSE_TOO_LARGE');
       chunks.push(value);
     }
-  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
+  }finally{signal.removeEventListener('abort',cancel);void reader.cancel().catch(()=>{});reader.releaseLock();}
   const bytes=new Uint8Array(total);let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
