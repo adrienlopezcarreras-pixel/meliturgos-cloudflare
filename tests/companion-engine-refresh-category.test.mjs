@@ -79,3 +79,29 @@ test('a malformed D1 result cannot inject a category or expose its error tail',a
   assert.equal(Object.hasOwn(devices[0],'engine_refresh_error_category'),false);
   assert.doesNotMatch(JSON.stringify(devices),/PRIVATE_PATH_OR_TOKEN|DO_NOT_OUTPUT/);
 });
+
+test('native VIA download failure codes preserve a bounded actionable diagnosis',async t=>{
+  const examples=[
+    ['ENGINE_DOWNLOAD_HTTP_404','distribution_unavailable'],
+    ['ENGINE_DOWNLOAD_HTTP_403','network_or_http'],
+    ['ENGINE_DOWNLOAD_HTTP_429','network_or_http'],
+    ['ENGINE_DOWNLOAD_HTTP_503','network_or_http'],
+    ['ENGINE_DOWNLOAD_HTTP_302','network_or_http'],
+    ['ENGINE_DOWNLOAD_TRANSPORT_FAILED','network_or_http'],
+    ['ENGINE_DOWNLOAD_HTTP_404'+privateText,'unclassified'],
+    ['ENGINE_DOWNLOAD_HTTP_404: '+privateText,'unclassified'],
+    ['ENGINE_DOWNLOAD_HTTP_4040','unclassified'],
+    ['ENGINE_DOWNLOAD_HTTP_099','unclassified'],
+    ['ENGINE_DOWNLOAD_HTTP_600','unclassified'],
+    ['ENGINE_DOWNLOAD_HTTP_4x4','unclassified'],
+    ['ENGINE_DOWNLOAD_TRANSPORT_FAILED: '+privateText,'unclassified'],
+    ['engine_download_http_404','unclassified']
+  ];
+  const f=setup(t,examples.map(([engine_refresh_error])=>({metadata:{engine_refresh_error}})));
+  const {devices}=await readCompanionStatusFromD1(f.env,now);
+  assert.deepEqual(devices.map(x=>x.engine_refresh_error_category),examples.map(x=>x[1]));
+  for(const rows of [devices,f.selected]){
+    assert.doesNotMatch(JSON.stringify(rows),/PRIVATE_PATH_OR_TOKEN|DO_NOT_OUTPUT|ENGINE_DOWNLOAD_|secret/);
+    assert.ok(rows.every(x=>!Object.hasOwn(x,'engine_refresh_error')));
+  }
+});
