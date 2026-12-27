@@ -34,5 +34,23 @@
       "GITHUB_OAUTH_CLIENT_SECRET"
     ]
   },
-  "preview_urls": false
+  "preview_urls": false,
+  "previews": {
+    "vars": {
+      "MEL_TEACHER_OAUTH_ONLY": "true",
+      "MCP_OAUTH_ISOLATED": "true",
+      "MCP_OAUTH_ISSUER": "",
+      "MCP_RESOURCE_URL": "",
+      "MEL_COMPANION_TEACHER_OAUTH_AUDIENCE": "",
+      "MEL_COMPANION_TEACHER_OAUTH_SUBJECT": "",
+      "MEL_COMPANION_TEACHER_OAUTH_CLIENT_ID": "",
+      "GITHUB_OWNER_USER_ID": "",
+      "GITHUB_OAUTH_ENABLED": "false",
+      "GITHUB_OAUTH_CLIENT_ID": "",
+      "GITHUB_OAUTH_REDIRECT_URI": "",
+      "COMPANION_MCP_POWERSHELL_ENABLED": "false",
+      "MEL_CAPABILITY_MCP_ENABLED": "false",
+      "MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false"
+    }
+  }
 }
