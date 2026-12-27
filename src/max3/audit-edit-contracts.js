@@ -3,6 +3,11 @@
 const target='src/diagnostics/domain-audit.js';
 const testPath='tests/domain-audit.test.mjs';
 const boundedAuditOutputFooter="\nRÉPONSE FINALE : écris uniquement le remplacement de la déclaration cible originale ci-dessus, sans recopier la définition de contexte ni le test. Aucune clôture Markdown, aucun commentaire, aucun caractère d’échappement littéral. Pour deux instructions, sépare-les uniquement par un point-virgule, jamais une virgule.\n";
+// Keep the four physically successful prompt byte sequences unchanged.
+// The remaining six need a separated target and a bounded, read-only context.
+// This changes prompts only, never the canonical AST acceptance predicate.
+const scopedTargetIds=new Set(['MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01']);
+const scopedTargetFooter="\nRÉPONSE FINALE : retourne uniquement le remplacement de la LIGNE CIBLE, sans recopier la fonction, le contexte, les tests ni les titres. Pas de Markdown, commentaire, échappement littéral ni explication. Une seule ligne ; si deux instructions sont nécessaires, sépare-les par un point-virgule.\n";
 const definitions=[
   {
     roadmapId:'MEL-AUDIT-03',
@@ -64,7 +69,7 @@ assert.deepEqual(findingsForRepair(null),[]);`,
     contextSymbol:'WEEK_MS',
     before:"if (!Number.isFinite(at)) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });",
     expected:"if (!Number.isSafeInteger(now) || now <= 0) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });",
-    instruction:'Dans persistWeeklyDevelopmentAudit, corrige uniquement la garde de temps : now doit être un entier sûr strictement positif, pas une chaîne, un booléen, null, une fraction ou une date négative. Préserve le code erreur et les écritures transactionnelles existantes.',
+    instruction:'Dans persistWeeklyDevelopmentAudit, corrige uniquement la garde de temps : teste exclusivement la variable originale now, et non at (sa conversion). now doit être un entier sûr strictement positif, pas une chaîne, un booléen, null, une fraction ou une date négative. Remplace la condition existante, sans en conserver le test de at. Préserve le code erreur et les écritures transactionnelles existantes.',
     regression:"for (const now of [null,false,'123',0,-1,1.5,Number.MAX_SAFE_INTEGER+1]) await assert.rejects(persistWeeklyDevelopmentAudit(db,report,{now}), {code:'DEVELOPMENT_AUDIT_TIME_INVALID'});",
     regressionName:'max3-audit-development-regression',
     commitTitle:'fix(audit): reject invalid weekly report timestamps',
@@ -138,6 +143,7 @@ assert.deepEqual(findingsForRepair(null),[]);`,
 ];
 const contracts=new Map(definitions.map(row=>[row.roadmapId,Object.freeze({
   path:target,testPath,contextSymbol:'time',...row,
+  ...(scopedTargetIds.has(row.roadmapId)?{outputFooter:scopedTargetFooter,scopedTarget:true}:{}),
   testPaths:Object.freeze(row.testPaths||[row.testPath||testPath]),
   tests:Object.freeze([row.regressionName,...(row.testNames||[row.testName||'domain-audit'])]),
 })]));
@@ -166,5 +172,19 @@ export async function auditProposalMatches(contract,proposal) {
 
 // Keep the tested output contract after the context and regression evidence.
 export function buildAuditPrompt(contract, contextDefinition) {
+  if(contract.scopedTarget===true){
+    // When the declaration contains the actual target, bracket an excerpt around
+    // it and remove its duplicate. The original source is still pinned upstream.
+    const context=String(contextDefinition);
+    const at=context.indexOf(contract.before);
+    let excerpt;
+    if(at>=0&&context.indexOf(contract.before,at+contract.before.length)===-1){
+      const start=Math.max(0,at-600), end=Math.min(context.length,at+contract.before.length+600);
+      excerpt=(start>0?'[extrait tronqué]\n':'')+context.slice(start,at)+'[ligne cible omise : voir ci-dessous]'+context.slice(at+contract.before.length,end)+(end<context.length?'\n[extrait tronqué]':'');
+    }else{
+      excerpt=context.slice(0,1200)+(context.length>1200?'\n[extrait tronqué]':'');
+    }
+    return `Contexte source en lecture seule (ne pas recopier) :\n${excerpt}\n\nTest de régression en lecture seule :\n${contract.regression}\n\nLIGNE CIBLE (seule ligne remplaçable) :\n${contract.before}\n\nMODIFICATION : ${contract.instruction}${contract.outputFooter}`;
+  }
   return `${contract.instruction} Retourne uniquement la ligne corrigée.\n${contextDefinition}\n${contract.before}\nTest de régression :\n${contract.regression}${contract.outputFooter || ''}`;
 }

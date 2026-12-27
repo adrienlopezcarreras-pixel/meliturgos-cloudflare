@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parse } from 'acorn';
 import { auditEditContract, buildAuditPrompt, validAuditReplacement } from '../../src/max3/audit-edit-contracts.js';
 import { admitContext } from '../../src/max3/context-budget.js';
 
@@ -44,3 +46,63 @@ test('orchestrated context footer is included in actual bytes, at the end, befor
   assert.equal(Buffer.byteLength(admitted.content), admitted.total_bytes);
   assert.throws(() => admitContext({instruction:'Scoped', files:[], budgetBytes:1010, outputFooter:footer}), {code:'MAX3_CONTEXT_TOO_LARGE'});
 });
+
+// Device-reported outputs from the later real CPU diagnostics, not mission evidence.
+const rejectedPhysicalOutputs = [
+  {
+    "id": "MEL-AUDIT-02",
+    "reason": "stop",
+    "response": "const WEEK_MS = 7 * 24 * 60 * 60 * 1000;\nif (!Number.isFinite(at) || !Number.isSafeInteger(at) || at <= 0) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });"
+  },
+  {
+    "id": "MEL-AUDIT-06",
+    "reason": "length",
+    "response": "function catalogCandidates(catalog, registered, requireZeroPrice) {\n  const excluded = new Set(registered);\n  const candidates = new Set();\n  if (catalog?.success === false || !Array.isArray(catalog?.result)) return [];\n  for (const row of catalog.result) {\n    const name = row?.name;\n    if (typeof name !== 'string' || !/^@cf\\/[\\w.-]+\\/[\\w.-]+$/.test(name) || isRetiredWorkersAIModel(name)) continue;\n    const props = row.properties === undefined ? [] : row.properties;\n    if (!Array.isArray(props) || props.some(p => typeof p?.property_id !== 'string' || /deprecat|removed|retired/i.test(p.property_id))\n      || row.deprecated || row.removed || row.disabled || row.active === false || /removed|deprecated|retired|disabled/i.test(row.status)) {\n      excluded.add(name);\n      continue;\n    }\n    const prices = props.filter(p => /^price$/i.test(p.property_id.trim()));\n    if ((requireZeroPrice && !prices.length) || !prices.every(p => {\n      const values = Array.isArray"
+  },
+  {
+    "id": "MEL-LIFE-01",
+    "reason": "stop",
+    "response": "function dueLifeEvents(facts = {}) {\n  const known = new Set(EVENTS.map(row => row[0]));\n  const due = [];\n  for (const [fact, id] of FACT_EVENTS) {\n    const snake = fact.replace(/[A-Z]/g, character => '_' + character.toLowerCase());\n    if ((facts[fact] === true || facts[snake] === true) && !due.includes(id)) due.push(id);\n  }\n  for (const id of Array.isArray(facts.detected) ? facts.detected : []) {\n    const name = String(id || '').trim().toUpperCase();\n    if (known.has(name) && !due.includes(name)) due.push(name);\n  }\n  return Object.freeze(due);\n}\nconst due = [];"
+  },
+  {
+    "id": "MEL-MANIFEST-04",
+    "reason": "length",
+    "response": "function riskyChangeBackupGate({ binding = null, restoreProof = null, sha = '', now = Date.now(), maxAgeMs = DEFAULT_RELEASE_BACKUP_MAX_AGE_MS } = {}) {\n  const block = code => ({ ok: false, promotion_allowed: false, code });\n  if (!binding?.ok || !binding.snapshot_id) return block('BACKUP_RECEIPT_REQUIRED');\n  if (sha && binding.deployed_sha !== sha) return block('BACKUP_RECEIPT_SHA_MISMATCH');\n  const createdAt = Date.parse(String(binding.snapshot_created_at || ''));\n  if (!Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');\n  if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');\n  if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');\n  const tables = Object.values(restoreProof.tables || {});\n  if (restoreProof.identical !== true || !tables.length || tables.some(row => row.same !== true || row.fingerprint_match !=="
+  }
+];
+
+function exactContext(contract) {
+  const source=readFileSync(new URL('../../'+contract.path,import.meta.url),'utf8');
+  assert.equal(source.split(contract.before).length,2);
+  const defs=parse(source,{ecmaVersion:'latest',sourceType:'module'}).body
+    .map(node=>node.type==='ExportNamedDeclaration'?node.declaration:node)
+    .filter(node=>node?.type==='VariableDeclaration'&&node.declarations.some(decl=>decl.id?.name===contract.contextSymbol)||
+      node?.type==='FunctionDeclaration'&&node.id?.name===contract.contextSymbol);
+  assert.equal(defs.length,1);
+  return source.slice(defs[0].start,defs[0].end);
+}
+test('MEL-AUDIT-03 keeps the fourth successful physical prompt byte-for-byte',()=>{
+  const contract=auditEditContract('MEL-AUDIT-03');
+  assert.equal(createHash('sha256').update(buildAuditPrompt(contract,exactContext(contract))).digest('hex'),
+    '8e6c2c6c99160702ae1ded04b07e17402bfb9d582becbdefcbfac4d0b33cd314');
+});
+for(const id of ['MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01']){
+  test(id+' separately labels a bounded read-only context and the last exact target',async()=>{
+    const contract=auditEditContract(id);
+    const context=exactContext(contract);
+    const prompt=buildAuditPrompt(contract,context);
+    assert.ok(prompt.startsWith('Contexte source en lecture seule (ne pas recopier) :'));
+    assert.equal(prompt.split(contract.before).length,2,'target occurs exactly once');
+    assert.ok(prompt.indexOf(contract.regression)<prompt.indexOf(contract.before));
+    assert.ok(prompt.indexOf(contract.before)<prompt.lastIndexOf(contract.instruction));
+    assert.ok(prompt.endsWith(contract.outputFooter));
+    assert.ok(Buffer.byteLength(prompt)<3500);
+    if(context.includes(contract.before)) assert.match(prompt,/ligne cible omise/);
+    if(id==='MEL-AUDIT-02') assert.match(prompt,/variable originale now, et non at/);
+    assert.equal(await validAuditReplacement(contract,contract.expected),true);
+    assert.equal(await validAuditReplacement(contract,contract.before),false);
+    assert.equal(await validAuditReplacement(contract,context+'\n'+contract.expected),false);
+    const receipt=rejectedPhysicalOutputs.find(row=>row.id===id);
+    if(receipt) assert.equal(await validAuditReplacement(contract,receipt.response),false);
+  });
+}
