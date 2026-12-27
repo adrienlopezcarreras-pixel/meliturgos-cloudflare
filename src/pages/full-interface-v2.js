@@ -1,4 +1,5 @@
 import { ACTION_RECEIPT_RUNTIME } from './action-receipt-runtime.js';
+import { roadmapDiagnosticLabel, capabilityDiagnosticLabel } from './professor-diagnostic-labels.js';
 import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
@@ -330,7 +331,6 @@ async function loadCapabilitiesData(force=false){
   }
 }
 function capabilityHealthGood(x){return x?.enabled!==false&&['HEALTHY','ONLINE'].includes(String(x?.health||'').toUpperCase())}
-function capabilityFunctional(x){return x?.enabled!==false&&['HEALTHY','ONLINE','PROTECTED'].includes(String(x?.health||'').toUpperCase())}
 function capabilityUsable(x){return x?.enabled!==false&&!['UNAVAILABLE','OFFLINE','BLOCKED','DISABLED','ERROR','FAILED','FAIL','DOWN','UNHEALTHY','BROKEN'].includes(String(x?.health||'').toUpperCase())}
 function capabilityHealthMeta(skill){
   const raw=skill?.enabled===false?'DISABLED':String(skill?.health||'UNKNOWN').toUpperCase();
@@ -1252,22 +1252,18 @@ qs('#diagCaps').onclick=()=>withDiagnosticButton('#diagCaps',async()=>{
     qs('#diagCapsOut').textContent='SANTÉ SEULEMENT · '+healthy.length+'/'+caps.length+' saines · '+protectedCaps.length+' protégées · '+others.length+' à vérifier'+(others.length?' : '+others.slice(0,8).map(x=>(x.id||x.name)+'='+String(x.health||'UNKNOWN')).join(' · '):'')+' · exécution non démontrée par ce contrôle.';
   }catch(e){qs('#diagCapsOut').textContent='ÉCHEC · '+e.message}
 });
+${roadmapDiagnosticLabel.toString()}
+${capabilityDiagnosticLabel.toString()}
 qs('#diagRoadmap').onclick=()=>withDiagnosticButton('#diagRoadmap',async()=>{
   try{
-    roadmapCache=null;const d=await loadRoadmap(true),summary=d?.summary||{},by=summary?.by_status||{};
-    const blocked=Number(by.BLOCKED_HUMAN||0)+Number(by.BLOCKED_EXTERNAL||0)+Number(by.FAILED||0)+Number(by.ERROR||0);
-    const total=finiteMetric(summary.total);
-    qs('#diagRoadmapOut').textContent=total===null
-      ?'NON PROUVÉ · métriques roadmap incomplètes'
-      :blocked===0
-        ?'OPÉRATIONNEL · '+total+' étapes · aucun blocage déclaré'
-        :'BLOCAGES · '+blocked+' étape(s) bloquée(s)/en échec sur '+total;
+    roadmapCache=null;const d=await loadRoadmap(true);
+    qs('#diagRoadmapOut').textContent=roadmapDiagnosticLabel(d?.summary);
   }catch(e){qs('#diagRoadmapOut').textContent='ÉCHEC · '+e.message}
 });
 qs('#diagAug').onclick=()=>withDiagnosticButton('#diagAug',async()=>{
   try{
-    const d=await jfetch('/api/gen2/capabilities?refresh=1'),a=(d.capabilities||[]).find(x=>x.id==='augmentio.fanout');
-    qs('#diagAugOut').textContent=!a?'NON ENREGISTRÉ':capabilityFunctional(a)?'OPÉRATIONNEL · '+String(a.health||'HEALTHY'):'NON OPÉRATIONNEL · '+String(a.health||'UNKNOWN')+(a.health_detail?' · '+a.health_detail:'');
+    const d=await jfetch('/api/gen2/capabilities?refresh=1');
+    qs('#diagAugOut').textContent=capabilityDiagnosticLabel(d,'augmentio.fanout');
   }catch(e){qs('#diagAugOut').textContent='ÉCHEC · '+e.message}
 });
 qs('#multiRun').onclick=async()=>{const input=qs('#multiInput').value.trim();if(!input){qs('#multiOut').textContent='Écris d’abord la question à soumettre aux IA.';qs('#multiInput').focus();return}qs('#multiRun').disabled=true;qs('#multiOut').textContent='Consultation des IA…';try{const d=await jfetch('/api/gen2/augmentio/fanout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({input,maxCandidates:Number(qs('#multiN').value),teacherReview:qs('#multiTeacher').value==='true'})});qs('#multiOut').textContent=JSON.stringify(d,null,2)}catch(e){qs('#multiOut').textContent='Erreur : '+e.message}finally{qs('#multiRun').disabled=false}};
@@ -1306,13 +1302,17 @@ qs('#shardVaultRefresh').onclick=loadShardVaultStatus;
 qs('#chatgptStatusRefresh').onclick=loadChatGPTImportStatus;
 function setChatGPTJourneyState(label,kind='warn'){const el=qs('#chatgptJourneyState');if(el){el.textContent=label;el.className='tag '+kind}}
 let chatgptPrepared=null;
+let chatgptArchiveBusy=false;
+function chatgptArchivePreparedForSelection(){return chatgptPrepared?.file===qs('#chatgptFile').files[0]&&chatgptPrepared?.preview?.coverage_can_be_confirmed===true}
+function lockChatGPTArchive(locked){chatgptArchiveBusy=locked;qs('#chatgptFile').disabled=locked;qs('#chatgptPreaudit').disabled=locked;qs('#chatgptImport').disabled=locked||!chatgptArchivePreparedForSelection()}
 async function prepareChatGPTArchive(){
   const f=qs('#chatgptFile').files[0];
   if(!f)throw new Error('Choisis le fichier conversations.json.');
   const text=await f.text();
   const payload=JSON.parse(text);
   const preview=await jfetch('/api/gen2/import/chatgpt-archive',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({archive:payload,preview:true})});
-  chatgptPrepared={fileName:f.name,payload,preview};
+  if(qs('#chatgptFile').files[0]!==f)throw new Error('SOURCE_MODIFIÉE');
+  chatgptPrepared={file:f,payload,preview};
   const fmt=v=>{const n=finiteMetric(v);return n===null?'—':n.toLocaleString('fr-FR')};
   qs('#chatgptPreOfficial').textContent=preview.official_export===true?'OUI':'NON / NON PROUVÉ';
   qs('#chatgptPreConversations').textContent=fmt(preview.conversations);
@@ -1321,7 +1321,7 @@ async function prepareChatGPTArchive(){
   qs('#chatgptPreBinary').textContent=fmt(preview.attachment_binary_available);
   qs('#chatgptPreCoverage').textContent=preview.coverage_can_be_confirmed===true?'OUI':'NON';
   const safe=preview.coverage_can_be_confirmed===true;
-  qs('#chatgptImport').disabled=!safe;
+  qs('#chatgptImport').disabled=chatgptArchiveBusy||!safe;
   setChatGPTJourneyState(safe?'PRÉ-AUDIT OK':'SOURCE INCOMPLÈTE',safe?'good':'bad');
   qs('#chatgptJourneyVerdict').textContent=safe
     ? 'Pré-audit validé : export officiel reconnu et non tronqué. Tu peux lancer l’import complet.'
@@ -1367,12 +1367,23 @@ function melMem05Verdict(archiveStatus,memoryStatus){
     remaining_conversations:remainingConversations,
   };
 }
-qs('#chatgptFile').onchange=()=>{chatgptPrepared=null;qs('#chatgptImport').disabled=true;setChatGPTJourneyState('À PRÉ-AUDITER','warn');qs('#chatgptJourneyVerdict').textContent='Nouveau fichier sélectionné : lance le pré-audit.'};
-qs('#chatgptPreaudit').onclick=async()=>{const btn=qs('#chatgptPreaudit');btn.disabled=true;setChatGPTJourneyState('PRÉ-AUDIT…','warn');try{await prepareChatGPTArchive()}catch(e){chatgptPrepared=null;qs('#chatgptImport').disabled=true;setChatGPTJourneyState('ERREUR','bad');qs('#chatgptJourneyVerdict').textContent='Pré-audit impossible : '+e.message;qs('#chatgptOut').textContent='Erreur : '+e.message}finally{btn.disabled=false}};
+qs('#chatgptFile').onchange=()=>{
+  chatgptPrepared=null;qs('#chatgptImport').disabled=true;
+  for(const id of ['chatgptPreOfficial','chatgptPreConversations','chatgptPreMessages','chatgptPreAttachments','chatgptPreBinary','chatgptPreCoverage'])qs('#'+id).textContent='—';
+  setChatGPTJourneyState(qs('#chatgptFile').files.length?'À PRÉ-AUDITER':'EN ATTENTE','warn');
+  qs('#chatgptJourneyVerdict').textContent=qs('#chatgptFile').files.length?'Nouveau fichier sélectionné : lance le pré-audit.':'Aucun pré-audit lancé.';
+  qs('#chatgptOut').textContent='Aucun import lancé.';
+};
+qs('#chatgptPreaudit').onclick=async()=>{
+  if(chatgptArchiveBusy)return;
+  chatgptPrepared=null;lockChatGPTArchive(true);setChatGPTJourneyState('PRÉ-AUDIT…','warn');
+  try{await prepareChatGPTArchive()}catch(e){chatgptPrepared=null;setChatGPTJourneyState('ERREUR','bad');qs('#chatgptJourneyVerdict').textContent='Pré-audit impossible : '+e.message;qs('#chatgptOut').textContent='Erreur : '+e.message}finally{lockChatGPTArchive(false)}
+};
 qs('#chatgptImport').onclick=async()=>{
-  const btn=qs('#chatgptImport');btn.disabled=true;setChatGPTJourneyState('IMPORT…','warn');
+  if(chatgptArchiveBusy||!chatgptArchivePreparedForSelection())return;
+  const prepared=chatgptPrepared;
+  lockChatGPTArchive(true);setChatGPTJourneyState('IMPORT…','warn');
   try{
-    const prepared=chatgptPrepared||await prepareChatGPTArchive();
     if(prepared.preview?.coverage_can_be_confirmed!==true)throw new Error('SOURCE_NON_CERTIFIABLE');
     const imported=await jfetch('/api/gen2/import/chatgpt-archive',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({archive:prepared.payload,preview:false,confirm_full_export:true})});
     if(imported?.ok!==true)throw new Error(imported?.code||'IMPORT_INCOMPLET');
@@ -1390,7 +1401,7 @@ qs('#chatgptImport').onclick=async()=>{
     qs('#chatgptJourneyVerdict').textContent='Parcours interrompu : '+e.message;
     qs('#chatgptOut').textContent='Erreur : '+e.message;
   }finally{
-    btn.disabled=!(chatgptPrepared?.preview?.coverage_can_be_confirmed===true);
+    lockChatGPTArchive(false);
   }
 };
 ${isReleaseAutonomyPause.toString()}

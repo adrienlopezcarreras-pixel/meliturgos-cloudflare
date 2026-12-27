@@ -296,3 +296,57 @@ test('archive picker qualifies only exact inert local selection, locked import a
   {traffic:[{method:'POST',path:'/api/memory/import',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(memoryArchivePickerReceipt({...valid,...delta}).passed,false);
 });
+
+import {memoryArchivePreviewReceipt} from '../scripts/ui-browser-checks.mjs';
+test('archive preview is exact, isolated from navigation and cannot credit a write',()=>{
+ const path='/api/gen2/import/chatgpt-archive';
+ const control={id:'chatgptPreaudit',tag:'BUTTON',panel:'memory',disabled:false,accessibleName:true};
+ const read={method:'POST',path,operation_class:classifyNavigationRequest('POST',path,JSON.stringify({archive:{conversations:[]},preview:true}))};
+ assert.equal(read.operation_class,'ARCHIVE_PREVIEW_READ');
+ for(const payload of [{archive:[],preview:false},{archive:[]},{archive:[],preview:true,confirm_full_export:true}])
+  assert.equal(classifyNavigationRequest('POST',path,JSON.stringify(payload)),'COMMAND_OR_UNKNOWN');
+ assert.equal(classifyNavigationRequest('POST',path+'?other=1','{"archive":[],"preview":true}'),'COMMAND_OR_UNKNOWN');
+ const valid={controls:[control],positiveClick:true,locked:true,positive:true,invalidated:true,negativeClick:true,negative:true,traffic:[read,read],completed:[{...read,status:200},{...read,status:200}]};
+ assert.equal(memoryArchivePreviewReceipt(valid).passed,true);
+ for(const delta of [{locked:false},{positive:false},{invalidated:false},{negative:false},{controls:[control,control]},
+  {traffic:[read]},{traffic:[read,read,{method:'POST',path,operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {completed:[{...read,status:200},{...read,status:503}]}])
+  assert.equal(memoryArchivePreviewReceipt({...valid,...delta}).passed,false);
+});
+
+import {localMemoryArchiveFixture,localMemoryArchiveOperation,memoryArchiveImportReceipt} from '../scripts/ui-browser-checks.mjs';
+test('isolated memory database only binds exact fixture and bounded backfill routes',()=>{
+ const path='/api/gen2/import/chatgpt-archive';
+ const payload={archive:localMemoryArchiveFixture,preview:false,confirm_full_export:true};
+ assert.equal(localMemoryArchiveOperation('POST',path,JSON.stringify(payload)),'ARCHIVE_LOCAL_FIXTURE_WRITE');
+ for(const change of [{archive:[]},{preview:true},{confirm_full_export:false},{other:true}])
+  assert.equal(localMemoryArchiveOperation('POST',path,JSON.stringify({...payload,...change})),null);
+ assert.equal(localMemoryArchiveOperation('POST',path+'?other=1',JSON.stringify(payload)),null);
+ assert.equal(localMemoryArchiveOperation('POST','/api/gen2/migration/chatgpt-memory-backfill','{"conversation_limit":50}'),'ARCHIVE_LOCAL_BACKFILL_WRITE');
+ assert.equal(localMemoryArchiveOperation('POST','/api/gen2/migration/chatgpt-memory-backfill','{"conversation_limit":51}'),null);
+ assert.equal(localMemoryArchiveOperation('GET','/api/memory/status',''),null);
+ const control={id:'chatgptImport',tag:'BUTTON',panel:'memory',disabled:true,accessibleName:true};
+ const write={method:'POST',path,operation_class:'ARCHIVE_LOCAL_FIXTURE_WRITE'};
+ const reads=['/api/gen2/import/chatgpt-status','/api/gen2/migration/chatgpt-memory-status'].map(path=>({method:'GET',path,operation_class:'ARCHIVE_LOCAL_READ'}));
+ const traffic=[write,...reads],completed=traffic.map(r=>({...r,status:200}));
+ const valid={controls:[control],previewQualified:true,clicked:true,finished:true,stored:{conversations:1,messages:2,candidates:2,exact:true},traffic,completed};
+ assert.equal(memoryArchiveImportReceipt(valid).passed,true);
+ for(const delta of [{finished:false},{stored:{...valid.stored,exact:false}},{traffic:[...traffic,write]},{traffic:[...traffic,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:completed.slice(1)},{controls:[{...control,disabled:false}]}])
+  assert.equal(memoryArchiveImportReceipt({...valid,...delta}).passed,false);
+});
+
+import {roadmapDiagnosticLabel,capabilityDiagnosticLabel} from '../src/pages/professor-diagnostic-labels.js';
+test('roadmap and capability diagnostic labels are fail-closed and distinguish declared health from execution',()=>{
+ assert.equal(roadmapDiagnosticLabel({total:173,by_status:{DONE_VERIFIED:133,IN_PROGRESS:18,PLANNED:22}}),
+  'DÉCLARÉ SEULEMENT · 133/173 étapes déclarées terminées · 0 blocage(s)/échec(s) déclaré(s) · exécution non démontrée par ce contrôle.');
+ for(const summary of [null,{total:1},{total:2,by_status:{DONE_VERIFIED:1}},{total:0,by_status:{}},{total:1,by_status:{DONE_VERIFIED:'1'}}])
+  assert.match(roadmapDiagnosticLabel(summary),/^NON PROUVÉ/);
+ const id='augmentio.fanout';
+ for(const [health,label] of [['HEALTHY','SANTÉ OK'],['PROTECTED','PROTÉGÉ'],['DEGRADED','À VÉRIFIER']]){
+  assert.equal(capabilityDiagnosticLabel({capabilities:[{id,enabled:true,health}]},id),label+' · '+health+' · exécution non démontrée par ce contrôle.');
+ }
+ assert.match(capabilityDiagnosticLabel({capabilities:[{id,enabled:false,health:'HEALTHY'}]},id),/^DÉSACTIVÉ/);
+ assert.equal(capabilityDiagnosticLabel({capabilities:[]},id),'NON ENREGISTRÉ');
+ assert.match(capabilityDiagnosticLabel({capabilities:[{id},{id}]},id),/^NON PROUVÉ/);
+ assert.match(capabilityDiagnosticLabel({ok:false,capabilities:[]},id),/^NON PROUVÉ/);
+});
