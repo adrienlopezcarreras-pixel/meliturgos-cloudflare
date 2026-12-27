@@ -350,3 +350,21 @@ test('roadmap and capability diagnostic labels are fail-closed and distinguish d
  assert.match(capabilityDiagnosticLabel({capabilities:[{id},{id}]},id),/^NON PROUVÉ/);
  assert.match(capabilityDiagnosticLabel({ok:false,capabilities:[]},id),/^NON PROUVÉ/);
 });
+
+import {localChatArchiveOperation,chatArchiveSessionReceipt} from '../scripts/ui-browser-checks.mjs';
+test('isolated chat archive grants only exact reads and local new conversation cannot claim a write',()=>{
+ const path='/api/mel/conversations/latest';
+ assert.equal(localChatArchiveOperation('GET',path),'CHAT_LOCAL_ARCHIVE_READ');
+ assert.equal(localChatArchiveOperation('GET','/api/mel/conversations/by-id?id=chatgpt%3Alocal-browser-memory-fixture'),'CHAT_LOCAL_ARCHIVE_READ');
+ for(const [method,url] of [['POST',path],['GET',path+'?other=1'],['GET','/api/mel/conversations/by-id?id=foreign'],['POST','/api/chat']])
+  assert.equal(localChatArchiveOperation(method,url),null);
+ const control={id:'resumeLatestChat',tag:'BUTTON',panel:'chat',disabled:false,accessibleName:true};
+ const read={method:'GET',path,operation_class:'CHAT_LOCAL_ARCHIVE_READ'};
+ const valid={controls:[control],id:control.id,clicked:true,observed:true,unchanged:true,traffic:[read],completed:[{...read,status:200}]};
+ assert.equal(chatArchiveSessionReceipt(valid).passed,true);
+ for(const delta of [{unchanged:false},{observed:false},{traffic:[]},{completed:[]},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(chatArchiveSessionReceipt({...valid,...delta}).passed,false);
+ const fresh={...valid,id:'newCleanChat',controls:[{...control,id:'newCleanChat'}],traffic:[],completed:[]};
+ assert.equal(chatArchiveSessionReceipt(fresh).passed,true);
+ assert.equal(chatArchiveSessionReceipt({...fresh,traffic:[read]}).passed,false);
+});

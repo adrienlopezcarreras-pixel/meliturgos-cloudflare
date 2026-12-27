@@ -538,3 +538,23 @@ export function memoryArchiveImportReceipt({controls,previewQualified,clicked,fi
  return {control,risk,writes,reads,statuses,passed:Boolean(control&&previewQualified===true&&clicked===true&&finished===true&&success&&risk===0&&writes===1&&
   stores.length===1&&reads.includes('/api/gen2/import/chatgpt-status')&&reads.includes('/api/gen2/migration/chatgpt-memory-status')&&statuses.length>=3&&statuses.every(s=>s===200))};
 }
+
+
+// Read-only use of the already verified synthetic archive. No chat or model
+// request receives the disposable database, and no other ID is accepted.
+export function localChatArchiveOperation(method,path){
+ if(method!=='GET')return null;
+ if(path==='/api/mel/conversations/latest'||path==='/api/mel/conversations/by-id?id=chatgpt%3Alocal-browser-memory-fixture')return 'CHAT_LOCAL_ARCHIVE_READ';
+ return null;
+}
+
+export function chatArchiveSessionReceipt({controls,id,clicked,observed,unchanged,traffic,completed}={}){
+ const allowed=['resumeLatestChat','newCleanChat'].includes(id);
+ const matches=allowed&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+ const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].panel==='chat'&&matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const risk=Array.isArray(traffic)?traffic.filter(r=>!(r?.method==='GET'&&['HTTP_READ','CHAT_LOCAL_ARCHIVE_READ'].includes(r.operation_class))).length:null;
+ const reads=Array.isArray(traffic)?traffic.filter(r=>r?.method==='GET'&&r.path==='/api/mel/conversations/latest'&&r.operation_class==='CHAT_LOCAL_ARCHIVE_READ').length:null;
+ const statuses=Array.isArray(completed)?completed.filter(r=>r?.method==='GET'&&r.path==='/api/mel/conversations/latest'&&r.operation_class==='CHAT_LOCAL_ARCHIVE_READ').map(r=>r.status):[];
+ const expected=id==='resumeLatestChat'?1:0;
+ return {control,risk,reads,statuses,passed:Boolean(control&&clicked===true&&observed===true&&unchanged===true&&risk===0&&reads===expected&&statuses.length===expected&&statuses.every(s=>s===200))};
+}
