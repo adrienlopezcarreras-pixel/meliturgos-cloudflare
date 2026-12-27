@@ -47,6 +47,7 @@ on:
       - 'scripts/max3-lab-command-database.mjs'
       - 'scripts/max3-lab-owner-approval.mjs'
       - 'scripts/max3-lab-command-enrollment.ps1'
+      - 'scripts/max3-lab-mission-provision.mjs'
       - 'scripts/max3-lab-command-worker.mjs'
       - 'scripts/max3-lab-start-worker.ps1'
       - 'tests/max3-lab-command-worker.test.mjs'

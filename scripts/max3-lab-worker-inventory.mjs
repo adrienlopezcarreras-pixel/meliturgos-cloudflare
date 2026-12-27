@@ -7,7 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {lstatSync,realpathSync,openSync,fstatSync,readFileSync,closeSync,mkdirSync,writeFileSync,constants} from 'node:fs';
 
-const entry='scripts/max3-lab-command-worker.mjs';
+const entries=['scripts/max3-lab-command-worker.mjs','scripts/max3-lab-mission-provision.mjs'];
 const schema='mel.max3.lab-worker-code.v1';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const fail=code=>{throw new Error('MAX3_LAB_WORKER_INVENTORY_'+code);};
@@ -63,7 +63,7 @@ export function collectLabWorkerInventory(sourceRoot){
   if(acornVersion!=='8.15.0'||typeof sourceRoot!=='string'||!isAbsolute(sourceRoot)||resolve(sourceRoot)!==sourceRoot)fail('SOURCE_REFUSED');
   directory(sourceRoot);
   const files=new Map([['package.json',Buffer.from(entryPackage)]]);
-  const seen=new Set(),pending=[entry];
+  const seen=new Set(),pending=[...entries];
   let total=entryPackage.length;
   while(pending.length){
     const path=pending.pop();

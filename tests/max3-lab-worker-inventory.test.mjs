@@ -32,6 +32,8 @@ test('real worker staged with deterministic exact inventory, minimal package and
  assert.ok(!existsSync(join(output,'code','tests')));
  const worker=await import(pathToFileURL(join(output,'code','scripts','max3-lab-command-worker.mjs')).href);
  assert.equal(typeof worker.createPinnedLabCommandWorker,'function');
+ const provision=await import(pathToFileURL(join(output,'code','scripts','max3-lab-mission-provision.mjs')).href);
+ assert.equal(typeof provision.validatePinnedLabProvisionInput,'function');
  assert.throws(()=>worker.validatePinnedLabWorkerInput({}),/INPUT_REFUSED/);
  assert.throws(()=>stageLabWorkerInventory(repo,output),/EEXIST/);
  assert.throws(()=>stageLabWorkerInventory(repo,join(repo,'invalid-output')),/OUTPUT_REFUSED/);
@@ -41,8 +43,9 @@ test('staging parses without running candidate code; rejects external or escapin
  mkdirSync(join(source,'scripts'),{recursive:true});mkdirSync(join(source,'src'));
  const entry=join(source,'scripts','max3-lab-command-worker.mjs'),dep=join(source,'src','gate.js');
  writeFileSync(dep,"throw Error('must never execute'); export const gate=1;");
+ writeFileSync(join(source,'scripts','max3-lab-mission-provision.mjs'),'export const provision=1;');
  writeFileSync(entry,"import {gate} from '../src/gate.js'; export {gate};");
- assert.equal(collectLabWorkerInventory(source).files.size,3);
+ assert.equal(collectLabWorkerInventory(source).files.size,4);
  for(const spec of ['acorn','../tests/fixture.mjs','../../outside.mjs','https://invalid.example/a.js','../src/gate.js?x']){
   writeFileSync(entry,"import "+JSON.stringify(spec)+";");
   assert.throws(()=>collectLabWorkerInventory(source),/IMPORT_REFUSED/);

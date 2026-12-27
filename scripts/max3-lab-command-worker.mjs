@@ -83,7 +83,7 @@ export async function createPinnedLabCommandWorker(input){
  return Object.freeze({start,stop:listener.stop,whenStopped:listener.whenStopped,receipt,expiresAt:proof.expiresAt});
 }
 
-async function readPrivateInput(){
+export async function readPrivateInput(){
  if(process.stdin.isTTY)fail('PIPE_REQUIRED');
  const chunks=[];let total=0;
  const timer=setTimeout(()=>process.stdin.destroy(new Error('MAX3_LAB_WORKER_INPUT_TIMEOUT')),5000);

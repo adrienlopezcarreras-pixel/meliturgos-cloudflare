@@ -1,7 +1,9 @@
 // Explicit, independently signed initialization of ONE new isolated DB.
-// No CLI, listener, execution, installation, production credentials or replay.
+// No listener, execution, installation, production credentials or replay.
 // Caller must first qualify the worker's fixed private NTFS path and identity.
 import {createHash,createPublicKey,randomBytes,verify} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {readPrivateInput} from './max3-lab-command-worker.mjs';
 import {provisionLabCommandDatabase,openLabCommandDatabase} from './max3-lab-command-database.mjs';
 import {labLaunchApprovalTranscript,verifyLabLaunchApproval} from './max3-lab-owner-approval.mjs';
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
@@ -95,4 +97,39 @@ export async function provisionApprovedLabMission(input){
   return Object.freeze({schema:'mel.max3.lab-mission-provision-receipt.v1',status:'PENDING_NATIVE_ADMISSION',command_id:d.command_id,
     plan_sha256:a.plan_sha256,provision_sha256:provisionHash,expires_at:a.expires_at});
  }finally{handle.close();}
+}
+
+// Separate pinned public manifest over the same private stdin transport as
+// the worker. The caller must be the qualified Windows launcher, not a
+// production API. No secret is forwarded to the database or output.
+export function validatePinnedLabProvisionInput(input){
+ if(!exact(input,['manifestBytes','manifestSha256','ownerPublicKeySha256','supervisorPublicKeySha256','secret'])||
+   !Buffer.isBuffer(input.manifestBytes)||!input.manifestBytes.length||input.manifestBytes.length>32768||
+   !hex(input.manifestSha256,64)||hash(input.manifestBytes)!==input.manifestSha256||
+   !hex(input.ownerPublicKeySha256,64)||!hex(input.supervisorPublicKeySha256,64)||!hex(input.secret,64))fail();
+ const m=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(input.manifestBytes));
+ if(!exact(m,['schema','databasePath','draft','launchApproval','provisionApproval','ownerPublicKeyPem','supervisorPublicKeyPem'])||
+   m.schema!=='mel.max3.lab-worker-provision.v1'||typeof m.databasePath!=='string')fail();
+ const key=createPublicKey(m.supervisorPublicKeyPem);
+ if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails?.modulusLength!==3072||
+   hash(key.export({type:'spki',format:'der'}))!==input.supervisorPublicKeySha256)fail();
+ const secret=Buffer.from(input.secret,'hex');
+ let transportPin;
+ try{transportPin=hash(secret);}finally{secret.fill(0);}
+ if(m.launchApproval?.transport_key_sha256!==transportPin||m.launchApproval?.owner_public_key_sha256!==input.ownerPublicKeySha256||
+   m.launchApproval?.supervisor_public_key_sha256!==input.supervisorPublicKeySha256)fail();
+ return {databasePath:m.databasePath,draft:m.draft,launchApproval:m.launchApproval,provisionApproval:m.provisionApproval,
+   ownerPublicKeyPem:m.ownerPublicKeyPem,ownerPin:input.ownerPublicKeySha256,supervisorPin:input.supervisorPublicKeySha256,transportPin};
+}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+ (async()=>{
+  if(process.platform!=='win32')fail();
+  const a=process.argv.slice(2);
+  if(a.length!==6||a[0]!=='--manifest-sha256'||a[2]!=='--owner-pin'||a[4]!=='--supervisor-pin'||![a[1],a[3],a[5]].every(x=>hex(x,64)))fail();
+  const input=await readPrivateInput();
+  try{
+   const output=await provisionApprovedLabMission(validatePinnedLabProvisionInput({...input,manifestSha256:a[1],ownerPublicKeySha256:a[3],supervisorPublicKeySha256:a[5]}));
+   process.stdout.write(JSON.stringify(output)+'\n');
+  }finally{input.manifestBytes.fill(0);input.secret=null;}
+ })().catch(()=>{process.exitCode=2;process.stderr.write('MAX3_LAB_PROVISION_REFUSED\n');});
 }

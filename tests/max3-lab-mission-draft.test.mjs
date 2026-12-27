@@ -62,8 +62,11 @@ test('refuses missing contract, changed committed source, invalid pins and extra
 });
 
 test('independent provisioning signs exact new DB, leaves no heartbeat, and requires separate launch plus native proof',async t=>{
- const f=setup(t),draft=await prepareLabMissionDraft(f.options);
- const {provisionApprovedLabMission,labMissionProvisionTranscript,LAB_MISSION_PROVISION_SCHEMA}=await import('../scripts/max3-lab-mission-provision.mjs');
+ const f=setup(t);
+ const {publicKey:supervisor}=generateKeyPairSync('rsa',{modulusLength:3072});
+ const secret='5a'.repeat(32);f.options.transportPin=hash(Buffer.from(secret,'hex'));f.options.supervisorPin=hash(supervisor.export({type:'spki',format:'der'}));
+ const draft=await prepareLabMissionDraft(f.options);
+ const {provisionApprovedLabMission,validatePinnedLabProvisionInput,labMissionProvisionTranscript,LAB_MISSION_PROVISION_SCHEMA}=await import('../scripts/max3-lab-mission-provision.mjs');
  const {openLabCommandDatabase}=await import('../scripts/max3-lab-command-database.mjs');
  const {reserveLabLaunchApproval}=await import('../scripts/max3-lab-owner-approval.mjs');
  const {createLabCommandDispatcher}=await import('../src/max3/lab-command-dispatch.js');
@@ -80,7 +83,13 @@ test('independent provisioning signs exact new DB, leaves no heartbeat, and requ
  await assert.rejects(provisionApprovedLabMission({...input,provisionApproval:{...provisionApproval,local_compute_enabled:false}}),/PROVISION_REFUSED/);
  await assert.rejects(provisionApprovedLabMission({...input,draft:{...draft,session_id:'lab-session-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'}}),/PROVISION_REFUSED/);
  assert.equal(existsSync(databasePath),false);
- const saved=await provisionApprovedLabMission(input);
+ const manifest={schema:'mel.max3.lab-worker-provision.v1',databasePath,draft,launchApproval,provisionApproval,ownerPublicKeyPem:input.ownerPublicKeyPem,supervisorPublicKeyPem:supervisor.export({type:'spki',format:'pem'})};
+ const manifestBytes=Buffer.from(JSON.stringify(manifest));
+ const pinned={manifestBytes,manifestSha256:hash(manifestBytes),ownerPublicKeySha256:f.options.ownerPin,supervisorPublicKeySha256:f.options.supervisorPin,secret};
+ assert.deepEqual(validatePinnedLabProvisionInput(pinned),input);
+ assert.throws(()=>validatePinnedLabProvisionInput({...pinned,secret:'1'.repeat(64)}),/PROVISION_REFUSED/);
+ assert.throws(()=>validatePinnedLabProvisionInput({...pinned,supervisorPublicKeySha256:'2'.repeat(64)}),/PROVISION_REFUSED/);
+ const saved=await provisionApprovedLabMission(validatePinnedLabProvisionInput(pinned));
  assert.equal(saved.status,'PENDING_NATIVE_ADMISSION');
  const dbOptions={databasePath,labId:draft.binding.lab_id,sourceSha:draft.binding.source_sha};
  const handle=await openLabCommandDatabase(dbOptions);

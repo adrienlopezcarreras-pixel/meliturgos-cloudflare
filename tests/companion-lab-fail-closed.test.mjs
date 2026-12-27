@@ -559,7 +559,7 @@ test('offline transport enrollment binds both identities and model, seals separa
 test('worker enrollment, launcher and real admission fixture changes independently trigger native Windows qualification',async()=>{
   const workflow=await readFile(new URL('../.github/workflows/companion-windows-runtime-ci.yml',import.meta.url),'utf8');
   const triggers=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
-  for(const path of ['scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-command-worker.mjs','scripts/max3-lab-start-worker.ps1',
+  for(const path of ['scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-command-worker.mjs','scripts/max3-lab-start-worker.ps1','scripts/max3-lab-mission-provision.mjs',
     'tests/max3-lab-command-worker.test.mjs','tests/max3-command-fixture.mjs','tests/windows/companion-command-enrollment-fixture.ps1',
     'tests/windows/companion-admission-files.mjs','tests/companion-lab-fail-closed.test.mjs']){
     assert.ok(triggers.includes("      - '"+path+"'"),path);

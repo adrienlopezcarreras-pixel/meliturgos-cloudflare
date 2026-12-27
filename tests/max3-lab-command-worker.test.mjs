@@ -72,3 +72,16 @@ test('Windows worker launcher requires private identity, pinned code, DPAPI and 
  assert.match(node,/whenStopped\(\)!==true/);
  assert.match(node,/process\.stderr\.write\('MAX3_LAB_WORKER_REFUSED/);
 });
+
+test('explicit Windows provision mode selects the separate entry and never waits for a native launch pipe',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const ps=await readFile(new URL('../scripts/max3-lab-start-worker.ps1',import.meta.url),'utf8');
+ assert.match(ps,/\[switch\]\$ProvisionOnly/);
+ assert.match(ps,/if\(\$ProvisionOnly\)\{'provision-manifest\.json'\}else\{'launch-manifest\.json'\}/);
+ assert.match(ps,/\$manifest\.databasePath -ine \(Join-Path \$worker 'max3-lab-command\.sqlite'\)/);
+ assert.match(ps,/if\(\$ProvisionOnly\)\{[\s\S]*?MAX3_LAB_WORKER_DATABASE_EXISTS/);
+ assert.match(ps,/if\(\$ProvisionOnly\)\{'scripts\\max3-lab-mission-provision\.mjs'\}else\{'scripts\\max3-lab-command-worker\.mjs'\}/);
+ assert.match(ps,/if\(!\$ProvisionOnly\)\{[\s\S]*?WaitNamedPipe\([\s\S]*?\}\s+\$psi=\[Diagnostics\.ProcessStartInfo\]/);
+ assert.match(ps,/WindowsIdentity\]::GetCurrent\(\$true\)/);
+ assert.match(ps,/if\(\$ProvisionOnly\)\{\s*Assert-PlainPath \$manifest\.databasePath \$false;Assert-PrivateAcl \$manifest\.databasePath[\s\S]*?PENDING_NATIVE_ADMISSION[\s\S]*?Write-Output \$receiptText/);
+});
