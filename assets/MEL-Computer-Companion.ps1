@@ -7951,6 +7951,7 @@ function Flush-CommandResult {
   }
 }
 function Submit-CommandResult($body) {
+  if ($script:CompanionContext.IsLaboratory) { return (Submit-Max3LabMimoResult $body) }
   Save-CommandResult $body
   return Flush-CommandResult
 }

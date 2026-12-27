@@ -75,6 +75,12 @@ function Invoke-Max3LabMimoCycle([string]$ExpectedCommandId="",[long]$ApprovalDe
   }
   if ($ExpectedCommandId -cnotmatch '\A[A-Za-z0-9._~-]{1,128}\z' -or
       $ApprovalDeadlineMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'MAX3_LAB_READY_EXPIRED' }
+  if ($null -eq $script:Max3LabMimoLease -or $script:Max3LabMimoLease.SafeFileHandle.IsClosed -or
+      $null -eq $script:Max3LabMimoIntent -or $script:Max3LabMimoIntent.command_id -cne $ExpectedCommandId -or
+      $script:Max3LabMimoIntent.expires_at -ne $ApprovalDeadlineMs -or
+      (Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')) -cne $script:Max3LabMimoIntentPin) {
+    throw 'MAX3_LAB_JOURNAL_INTENT_REQUIRED'
+  }
   Assert-LocalRemoteAccess
   $profile=Get-LocalComputeProfile
   if ($profile -cnotin @('light','balanced','performance')) { throw 'MAX3_LAB_COMPUTE_DISABLED' }
@@ -167,8 +173,92 @@ function Wait-Max3LabAuthenticatedReady {
   }
   return $ready
 }
-function Invoke-Max3LabAdmittedMimoCycle {
+
+# A dedicated one-shot journal for the isolated lab. No production recovery
+# protocol, silent replay, cleanup of old evidence or substitute receipt.
+function Assert-Max3LabMimoJournalClear {
+  $ctx=$script:CompanionContext
+  if ($ctx.IsLaboratory -isnot [bool] -or !$ctx.IsLaboratory -or
+      [string]::IsNullOrWhiteSpace($ctx.DataDirectory) -or
+      $script:ResultJournal -ine (Join-Path $ctx.DataDirectory 'max3-lab-mimo-result.bin')) {
+    throw 'MAX3_LAB_JOURNAL_CONTEXT_REFUSED'
+  }
+  $folder=[IO.DirectoryInfo]::new($ctx.DataDirectory)
+  for ($dir=$folder;$null -ne $dir;$dir=$dir.Parent) {
+    if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'MAX3_LAB_JOURNAL_PATH_REFUSED'
+    }
+  }
+  $leaf=[IO.Path]::GetFileName($script:ResultJournal)
+  foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($folder.FullName,$leaf+'*',[IO.SearchOption]::TopDirectoryOnly)) {
+    if ($entry -ine ($script:ResultJournal+'.lane-lock')) { throw 'MAX3_LAB_JOURNAL_UNRESOLVED' }
+  }
+}
+
+function Get-Max3LabJournalPin([string]$Path) {
+  $info=[IO.FileInfo]::new($Path)
+  if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+      $info.Length -lt 1 -or $info.Length -gt 4194304) { throw 'MAX3_LAB_JOURNAL_RECORD_REFUSED' }
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
+}
+
+function Submit-Max3LabMimoResult($body) {
   $ErrorActionPreference='Stop'
-  $ready=Wait-Max3LabAuthenticatedReady
-  Invoke-Max3LabMimoCycle -ExpectedCommandId $ready.command_id -ApprovalDeadlineMs $ready.expires_at
+  $intent=$script:Max3LabMimoIntent
+  if ($null -eq $intent -or $null -eq $script:Max3LabMimoLease -or
+      $script:Max3LabMimoLease.SafeFileHandle.IsClosed -or
+      $body.command_id -isnot [string] -or $body.command_id -cne $intent.command_id -or
+      $body.ok -isnot [bool] -or $script:Max3LabMimoSubmissionAttempted) {
+    throw 'MAX3_LAB_RECEIPT_CONTEXT_REFUSED'
+  }
+  $script:Max3LabMimoSubmissionAttempted=$true
+  # The DPAPI journal is flushed to disk before the only submission. A
+  # transport error, denial or ambiguous ACK leaves both encrypted records.
+  Save-CommandResult $body
+  $resultPin=Get-Max3LabJournalPin $script:ResultJournal
+  if ($body.ok) { Assert-ActiveRemoteCommand $body.command_id }
+  $receipt=Send-CompanionLabHttp '/api/computer/v1/result' 'POST' $body 5
+  if ($receipt -isnot [pscustomobject] -or @($receipt.PSObject.Properties).Count -ne 1 -or
+      $receipt.ok -isnot [bool] -or !$receipt.ok) { throw 'MAX3_LAB_RESULT_ACK_UNCONFIRMED' }
+  if (!$body.ok) { throw 'MAX3_LAB_MISSION_FAILED' }
+  # Remove only this cycle's records, in order. A crash between deletions
+  # leaves the intent as a permanent veto against another automatic claim.
+  if ((Get-Max3LabJournalPin $script:ResultJournal) -cne $resultPin -or
+      (Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')) -cne $script:Max3LabMimoIntentPin) {
+    throw 'MAX3_LAB_JOURNAL_RECORD_CHANGED'
+  }
+  [IO.File]::Delete($script:ResultJournal)
+  [IO.File]::Delete($script:ResultJournal+'.lab-intent')
+  $script:Max3LabMimoReceiptConfirmed=$true
+  return $true
+}
+
+function Invoke-Max3LabJournaledMimoCycle {
+  $ErrorActionPreference='Stop'
+  Assert-Max3LabMimoJournalClear
+  $lease=Enter-ViaExecutionCycle
+  if ($null -eq $lease) { throw 'MAX3_LAB_JOURNAL_LOCK_REFUSED' }
+  $script:Max3LabMimoLease=$lease
+  $script:Max3LabMimoIntent=$null
+  $script:Max3LabMimoIntentPin=$null
+  $script:Max3LabMimoSubmissionAttempted=$false
+  $script:Max3LabMimoReceiptConfirmed=$false
+  try {
+    Assert-Max3LabMimoJournalClear
+    $ready=Wait-Max3LabAuthenticatedReady
+    $intent=@{schema='mel.max3.lab-mimo-intent.v1';command_id=$ready.command_id;
+      plan_sha256=$ready.plan_sha256;source_sha=$ready.source_sha;model_digest=$ready.model_digest;
+      expires_at=$ready.expires_at;device_id=$script:CompanionContext.CommandBinding.device_id}
+    Save-CommandResult $intent ($script:ResultJournal+'.lab-intent')
+    $script:Max3LabMimoIntentPin=Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')
+    $script:Max3LabMimoIntent=$intent
+    Invoke-Max3LabMimoCycle -ExpectedCommandId $ready.command_id -ApprovalDeadlineMs $ready.expires_at
+    if (!$script:Max3LabMimoReceiptConfirmed) { throw 'MAX3_LAB_RESULT_ACK_UNCONFIRMED' }
+    Assert-Max3LabMimoJournalClear
+  } finally {
+    $script:Max3LabMimoIntent=$null
+    $script:Max3LabMimoIntentPin=$null
+    $script:Max3LabMimoLease=$null
+    $lease.Dispose()
+  }
 }

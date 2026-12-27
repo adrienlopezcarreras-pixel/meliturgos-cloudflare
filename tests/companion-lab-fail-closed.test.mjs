@@ -458,19 +458,41 @@ test('actual engine preflight remains read-only, scoped, and excluded from comma
 test('authenticated lab readiness precedes the only approved claim and cannot be retried after HTTP',async()=>{
   const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
   const js=await readFile(new URL('../src/max3/lab-command-dispatch.js',import.meta.url),'utf8');
-  const wait=ps.slice(ps.indexOf('function Wait-Max3LabAuthenticatedReady'),ps.indexOf('function Invoke-Max3LabAdmittedMimoCycle'));
+  const wait=ps.slice(ps.indexOf('function Wait-Max3LabAuthenticatedReady'),ps.indexOf('function Assert-Max3LabMimoJournalClear'));
   assert.equal((wait.match(/Send-CompanionLabHttp/g)||[]).length,1);
   assert.ok(wait.includes("Send-CompanionLabHttp '/api/computer/v1/lab-ready'"));
   assert.ok(wait.includes('[Net.Sockets.SocketError]::ConnectionRefused'));
   assert.doesNotMatch(wait,/\/api\/computer\/v1\/commands/);
   const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabMimoCycle'),ps.indexOf('function Wait-Max3LabAuthenticatedReady'));
   assert.ok(cycle.indexOf('MAX3_LAB_READY_EXPIRED')<cycle.indexOf('Assert-OllamaCloudDisabled'));
+  assert.ok(cycle.indexOf('MAX3_LAB_JOURNAL_INTENT_REQUIRED')<cycle.indexOf('Assert-OllamaCloudDisabled'));
   assert.equal((cycle.match(/Send-CompanionLabHttp '\/api\/computer\/v1\/commands'/g)||[]).length,1);
-  const admitted=ps.slice(ps.indexOf('function Invoke-Max3LabAdmittedMimoCycle'));
+  const admitted=ps.slice(ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
   assert.ok(admitted.indexOf('Wait-Max3LabAuthenticatedReady')<admitted.indexOf('Invoke-Max3LabMimoCycle -ExpectedCommandId'));
   const ready=js.slice(js.indexOf('async function readiness()'),js.indexOf('async function claim('));
   assert.ok(ready.includes('readyForClaim=false'));
   assert.ok(ready.includes('readyForClaim=true'));
   assert.doesNotMatch(ready,/UPDATE|\.run\(/);
   assert.match(js,/if\(!readyForClaim\|\|!approvedCommand\.isLive\?\.\(\)\)return deny\(\);[\s\S]*?readyForClaim=false/);
+});
+
+test('lab journal locks and persists the approved intent before claim, with no automatic recovery after ambiguity',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  const engine=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-lab-command-http-smoke.mjs',import.meta.url),'utf8');
+  const clear=ps.slice(ps.indexOf('function Assert-Max3LabMimoJournalClear'),ps.indexOf('function Get-Max3LabJournalPin'));
+  assert.match(clear,/max3-lab-mimo-result\.bin/);
+  assert.match(clear,/ReparsePoint/);
+  assert.match(clear,/MAX3_LAB_JOURNAL_UNRESOLVED/);
+  const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  const order=['Enter-ViaExecutionCycle','Wait-Max3LabAuthenticatedReady','Save-CommandResult $intent','Invoke-Max3LabMimoCycle -ExpectedCommandId','MAX3_LAB_RESULT_ACK_UNCONFIRMED'];
+  for(let i=1;i<order.length;i++)assert.ok(cycle.indexOf(order[i-1])<cycle.indexOf(order[i]),order[i]);
+  assert.match(cycle,/finally \{[\s\S]*?\$lease\.Dispose\(\)/);
+  assert.doesNotMatch(cycle,/Remove-Item|Flush-CommandResult|Start-Sleep/);
+  const submit=ps.slice(ps.indexOf('function Submit-Max3LabMimoResult'),ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  const stages=['Max3LabMimoSubmissionAttempted=$true','Save-CommandResult $body','Send-CompanionLabHttp','MAX3_LAB_RESULT_ACK_UNCONFIRMED','MAX3_LAB_JOURNAL_RECORD_CHANGED','[IO.File]::Delete($script:ResultJournal)','Max3LabMimoReceiptConfirmed=$true'];
+  for(let i=1;i<stages.length;i++)assert.ok(submit.indexOf(stages[i-1])<submit.indexOf(stages[i]),stages[i]);
+  assert.equal((submit.match(/Send-CompanionLabHttp/g)||[]).length,1);
+  assert.match(engine,/function Submit-CommandResult\(\$body\) \{\s+if \(\$script:CompanionContext.IsLaboratory\) \{ return \(Submit-Max3LabMimoResult \$body\) \}/);
+  for(const marker of ['FIXTURE_LOST_RESULT','JOURNAL_EVIDENCE_INVALID','UNSAFE_REPLAY','MAX3_LAB_JOURNAL_UNRESOLVED'])assert.ok(fixture.includes(marker),marker);
 });
