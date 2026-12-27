@@ -9,8 +9,12 @@ test('control-center buttons never fail silently', async () => {
   assert.match(page, /Écris d’abord la question à soumettre aux IA\./);
   assert.match(page, /Client ID et secret requis/);
   assert.match(page, /const list=Array\.isArray\(computerCache\?\.devices\)\?computerCache\.devices:\[\]/);
-  assert.match(page, /qs\('#computerHalt'\)\.onclick=async\(\)=>\{const out=qs\('#computerOut'\);const pc=selectedComputer\(\);if\(!pc\)\{if\(out\)out\.textContent='Aucun ordinateur appairé\.'/);
-  assert.match(page, /Contrôle réactivé sur/);
+  assert.match(page, /qs\('#computerHalt'\)\.onclick=\(\)=>setComputerHalt\(true\)/);
+  assert.match(page, /qs\('#computerResume'\)\.onclick=\(\)=>setComputerHalt\(false\)/);
+  assert.match(page, /const pc=selectedComputer\(\)\|\|\(halted\?computerStopTarget:null\);\s*if\(!pc\)\{if\(out\)out\.textContent='Aucun ordinateur sélectionné\.'/);
+  assert.match(page, /Reprise confirmée côté serveur/);
+  assert.match(page, /État physique non confirmé/);
+  assert.match(page, /Reprise refusée : HALT non vérifié/);
   assert.match(page, /terminal:\['MINI & téléphone'/);
   assert.match(page, /id="pcMode"/);
   assert.match(page, /Companion : connecté/);
