@@ -284,3 +284,35 @@ test('real loopback readiness is signed and cannot claim before approval',{skip:
    const approvedCommand=await approveFixtureCommand(options.db,binding,row.id,options.secret);
    return createAuthorizedLabCommandListener({...options,approvedCommand,supervisorAdmitted:async()=>true});
  },'MEL-LIFE-01',null,false,true));
+
+test('native resource refresh changes only measured fields, allows stale snapshots only with new proof, and keeps STOP fenced',async()=>{
+ for(const mode of ['fresh','stale','busy','battery','stop','profile','running-other']){
+  await withCommandDatabase(binding,async({db,run,commandId})=>{
+   const approvedCommand=await approveFixtureCommand(db,binding,commandId,'e5'.repeat(32));
+   await run("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.observed_at',1,'$.engine_heartbeat_at',1)");
+   const before=JSON.parse((await db.prepare('SELECT metadata FROM computer_devices').first()).metadata);
+   let measurements=0;
+   const {dispatchAuthorized:dispatch}=createLabCommandDispatcher({binding,db,configuration,approvedCommand,supervisorAdmitted:async()=>true,
+    supervisorTelemetry:async()=>{
+     measurements++;
+     if(mode==='stop')await run('UPDATE max3_lab_command_admission SET enabled=0');
+     if(mode==='profile')await run("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_profile','performance')");
+     if(mode==='running-other')await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('other',?,'other','{}','RUNNING',1)",binding.device_id);
+     return {observed_at:mode==='stale'?1:Date.now(),cpu_percent:mode==='busy'?95:5,free_ram_mb:8192,on_battery:mode==='battery'};
+    }});
+   const ready=await get(dispatch,'lab-ready');
+   assert.equal(ready.status,mode==='fresh'?200:409,mode);
+   assert.equal(measurements,1,mode);
+   assert.equal((await db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(commandId).first()).status,'PENDING');
+   if(mode==='fresh'){
+    const after=JSON.parse((await db.prepare('SELECT metadata FROM computer_devices').first()).metadata);
+    assert.deepEqual({...after,local_compute_telemetry:before.local_compute_telemetry,engine_heartbeat_at:before.engine_heartbeat_at},before);
+    assert.ok(after.engine_heartbeat_at>1);assert.equal(after.local_compute_telemetry.gpu_available,false);
+    assert.equal((await get(dispatch,'commands')).status,200);
+    assert.equal(measurements,2);
+    assert.equal(parse(await get(dispatch,'control-state?command_id='+commandId)).permitted,true);
+    assert.equal(measurements,3);
+   }else assert.equal((await get(dispatch,'commands')).status,409);
+  });
+ }
+});

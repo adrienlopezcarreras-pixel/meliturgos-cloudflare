@@ -9,7 +9,7 @@ import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max
 import {configuration,makeFixtureLaunchApproval,withCommandDatabase} from './max3-command-fixture.mjs';
 import {verifyLabLaunchApproval,reserveLabLaunchApproval} from '../scripts/max3-lab-owner-approval.mjs';
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
-import {nativeAdmissionScope,nativeAdmissionTranscript,nativeAdmissionConfirmation,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
+import {nativeAdmissionScope,nativeAdmissionTranscript,nativeAdmissionConfirmation,verifyNativeAdmissionProof,createNativeSupervisorAdmission,nativeTelemetryTranscript,verifyNativeTelemetryFrame} from '../scripts/max3-native-supervisor-admission.mjs';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-native-proof',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072,publicExponent:65537});
@@ -260,5 +260,26 @@ test('Windows refuses authenticated proof without exact server confirmation', {s
    assert.equal(requests,1,mode);
    assert.equal(receipts,1,mode);
   }finally{await new Promise(ok=>server.close(ok));}
+ }
+});
+
+test('native telemetry frame is scoped, nonce-bound, independently signed and strictly fresh',()=>{
+ const nonce=randomBytes(32),scope=nativeAdmissionScope(binding);
+ const sample=Buffer.alloc(24);sample.writeBigUInt64LE(BigInt(Date.now()),0);
+ sample.writeUInt32LE(251,8);sample.writeBigUInt64LE(8192n,12);sample[20]=1;
+ const frame=bytes=>Buffer.concat([bytes,sign('sha256',nativeTelemetryTranscript(scope,nonce,bytes),privateKey)]);
+ const signed=frame(sample),valid=verifyNativeTelemetryFrame({...options,nonce,frame:signed});
+ assert.equal(valid.cpu_percent,25.1);assert.equal(valid.free_ram_mb,8192);assert.equal(valid.on_battery,false);
+ assert.equal(verifyNativeTelemetryFrame({...options,nonce:randomBytes(32),frame:signed}),false);
+ assert.equal(verifyNativeTelemetryFrame({...options,nonce,publicKeySha256:'f'.repeat(64),frame:signed}),false);
+ const tampered=Buffer.from(signed);tampered[12]^=1;
+ assert.equal(verifyNativeTelemetryFrame({...options,nonce,frame:tampered}),false);
+ for(const mutate of [
+  b=>b.writeBigUInt64LE(BigInt(Date.now()-11000),0),
+  b=>b.writeBigUInt64LE(BigInt(Date.now()+11000),0),
+  b=>b.writeUInt32LE(1001,8),b=>b[20]=255,b=>b[21]=1
+ ]){
+  const invalid=Buffer.from(sample);mutate(invalid);
+  assert.equal(verifyNativeTelemetryFrame({...options,nonce,frame:frame(invalid)}),false);
  }
 });

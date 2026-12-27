@@ -184,8 +184,22 @@ if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or $LabRunOnce 
     exit 0
   }
   if ($Max3Lab -and $LabRunOnce -and $Run -and -not $LabValidateOnly -and $env:MEL_LAB_MODE -ceq '1') {
-    Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid -RunOnce
-    exit 0
+    try {
+      Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid -RunOnce
+      exit 0
+    } catch {
+      # The native job has no inherited console handles. Expose a bounded
+      # diagnostic class without printing arbitrary messages or secrets.
+      $reason=[string]$_.Exception.Message
+      if ($reason -cmatch '^MAX3_LAB_STARTUP_') { exit 21 }
+      if ($reason -cmatch '^MAX3_LAB_JOURNAL_') { exit 22 }
+      if ($reason -cmatch '^MAX3_LAB_READY_') { exit 23 }
+      if ($reason -cmatch '^MAX3_LAB_WORKER_') { exit 24 }
+      if ($reason -cmatch '^MAX3_LAB_(COMMAND|MIMO|CYCLE)_') { exit 25 }
+      if ($reason -cmatch '^MAX3_LAB_(RESULT|MISSION|RECEIPT)_') { exit 26 }
+      if ($reason -cmatch '^(SOVEREIGNTY_AI_|LOCAL_COMPUTE_|REMOTE_ACCESS_)') { exit 27 }
+      exit 29
+    }
   }
   throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
 }

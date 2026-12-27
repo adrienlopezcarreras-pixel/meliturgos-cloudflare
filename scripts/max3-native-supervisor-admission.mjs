@@ -7,6 +7,26 @@ import {LAB_DEVICE_ID} from '../src/max3/lab-device-identity.js';
 
 const DOMAIN=Buffer.from('MEL-MAX3-NATIVE-ADMISSION-V1\0','ascii');
 const CONFIRM_DOMAIN=Buffer.from('MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0','ascii');
+const TELEMETRY_DOMAIN=Buffer.from('MEL-MAX3-NATIVE-TELEMETRY-V1\0','ascii');
+export function nativeTelemetryTranscript(scope,nonce,sample){
+  if(!Buffer.isBuffer(scope)||scope.length!==32||!Buffer.isBuffer(nonce)||nonce.length!==32||
+    !Buffer.isBuffer(sample)||sample.length!==24)throw new Error('MAX3_NATIVE_TELEMETRY_INVALID');
+  return Buffer.concat([TELEMETRY_DOMAIN,scope,nonce,sample]);
+}
+export function verifyNativeTelemetryFrame({binding,publicKeyPem,publicKeySha256,nonce,frame}={}){
+  try{
+    if(!Buffer.isBuffer(frame)||frame.length!==408)return false;
+    const sample=frame.subarray(0,24),signature=frame.subarray(24);
+    if(!verify('sha256',nativeTelemetryTranscript(nativeAdmissionScope(binding),nonce,sample),
+      {key:pinnedKey(publicKeyPem,publicKeySha256),padding:constants.RSA_PKCS1_PADDING},signature))return false;
+    const observed=Number(sample.readBigUInt64LE(0)),cpu=sample.readUInt32LE(8),ram=Number(sample.readBigUInt64LE(12));
+    const now=Date.now();
+    if(!Number.isSafeInteger(observed)||observed>now||now-observed>=10000||cpu>1000||
+      !Number.isSafeInteger(ram)||ram<0||sample[20]>1||sample.subarray(21).some(x=>x!==0))return false;
+    return Object.freeze({observed_at:observed,cpu_percent:cpu/10,free_ram_mb:ram,on_battery:sample[20]===0});
+  }catch{return false;}
+}
+
 const fields=['lab_id','pairing_id','device_id','source_sha','key_id'];
 const exactHex=(value,n)=>typeof value==='string'&&value.length===n&&!/[^a-f0-9]/.test(value)&&!/^[0]+$/.test(value);
 export function nativeAdmissionScope(binding){
@@ -51,7 +71,7 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
   const key=pinnedKey(publicKeyPem,publicKeySha256);
   const pipe='\\\\.\\pipe\\MEL-Max3-Admission-v1-'+scope.toString('hex');
   let stopped=false,pending=0,tail=Promise.resolve();
-  function exchange(deadline){
+  function exchange(deadline,measure){
     if(stopped||performance.now()>=deadline){stopped=true;return false;}
     const nonce=randomBytes(32);
     return new Promise(resolve=>{
@@ -62,7 +82,7 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
         // The timer callback can be delayed by a busy event loop. Never
         // accept a proof after the absolute monotonic deadline.
         if(!ok||performance.now()>=deadline)stopped=true;
-        resolve(ok&&!stopped);
+        resolve(stopped?false:ok);
       };
       const timer=setTimeout(()=>done(false),Math.max(1,deadline-performance.now()));
       function connect(){
@@ -78,10 +98,12 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
             // Phase 1: the exact RSA proof. Phase 2: a second, domain-separated
             // RSA signature, issued after receipt and fresh engine liveness.
             if(verified){
-              if(!ackSent||confirmation.length+chunk.length>384){done(false);return;}
+              const frameLength=measure?408:384;
+              if(!ackSent||confirmation.length+chunk.length>frameLength){done(false);return;}
               confirmation=Buffer.concat([confirmation,chunk]);
-              if(confirmation.length===384){
-                try{done(verify('sha256',nativeAdmissionConfirmation(scope,nonce),
+              if(confirmation.length===frameLength){
+                try{done(measure?verifyNativeTelemetryFrame({binding,publicKeyPem,publicKeySha256,nonce,frame:confirmation}):
+                  verify('sha256',nativeAdmissionConfirmation(scope,nonce),
                   {key,padding:constants.RSA_PKCS1_PADDING},confirmation));}catch{done(false);}
               }
               return;
@@ -93,7 +115,7 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
                 {key,padding:constants.RSA_PKCS1_PADDING},received);}catch{done(false);return;}
               if(!verified||performance.now()>=deadline){done(false);return;}
               ackSent=true;
-              peer.write(Buffer.from([0x06]),error=>{if(error)done(false);});
+              peer.write(Buffer.from([measure?0x07:0x06]),error=>{if(error)done(false);});
             }
           });
           peer.once('error',error=>{
@@ -113,14 +135,17 @@ export function createNativeSupervisorAdmission({binding,publicKeyPem,publicKeyS
       connect();
     });
   }
-  return function supervisorAdmitted(){
+  function schedule(measure){
     if(stopped||process.platform!=='win32')return Promise.resolve(false);
     if(pending>=4){stopped=true;return Promise.resolve(false);}
     const deadline=performance.now()+850; // within listener's 1s admission bound
     pending++;
-    const execution=tail.then(()=>exchange(deadline));
+    const execution=tail.then(()=>exchange(deadline,measure));
     tail=execution.catch(()=>{stopped=true;return false;});
     return execution.finally(()=>{pending--;});
-  };
+  }
+  const admit=()=>schedule(false);
+  Object.defineProperty(admit,'measure',{value:()=>schedule(true)});
+  return Object.freeze(admit);
 }
 

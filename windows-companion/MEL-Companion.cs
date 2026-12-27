@@ -1028,6 +1028,38 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
     bool started, disposed;
     static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
     static readonly byte[] ConfirmDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0");
+    static readonly byte[] TelemetryDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-TELEMETRY-V1\0");
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeMemory { internal uint length,load; internal ulong totalPhys,availablePhys,totalPage,availablePage,totalVirtual,availableVirtual,availableExtended; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativePower { internal byte acLine,batteryFlag,batteryLifePercent,systemStatus; internal uint batteryLifeTime,batteryFullLifeTime; }
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GlobalMemoryStatusEx(ref NativeMemory status);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemPowerStatus(out NativePower status);
+    // Exact 24-byte little-endian sample, independently measured by the
+    // supervisor, not supplied by the worker or the engine's HMAC request.
+    byte[] ReadTelemetry()
+    {
+        long i1,k1,u1,i2,k2,u2;
+        if(!GetSystemTimes(out i1,out k1,out u1))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        Thread.Sleep(150);
+        if(!GetSystemTimes(out i2,out k2,out u2))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        long total=(k2-k1)+(u2-u1), idle=i2-i1;
+        if(total<=0||idle<0||idle>total||!job.IsExactEngineAdmissionLive())throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var memory=new NativeMemory{length=(uint)Marshal.SizeOf(typeof(NativeMemory))};
+        NativePower power;
+        if(!GlobalMemoryStatusEx(ref memory)||!GetSystemPowerStatus(out power)||power.acLine>1)
+            throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var sample=new byte[24];
+        Buffer.BlockCopy(BitConverter.GetBytes(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),0,sample,0,8);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)Math.Ceiling(1000d*(total-idle)/total)),0,sample,8,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(memory.availablePhys/(1024UL*1024UL)),0,sample,12,8);
+        sample[20]=power.acLine;
+        // Last 3 bytes reserved, always zero. GPU and active jobs are
+        // never attested through this frame.
+        return sample;
+    }
+
 
     [StructLayout(LayoutKind.Sequential)]
     struct SecurityAttributes { internal int length; internal IntPtr descriptor; internal int inherit; }
@@ -1126,14 +1158,20 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
         // the client receives an explicit server confirmation, and recheck
         // the exact engine before emitting it. Never rely on EPIPE as proof.
         var ack=new byte[1];
-        if(!ReadExact(ack,clock)||ack[0]!=6)throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
+        if(!ReadExact(ack,clock)||(ack[0]!=6&&ack[0]!=7))throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
         if(stopped||!job.IsExactEngineAdmissionLive())return;
-        var finalTranscript=new byte[ConfirmDomain.Length+request.Length];
-        Buffer.BlockCopy(ConfirmDomain,0,finalTranscript,0,ConfirmDomain.Length);
-        Buffer.BlockCopy(request,0,finalTranscript,ConfirmDomain.Length,request.Length);
+        byte[] sample=ack[0]==7?ReadTelemetry():new byte[0];
+        byte[] finalDomain=ack[0]==7?TelemetryDomain:ConfirmDomain;
+        var finalTranscript=new byte[finalDomain.Length+request.Length+sample.Length];
+        Buffer.BlockCopy(finalDomain,0,finalTranscript,0,finalDomain.Length);
+        Buffer.BlockCopy(request,0,finalTranscript,finalDomain.Length,request.Length);
+        Buffer.BlockCopy(sample,0,finalTranscript,finalDomain.Length+request.Length,sample.Length);
         byte[] confirmation=signer.SignData(finalTranscript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         if(confirmation.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
-        var confirmed=pipe.BeginWrite(confirmation,0,confirmation.Length,null,null);
+        byte[] frame=new byte[sample.Length+confirmation.Length];
+        Buffer.BlockCopy(sample,0,frame,0,sample.Length);
+        Buffer.BlockCopy(confirmation,0,frame,sample.Length,confirmation.Length);
+        var confirmed=pipe.BeginWrite(frame,0,frame.Length,null,null);
         if(!WaitBound(confirmed,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CONFIRM_TIMEOUT");
         pipe.EndWrite(confirmed);
         // Wait for the peer to consume the final frame and close. A normal

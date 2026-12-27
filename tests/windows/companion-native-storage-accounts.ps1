@@ -59,6 +59,8 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
       Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK'
       if ($stdout -notmatch '(?m)^MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK\s*$') {throw 'MAX3_NATIVE_WORKER_DATABASE_RECEIPT_MISSING'}
       Write-Output 'MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_OK\s*$') {throw 'MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_MISSING'}
+      Write-Output 'MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_OK'
     }
     Write-Output $marker
   } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }
@@ -114,7 +116,15 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
       # Warm the already qualified worker identity before the native engine
       # starts its fixed readiness window; worker waits for the public CNG record.
-      Invoke-AdmissionProbe $worker $workerPassword 'engine'
+      try { Invoke-AdmissionProbe $worker $workerPassword 'engine' } catch {
+        if ($process.WaitForExit(5000)) {
+          $nativeError=$errTask.GetAwaiter().GetResult()
+          $nativeOut=$outTask.GetAwaiter().GetResult()
+          foreach($m in [Regex]::Matches($nativeOut,'(?m)^(?:MAX3_NATIVE_[A-Z0-9_]+|COMPANION_LAB_[A-Z0-9_]+)\s*$')){Write-Output $m.Value.Trim()}
+          Write-Output ('MAX3_NATIVE_ACTUAL_ENGINE_SUPERVISOR_ERROR '+$nativeError.Substring(0,[Math]::Min(1500,$nativeError.Length)))
+        }
+        throw
+      }
     }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()

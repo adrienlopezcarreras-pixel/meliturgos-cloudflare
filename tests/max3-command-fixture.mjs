@@ -198,6 +198,10 @@ export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
  return exercisePersistentCommandHttp(binding, async ({db,...options},databasePath)=>{
   const row=await db.prepare("SELECT id,plan_json FROM computer_commands WHERE status='PENDING'").first();
   const owner=makeFixtureLaunchApproval(binding,publicKeySha256,row.id,row.plan_json,{},options.secret);
+  // The actual native CNG sample, never fixture timestamps, must refresh
+  // both measurements before the approved command can be claimed.
+  await db.prepare("UPDATE computer_devices SET metadata=json_set(metadata,'$.local_compute_telemetry.observed_at',1,'$.engine_heartbeat_at',1)").run();
+
   const manifestBytes=Buffer.from(JSON.stringify({schema:'mel.max3.lab-worker-launch.v1',binding,databasePath,
     approval:owner.approval,ownerPublicKeyPem:owner.ownerPublicKeyPem,supervisorPublicKeyPem:publicKeyPem}),'utf8');
   const worker=await createPinnedLabCommandWorker({manifestBytes,manifestSha256:createHash('sha256').update(manifestBytes).digest('hex'),
@@ -209,6 +213,10 @@ export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
     assert.equal(receipt.plan_sha256,owner.approval.plan_sha256);
     assert.equal(receipt.status,'SUCCEEDED');
     assert.match(receipt.result_sha256,/^[a-f0-9]{64}$/);
+    const metadata=JSON.parse((await db.prepare('SELECT metadata FROM computer_devices').first()).metadata);
+    assert.ok(metadata.local_compute_telemetry.observed_at>1);
+    assert.equal(metadata.local_compute_telemetry.gpu_available,false);
+    console.log('MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_OK');
     console.log('MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK');
   }};
  },true);
@@ -221,7 +229,7 @@ export async function exerciseActualEngine(binding,publicKeyPem,publicKeySha256)
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-actual-engine-'));
  const dir=join(root,'MEL-Max3-Lab','worker');
  const secret='e5'.repeat(32);
- let active,worker,model,chatCalls=0,modelError;
+ let active,worker,model,chatCalls=0,modelError;const modelRoutes=[];
  try{
   mkdirSync(dir,{recursive:true});
   const options={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
@@ -238,6 +246,7 @@ export async function exerciseActualEngine(binding,publicKeyPem,publicKeySha256)
    model=createServer(async(req,res)=>{
     try{
      assert.equal(req.headers.host,'127.0.0.1:11434');
+     if(modelRoutes.length<32)modelRoutes.push(['/api/status','/api/tags','/api/ps','/api/chat'].includes(req.url)?req.url:'unexpected');
      let response;
      if(req.method==='GET'&&req.url==='/api/status')response={cloud:{disabled:true}};
      else if(req.method==='GET'&&req.url==='/api/tags')response={models:[{name:modelName,digest:'sha256:'+digest,size:1048576}]};
@@ -261,6 +270,12 @@ export async function exerciseActualEngine(binding,publicKeyPem,publicKeySha256)
    let timedOut=false;
    const timeout=setTimeout(()=>{timedOut=true;void worker.stop().catch(()=>{});},65000);
    try{assert.equal(await worker.whenStopped(),true);}finally{clearTimeout(timeout);}
+   if(chatCalls!==1||modelError||timedOut){
+    const row=await db.prepare('SELECT status,error_code FROM computer_commands').first();
+    const nonces=await db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n');
+    const errorCode=/^[A-Z0-9_]{1,128}$/.test(row.error_code||'')?row.error_code:null;
+    console.error('MAX3_NATIVE_ACTUAL_ENGINE_DIAGNOSTIC '+JSON.stringify({status:row.status,errorCode,nonces,modelRoutes,chatCalls,timedOut}));
+   }
    assert.equal(timedOut,false,'native engine did not revoke the worker before the deadline');
    assert.ifError(modelError);assert.equal(chatCalls,1);
    const receipt=await worker.receipt();

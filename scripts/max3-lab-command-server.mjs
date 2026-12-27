@@ -9,8 +9,8 @@ import {openLabCommandDatabase} from './max3-lab-command-database.mjs';
 import {verifyLabLaunchApproval,reserveLabLaunchApproval} from './max3-lab-owner-approval.mjs';
 import {createHash} from 'node:crypto';
 
-function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand}={}){
-  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand});
+function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry}={}){
+  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry});
   // No caller-supplied dispatch override; the canonical authority is wired to
   // the exact private database used by the nonce reservation.
   return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized})};
@@ -42,7 +42,16 @@ function createListener(options={},onClose=()=>{}){
     if(!admitted){void stop().catch(()=>{});return false;}
     return live();
   }
-  const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative});
+  async function checkTelemetry(){
+    if(!live()||typeof options.supervisorTelemetry!=='function')return null;
+    let timer,sample;
+    try{sample=await Promise.race([options.supervisorTelemetry(),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);}
+    catch{}finally{clearTimeout(timer);}
+    if(!sample){void stop().catch(()=>{});return null;}
+    return live()?sample:null;
+  }
+  const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative,
+    supervisorTelemetry:options.supervisorTelemetry?checkTelemetry:undefined});
   // The job can stay alive after an owner STOP. Recheck the same SQL
   // gate as the command path, even while idle. Bound the full check so a
   // blocked database cannot leave a port open or extend startup forever.
@@ -143,7 +152,7 @@ export function createAuthenticatedNativeLabCommandListener({binding,secret,data
         reservation??=reserveLabLaunchApproval({db:connection.db,proof,binding:scope,configuration:config,planJson:row.plan_json});
         return await reservation===true&&proof.isLive();
       };
-      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand},()=>connection.close());
+      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure},()=>connection.close());
     }catch(error){connection.close();throw error;}
   })();
 }
