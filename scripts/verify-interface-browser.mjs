@@ -9,7 +9,7 @@ import {sqliteD1} from '../tests/helpers/sqlite-d1.mjs';
 import {migrate} from '../src/persistence/migrations.js';
 import {GEN2_SCHEMA} from '../src/persistence/gen2-schema.js';
 import {verifyPortableMemorySnapshot} from '../src/memory/portable-export.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt, localMemoryArchiveFixture, localMemoryArchiveOperation, memoryArchiveImportReceipt, localChatArchiveOperation, chatArchiveSessionReceipt, localMemoryPortableOperation, localMemoryPortableReceipt, localTerminalOperation, localTerminalReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt, localMemoryArchiveFixture, localMemoryArchiveOperation, memoryArchiveImportReceipt, localChatArchiveOperation, chatArchiveSessionReceipt, localMemoryPortableOperation, localMemoryPortableReceipt, localTerminalOperation, localTerminalReceipt, localShardVaultOperation, localShardVaultReceipt } from './ui-browser-checks.mjs';
 
 // The Chromium CDP guard alone does not constrain server-side Worker fetches.
 // Keep a single private reference for the fixed local DevTools bootstrap;
@@ -36,6 +36,8 @@ let holdArchivePreview=false;
 let memoryAuditDB=null;
 let terminalAuditDB=null;
 const terminalReads=[];
+let shardAuditMode=null;
+const shardAuditReads=[];
 let memoryAuditActive=false;
 let chatArchiveAuditActive=false;
 let memoryPortableAuditActive=false;
@@ -65,6 +67,8 @@ try{
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
+   const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
+   if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    const scopedTerminalOperation=terminalAuditDB?localTerminalOperation(req.method,req.url):null;
    if(scopedTerminalOperation)traffic.operation_class=scopedTerminalOperation;
    const scopedMemoryOperation=memoryAuditActive?(localMemoryArchiveOperation(req.method,req.url,body)||(memoryPortableAuditActive?localMemoryPortableOperation(req.method,req.url):null)):chatArchiveAuditActive?localChatArchiveOperation(req.method,req.url):null;
@@ -77,7 +81,8 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedTerminalOperation?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:scopedTerminalOperation?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedShardOperation&&result.status===200)shardAuditReads.push(await result.clone().json());
    if(scopedTerminalOperation&&result.status===200)terminalReads.push(await result.clone().json());
    if(diagnosticCapture&&req.method==='GET'&&['/api/gen2/roadmap','/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
     const data=await result.clone().json();
@@ -150,6 +155,34 @@ try{
    if(!row)throw Error('UI_LOCAL_RECEIPT_INVENTORY_MISSING');
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
   };
+
+  // Actual service reads under two fail-closed configurations with no storage,
+  // secrets other than the synthetic audit login, or external provider.
+  const checkShardVaultRefresh=async id=>{
+   await pause(450);
+   const start=navigationTraffic.length,completed=requests.length,observations=[];
+   for(const [mode,status,label] of [['disabled','DISABLED','DÉSACTIVÉ'],['missing','CONFIG_MISSING','CONFIGURATION MANQUANTE']]){
+    const before=shardAuditReads.length;let clicked=false;
+    shardAuditMode=mode;
+    try{
+     clicked=await pointerClick('#'+id);
+     for(let i=0;i<100;i++){if(shardAuditReads.length>before)break;await pause(50);}
+     await pause(150);
+     const received=shardAuditReads.slice(before);
+     const view=await evaluate(id==='refresh'?
+      "(()=>({label:document.querySelector('#summary .big')?.textContent,healthy:document.querySelectorAll('#summary .big')[1]?.textContent,external:document.querySelectorAll('#summary .big')[4]?.textContent,autonomy:document.querySelectorAll('#summary .big')[5]?.textContent,snapshot:document.querySelector('#snapshotInfo').textContent,raw:JSON.parse(document.querySelector('#raw').textContent)}))()":
+      "(()=>({label:document.querySelector('#shardVaultState').textContent,out:document.querySelector('#shardVaultOut').textContent}))()");
+     const real=received.length===1&&received[0].status===status&&received[0].ok===(mode==='disabled')&&received[0].enabled===(mode==='missing');
+     const exact=real&&view.label===label&&(id==='refresh'?view.healthy==='—'&&view.external==='—'&&view.autonomy==='—'&&view.snapshot==='État du snapshot non vérifié.'&&view.raw?.status===status:view.out.includes('Cibles sélectionnées : —')&&view.out.includes('"selected_endpoints": null'));
+     observations.push({status,clicked,exact,label:view.label});
+    }finally{shardAuditMode=null;}
+   }
+   const receipt=localShardVaultReceipt({controls:snapshot.controls,id,observations,traffic:navigationTraffic.slice(start),completed:requests.slice(completed)});
+   const evidence=JSON.stringify({observations,reads:receipt.reads,statuses:receipt.statuses,risk:receipt.risk});
+   record(path,'shardvault:truthful-refresh:'+id,'real pointer and actual isolated Worker status','Disabled and missing configuration distinct; unknown counts, no command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Actual local status reads; no snapshot or external storage certified',evidence);
+  };
+  if(path==='/shardvault')await checkShardVaultRefresh('refresh');
 
   const checkComputePreference=async()=>{
    const adapter=path==='/'?'#uncensored':'#chatLoraMode';
@@ -851,6 +884,7 @@ try{
     record(path,'memory:unavailable-count-fail-closed','real refresh with no database binding','Unknown counts instead of invented zero or stale value',unavailableEvidence,unavailablePassed?'PASS':'FAIL','browser-results.json');
     memoryPortableAuditVerified=memoryReceipt.passed&&exportReceipt.passed&&unavailablePassed;
    }finally{memoryPortableAuditActive=false;memoryAuditActive=false;}
+   await checkShardVaultRefresh('shardVaultRefresh');
    await evaluate("(()=>{const e=document.querySelector('#chatgptFile');e.value='';e.dispatchEvent(new Event('change'))})()");
    // Filter actual locally authenticated roadmap data, not injected rows.
    let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');

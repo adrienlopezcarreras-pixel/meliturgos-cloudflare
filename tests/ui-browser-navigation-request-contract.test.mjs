@@ -400,3 +400,14 @@ test('terminal receipt permits only exact SQL status read with unchanged rows',a
  assert.equal(localTerminalReceipt(valid).passed,true);
  for(const patch of [{unchanged:false},{observed:false},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[{...read,status:503}]},{controls:[]}])assert.equal(localTerminalReceipt({...valid,...patch}).passed,false);
 });
+
+test('ShardVault refresh receipt requires two actual distinct fail-closed statuses and no command',async()=>{
+ const {localShardVaultOperation,localShardVaultReceipt}=await import('../scripts/ui-browser-checks.mjs');
+ assert.equal(localShardVaultOperation('GET','/api/gen2/shardvault/status'),'SHARDVAULT_LOCAL_STATUS_READ');
+ assert.equal(localShardVaultOperation('POST','/api/gen2/shardvault/status'),null);
+ assert.equal(localShardVaultOperation('GET','/api/gen2/shardvault/status?refresh=1'),null);
+ const read={method:'GET',path:'/api/gen2/shardvault/status',operation_class:'SHARDVAULT_LOCAL_STATUS_READ',status:200};
+ const valid={controls:[{id:'shardVaultRefresh',tag:'BUTTON',panel:'memory',disabled:false}],id:'shardVaultRefresh',observations:['DISABLED','CONFIG_MISSING'].map(status=>({status,clicked:true,exact:true})),traffic:[read,read],completed:[read,read]};
+ assert.equal(localShardVaultReceipt(valid).passed,true);
+ for(const patch of [{observations:[valid.observations[0],valid.observations[0]]},{traffic:[read,read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[read]},{controls:[]}])assert.equal(localShardVaultReceipt({...valid,...patch}).passed,false);
+});

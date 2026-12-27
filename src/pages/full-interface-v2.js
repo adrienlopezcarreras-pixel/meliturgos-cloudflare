@@ -1,5 +1,5 @@
 import { ACTION_RECEIPT_RUNTIME } from './action-receipt-runtime.js';
-import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation } from './professor-diagnostic-labels.js';
+import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation, shardVaultStatusPresentation } from './professor-diagnostic-labels.js';
 import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
@@ -1283,7 +1283,13 @@ async function loadChatGPTImportStatus(){
     return null;
   }
 }
-async function loadShardVaultStatus(){try{const d=await jfetch('/api/gen2/shardvault/status');const state=qs('#shardVaultState');if(state){state.textContent=d.ok?'ACTIF':(d.status||'À VÉRIFIER');state.className='tag '+(d.ok?'good':'warn')}const selected=Array.isArray(d.selected_endpoints)?d.selected_endpoints:[];qs('#shardVaultOut').textContent='Sauvegardes réelles : '+selected.length+' cible(s) mémoire · code GitHub '+(d.code_survival?.repository?'identifié':'à vérifier')+' · copie R2 '+(d.code_survival?.status||'—')+'\\nExploration Internet : ouvre ShardVault pour lancer une recherche complète.\\n'+JSON.stringify({status:d.status,storage_mode:d.storage_mode,selected_endpoints:selected,code_survival:d.code_survival,health:d.health,scheme:d.scheme},null,2);return d}catch(e){const state=qs('#shardVaultState');if(state){state.textContent='ERREUR';state.className='tag bad'}qs('#shardVaultOut').textContent='ShardVault indisponible : '+e.message;return null}}
+${shardVaultStatusPresentation.toString()}
+async function loadShardVaultStatus(){try{
+ const d=await jfetch('/api/gen2/shardvault/status',{cache:'no-store'}),p=shardVaultStatusPresentation(d),state=qs('#shardVaultState');
+ if(state){state.textContent=p.label;state.className='tag '+p.kind}
+ const selected=p.available?d.selected_endpoints:null;
+ qs('#shardVaultOut').textContent='Cibles sélectionnées : '+(p.selectedCount??'—')+' · code GitHub '+(p.available&&d.code_survival?.repository?'identifié':'non vérifié')+' · copie R2 '+(p.available?d.code_survival?.status||'—':'—')+'\\nExploration Internet : ouvre ShardVault pour lancer une recherche complète.\\n'+JSON.stringify({status:d.status,enabled:d.enabled,selected_endpoints:selected,storage_mode:p.available?d.storage_mode:null,code_survival:p.available?d.code_survival:null,health:p.healthVerified?d.health:null,scheme:p.available?d.scheme:null},null,2);return d
+ }catch(e){const state=qs('#shardVaultState');if(state){state.textContent='INDISPONIBLE';state.className='tag bad'}qs('#shardVaultOut').textContent='ShardVault indisponible : '+e.message;return null}}
 async function forceShardVaultSnapshot(){const btn=qs('#shardVaultSnapshot');btn.disabled=true;btn.textContent='Sauvegarde en cours…';qs('#shardVaultOut').textContent='Création immédiate du snapshot mémoire + copie du code…';try{const d=await jfetch('/api/gen2/shardvault/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});qs('#shardVaultOut').textContent='Sauvegarde créée · '+(d.snapshot_id||'snapshot')+' · '+(d.shards==null?'nombre de fragments indisponible':Number(d.shards).toLocaleString('fr-FR')+' fragments')+'\\n'+JSON.stringify(d,null,2);await loadShardVaultStatus();return d}catch(e){qs('#shardVaultOut').textContent='Sauvegarde échouée : '+e.message;throw e}finally{btn.disabled=false;btn.textContent='Sauvegarder maintenant'}}
 ${memoryStatusPresentation.toString()}
 async function loadMemory(){

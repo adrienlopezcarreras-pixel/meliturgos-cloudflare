@@ -587,3 +587,19 @@ export function localTerminalReceipt({controls,clicked,observed,unchanged,traffi
  const statuses=Array.isArray(completed)?completed.filter(r=>r?.method==='GET'&&r.path==='/api/device/v1/status'&&r.operation_class==='TERMINAL_LOCAL_READ').map(r=>r.status):[];
  return {control,risk,reads,statuses,passed:Boolean(control&&clicked===true&&observed===true&&unchanged===true&&risk===0&&reads===1&&statuses.length===1&&statuses[0]===200)};
 }
+
+export function localShardVaultOperation(method,path){
+ return method==='GET'&&path==='/api/gen2/shardvault/status'?'SHARDVAULT_LOCAL_STATUS_READ':null;
+}
+export function localShardVaultReceipt({controls,id,observations,traffic,completed}={}){
+ const valid=id==='shardVaultRefresh'||id==='refresh';
+ const matches=valid&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+ const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].disabled===false&&
+  (id==='refresh'?matches[0].panel===null:matches[0].panel==='memory')?matches[0]:null;
+ const risk=Array.isArray(traffic)?traffic.filter(r=>!(r?.method==='GET'&&['HTTP_READ','SHARDVAULT_LOCAL_STATUS_READ'].includes(r.operation_class))).length:null;
+ const reads=Array.isArray(traffic)?traffic.filter(r=>r?.method==='GET'&&r.path==='/api/gen2/shardvault/status'&&r.operation_class==='SHARDVAULT_LOCAL_STATUS_READ').length:null;
+ const statuses=Array.isArray(completed)?completed.filter(r=>r?.method==='GET'&&r.path==='/api/gen2/shardvault/status'&&r.operation_class==='SHARDVAULT_LOCAL_STATUS_READ').map(r=>r.status):[];
+ const expected=['DISABLED','CONFIG_MISSING'];
+ const observed=Array.isArray(observations)&&observations.length===expected.length&&observations.every((x,i)=>x?.status===expected[i]&&x.clicked===true&&x.exact===true);
+ return {control,risk,reads,statuses,passed:Boolean(control&&observed&&risk===0&&reads===2&&statuses.length===2&&statuses.every(s=>s===200))};
+}
