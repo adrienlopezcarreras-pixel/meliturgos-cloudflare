@@ -555,3 +555,17 @@ test('offline transport enrollment binds both identities and model, seals separa
   for(const marker of ['MAX3_NATIVE_ENROLLMENT_INVITE_OK','MAX3_NATIVE_ENROLLMENT_LAB_OK','MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'])assert.ok(harness.includes(marker),marker);
   assert.match(harness,/Invoke-CommandEnrollmentPhase 'Invite' \$worker[\s\S]*?Invoke-CommandEnrollmentPhase 'Lab' \$lab[\s\S]*?Invoke-CommandEnrollmentPhase 'Worker' \$worker/);
 });
+
+test('worker enrollment, launcher and real admission fixture changes independently trigger native Windows qualification',async()=>{
+  const workflow=await readFile(new URL('../.github/workflows/companion-windows-runtime-ci.yml',import.meta.url),'utf8');
+  const triggers=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
+  for(const path of ['scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-command-worker.mjs','scripts/max3-lab-start-worker.ps1',
+    'tests/max3-lab-command-worker.test.mjs','tests/max3-command-fixture.mjs','tests/windows/companion-command-enrollment-fixture.ps1',
+    'tests/windows/companion-admission-files.mjs','tests/companion-lab-fail-closed.test.mjs']){
+    assert.ok(triggers.includes("      - '"+path+"'"),path);
+  }
+  const authority=workflow.slice(workflow.indexOf('      - name: Qualify canonical MAX3 lab authority'),workflow.indexOf('      - name: Qualify fresh native admission challenge'));
+  assert.ok(authority.includes("MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'"));
+  assert.match(authority,/run: node --test[^\n]*tests\/max3-lab-command-worker\.test\.mjs[^\n]*tests\/companion-lab-fail-closed\.test\.mjs/);
+  assert.doesNotMatch(authority,/continue-on-error|\n\s+if:/);
+});
