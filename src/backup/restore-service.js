@@ -286,7 +286,9 @@ export function createRestoreService(options = {}) {
     },
 
     async restore(input = {}, context = {}) {
-      const snapshot = await resolve(input, context);
+      // Hold a private copy of the exact snapshot for verification and execution.
+      // Neither the caller nor an asynchronous adapter may mutate that copy.
+      const snapshot = structuredClone(await resolve(input, context));
       const verification = await verifyRestoreCandidate(snapshot);
       if (!verification.ok) throw new DomainError(verification.code || 'RESTORE_VERIFICATION_FAILED', 409);
 
@@ -303,8 +305,9 @@ export function createRestoreService(options = {}) {
       // revocations recorded after the snapshot. Even a legacy snapshot without
       // permission tables may overwrite a live Broker. Until a production
       // reconciliation adapter exists, this path is restricted to isolated targets.
-      requireValue(target.isolated === true && target.production !== true,
+      const requireIsolation = () => requireValue(target.isolated === true && target.production !== true,
         'RESTORE_PERMISSION_RECONCILIATION_REQUIRED', 409);
+      requireIsolation();
 
       // A tables-only restore cannot reconstitute the immutable replay
       // triggers or prove monotonicity against newer deny decisions.
@@ -316,11 +319,15 @@ export function createRestoreService(options = {}) {
       // The system snapshot intentionally stores an R2 inventory, not every R2
       // object byte. Critical executable code must therefore be proven from the
       // independent ShardVault/R2 code archive before any activation.
-      const codeProof = await target.verifyCriticalCode({ snapshot, verification }, context);
+      const codeProof = structuredClone(await target.verifyCriticalCode(
+        structuredClone({ snapshot, verification }), context));
       requireValue(codeProof?.ok === true, 'RESTORE_CRITICAL_CODE_PROOF_REQUIRED', 409);
 
-      await target.restoreDatabase(snapshot.exports.database, context);
-      const activation = await target.activate({ snapshot, verification, codeProof }, context);
+      requireIsolation();
+      await target.restoreDatabase(structuredClone(snapshot.exports.database), context);
+      requireIsolation();
+      const activation = await target.activate(structuredClone({ snapshot, verification, codeProof }), context);
+      requireIsolation();
       requireValue(activation?.ok === true, 'RESTORE_ACTIVATION_NOT_CONFIRMED', 503);
 
       const result = {
