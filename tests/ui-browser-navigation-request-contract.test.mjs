@@ -296,3 +296,20 @@ test('archive picker qualifies only exact inert local selection, locked import a
   {traffic:[{method:'POST',path:'/api/memory/import',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(memoryArchivePickerReceipt({...valid,...delta}).passed,false);
 });
+
+import {memoryArchivePreviewReceipt} from '../scripts/ui-browser-checks.mjs';
+test('archive preview is exact, isolated from navigation and cannot credit a write',()=>{
+ const path='/api/gen2/import/chatgpt-archive';
+ const control={id:'chatgptPreaudit',tag:'BUTTON',panel:'memory',disabled:false,accessibleName:true};
+ const read={method:'POST',path,operation_class:classifyNavigationRequest('POST',path,JSON.stringify({archive:{conversations:[]},preview:true}))};
+ assert.equal(read.operation_class,'ARCHIVE_PREVIEW_READ');
+ for(const payload of [{archive:[],preview:false},{archive:[]},{archive:[],preview:true,confirm_full_export:true}])
+  assert.equal(classifyNavigationRequest('POST',path,JSON.stringify(payload)),'COMMAND_OR_UNKNOWN');
+ assert.equal(classifyNavigationRequest('POST',path+'?other=1','{"archive":[],"preview":true}'),'COMMAND_OR_UNKNOWN');
+ const valid={controls:[control],positiveClick:true,locked:true,positive:true,invalidated:true,negativeClick:true,negative:true,traffic:[read,read],completed:[{...read,status:200},{...read,status:200}]};
+ assert.equal(memoryArchivePreviewReceipt(valid).passed,true);
+ for(const delta of [{locked:false},{positive:false},{invalidated:false},{negative:false},{controls:[control,control]},
+  {traffic:[read]},{traffic:[read,read,{method:'POST',path,operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {completed:[{...read,status:200},{...read,status:503}]}])
+  assert.equal(memoryArchivePreviewReceipt({...valid,...delta}).passed,false);
+});

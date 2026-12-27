@@ -253,6 +253,12 @@ export function classifyNavigationRequest(method, path, body) {
           payload.input.active_only === true) return 'SKILL_LIST_READ';
     } catch { /* malformed requests must not be exempted */ }
   }
+  if(method==='POST'&&path==='/api/gen2/import/chatgpt-archive'){
+    try{
+      const payload=JSON.parse(String(body));
+      if(payload&&Object.keys(payload).length===2&&Object.hasOwn(payload,'archive')&&payload.preview===true)return 'ARCHIVE_PREVIEW_READ';
+    }catch{ /* malformed request remains command-risk */ }
+  }
   return 'COMMAND_OR_UNKNOWN';
 }
 
@@ -479,4 +485,17 @@ export function memoryArchivePickerReceipt({controls,clicked,matched,initial,sel
  return {control,commandRisk,passed:Boolean(control&&clicked===true&&matched===true&&safe(initial)&&safe(selected)&&safe(cleared)&&
    initial.files.length===0&&selected.files.length===1&&selected.files[0]?.name==='local-audit-inert.json'&&selected.files[0]?.size===2&&
    selected.verdict==='Nouveau fichier sélectionné : lance le pré-audit.'&&cleared.files.length===0&&commandRisk===0)};
+}
+
+// Deliberately isolated: a preview POST is not exempted by navigation receipts.
+export function memoryArchivePreviewReceipt({controls,positiveClick,locked,positive,invalidated,negativeClick,negative,traffic,completed}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='chatgptPreaudit'):[];
+ const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].panel==='memory'&&
+  matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const risk=Array.isArray(traffic)?traffic.filter(r=>!(r?.method==='GET'&&r?.operation_class==='HTTP_READ')&&
+  !(r?.method==='POST'&&r?.path==='/api/gen2/import/chatgpt-archive'&&r?.operation_class==='ARCHIVE_PREVIEW_READ')).length:null;
+ const reads=Array.isArray(traffic)?traffic.filter(r=>r?.method==='POST'&&r?.path==='/api/gen2/import/chatgpt-archive'&&r?.operation_class==='ARCHIVE_PREVIEW_READ').length:null;
+ const statuses=Array.isArray(completed)?completed.filter(r=>r?.method==='POST'&&r?.path==='/api/gen2/import/chatgpt-archive'&&r?.operation_class==='ARCHIVE_PREVIEW_READ').map(r=>r.status):[];
+ return {control,risk,reads,statuses,passed:Boolean(control&&positiveClick===true&&locked===true&&positive===true&&invalidated===true&&
+  negativeClick===true&&negative===true&&risk===0&&reads===2&&statuses.length===2&&statuses.every(s=>s===200))};
 }

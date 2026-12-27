@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -22,6 +22,7 @@ const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 let refuseAutonomyReads=false;
+let holdArchivePreview=false;
 const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
@@ -40,6 +41,7 @@ try{
     refusedAutonomyReads.add(path);requests.push({...traffic,status:503});
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
+   if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
@@ -676,6 +678,40 @@ try{
    const archiveEvidence=JSON.stringify({archiveClicked,archiveMatched,archiveInitial,archiveSelected,archiveCleared,commandRisk:archiveReceipt.commandRisk});
    record(path,'memory:local-archive-picker','real pointer file chooser, select inert JSON then audit cleanup','Local selection requests pre-audit; import stays disabled; no upload',archiveEvidence,archiveReceipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(archiveReceipt.control,archiveReceipt.passed,'Local file selection only, not pre-audit or import',archiveEvidence);
+   // Real authenticated pre-audit endpoint, with synthetic JSON only. No
+   // archive import, D1 write or provider simulation. The local server holds
+   // the actual preview request briefly so the in-flight lock is observable.
+   const previewPositive=join(directory,'local-audit-preview-mapping.json');
+   const previewNegative=join(directory,'local-audit-preview-empty.json');
+   await writeFile(previewPositive,JSON.stringify([{id:'local-audit-only',mapping:{a:{id:'a',parent:null,message:{id:'local-message',author:{role:'user'},content:{parts:['LOCAL AUDIT FIXTURE']}}}}}]));
+   await writeFile(previewNegative,JSON.stringify({conversations:[]}));
+   const previewStart=navigationTraffic.length,previewCompleted=requests.length;
+   const previewState=()=>evaluate("(()=>({busy:chatgptArchiveBusy,fileDisabled:document.querySelector('#chatgptFile').disabled,preauditDisabled:document.querySelector('#chatgptPreaudit').disabled,importDisabled:document.querySelector('#chatgptImport').disabled,tag:document.querySelector('#chatgptJourneyState').textContent,official:document.querySelector('#chatgptPreOfficial').textContent,conversations:document.querySelector('#chatgptPreConversations').textContent,messages:document.querySelector('#chatgptPreMessages').textContent,coverage:document.querySelector('#chatgptPreCoverage').textContent,prepared:!!chatgptPrepared,exact:chatgptArchivePreparedForSelection()}))()");
+   await send('DOM.setFileInputFiles',{backendNodeId:archiveBackend,files:[previewPositive]});
+   let positiveClick=false,locked=false,lockedState=null;
+   holdArchivePreview=true;
+   try{
+    positiveClick=await pointerClick('#chatgptPreaudit');
+    for(let i=0;i<40&&!navigationTraffic.slice(previewStart).some(r=>r.operation_class==='ARCHIVE_PREVIEW_READ');i++)await pause(50);
+    lockedState=await previewState();locked=lockedState.busy&&lockedState.fileDisabled&&lockedState.preauditDisabled&&lockedState.importDisabled&&!lockedState.prepared;
+   }finally{holdArchivePreview=false;}
+   for(let i=0;i<100;i++){if(!(await previewState()).busy)break;await pause(50);}
+   const accepted=await previewState();
+   const positive=accepted.tag==='PRÉ-AUDIT OK'&&accepted.official==='OUI'&&accepted.conversations==='1'&&accepted.messages==='1'&&accepted.coverage==='OUI'&&!accepted.importDisabled&&accepted.exact&&!accepted.fileDisabled&&!accepted.preauditDisabled;
+   await send('DOM.setFileInputFiles',{backendNodeId:archiveBackend,files:[previewNegative]});
+   const changed=await previewState();
+   const invalidated=changed.importDisabled&&!changed.prepared&&!changed.exact&&changed.official==='—'&&changed.conversations==='—'&&changed.messages==='—'&&changed.coverage==='—'&&changed.tag==='À PRÉ-AUDITER';
+   const negativeClick=await pointerClick('#chatgptPreaudit');
+   for(let i=0;i<100;i++){if(!(await previewState()).busy)break;await pause(50);}
+   const rejected=await previewState();
+   const negative=rejected.tag==='SOURCE INCOMPLÈTE'&&rejected.official==='NON / NON PROUVÉ'&&rejected.conversations==='0'&&rejected.messages==='0'&&rejected.coverage==='NON'&&rejected.importDisabled&&!rejected.exact&&!rejected.fileDisabled&&!rejected.preauditDisabled;
+   await evaluate("(()=>{const e=document.querySelector('#chatgptFile');e.value='';e.dispatchEvent(new Event('change'))})()");
+   await pause(100);
+   const previewReceipt=memoryArchivePreviewReceipt({controls:snapshot.controls,positiveClick,locked,positive,invalidated,negativeClick,negative,
+    traffic:navigationTraffic.slice(previewStart),completed:requests.slice(previewCompleted)});
+   const previewEvidence=JSON.stringify({positiveClick,locked,positive,invalidated,negativeClick,negative,lockedState,accepted,changed,rejected,risk:previewReceipt.risk,reads:previewReceipt.reads,statuses:previewReceipt.statuses});
+   record(path,'memory:real-archive-preview','real pointer clicks and real local API, synthetic inputs','Positive and negative preview, file change invalidates prior receipt, locked while pending, no import',previewEvidence,previewReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(previewReceipt.control,previewReceipt.passed,'Real local preview only; no durable archive import or corpus coverage certified',previewEvidence);
    // Filter actual locally authenticated roadmap data, not injected rows.
    let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
    if(!roadmapOpened){const opened=await pointerClick('#mobileMoreNav');roadmapOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="roadmap"]');}
