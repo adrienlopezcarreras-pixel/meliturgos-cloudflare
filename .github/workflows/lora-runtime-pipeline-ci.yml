@@ -46,6 +46,8 @@ on:
       - 'tests/test_mimo_local_merge.py'
       - 'scripts/convert-mimo-local-gguf.py'
       - 'tests/test_mimo_local_gguf.py'
+      - 'scripts/convert-mimo-baseline-gguf.py'
+      - 'tests/test_mimo_baseline_gguf.py'
       - 'scripts/qualify-mimo-local-ollama.py'
       - 'tests/test_mimo_local_ollama.py'
       - 'scripts/reconcile-mimo-local-evidence.py'
@@ -106,6 +108,8 @@ on:
       - 'tests/test_mimo_local_merge.py'
       - 'scripts/convert-mimo-local-gguf.py'
       - 'tests/test_mimo_local_gguf.py'
+      - 'scripts/convert-mimo-baseline-gguf.py'
+      - 'tests/test_mimo_baseline_gguf.py'
       - 'scripts/qualify-mimo-local-ollama.py'
       - 'tests/test_mimo_local_ollama.py'
       - 'scripts/reconcile-mimo-local-evidence.py'
@@ -157,7 +161,7 @@ jobs:
         run: npm run check
 
       - name: Python trainer syntax
-        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py tests/test_mimo_local_artifacts.py scripts/verify-mimo-local-artifacts.py scripts/mimo_local_benchmark.py scripts/run-local-lora-impact.py tests/test_mimo_local_benchmark.py scripts/review-mimo-local-benchmark.py tests/test_mimo_local_review.py scripts/build-mimo-snapshot-inventory.py tests/test_mimo_snapshot_inventory.py scripts/merge-mimo-local-adapter.py tests/test_mimo_local_merge.py scripts/convert-mimo-local-gguf.py tests/test_mimo_local_gguf.py scripts/qualify-mimo-local-ollama.py tests/test_mimo_local_ollama.py scripts/reconcile-mimo-local-evidence.py tests/test_mimo_local_reconciliation.py
+        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py tests/test_mimo_local_artifacts.py scripts/verify-mimo-local-artifacts.py scripts/mimo_local_benchmark.py scripts/run-local-lora-impact.py tests/test_mimo_local_benchmark.py scripts/review-mimo-local-benchmark.py tests/test_mimo_local_review.py scripts/build-mimo-snapshot-inventory.py tests/test_mimo_snapshot_inventory.py scripts/merge-mimo-local-adapter.py tests/test_mimo_local_merge.py scripts/convert-mimo-local-gguf.py tests/test_mimo_local_gguf.py scripts/convert-mimo-baseline-gguf.py tests/test_mimo_baseline_gguf.py scripts/qualify-mimo-local-ollama.py tests/test_mimo_local_ollama.py scripts/reconcile-mimo-local-evidence.py tests/test_mimo_local_reconciliation.py
 
       - name: Qwen3 offline evidence contract (no GPU, no model download)
         run: python -m unittest discover -s tests -p 'test_qwen3_training.py' -v
@@ -197,6 +201,9 @@ jobs:
 
       - name: MiMo GGUF conversion contract (CPU synthetic converter; no Ollama)
         run: python -m unittest discover -s tests -p 'test_mimo_local_gguf.py' -v
+
+      - name: MiMo unadapted GGUF control and distinct pair preflight (synthetic; no inference)
+        run: python -m unittest discover -s tests -p 'test_mimo_baseline_gguf.py' -v
 
       - name: MiMo isolated Ollama protocol smoke (synthetic process; no model, no external HTTP)
         run: python -m unittest discover -s tests -p 'test_mimo_local_ollama.py' -v
