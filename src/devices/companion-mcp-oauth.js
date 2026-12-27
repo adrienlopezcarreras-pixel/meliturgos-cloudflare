@@ -8,6 +8,8 @@ const OAUTH_VERIFY_TIMEOUT_MS = 5000;
 async function boundedServiceTokenValidation(request, service, resource, token) {
   const signal = request.signal;
   if (signal?.aborted) return null;
+  const deadline = performance.now() + OAUTH_VERIFY_TIMEOUT_MS;
+  const expired = () => performance.now() >= deadline;
   let timer;
   let onAbort;
   const stopped = new Promise(resolve => {
@@ -16,12 +18,13 @@ async function boundedServiceTokenValidation(request, service, resource, token) 
     timer = setTimeout(onAbort, OAUTH_VERIFY_TIMEOUT_MS);
   });
   try {
-    if (signal?.aborted) return null;
+    if (signal?.aborted || expired()) return null;
     const data = await Promise.race([
-      Promise.resolve().then(() => signal?.aborted ? null : service.validateToken(resource, token)),
+      Promise.resolve().then(() => signal?.aborted || expired() ? null : service.validateToken(resource, token)),
       stopped,
     ]);
-    return signal?.aborted ? null : data;
+    // A microtask can win before an overdue timer callback runs.
+    return signal?.aborted || expired() ? null : data;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -34,6 +37,8 @@ async function boundedServiceTokenValidation(request, service, resource, token) 
 async function boundedHttpIntrospection(request, operation) {
   const incoming = request.signal;
   if (incoming?.aborted) return null;
+  const deadline = performance.now() + OAUTH_VERIFY_TIMEOUT_MS;
+  const expired = () => performance.now() >= deadline;
   const controller = new AbortController();
   let timer, stop;
   const stopped = new Promise(resolve => {
@@ -42,11 +47,15 @@ async function boundedHttpIntrospection(request, operation) {
     timer = setTimeout(stop, OAUTH_VERIFY_TIMEOUT_MS);
   });
   try {
-    if (incoming?.aborted) return null;
+    if (incoming?.aborted || expired()) { stop(); return null; }
     const data = await Promise.race([
-      Promise.resolve().then(() => controller.signal.aborted ? null : operation(controller.signal)),
+      Promise.resolve().then(() => {
+        if (controller.signal.aborted || expired()) { stop(); return null; }
+        return operation(controller.signal);
+      }),
       stopped,
     ]);
+    if (expired()) { stop(); return null; }
     return incoming?.aborted || controller.signal.aborted ? null : data;
   } finally {
     clearTimeout(timer);
