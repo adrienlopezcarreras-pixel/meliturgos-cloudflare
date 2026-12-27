@@ -15,7 +15,7 @@ function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'teacher-authority-')),file=join(dir,'authority.sqlite');
   const writer=new DatabaseSync(file);writer.exec(schema);
   const readers=[];t.after(()=>{for(const r of readers)r.close();writer.close();rmSync(dir,{recursive:true,force:true});});
-  let now=start,primaryCalls=0,broken=false;
+  let now=start,primaryCalls=0,broken=false,ownerAllowed=true,ownerVersion=1,ownerRevision='e'.repeat(64);
   const make=()=>{
     const reader=new DatabaseSync(file);readers.push(reader);
     const db={withSession(mode){assert.equal(mode,'first-primary');primaryCalls++;
@@ -23,14 +23,14 @@ function fixture(t) {
       return {prepare(sql){return {async first(){return reader.prepare(sql).get()??null;}};}};
     }};
     const env={MEL_TEACHER_AUTHORITY_ENABLED:'true',MEL_TEACHER_AUTHORITY_DB:db,
-      MEL_TEACHER_AUTHORITY_REPOSITORY:repository,MEL_TEACHER_AUTHORITY_BRANCH:branch,MEL_TEACHER_AUTHORITY_TARGET_SHA:target_sha};
+      MEL_TEACHER_AUTHORITY_REPOSITORY:repository,MEL_TEACHER_AUTHORITY_BRANCH:branch,MEL_TEACHER_AUTHORITY_TARGET_SHA:target_sha,MEL_TEACHER_AUTHORITY_GLOBAL_STOP:{async readTeacherStop(){return {schema:'mel.teacher.global-stop/v1',allowed:ownerAllowed,owner_control_version:ownerVersion,revision:ownerRevision};}}};
     return {env,authority:createTeacherPreviewAuthority({env,now:()=>now})};
   };
-  const append=(o={})=>{const r={...identity,admitted_at:now,expires_at:now+60_000,...o};
-    return writer.prepare("INSERT INTO teacher_preview_authority_event(state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at) VALUES('ACTIVE',?,?,?,?,?,?,?)")
-      .run(r.repository,r.branch,r.target_sha,r.request_id,r.request_sha256,r.admitted_at,r.expires_at);};
+  const append=(o={})=>{const r={...identity,admitted_at:now,expires_at:now+60_000,owner_control_version:ownerVersion,owner_control_revision:ownerRevision,...o};
+    return writer.prepare("INSERT INTO teacher_preview_authority_event(state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at,owner_control_version,owner_control_revision) VALUES('ACTIVE',?,?,?,?,?,?,?,?,?)")
+      .run(r.repository,r.branch,r.target_sha,r.request_id,r.request_sha256,r.admitted_at,r.expires_at,r.owner_control_version,r.owner_control_revision);};
   const stop=()=>writer.prepare("INSERT INTO teacher_preview_authority_event(state,admitted_at) VALUES('STOPPED',?)").run(now);
-  return {...make(),make,writer,append,stop,setNow:v=>{now=v;},primaryCalls:()=>primaryCalls,break:()=>{broken=true;}};
+  return {...make(),make,writer,append,stop,setNow:v=>{now=v;},primaryCalls:()=>primaryCalls,break:()=>{broken=true;},globalStop:()=>{ownerAllowed=false;},globalRearm:()=>{ownerAllowed=true;ownerVersion++;ownerRevision='f'.repeat(64);}};
 }
 const auth=(a,phase='dispatch',id=identity)=>a.authorizeTeacherPrivate({phase,identity:id});
 
@@ -82,6 +82,16 @@ test('D1 error, unavailable primary API, mutable trust or malformed row fail clo
   const f=fixture(t);f.append();f.break();assert.equal(await auth(f.authority),false);
   const env={...f.env,MEL_TEACHER_AUTHORITY_DB:{prepare(){throw new Error('must not use fallback');}}};
   assert.equal(await createTeacherPreviewAuthority({env,now:()=>start}).getTeacherEpoch(),null);
-  env.MEL_TEACHER_AUTHORITY_DB={withSession(){return {prepare(){return {async first(){env.MEL_TEACHER_AUTHORITY_TARGET_SHA='d'.repeat(40);return {seq:1,state:'ACTIVE',...identity,admitted_at:start,expires_at:start+60_000};}};}};}};
+  env.MEL_TEACHER_AUTHORITY_DB={withSession(){return {prepare(){return {async first(){env.MEL_TEACHER_AUTHORITY_TARGET_SHA='d'.repeat(40);return {seq:1,state:'ACTIVE',...identity,admitted_at:start,expires_at:start+60_000,owner_control_version:1,owner_control_revision:'e'.repeat(64)};}};}};}};
   assert.equal(await createTeacherPreviewAuthority({env,now:()=>start}).getTeacherEpoch(),null);
+});
+
+test('actual global STOP service mandatory; global rearm cannot transfer old grant',async t=>{
+  const f=fixture(t),peer=f.make();f.append();
+  assert.equal(await auth(f.authority),true);
+  f.globalStop();assert.equal(await peer.authority.getTeacherEpoch(),null);
+  assert.equal(await auth(f.authority,'complete'),false);
+  f.globalRearm();assert.equal(await peer.authority.getTeacherEpoch(),null);
+  f.append();assert.equal(await peer.authority.getTeacherEpoch(),'teacher_preview_2');
+  delete f.env.MEL_TEACHER_AUTHORITY_GLOBAL_STOP;assert.equal(await auth(f.authority),false);
 });

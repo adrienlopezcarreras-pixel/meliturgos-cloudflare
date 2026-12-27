@@ -23,3 +23,9 @@ test('independent named entrypoint denies public and sync routes and absent priv
   assert.equal((await named.fetch(new Request('https://teacher.internal/v1/review/dispatch',{method:'GET'}))).status,404);
   assert.equal((await named.fetch(new Request('https://teacher.internal/v1/review/dispatch',{method:'POST'}))).status,503);
 });
+const globalWorker=await import('../src/evolution/teacher-global-stop-worker.js');
+test('canonical global STOP named interface has no HTTP surface or missing-DB bypass',async()=>{
+  const named=new globalWorker.TeacherGlobalStop({},{});
+  assert.equal((await named.fetch(new Request('https://public.example/'))).status,404);
+  assert.deepEqual(await named.readTeacherStop(),{schema:'mel.teacher.global-stop/v1',allowed:false});
+});

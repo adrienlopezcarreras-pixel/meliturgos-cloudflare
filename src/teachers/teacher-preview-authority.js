@@ -7,16 +7,21 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH = /^candidate\/teacher-preview-[A-Za-z0-9._/-]{1,140}$/;
 const MAX_AGE = 15 * 60_000;
 const FIELDS = ['MEL_TEACHER_AUTHORITY_ENABLED','MEL_TEACHER_AUTHORITY_DB',
-  'MEL_TEACHER_AUTHORITY_REPOSITORY','MEL_TEACHER_AUTHORITY_BRANCH','MEL_TEACHER_AUTHORITY_TARGET_SHA'];
-const SELECT = 'SELECT seq,state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at FROM teacher_preview_authority_event ORDER BY seq DESC LIMIT 1';
+  'MEL_TEACHER_AUTHORITY_REPOSITORY','MEL_TEACHER_AUTHORITY_BRANCH','MEL_TEACHER_AUTHORITY_TARGET_SHA','MEL_TEACHER_AUTHORITY_GLOBAL_STOP'];
+const SELECT = 'SELECT seq,state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at,owner_control_version,owner_control_revision FROM teacher_preview_authority_event ORDER BY seq DESC LIMIT 1';
 
 export function createTeacherPreviewAuthority({env={},now=Date.now}={}) {
   const active = async () => {
     try {
       const config = FIELDS.map(key=>env[key]);
-      const [enabled,db,repository,branch,target]=config;
+      const [enabled,db,repository,branch,target,globalStop]=config;
       if(enabled!=='true'||typeof db?.withSession!=='function'||!REPO.test(repository||'')||
-        !BRANCH.test(branch||'')||branch.includes('..')||branch.includes('//')||!SHA.test(target||''))return null;
+        typeof globalStop?.readTeacherStop!=='function'||!BRANCH.test(branch||'')||branch.includes('..')||branch.includes('//')||!SHA.test(target||''))return null;
+      // No owner-control service, unavailable state or STOP means denial.
+      // No direct production DB binding and no fallback to Preview STOP alone.
+      const owner=await globalStop.readTeacherStop();
+      if(owner?.schema!=='mel.teacher.global-stop/v1'||owner.allowed!==true||
+        !Number.isSafeInteger(owner.owner_control_version)||owner.owner_control_version<=0||!HEX.test(owner.revision||''))return null;
       // Each admission check starts on the primary; replica reads, cached
       // decisions and fallback to a previous ACTIVE event are forbidden.
       const session=db.withSession('first-primary');
@@ -26,6 +31,7 @@ export function createTeacherPreviewAuthority({env={},now=Date.now}={}) {
       const t=now();
       if(!Number.isSafeInteger(t)||!row||row.state!=='ACTIVE'||!Number.isSafeInteger(row.seq)||row.seq<=0||
         row.repository!==repository||row.branch!==branch||row.target_sha!==target||
+        row.owner_control_version!==owner.owner_control_version||row.owner_control_revision!==owner.revision||
         !ID.test(row.request_id||'')||!HEX.test(row.request_sha256||'')||
         !Number.isSafeInteger(row.admitted_at)||!Number.isSafeInteger(row.expires_at)||row.admitted_at<=0||
         t<row.admitted_at||t>=row.expires_at||row.expires_at-row.admitted_at>MAX_AGE)return null;

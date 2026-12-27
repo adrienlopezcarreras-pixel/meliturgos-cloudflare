@@ -28,10 +28,10 @@ function fixture(t){
     MEL_COMPANION_TEACHER_OAUTH_CLIENT_ID:clientId,MEL_GITHUB_REPOSITORY:repository,MEL_GITHUB_BRANCH:branch};
   const authorityDb=new DatabaseSync(':memory:');t.after(()=>authorityDb.close());
   authorityDb.exec(readFileSync(new URL('../scripts/sql/teacher-preview-authority.sql',import.meta.url),'utf8'));
-  const emitActive=()=>authorityDb.prepare("INSERT INTO teacher_preview_authority_event(state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at) VALUES('ACTIVE',?,?,?,?,?,?,?)").run(repository,branch,sha,'req-1','c'.repeat(64),Date.now(),Date.now()+60_000);
+  const emitActive=()=>authorityDb.prepare("INSERT INTO teacher_preview_authority_event(state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at,owner_control_version,owner_control_revision) VALUES('ACTIVE',?,?,?,?,?,?,?,?,?)").run(repository,branch,sha,'req-1','c'.repeat(64),Date.now(),Date.now()+60_000,1,'e'.repeat(64));
   const stop=()=>authorityDb.prepare("INSERT INTO teacher_preview_authority_event(state,admitted_at) VALUES('STOPPED',?)").run(Date.now());
   emitActive();
-  const authorityEnv={MEL_TEACHER_AUTHORITY_ENABLED:'true',MEL_TEACHER_AUTHORITY_REPOSITORY:repository,MEL_TEACHER_AUTHORITY_BRANCH:branch,MEL_TEACHER_AUTHORITY_TARGET_SHA:sha,MEL_TEACHER_AUTHORITY_DB:{withSession(mode){assert.equal(mode,'first-primary');return {prepare(sql){return {async first(){return authorityDb.prepare(sql).get()??null;}};}};}}};
+  const authorityEnv={MEL_TEACHER_AUTHORITY_ENABLED:'true',MEL_TEACHER_AUTHORITY_REPOSITORY:repository,MEL_TEACHER_AUTHORITY_BRANCH:branch,MEL_TEACHER_AUTHORITY_TARGET_SHA:sha,MEL_TEACHER_AUTHORITY_GLOBAL_STOP:{async readTeacherStop(){return {schema:'mel.teacher.global-stop/v1',allowed:true,owner_control_version:1,revision:'e'.repeat(64)};}},MEL_TEACHER_AUTHORITY_DB:{withSession(mode){assert.equal(mode,'first-primary');return {prepare(sql){return {async first(){return authorityDb.prepare(sql).get()??null;}};}};}}};
   const authority=createTeacherPreviewAuthority({env:authorityEnv});
   let active=true,approved=true,head=sha;let signatures=0,signFailure=false,stopOnSign=false;
   const expiresAt=Math.floor(Date.now()/1000)+3600;
