@@ -101,10 +101,16 @@ const NO_ASK_CHATGPT_EXTENDED = new RegExp(
   'i'
 );
 
+/** A provider-specific veto also forbids automatic advisory consultations. */
+export function ownerForbidsChatGPTConsultation(text) {
+  const value = String(text ?? '');
+  return NO_ASK_CHATGPT.test(value) || NO_ASK_CHATGPT_EXTENDED.test(value);
+}
+
 /** The owner explicitly asks MEL to consult ChatGPT (and did not forbid it). */
 export function isExplicitChatGPTConsultRequest(text) {
   const value = String(text ?? '');
-  return ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT_EXTENDED.test(value);
+  return ASK_CHATGPT.test(value) && !ownerForbidsChatGPTConsultation(value);
 }
 
 const READ_ACTIONS = new Set(['read', 'list', 'search', 'get', 'status', 'state', 'inspect', 'audit', 'describe', 'recent', 'history', 'integrity', 'open']);

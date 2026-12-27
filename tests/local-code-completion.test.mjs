@@ -55,3 +55,12 @@ for(const interactive of [false,true]){
     assert.deepEqual(await codeReceipt(complete,interactive,{ok:true,timed_out:false,action:'system.exec'}),{ok:true,text:'code result',model:'pc:'+LOCAL_PC_CODER_MODEL});
   });
 }
+
+test('pinned Code requires the exact native terminal marker, not a normalized alias',async()=>{
+  for(const interactive of [false,true]){
+    for(const done_reason of ['STOP','Stop',' stop','stop ','\tstop\n','\u00a0stop\u00a0','stop\u0000',['stop'],true]){
+      assert.deepEqual(await codeReceipt({done:true,done_reason},interactive),{ok:false,code:'LOCAL_MODEL_INVALID_RECEIPT'},JSON.stringify({interactive,done_reason}));
+    }
+    assert.deepEqual(await codeReceipt({done:true,done_reason:'stop'},interactive),{ok:true,text:'code result',model:'pc:'+LOCAL_PC_CODER_MODEL});
+  }
+});

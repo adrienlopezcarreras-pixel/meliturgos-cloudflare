@@ -107,7 +107,9 @@ function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
         || (out.done_reason != null && typeof out.done_reason !== 'string')
         || out.error) return invalid;
     const reason = String(out.done_reason || '').trim().toLowerCase();
-    if (pinCoder && (out.done !== true || !reason)) return invalid;
+    // Match the native VIA ordinal completion contract: normalization is
+    // diagnostic only; it cannot turn a noncanonical marker into a Code success.
+    if (pinCoder && (out.done !== true || !reason || (reason === 'stop' && out.done_reason !== 'stop'))) return invalid;
     // Older background receipts supply only eval_count. A hit on num_predict
     // without an explicit stop must not certify an unfinished patch.
     const truncated = isTruncationFinishReason(reason) || (!reason && out.eval_count >= LOCAL_PREDICT);

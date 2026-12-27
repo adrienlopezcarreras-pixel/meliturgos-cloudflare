@@ -1,4 +1,5 @@
 import { plainTextIfHtml } from '../api/plain-text.js';
+import { ownerForbidsChatGPTConsultation } from '../evolution/turn-intent.js';
 
 // MEL CORE asks ChatGPT for intellectual support through a durable queue.
 // ChatGPT reaches it through the authenticated Companion/MCP capability
@@ -16,10 +17,12 @@ const SECRET = /(?:bearer\s+[a-z0-9._~+/%:=-]{12,}|\bsk-[a-z0-9_-]{16,}|\bgh[pou
 // execute. Unknown privacy or local-only state must not export a question.
 // This decision deliberately does not depend on any legacy Council predicate.
 export function shouldRequestChatGPTConsultation({
-  explicit = false, localOnly = true, privateData = true,
+  question = '', ownerTurn = '', explicit = false, localOnly = true, privateData = true,
   developmentQueued = null, executionForbidden = true, excludedScope = true,
   unusableAnswer = false, failedTool = false, uncertain = false, actionWithoutAnswer = false,
 } = {}) {
+  // A retry can use a previous question. The current owner turn still has veto authority.
+  if (ownerForbidsChatGPTConsultation(ownerTurn) || ownerForbidsChatGPTConsultation(question)) return false;
   if (localOnly !== false || privateData !== false || developmentQueued || excludedScope !== false) return false;
   if (explicit === true) return true;
   if (executionForbidden !== false) return false;
