@@ -390,3 +390,13 @@ test('memory counts distinguish absent or malformed evidence from verified zero;
  for(const delta of [{observed:false},{unchanged:false},{controls:[control,control]},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[]}])
   assert.equal(localMemoryPortableReceipt({...receipt,...delta}).passed,false);
 });
+
+test('terminal receipt permits only exact SQL status read with unchanged rows',async()=>{
+ const {localTerminalOperation,localTerminalReceipt}=await import('../scripts/ui-browser-checks.mjs');
+ assert.equal(localTerminalOperation('GET','/api/device/v1/status'),'TERMINAL_LOCAL_READ');
+ for(const [method,path] of [['POST','/api/device/v1/status'],['GET','/api/device/v1/status?x=1'],['GET','/api/device/v1/pair-code']])assert.equal(localTerminalOperation(method,path),null);
+ const read={method:'GET',path:'/api/device/v1/status',operation_class:'TERMINAL_LOCAL_READ',status:200};
+ const valid={controls:[{id:'terminalRefresh',tag:'BUTTON',panel:'terminal',disabled:false}],clicked:true,observed:true,unchanged:true,traffic:[read],completed:[read]};
+ assert.equal(localTerminalReceipt(valid).passed,true);
+ for(const patch of [{unchanged:false},{observed:false},{traffic:[read,read]},{traffic:[read,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:[{...read,status:503}]},{controls:[]}])assert.equal(localTerminalReceipt({...valid,...patch}).passed,false);
+});

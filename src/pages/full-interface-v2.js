@@ -2813,11 +2813,13 @@ qs('#computerScreen').onclick=async e=>{
 async function loadTerminal(){
   try{
     const d=await jfetch('/api/device/v1/status');
-    const devices=Array.isArray(d.devices)?d.devices:[];
+    if(d?.ok!==true||!Array.isArray(d.devices))throw Error('TERMINAL_STATUS_UNVERIFIED');
+    const devices=d.devices,active=devices.filter(x=>x.revoked===false);
+    const online=x=>x.revoked===false&&x.online===true;
     const state=qs('#terminalState');
-    state.textContent=devices.some(x=>x.online)?'EN LIGNE':devices.length?'APPAIRÉ':'EN ATTENTE';
-    state.className='tag '+(devices.some(x=>x.online)?'good':'warn');
-    qs('#terminalDevices').innerHTML=devices.length?devices.map(x=>'<div class="skill"><div class="skill-head"><div><strong>'+esc(x.status?.name||x.device_id)+'</strong><div class="muted">'+esc(x.device_id)+' · '+esc(x.model)+'</div></div><span class="tag '+(x.online?'good':'warn')+'">'+(x.online?'EN LIGNE':'HORS LIGNE')+'</span></div><div class="status-row"><span>Firmware</span><strong>'+esc(x.status?.firmware||'—')+'</strong></div><div class="status-row"><span>Protocole</span><strong>'+esc(x.status?.protocol_version||'—')+'</strong></div><div class="status-row"><span>Batterie</span><strong>'+(x.status?.battery==null?'—':esc(x.status.battery)+'%')+'</strong></div><div class="status-row"><span>Wi-Fi RSSI</span><strong>'+(x.status?.wifi_rssi==null?'—':esc(x.status.wifi_rssi)+' dBm')+'</strong></div><div class="status-row"><span>Dernier contact</span><strong>'+esc(fmtSeen(x.last_seen_at))+'</strong></div></div>').join(''):'<div class="muted">Aucun terminal appairé.</div>';
+    state.textContent=active.some(online)?'EN LIGNE':active.length?'APPAIRÉ':devices.length?'AUCUN TERMINAL ACTIF':'EN ATTENTE';
+    state.className='tag '+(active.some(online)?'good':'warn');
+    qs('#terminalDevices').innerHTML=devices.length?devices.map(x=>'<div class="skill"><div class="skill-head"><div><strong>'+esc(x.status?.name||x.device_id)+'</strong><div class="muted">'+esc(x.device_id)+' · '+esc(x.model)+'</div></div><span class="tag '+(online(x)?'good':'warn')+'">'+(x.revoked===true?'RÉVOQUÉ':online(x)?'EN LIGNE':'HORS LIGNE')+'</span></div><div class="status-row"><span>Firmware</span><strong>'+esc(x.status?.firmware||'—')+'</strong></div><div class="status-row"><span>Protocole</span><strong>'+esc(x.status?.protocol_version||'—')+'</strong></div><div class="status-row"><span>Batterie</span><strong>'+(x.status?.battery==null?'—':esc(x.status.battery)+'%')+'</strong></div><div class="status-row"><span>Wi-Fi RSSI</span><strong>'+(x.status?.wifi_rssi==null?'—':esc(x.status.wifi_rssi)+' dBm')+'</strong></div><div class="status-row"><span>Dernier contact</span><strong>'+esc(fmtSeen(x.last_seen_at))+'</strong></div></div>').join(''):'<div class="muted">Aucun terminal appairé.</div>';
     (qs('#terminalOut')||{}).textContent=JSON.stringify(d,null,2);
     return d;
   }catch(e){
