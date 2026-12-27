@@ -187,3 +187,20 @@ test('advisory consultation is independent of Council and fails closed for priva
   assert.equal(shouldRequestChatGPTConsultation({...ordinary,explicit:true,executionForbidden:true}),true);
   assert.equal(shouldRequestChatGPTConsultation({...ordinary,uncertain:'yes'}),false);
 });
+
+test('opaque Companion bearer tokens are fully redacted from consultation question, context, answer and archive',async t=>{
+  const f=fixture(t);
+  await archiveFixture(f.DB);
+  const svc=f.svc();
+  const synthetic=['github%3A123456789:fixture-grant:fixture-secret','abcdefghijklmnop:fixture-grant:fixture-secret'];
+  const sample=synthetic.map(token=>'Bearer '+token).join(' ; ');
+  const q=await svc.request({question:'question '+sample,context:'context '+sample,conversationId:'c1'});
+  await svc.answer({id:q.id,answer:'answer '+sample});
+  await svc.archiveAnswered({conversationId:'c1'});
+  const row=await f.DB.prepare('SELECT question,context,answer FROM chatgpt_consultations WHERE id=?').bind(q.id).first();
+  const archived=await f.DB.prepare('SELECT content FROM archive_messages').first();
+  for(const field of [...Object.values(row),archived.content]){
+    assert.doesNotMatch(field,/fixture-grant|fixture-secret|github%3A123456789|abcdefghijklmnop/);
+    assert.match(field,/\[REDACTED\]/);
+  }
+});

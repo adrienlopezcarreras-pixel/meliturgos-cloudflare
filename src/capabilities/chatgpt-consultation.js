@@ -10,7 +10,7 @@ const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_QUESTION = 8000;
 const MAX_CONTEXT = 6000;
 const MAX_ANSWER = 12000;
-const SECRET = /(?:bearer\s+[a-z0-9._~+/=-]{12,}|\bsk-[a-z0-9_-]{16,}|\bgh[pousr]_[a-z0-9]{20,}|\b(?:api[_ -]?key|password|mot\s+de\s+passe|secret|token)\s*[=:]\s*\S+)/gi;
+const SECRET = /(?:bearer\s+[a-z0-9._~+/%:=-]{12,}|\bsk-[a-z0-9_-]{16,}|\bgh[pousr]_[a-z0-9]{20,}|\b(?:api[_ -]?key|password|mot\s+de\s+passe|secret|token)\s*[=:]\s*\S+)/gi;
 
 // An advisory consultation is not a model fallback, a vote, or authority to
 // execute. Unknown privacy or local-only state must not export a question.
