@@ -15,7 +15,7 @@ async function fixture(t) {
   await db.prepare('INSERT INTO computer_devices VALUES(?,?,?,?,?,?,0,0,?,?)').bind('pc','h','PC','windows','[]','["powershell"]',clock,JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,engine_heartbeat_at:clock})).run();
   await assertPermissionGrant(env,{owner:'fixture-owner',scope:'companion:powershell',resource:'pc',deviceId:'pc'},clock);
   await db.prepare("INSERT INTO permission_grants(grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,idempotency_key,request_hash) VALUES(?,?,?,?,?,'ACTIVE',?,?,?,?,?)").bind(grantId,'fixture-owner','companion:powershell','pc','pc','fixture-owner',clock,clock+600000,'fixture-idempotency','fixture-hash').run();
-  const receipt=JSON.stringify({outputs:[{exit_code:0,stdout:JSON.stringify({action:'local.model.chat',model:LOCAL_PC_CODER_MODEL,text_b64:Buffer.from('Réponse complète.').toString('base64')})}]});
+  const receipt=JSON.stringify({outputs:[{exit_code:0,stdout:JSON.stringify({action:'local.model.chat',model:LOCAL_PC_CODER_MODEL,done:true,done_reason:'stop',text_b64:Buffer.from('Réponse complète.').toString('base64')})}]});
   const succeed=()=>db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE status='PENDING'").bind(receipt).run();
   return {db,env,now:()=>clock,advance:ms=>{clock+=ms;},receipt,succeed};
 }

@@ -2688,6 +2688,8 @@ export async function handleNativeChat(request, env, options = {}) {
     const consultations = createChatGPTConsultationService({ db: env.DB, owner: String(env.MELITURGOS_USER) });
     const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
     const consultationAllowed = shouldRequestChatGPTConsultation({
+      question:activeTaskText,
+      ownerTurn:text,
       explicit:explicitConsult,
       localOnly:localRequired || professorCodeChat,
       privateData:privateConnectedDataRequest(activeTaskText),

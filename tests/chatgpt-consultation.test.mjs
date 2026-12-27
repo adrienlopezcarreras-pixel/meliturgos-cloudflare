@@ -204,3 +204,49 @@ test('opaque Companion bearer tokens are fully redacted from consultation questi
     assert.match(field,/\[REDACTED\]/);
   }
 });
+
+
+test('provider-specific veto overrides every automatic advisory trigger and contradictory explicit flag', () => {
+  const ordinary={localOnly:false,privateData:false,excludedScope:false,executionForbidden:false};
+  for(const question of [
+    'Ne demande surtout pas à ChatGPT.',
+    'Ne consulte absolument jamais ChatGPT.',
+    'N’interroge vraiment plus ChatGPT.',
+    'Je ne veux pas que tu demandes à ChatGPT.',
+    'Je ne souhaite vraiment pas que tu consultes ChatGPT.',
+    'Ne demande à ChatGPT aucun avis.',
+    'Sans consulter ChatGPT, réponds seul.',
+  ]) {
+    for(const trigger of ['explicit','uncertain','failedTool','unusableAnswer','actionWithoutAnswer'])
+      assert.equal(shouldRequestChatGPTConsultation({...ordinary,question,[trigger]:true}),false,question+' '+trigger);
+  }
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,question:'Demande à ChatGPT son avis.',explicit:true}),true);
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,question:'Je ne comprends pas le résultat.',uncertain:true}),true);
+});
+
+import {inferNegativeFeedbackCouncilRecovery} from '../src/api/native-chat-intents.js';
+import {isExplicitChatGPTConsultRequest} from '../src/evolution/turn-intent.js';
+
+test('a current feedback veto prevents consultation of a previous task, including explicit requests', async t=>{
+  const f=fixture(t), svc=f.svc();
+  const ordinary={localOnly:false,privateData:false,excludedScope:false,executionForbidden:false};
+  for(const original of ['Demande à ChatGPT son avis.', 'Explique le résultat.']){
+    for(const text of ['Ça ne marche pas. Ne demande surtout pas à ChatGPT.',
+      'Réessaie, sans consulter ChatGPT.',
+      'Corrige, je ne veux pas que tu demandes à ChatGPT.']){
+      const recovery=inferNegativeFeedbackCouncilRecovery(text,[
+        {role:'user',content:original},{role:'assistant',content:'Résultat incertain.'}
+      ]);
+      assert.equal(recovery?.original_request,original);
+      const activeTaskText=recovery.original_request||text;
+      const decision=shouldRequestChatGPTConsultation({...ordinary,question:activeTaskText,ownerTurn:text,
+        explicit:isExplicitChatGPTConsultRequest(activeTaskText),uncertain:true});
+      if(decision) await svc.request({question:activeTaskText,conversationId:'c1'});
+      assert.equal(decision,false,text);
+    }
+  }
+  assert.equal((await svc.list()).consultations.length,0);
+  assert.equal((await f.DB.prepare('SELECT COUNT(*) AS n FROM chatgpt_consultations').first()).n,0);
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,question:'Demande à ChatGPT son avis.',ownerTurn:'Réessaie.',explicit:true}),true);
+  assert.equal(shouldRequestChatGPTConsultation({...ordinary,question:'Ne demande surtout pas à ChatGPT.',ownerTurn:'Réessaie.',uncertain:true}),false);
+});
