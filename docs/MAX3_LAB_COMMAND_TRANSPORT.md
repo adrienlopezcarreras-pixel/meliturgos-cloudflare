@@ -91,3 +91,13 @@ le reçu HTTP native ; il exige un marqueur séparé du redémarrage.
 Aucun modèle réel ni clé de production n'est utilisé. Le bootstrap
 signé, la création indépendante des associations et l'activation
 restent distincts et non réalisés.
+
+Le point de composition natif ouvre maintenant lui-même la base
+persistante préprovisionnée et en possède le handle jusqu'au STOP,
+y compris en cas d'échec au démarrage ou de révocation. Il refuse
+un adaptateur SQL injecté ou un callback d'admission fourni par
+l'appelant. Le test intercomptes utilise deux connexions à la même
+base persistante, dont celle contrôlée par ce point de composition.
+Les triggers de nonces refusent aussi INSERT OR REPLACE. L'ouverture
+d'une base étrangère ou d'une base vide sans admission ne démarre
+pas de listener. Ce raccordement ne démarre pas le Worker de production.

@@ -87,6 +87,7 @@ test('canonical synthetic mission claim, receipt and nonce survive actual databa
       assert.equal(await claim(nonceFields),true);
       await assert.rejects(db.prepare('DELETE FROM max3_lab_command_nonces').run(),/NONCE_APPEND_ONLY/);
       await assert.rejects(db.prepare('UPDATE max3_lab_command_nonces SET issued_at=1').run(),/NONCE_APPEND_ONLY/);
+      await assert.rejects(db.prepare('INSERT OR REPLACE INTO max3_lab_command_nonces SELECT lab_id,pairing_id,device_id,source_sha,key_id,nonce,1 FROM max3_lab_command_nonces').run(),/NONCE_APPEND_ONLY/);
       await db.prepare('UPDATE max3_lab_command_admission SET enabled=0').run();
     },'MEL-LIFE-01',a.db);
     a.close();a=await openLabCommandDatabase(o);

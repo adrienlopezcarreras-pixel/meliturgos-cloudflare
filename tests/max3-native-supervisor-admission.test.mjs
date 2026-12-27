@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,randomBytes,sign} from 'node:crypto';
 import {createServer} from 'node:net';
+import {mkdtempSync,mkdirSync,rmSync,realpathSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
+import {configuration} from './max3-command-fixture.mjs';
 import {nativeAdmissionScope,nativeAdmissionTranscript,nativeAdmissionConfirmation,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-native-proof',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
@@ -23,7 +28,30 @@ test('proof binds exact source, pairing, key generation and one nonce to the pin
  assert.equal(verifyNativeAdmissionProof({...options,nonce,signature,publicKeySha256:'f'.repeat(64)}),false);
  assert.throws(()=>createNativeSupervisorAdmission({...options,publicKeySha256:'f'.repeat(64)}),/PIN_MISMATCH/);
  assert.throws(()=>createNativeSupervisorAdmission({...options,binding:{...binding,key_id:'0'.repeat(32)}}),/SCOPE_INVALID/);
- assert.throws(()=>createAuthenticatedNativeLabCommandListener({...options,supervisorAdmitted:()=>true}),/ARGUMENT_INVALID/);
+ assert.throws(()=>createAuthenticatedNativeLabCommandListener({...options,databasePath:'unused',supervisorAdmitted:()=>true}),/ARGUMENT_INVALID/);
+ assert.throws(()=>createAuthenticatedNativeLabCommandListener({...options,databasePath:'unused',db:{prepare(){throw Error('must not use foreign database');}}}),/ARGUMENT_INVALID/);
+});
+test('native listener owns an exact persistent database and refuses startup without independent admission',async t=>{
+ const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-native-db-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
+ const scope={...binding,lab_id:randomBytes(32).toString('hex')};
+ const databasePath=join(dir,'max3-lab-command.sqlite');
+ const dbOptions={databasePath,labId:scope.lab_id,sourceSha:scope.source_sha};
+ const args={...options,binding:scope,databasePath,secret:'e'.repeat(64),configuration};
+ await assert.rejects(createAuthenticatedNativeLabCommandListener(args),{code:'ENOENT'});
+ await provisionLabCommandDatabase(dbOptions);
+ const before=readFileSync(databasePath);
+ await assert.rejects(createAuthenticatedNativeLabCommandListener({...args,binding:{...scope,lab_id:'f'.repeat(64)}}),/IDENTITY_MISMATCH/);
+ const listener=await createAuthenticatedNativeLabCommandListener(args);
+ try{
+  await assert.rejects(listener.start(),/NOT_ADMITTED/);
+  await assert.rejects(listener.start(),/ONE_SHOT/);
+ }finally{await listener.stop();}
+ assert.deepEqual(readFileSync(databasePath),before);
+ const reopened=await openLabCommandDatabase(dbOptions);
+ try{assert.equal(await reopened.db.prepare('SELECT COUNT(*) n FROM max3_lab_command_admission').first('n'),0);}
+ finally{reopened.close();}
 });
 test('native verifier refuses off Windows and has no fallback', {skip:process.platform==='win32'},async()=>{
  const check=createNativeSupervisorAdmission(options);

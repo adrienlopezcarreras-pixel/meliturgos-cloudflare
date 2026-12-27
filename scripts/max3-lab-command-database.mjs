@@ -144,7 +144,7 @@ export async function provisionLabCommandDatabase(options={}){
     guard(false);
     const sqlite=new DatabaseSync(file,{allowExtension:false});
     try{
-      sqlite.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=250');
+      sqlite.exec('PRAGMA trusted_schema=OFF; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=250');
       sqlite.exec('BEGIN IMMEDIATE');
       try{
         guard(true);
@@ -184,7 +184,7 @@ export async function openLabCommandDatabase(options={}){
   const sqlite=new DatabaseSync(file,{allowExtension:false});
   let closed=false,pinnedMigrations;
   try{
-    sqlite.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=250');
+    sqlite.exec('PRAGMA trusted_schema=OFF; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=250');
     const check=()=>{
       guard(true);
       const records=migrations(sqlite);

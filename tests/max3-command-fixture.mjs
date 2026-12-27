@@ -66,7 +66,7 @@ export const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-lo
 export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
-  const listener=open({binding,secret,db,configuration});
+  const listener=await open({binding,secret,db,configuration});
   try{
    await listener.start();
    async function send(method,path,bytes=new Uint8Array(),revoked=false){
@@ -117,7 +117,8 @@ export async function exercisePersistentCommandHttp(binding,open){
   const options={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
   await provisionLabCommandDatabase(options);
   active=await openLabCommandDatabase(options);
-  await exerciseCommandHttp(binding,open,'MEL-LIFE-01',active.db);
+  const optionsPath=options.databasePath;
+  await exerciseCommandHttp(binding,options=>open(options,optionsPath),'MEL-LIFE-01',active.db);
   active.close();active=await openLabCommandDatabase(options);
   assert.equal(await active.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
   assert.equal(await active.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);
@@ -129,7 +130,7 @@ export async function exercisePersistentCommandHttp(binding,open){
 }
 
 export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
- return exercisePersistentCommandHttp(binding, options=>createAuthenticatedNativeLabCommandListener({
-   ...options,publicKeyPem,publicKeySha256
+ return exercisePersistentCommandHttp(binding, ({db,...options},databasePath)=>createAuthenticatedNativeLabCommandListener({
+   ...options,databasePath,publicKeyPem,publicKeySha256
  }));
 }
