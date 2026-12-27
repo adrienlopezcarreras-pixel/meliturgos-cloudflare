@@ -269,6 +269,56 @@ public static class CompanionExecutionContextSmoke
         Console.WriteLine("MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK");
     }
 
+    // Genuine distributed engine plus genuine native supervisor. Only the
+    // hosted worker's model endpoint and fixture approval are synthetic.
+    static void CheckActualEngineCompletion(CompanionExecutionContext context, string parent,
+        System.Security.Principal.SecurityIdentifier current, System.Security.Principal.SecurityIdentifier other,
+        string worker, string labId, string pairingId, string deviceId, string sourceSha, string keyId,
+        string psHash, string scriptHash, string authHash, string httpHash, string bootstrapHash)
+    {
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        byte[] scope;
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            scope=sha.ComputeHash(System.Text.Encoding.ASCII.GetBytes(json.Serialize(new[]{
+                "mel.max3.native-admission/v1",labId,pairingId,deviceId,sourceSha,keyId})));
+        string hex=BitConverter.ToString(scope).Replace("-","").ToLowerInvariant();
+        var parameters=new System.Security.Cryptography.CngKeyCreationParameters{
+            Provider=System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=System.Security.Cryptography.CngExportPolicies.None,
+            KeyUsage=System.Security.Cryptography.CngKeyUsages.Signing};
+        parameters.Parameters.Add(new System.Security.Cryptography.CngProperty("Length",BitConverter.GetBytes(3072),
+            System.Security.Cryptography.CngPropertyOptions.None));
+        using(var key=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,
+            "MEL-MAX3-LAB-ADMISSION-"+hex,parameters)){
+            try{
+                using(var signer=new System.Security.Cryptography.RSACng(key))
+                using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+                using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash))
+                using(var listener=new CompanionLabNativeSupervisor(job,hex,worker,100000)){
+                    listener.Start();
+                    var pub=signer.ExportParameters(false);
+                    var record=new {
+                        binding=new {lab_id=labId,pairing_id=pairingId,device_id=deviceId,source_sha=sourceSha,key_id=keyId},
+                        modulus=Convert.ToBase64String(pub.Modulus), exponent=Convert.ToBase64String(pub.Exponent), scope=hex
+                    };
+                    string ready=Path.Combine(parent,"native-actual-engine-public.json");
+                    File.WriteAllText(ready+".tmp",json.Serialize(record));
+                    File.Move(ready+".tmp",ready);
+                    Check(shell.WaitForExit(90000),"actual engine positive run timed out");
+                    Check(shell.ExitCode()==0,"actual engine positive run exit "+shell.ExitCode());
+                    var stopClock=System.Diagnostics.Stopwatch.StartNew();
+                    while(!listener.StopConfirmed && stopClock.ElapsedMilliseconds<18000) Thread.Sleep(50);
+                    Check(listener.StopConfirmed && !job.IsExactEngineAdmissionLive(),"actual engine native stop unconfirmed");
+                    listener.StopAndConfirm();
+                    string journal=Path.Combine(context.DataDirectory,"max3-lab-mimo-result.bin");
+                    Check(File.Exists(journal+".lane-lock") && !File.Exists(journal) && !File.Exists(journal+".lab-intent"),
+                        "actual engine did not reconcile the result journal");
+                    Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK");
+                }
+            }finally{key.Delete();}
+        }
+    }
+
     static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other, string worker)
     {
         var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
@@ -609,10 +659,11 @@ public static class CompanionExecutionContextSmoke
                 File.SetAccessControl(path,PrivateFileAcl(current));
             }
             string labId=new string('a',64), pairingId=new string('b',32), deviceId="max3-lab-fixture",
-                sourceSha=new string('c',40), keyId=new string('d',32), mimoDigest=new string('e',64);
+                sourceSha=new string('c',40), keyId=new string('d',32), mimoDigest=new string('a',64);
             byte[] transportKey=new byte[32], encrypted;
             string keySha;
-            using(var rng=System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(transportKey);
+            // Public synthetic test key, shared only with the disposable hosted worker.
+            for(int i=0;i<transportKey.Length;i++) transportKey[i]=0xe5;
             using(var hash=System.Security.Cryptography.SHA256.Create()) {
                 keySha=BitConverter.ToString(hash.ComputeHash(transportKey)).Replace("-","").ToLowerInvariant();
                 byte[] entropy=hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(String.Join("|",new[]{
@@ -707,6 +758,13 @@ public static class CompanionExecutionContextSmoke
             Check(File.ReadAllText(bootstrapPath)==envelope,"run-once left bootstrap unchanged");
             File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
             Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK");
+            File.WriteAllText(context.ConfigPath,enabledConfig,new System.Text.UTF8Encoding(false));
+            try {
+                CheckActualEngineCompletion(context,parent,current,other,worker,labId,pairingId,deviceId,
+                    sourceSha,keyId,psHash,scriptHash,authHash,httpHash,bootstrapHash);
+                Check(File.ReadAllText(bootstrapPath)==envelope,"positive run left bootstrap unchanged");
+            } finally { File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false)); }
+
 
 
             Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
@@ -722,8 +780,8 @@ public static class CompanionExecutionContextSmoke
     }
 
     // Called only by the hosted-runner harness. Both SIDs are real disposable
-    // local users, not the administrator running CI. The fixture never launches
-    // the supervisor, PowerShell engine or an installed Companion.
+    // local users, not the administrator running CI. The child-job phase
+    // exercises the native supervisor and staged engine only, never an installed Companion.
     static void NativeStorageAccountFixture(string[] args)
     {
         Check((args.Length == 5 || args.Length == 6 && args[1]=="child-job") && Environment.OSVersion.Platform == PlatformID.Win32NT, "native storage fixture arguments");

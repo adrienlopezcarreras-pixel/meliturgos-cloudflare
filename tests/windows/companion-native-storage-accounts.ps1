@@ -32,7 +32,8 @@ function New-StorageFixtureAcl([bool]$isWork) {
 function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string]$decision) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
   $psi.FileName=(Join-Path $base 'node.exe')
-  $psi.Arguments=('"'+(Join-Path $base 'tests/windows/companion-native-admission-worker.mjs')+'" "'+(Join-Path $work 'native-admission-public.json')+'" '+$decision)
+  $publicRecord=if($decision -ceq 'engine') {'native-actual-engine-public.json'} else {'native-admission-public.json'}
+  $psi.Arguments=('"'+(Join-Path $base 'tests/windows/companion-native-admission-worker.mjs')+'" "'+(Join-Path $work $publicRecord)+'" '+$decision)
   $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
   $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
   $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
@@ -42,9 +43,10 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
     $probe=[Diagnostics.Process]::Start($psi)
     Write-Output ('MAX3_NATIVE_ADMISSION_PROFILE_START_MS '+$decision+' '+$profileClock.ElapsedMilliseconds)
     $outTask=$probe.StandardOutput.ReadToEndAsync();$errTask=$probe.StandardError.ReadToEndAsync()
-    if (-not $probe.WaitForExit(8000)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
+    $peerTimeout=if($decision -ceq 'engine'){220000}else{12000}
+    if (-not $probe.WaitForExit($peerTimeout)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
-    $marker=if ($decision -ceq 'admitted') {'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK'} else {'MAX3_NATIVE_ADMISSION_PEER_REFUSED'}
+    $marker=if ($decision -ceq 'admitted') {'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK'} elseif($decision -ceq 'engine'){'MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK'} else {'MAX3_NATIVE_ADMISSION_PEER_REFUSED'}
     if ($probe.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+$marker+'\s*$')) {
       throw ('MAX3_NATIVE_ADMISSION_PEER_FAILED '+$decision+' '+$stderr.Substring(0,[Math]::Min(1200,$stderr.Length)))
     }
@@ -110,6 +112,9 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       Write-Output ('MAX3_NATIVE_ADMISSION_PEERS_ELAPSED_MS '+$peerClock.ElapsedMilliseconds)
       if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_RECEIPT' }
       [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
+      # Warm the already qualified worker identity before the native engine
+      # starts its fixed readiness window; worker waits for the public CNG record.
+      Invoke-AdmissionProbe $worker $workerPassword 'engine'
     }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
@@ -121,7 +126,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {
-      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK','MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK','MAX3_NATIVE_SUPERVISOR_EXIT_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_DEADLINE_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK','MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK','MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK','MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK','MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK','MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK','MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK','MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK','MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK','MAX3_NATIVE_SUPERVISOR_EXIT_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_DEADLINE_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK','MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK','MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK','MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK','MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK','MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK','MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK','MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK','MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
         if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
         Write-Output $required
       }

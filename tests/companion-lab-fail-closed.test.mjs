@@ -525,3 +525,20 @@ test('actual one-shot laboratory engine imports only pinned runtime functions an
   assert.ok(fixture.includes('unsigned authority could not create durable intent'));
   assert.ok(harness.includes('MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK'));
 });
+
+test('hosted positive fixture requires the distributed engine, native stop, journal reconciliation and independent worker receipt',async()=>{
+  const cs=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  const ps=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  const runner=await readFile(new URL('./windows/companion-native-admission-worker.mjs',import.meta.url),'utf8');
+  const js=await readFile(new URL('./max3-command-fixture.mjs',import.meta.url),'utf8');
+  const engine=cs.slice(cs.indexOf('static void CheckActualEngineCompletion'),cs.indexOf('static void InspectChildJobFixture'));
+  for(const marker of ['job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)','CompanionLabNativeSupervisor(job,hex,worker,100000)','shell.ExitCode()==0','listener.StopConfirmed && !job.IsExactEngineAdmissionLive()','!File.Exists(journal+".lab-intent")','MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK'])assert.ok(engine.includes(marker),marker);
+  const fixture=js.slice(js.indexOf('export async function exerciseActualEngine'),js.indexOf('// Hosted/local fixture only: reserve'));
+  for(const marker of ['createPinnedLabCommandWorker','await worker.whenStopped()','timedOut,false','assert.equal(chatCalls,1)','await worker.receipt()','await assertRevokedPortClosed()','MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK'])assert.ok(fixture.includes(marker),marker);
+  assert.doesNotMatch(fixture,/exerciseCommandHttp\(|makeLabCommandRequest\(|UPDATE computer_commands|dispatchAuthorized/);
+  assert.match(runner,/await exerciseActualEngine\(record.binding,publicKeyPem,publicKeySha256\)/);
+  assert.match(ps,/Invoke-AdmissionProbe \$worker \$workerPassword 'engine'/);
+  assert.match(ps,/MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK/);
+  assert.match(ps,/MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK/);
+  assert.match(ps,/RUNNER_ENVIRONMENT -cne 'github-hosted'/);
+});
