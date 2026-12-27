@@ -7,7 +7,7 @@ import { requestIndependentTeacherReview } from './independent-teacher-exchange.
 // from pinned remote Git blobs. No caller-supplied verdict is consumed.
 export async function qualifyIndependentTeacher({env,job,requested,candidate,signal,fetchImpl}={}) {
   signal?.throwIfAborted();
-  const verified=await inspectIndependentTeacherCandidate({env,job,requested,candidate,fetchImpl});
+  const verified=await inspectIndependentTeacherCandidate({env,job,requested,candidate,fetchImpl,signal});
   signal?.throwIfAborted();
   const request=createTeacherReviewRequest({
     goal:'Independent technical review of the pinned candidate',

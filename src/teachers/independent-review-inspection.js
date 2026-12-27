@@ -25,7 +25,8 @@ async function verifiedBlob(file) {
  * The configured candidate's exact remote SHA and actual Git blobs must
  * match. No inference, source changes, development grant or release occurs.
  */
-export async function inspectIndependentTeacherCandidate({ env = {}, job, requested, candidate, fetchImpl = fetch } = {}) {
+export async function inspectIndependentTeacherCandidate({ env = {}, job, requested, candidate, fetchImpl = fetch, signal: callerSignal } = {}) {
+  callerSignal?.throwIfAborted();
   const repository = String(env.MEL_GITHUB_REPOSITORY || 'adrienlopezcarreras-pixel/meliturgos-cloudflare');
   const branch = String(env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy').trim();
   const teacherBranch = String(env.MEL_TEACHER_BRANCH || branch).trim();
@@ -47,10 +48,23 @@ export async function inspectIndependentTeacherCandidate({ env = {}, job, reques
     REVIEW_PATH.test(path) && !path.includes('..') && !path.includes('//')) &&
     new Set(paths).size === paths.length, 'TEACHER_INSPECTION_PATHS_INVALID', 422);
 
-  const signal = AbortSignal.timeout(30_000);
+  const timeout = AbortSignal.timeout(30_000);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
   const reader = createGitHubCodeReader({ repository, branch, pinnedSha: sha,
     token: String(env.MEL_GITHUB_TOKEN || ''),
-    fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal }),
+    fetchImpl: async (url, init = {}) => {
+      // The reader can fall back to another URL after a failed fetch. A STOP
+      // must prohibit that fallback as well as later pinned reads.
+      signal.throwIfAborted();
+      try {
+        const response = await fetchImpl(url, { ...init, signal });
+        signal.throwIfAborted();
+        return response;
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      }
+    },
   });
   const checkHead = async () => {
     signal.throwIfAborted();
@@ -66,6 +80,7 @@ export async function inspectIndependentTeacherCandidate({ env = {}, job, reques
     const file = await reader.read(path);
     signal.throwIfAborted();
     const blob = await verifiedBlob(file);
+    signal.throwIfAborted();
     requireValue(file.path === path && file.branch === branch && file.repository === repository && blob,
       'TEACHER_INSPECTION_BLOB_UNVERIFIED', 409);
     evidence.push({ kind: 'CODE_READ', path, sha: blob.sha, bytes: blob.bytes,
