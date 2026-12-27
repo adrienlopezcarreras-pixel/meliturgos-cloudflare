@@ -103,3 +103,21 @@ test('pointer document proof requires changed stable loader, exact search and de
  assert.equal(await observePointerDocument(context(['new','new'],false),previous,href,marker),false);
  assert.equal(await observePointerDocument(context([],true),'',href,marker),false);
 });
+
+import {delegatedSelectionReceipt} from '../scripts/ui-browser-checks.mjs';
+test('delegated selection binds exact mode and scope to pointer effect and rejects unknown traffic',()=>{
+ for(const control of [
+  {tag:'BUTTON',disabled:false,chatChannel:'mel',panel:'chat'},
+  {tag:'BUTTON',disabled:false,secondaryMode:'development',secondaryNav:true,view:'multi'}
+ ]){
+  const family=control.chatChannel?'chatChannel':'secondaryMode';
+  const value=control[family];
+  const valid={controls:[control],family,value,clicked:true,observed:true,traffic:[{operation_class:'HTTP_READ'}]};
+  assert.deepEqual(delegatedSelectionReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{family:'__proto__'},{value:'evil'},{controls:[control,control]},{controls:[{...control,disabled:true}]},
+   {controls:[{...control,panel:'other',secondaryNav:false}]},{clicked:false},{observed:false},{traffic:null},
+   {traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
+    assert.equal(delegatedSelectionReceipt({...valid,...delta}).passed,false);
+  }
+ }
+});

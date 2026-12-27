@@ -294,3 +294,15 @@ export function learningDisclosureReceipt({controls,clicked,opened,keyboardClose
  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
  return {control,commandRisk,passed:Boolean(control&&clicked===true&&opened===true&&keyboardClosed===true&&commandRisk===0)};
 }
+
+// Bind an actual selection to its exact delegated control, not an anonymous
+// label or any other button. These receipts certify the local interaction only.
+export function delegatedSelectionReceipt({controls,family,value,clicked,observed,traffic}={}){
+ const allowed=family==='chatChannel'?['mel','chat','all']:family==='secondaryMode'?['meeting','development']:[];
+ const matches=allowed.includes(value)&&Array.isArray(controls)
+   ?controls.filter(c=>c?.[family]===value&&c.tag==='BUTTON'&&
+      (family==='chatChannel'?c.panel==='chat':c.secondaryNav===true&&c.view==='multi')):[];
+ const control=matches.length===1&&matches[0].disabled===false?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&clicked===true&&observed===true&&commandRisk===0)};
+}

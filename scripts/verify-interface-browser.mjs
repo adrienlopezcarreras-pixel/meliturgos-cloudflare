@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -87,7 +87,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -534,7 +534,59 @@ try{
     record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed, focus restored; no command-risk request (exact registry read allowed)',JSON.stringify(receipt),passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(receipt));
    }
+   for(const mode of ['meeting','development']){
+    const start=navigationTraffic.length;
+    const opened=await pointerClick('#mobileMoreNav');
+    const clicked=opened&&await pointerClick('#mobileMoreMenu [data-open-mode="'+mode+'"]');
+    await pause(100);
+    const observed=await evaluate(`(()=>{const mode=${JSON.stringify(mode)};
+      const item=document.querySelector('#mobileMoreMenu [data-open-mode="'+mode+'"]');
+      const tab=document.querySelector('#melUnifiedTabs [data-mode="'+mode+'"]');
+      return document.querySelector('.view.active')?.dataset.panel==='multi'&&document.querySelector('#mobileMoreMenu').hidden&&
+        item?.getAttribute('aria-current')==='page'&&tab?.getAttribute('aria-selected')==='true'&&
+        !document.querySelector('[data-mode-panel="'+mode+'"]').hidden&&Boolean(document.querySelector('[data-mode-panel="'+mode+'"]').getClientRects().length)&&document.activeElement?.id==='mobileMoreNav';
+    })()`);
+    const receipt=delegatedSelectionReceipt({controls:snapshot.controls,family:'secondaryMode',value:mode,clicked,observed,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({clicked,observed,commandRisk:receipt.commandRisk});
+    record(path,'secondary-mode:'+mode,'real pointer selection','Exact mode, active menu item, matching visible panel and restored focus; no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local navigation only; no model consultation/job submitted',evidence);
+   }
    await pointerClick('#nav [data-view="chat"]');await pause(100);
+   // Filter the actual log without sending, inserting fake messages or
+   // marking CORE notices read. Verify DOM node identity and restore mode.
+   const originalChannel=await evaluate(`(()=>{const log=document.querySelector('#chatlog');
+     window.__melAuditChatNodes=[...log.children];
+     window.__melAuditCoreRead=localStorage.getItem('mel.core.read.v1');
+     return {mode:log.dataset.channelView,saved:localStorage.getItem('mel.chat.channel.v1')};
+   })()`);
+   try{
+    const order=['mel','chat','all'].filter(m=>m!==originalChannel.mode).concat(originalChannel.mode);
+    for(const mode of order){
+     const before=await evaluate("document.querySelector('#chatlog').dataset.channelView");
+     const start=navigationTraffic.length;
+     const clicked=await pointerClick('#chatChannelFilter [data-chat-channel="'+mode+'"]');
+     await pause(100);
+     const state=await evaluate(`(()=>{const mode=${JSON.stringify(mode)},log=document.querySelector('#chatlog');
+       const buttons=[...document.querySelectorAll('#chatChannelFilter [data-chat-channel]')];
+       const nodes=window.__melAuditChatNodes;
+       return {mode:log.dataset.channelView,selected:buttons.length===3&&buttons.every(b=>b.getAttribute('aria-pressed')===String(b.dataset.chatChannel===mode)&&b.getAttribute('aria-controls')==='chatlog'),
+         saved:localStorage.getItem('mel.chat.channel.v1'),readStateUnchanged:localStorage.getItem('mel.core.read.v1')===window.__melAuditCoreRead,retained:nodes.every(n=>n.parentNode===log),
+         hiddenAsExpected:nodes.filter(n=>mode!=='all'&&(mode==='mel'?!n.dataset.coreKey:!!n.dataset.coreKey)).every(n=>getComputedStyle(n).display==='none'),
+         observedNodes:nodes.length};
+     })()`);
+     const observed=before!==mode&&state.mode===mode&&state.selected&&state.saved===mode&&state.retained&&state.hiddenAsExpected&&state.readStateUnchanged;
+     const receipt=delegatedSelectionReceipt({controls:snapshot.controls,family:'chatChannel',value:mode,clicked,observed,traffic:navigationTraffic.slice(start)});
+     const evidence=JSON.stringify({before,mode,clicked,...state,commandRisk:receipt.commandRisk});
+     record(path,'chat-channel:'+mode,'real pointer selection','Exact filter/ARIA/storage, original DOM retained, no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(receipt.control,receipt.passed,'Local display filter only; no live feed or send certified',evidence);
+    }
+   }finally{
+    if(await evaluate("document.querySelector('#chatlog').dataset.channelView")!==originalChannel.mode)await pointerClick('#chatChannelFilter [data-chat-channel="'+originalChannel.mode+'"]');
+    await evaluate(`(()=>{delete window.__melAuditChatNodes;delete window.__melAuditCoreRead;
+      const saved=${JSON.stringify(originalChannel.saved)};
+      if(saved===null)localStorage.removeItem('mel.chat.channel.v1');else localStorage.setItem('mel.chat.channel.v1',saved);
+    })()`);
+   }
    await checkDraft('chatInput','#chatlog .user');
     await pointerClick('#melRoleAssistant');await pause(100);
     const codeWasInactive=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='false'");
