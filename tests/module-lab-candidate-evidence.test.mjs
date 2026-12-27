@@ -756,3 +756,19 @@ test('release does not use a replacement credential between the two independent 
   }}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'});
   assert.equal(calls,1);
 });
+
+for(const [field,changed] of [
+  ['MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MELITURGOS_USER',()=> 'other-owner'],
+  ['MODULE_LAB_RELEASE_STORE',()=>({get:async()=>null})],
+  ['MODULE_LAB_RELEASE_GITHUB_TOKEN',()=> 'revoked-token'],
+])test('activation refuses upstream context change during final evidence reread: '+field,async t=>{
+  const r=await activationFixture(t);r.put();
+  const original=r.store.get;let reads=0;
+  r.store.get=async k=>{const output=await original(k);if(++reads===2)r.env[field]=changed();return output};
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_PROOF_STALE'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+  assert.equal(r.calls.length,0);
+});
