@@ -125,3 +125,28 @@ test('bulk approval reports only exact owner and Teacher receipts, not an uncond
   assert.match(q('actionState').textContent,/2 approbation\(s\) confirmée\(s\) · 1 transmission\(s\) Teacher confirmée\(s\) · 1 en échec/);
   assert.equal(q('approveAll').disabled,false);
 });
+
+test('individual watch decision requires exact fingerprint/action/status and serializes decisions', async t=>{
+  const {JSDOM}=await import('jsdom');
+  const html=await (await watchPage()).text(),dom=new JSDOM(html,{url:'https://mel.invalid/veille',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const w=dom.window,q=id=>w.document.getElementById(id);
+  const runtime=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  w.eval(runtime.slice(0,runtime.indexOf("q('#approveAll').onclick="))+'\nwindow.readWatch=load;window.bulk=approveAll;window.decide=act;');
+  const data={ok:true,catalog:{targets:[]},state:{run_count:0},discoveries:{items:[{fingerprint:'fixture'}]}};
+  let posts=0,resolve;
+  w.fetch=async(url,opts)=>{
+    if(opts?.method!=='POST')return Response.json(data);
+    posts++;return new Promise(r=>{resolve=r});
+  };
+  await w.readWatch();
+  const button=q('proposals').querySelector('[data-act="APPROVE"]'),other=q('proposals').querySelector('[data-act="DEFER"]');
+  const pending=w.decide(button);await w.decide(other);await w.bulk();assert.equal(posts,1);
+  resolve(Response.json({ok:true,fingerprint:'different',action:'APPROVE',owner_decision:{status:'APPROVED'}}));await pending;
+  assert.match(q('actionState').textContent,/Décision non confirmée/);
+  const second=w.decide(button);
+  resolve(Response.json({ok:true,fingerprint:'fixture',action:'APPROVE',owner_decision:{status:'APPROVED'},handoff_deferred:'AUTONOMY_PAUSED'}));await second;
+  assert.match(q('actionState').textContent,/Décision confirmée.*Autonomie en pause/);
+  assert.equal(q('approveAll').disabled,false);
+  assert.equal(posts,2);
+});
