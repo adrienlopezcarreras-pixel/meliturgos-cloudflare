@@ -334,3 +334,19 @@ test('isolated memory database only binds exact fixture and bounded backfill rou
  for(const delta of [{finished:false},{stored:{...valid.stored,exact:false}},{traffic:[...traffic,write]},{traffic:[...traffic,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:completed.slice(1)},{controls:[{...control,disabled:false}]}])
   assert.equal(memoryArchiveImportReceipt({...valid,...delta}).passed,false);
 });
+
+import {roadmapDiagnosticLabel,capabilityDiagnosticLabel} from '../src/pages/professor-diagnostic-labels.js';
+test('roadmap and capability diagnostic labels are fail-closed and distinguish declared health from execution',()=>{
+ assert.equal(roadmapDiagnosticLabel({total:173,by_status:{DONE_VERIFIED:133,IN_PROGRESS:18,PLANNED:22}}),
+  'DÉCLARÉ SEULEMENT · 133/173 étapes déclarées terminées · 0 blocage(s)/échec(s) déclaré(s) · exécution non démontrée par ce contrôle.');
+ for(const summary of [null,{total:1},{total:2,by_status:{DONE_VERIFIED:1}},{total:0,by_status:{}},{total:1,by_status:{DONE_VERIFIED:'1'}}])
+  assert.match(roadmapDiagnosticLabel(summary),/^NON PROUVÉ/);
+ const id='augmentio.fanout';
+ for(const [health,label] of [['HEALTHY','SANTÉ OK'],['PROTECTED','PROTÉGÉ'],['DEGRADED','À VÉRIFIER']]){
+  assert.equal(capabilityDiagnosticLabel({capabilities:[{id,enabled:true,health}]},id),label+' · '+health+' · exécution non démontrée par ce contrôle.');
+ }
+ assert.match(capabilityDiagnosticLabel({capabilities:[{id,enabled:false,health:'HEALTHY'}]},id),/^DÉSACTIVÉ/);
+ assert.equal(capabilityDiagnosticLabel({capabilities:[]},id),'NON ENREGISTRÉ');
+ assert.match(capabilityDiagnosticLabel({capabilities:[{id},{id}]},id),/^NON PROUVÉ/);
+ assert.match(capabilityDiagnosticLabel({ok:false,capabilities:[]},id),/^NON PROUVÉ/);
+});

@@ -30,6 +30,8 @@ let memoryAuditActive=false;
 let memoryAuditVerified=false;
 let memoryAuditImportCount=0;
 let memoryAuditBackfillCount=0;
+let diagnosticCapture=false;
+const diagnosticReads=[];
 const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
@@ -60,6 +62,10 @@ try{
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
     : await worker.fetch(request,scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(diagnosticCapture&&req.method==='GET'&&['/api/gen2/roadmap','/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
+    const data=await result.clone().json();
+    diagnosticReads.push({path:req.url,status:result.status,summary:data.summary??null,capabilities:Array.isArray(data.capabilities)?data.capabilities.map(x=>({id:x.id,enabled:x.enabled,health:x.health})):null,ok:data.ok});
+   }
    requests.push({...traffic,status:result.status});
    res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
   }catch(error){requests.push({...traffic,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
@@ -817,6 +823,47 @@ try{
      filteredCount:filtered.count,finalCount:final.count,commandRisk:receipt.commandRisk});
     record(path,'roadmap:filter:'+id,'real pointer and keyboard on authenticated local roadmap','Exact IDs filtered and restored without command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(receipt.control,receipt.passed,'Local roadmap response filtering only; no durable status qualification',evidence);
+   }
+   // Real diagnostic reads: compare rendered claims to the exact response,
+   // never count registry health or declared roadmap status as execution.
+   let diagnosticsOpened=await pointerClick('#nav button[data-view="diagnostics"]');
+   if(!diagnosticsOpened){const opened=await pointerClick('#mobileMoreNav');diagnosticsOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="diagnostics"]');}
+   await pause(300);
+   for(const [id,endpoint] of [['diagRoadmap','/api/gen2/roadmap'],['diagCaps','/api/gen2/capabilities?refresh=1'],['diagAug','/api/gen2/capabilities?refresh=1']]){
+    const start=navigationTraffic.length,readStart=diagnosticReads.length;
+    diagnosticCapture=true;
+    let clicked=false;
+    try{
+     clicked=diagnosticsOpened&&await pointerClick('#'+id);
+     for(let i=0;i<200;i++){if(await evaluate("!document.querySelector('#"+id+"').disabled")&&diagnosticReads.length>readStart)break;await pause(50);}
+    }finally{diagnosticCapture=false;}
+    const responses=diagnosticReads.slice(readStart).filter(r=>r.path===endpoint);
+    const response=responses.length===1?responses[0]:null;
+    const displayed=await evaluate("document.querySelector('#"+id+"Out').textContent");
+    let matches=false,details=null;
+    if(id==='diagRoadmap'&&response?.summary){
+     const by=response.summary.by_status,total=response.summary.total,done=by?.DONE_VERIFIED||0;
+     const blocked=['BLOCKED_HUMAN','BLOCKED_EXTERNAL','FAILED','ERROR'].reduce((n,k)=>n+(by?.[k]||0),0);
+     matches=Number.isSafeInteger(total)&&total>0&&Object.values(by||{}).reduce((a,b)=>a+b,0)===total&&
+      displayed==='DÉCLARÉ SEULEMENT · '+done+'/'+total+' étapes déclarées terminées · '+blocked+' blocage(s)/échec(s) déclaré(s) · exécution non démontrée par ce contrôle.';
+     details={total,done,blocked};
+    }else if(id==='diagCaps'&&Array.isArray(response?.capabilities)){
+     const caps=response.capabilities,healthy=caps.filter(x=>x.enabled!==false&&['HEALTHY','ONLINE'].includes(String(x.health).toUpperCase())).length;
+     const protectedCount=caps.filter(x=>x.enabled!==false&&String(x.health).toUpperCase()==='PROTECTED').length;
+     const others=caps.length-healthy-protectedCount;
+     matches=caps.length>0&&displayed.startsWith('SANTÉ SEULEMENT · '+healthy+'/'+caps.length+' saines · '+protectedCount+' protégées · '+others+' à vérifier')&&displayed.endsWith('exécution non démontrée par ce contrôle.');
+     details={total:caps.length,healthy,protectedCount,others};
+    }else if(id==='diagAug'&&Array.isArray(response?.capabilities)){
+     const aug=response.capabilities.filter(x=>x.id==='augmentio.fanout');
+     if(aug.length===1){const health=aug[0].enabled===false?'DISABLED':String(aug[0].health||'UNKNOWN').toUpperCase();
+      const label=({PROTECTED:'PROTÉGÉ',HEALTHY:'SANTÉ OK',ONLINE:'SANTÉ OK',DISABLED:'DÉSACTIVÉ'})[health]||'À VÉRIFIER';
+      matches=displayed===label+' · '+health+' · exécution non démontrée par ce contrôle.';details={health};}
+     else{matches=aug.length===0?displayed==='NON ENREGISTRÉ':displayed==='NON PROUVÉ · capacité dupliquée';details={matches:aug.length};}
+    }
+    const receipt=localControlReceipt({controls:snapshot.controls,id,clicked,observed:!!response&&matches,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({clicked,reads:responses.length,status:response?.status,details,matches,commandRisk:receipt.commandRisk});
+    record(path,'diagnostic:read:'+id,'real pointer and actual authenticated local reads','Exact declared status, never execution proof',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local authenticated diagnostic read only; no capability execution certified',evidence);
    }
    // Pairing endpoint drafts only. RFC 5737 documentation addresses never
    // leave this local browser: no Android command or connection is attempted.

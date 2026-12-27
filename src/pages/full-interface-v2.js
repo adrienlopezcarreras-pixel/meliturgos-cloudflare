@@ -1,4 +1,5 @@
 import { ACTION_RECEIPT_RUNTIME } from './action-receipt-runtime.js';
+import { roadmapDiagnosticLabel, capabilityDiagnosticLabel } from './professor-diagnostic-labels.js';
 import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
@@ -320,7 +321,6 @@ async function loadCapabilitiesData(force=false){
   }
 }
 function capabilityHealthGood(x){return x?.enabled!==false&&['HEALTHY','ONLINE'].includes(String(x?.health||'').toUpperCase())}
-function capabilityFunctional(x){return x?.enabled!==false&&['HEALTHY','ONLINE','PROTECTED'].includes(String(x?.health||'').toUpperCase())}
 function capabilityUsable(x){return x?.enabled!==false&&!['UNAVAILABLE','OFFLINE','BLOCKED','DISABLED','ERROR','FAILED','FAIL','DOWN','UNHEALTHY','BROKEN'].includes(String(x?.health||'').toUpperCase())}
 function capabilityHealthMeta(skill){
   const raw=skill?.enabled===false?'DISABLED':String(skill?.health||'UNKNOWN').toUpperCase();
@@ -1242,22 +1242,18 @@ qs('#diagCaps').onclick=()=>withDiagnosticButton('#diagCaps',async()=>{
     qs('#diagCapsOut').textContent='SANTÉ SEULEMENT · '+healthy.length+'/'+caps.length+' saines · '+protectedCaps.length+' protégées · '+others.length+' à vérifier'+(others.length?' : '+others.slice(0,8).map(x=>(x.id||x.name)+'='+String(x.health||'UNKNOWN')).join(' · '):'')+' · exécution non démontrée par ce contrôle.';
   }catch(e){qs('#diagCapsOut').textContent='ÉCHEC · '+e.message}
 });
+${roadmapDiagnosticLabel.toString()}
+${capabilityDiagnosticLabel.toString()}
 qs('#diagRoadmap').onclick=()=>withDiagnosticButton('#diagRoadmap',async()=>{
   try{
-    roadmapCache=null;const d=await loadRoadmap(true),summary=d?.summary||{},by=summary?.by_status||{};
-    const blocked=Number(by.BLOCKED_HUMAN||0)+Number(by.BLOCKED_EXTERNAL||0)+Number(by.FAILED||0)+Number(by.ERROR||0);
-    const total=finiteMetric(summary.total);
-    qs('#diagRoadmapOut').textContent=total===null
-      ?'NON PROUVÉ · métriques roadmap incomplètes'
-      :blocked===0
-        ?'OPÉRATIONNEL · '+total+' étapes · aucun blocage déclaré'
-        :'BLOCAGES · '+blocked+' étape(s) bloquée(s)/en échec sur '+total;
+    roadmapCache=null;const d=await loadRoadmap(true);
+    qs('#diagRoadmapOut').textContent=roadmapDiagnosticLabel(d?.summary);
   }catch(e){qs('#diagRoadmapOut').textContent='ÉCHEC · '+e.message}
 });
 qs('#diagAug').onclick=()=>withDiagnosticButton('#diagAug',async()=>{
   try{
-    const d=await jfetch('/api/gen2/capabilities?refresh=1'),a=(d.capabilities||[]).find(x=>x.id==='augmentio.fanout');
-    qs('#diagAugOut').textContent=!a?'NON ENREGISTRÉ':capabilityFunctional(a)?'OPÉRATIONNEL · '+String(a.health||'HEALTHY'):'NON OPÉRATIONNEL · '+String(a.health||'UNKNOWN')+(a.health_detail?' · '+a.health_detail:'');
+    const d=await jfetch('/api/gen2/capabilities?refresh=1');
+    qs('#diagAugOut').textContent=capabilityDiagnosticLabel(d,'augmentio.fanout');
   }catch(e){qs('#diagAugOut').textContent='ÉCHEC · '+e.message}
 });
 qs('#multiRun').onclick=async()=>{const input=qs('#multiInput').value.trim();if(!input){qs('#multiOut').textContent='Écris d’abord la question à soumettre aux IA.';qs('#multiInput').focus();return}qs('#multiRun').disabled=true;qs('#multiOut').textContent='Consultation des IA…';try{const d=await jfetch('/api/gen2/augmentio/fanout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({input,maxCandidates:Number(qs('#multiN').value),teacherReview:qs('#multiTeacher').value==='true'})});qs('#multiOut').textContent=JSON.stringify(d,null,2)}catch(e){qs('#multiOut').textContent='Erreur : '+e.message}finally{qs('#multiRun').disabled=false}};
