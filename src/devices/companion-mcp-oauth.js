@@ -96,9 +96,24 @@ export async function verifyCompanionOAuthOwner(request, env) {
     const type = res.headers.get('content-type') || '';
     if (!/^application\/json(?:\s*;|\s*$)/i.test(type))
       return { authenticated: false, owner: false };
-    const body = await res.text();
-    if (body.length > 16384) return { authenticated: false, owner: false };
-    const data = JSON.parse(body);
+    if (!res.body?.getReader) return { authenticated: false, owner: false };
+    const reader = res.body.getReader();
+    const bytes = new Uint8Array(16384);
+    let offset = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!(value instanceof Uint8Array) || !value.length || value.length > bytes.length - offset)
+          return { authenticated: false, owner: false };
+        bytes.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
     const now = Math.floor(Date.now() / 1000);
     const audience = Array.isArray(data?.aud) ? data.aud : [data?.aud];
     const scopes = typeof data?.scope === 'string' ? data.scope.split(/\s+/) : [];
@@ -107,8 +122,8 @@ export async function verifyCompanionOAuthOwner(request, env) {
       data?.iss === expectedIssuer &&
       audience.includes(expectedAudience) &&
       Number.isSafeInteger(data?.exp) && data.exp > now &&
-      (!Number.isSafeInteger(data?.nbf) || data.nbf <= now) &&
-      (!Number.isSafeInteger(data?.iat) || data.iat <= now);
+      (!Object.hasOwn(data, 'nbf') || (Number.isSafeInteger(data.nbf) && data.nbf <= now)) &&
+      (!Object.hasOwn(data, 'iat') || (Number.isSafeInteger(data.iat) && data.iat <= now));
     return { authenticated: valid, owner: valid, scopes: valid ? scopes.filter(scope => scope === 'companion:status' || scope === 'companion:control' || scope === 'mel:capabilities') : [] };
   } catch {
     return { authenticated: false, owner: false };
