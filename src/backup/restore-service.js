@@ -9,20 +9,34 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
-function validateDatabaseExport(value) {
+function validateDatabaseExport(value, { strict = true } = {}) {
   if (!value || value.type !== 'MEL_D1_LOGICAL_EXPORT_V1') {
     return { ok: false, code: 'RESTORE_D1_EXPORT_REQUIRED' };
   }
-  const tables = asArray(value.tables);
-  if (Number(value.tableCount || 0) !== tables.length) {
+  if (!Array.isArray(value.tables)) return { ok: false, code: 'RESTORE_D1_TABLES_REQUIRED' };
+  const tables = value.tables;
+  if (!Number.isSafeInteger(value.tableCount) || value.tableCount !== tables.length) {
     return { ok: false, code: 'RESTORE_D1_TABLE_COUNT_MISMATCH' };
   }
+  const names = new Set();
   for (const table of tables) {
-    if (!table || !String(table.name || '').trim() || !Array.isArray(table.rows)) {
+    if (!table || typeof table.name !== 'string' || !table.name.trim() || table.name.includes('\0') || !Array.isArray(table.rows)) {
       return { ok: false, code: 'RESTORE_D1_TABLE_INVALID' };
     }
-    if (Number(table.rowCount || 0) !== table.rows.length) {
-      return { ok: false, code: 'RESTORE_D1_ROW_COUNT_MISMATCH', table: table.name || null };
+    if (!Number.isSafeInteger(table.rowCount) || table.rowCount !== table.rows.length) {
+      return { ok: false, code: 'RESTORE_D1_ROW_COUNT_MISMATCH', table: table.name };
+    }
+    if (strict) {
+      // SQLite identifiers compare case-insensitively for ASCII letters.
+      const name = table.name.replace(/[A-Z]/g, letter => letter.toLowerCase());
+      if (names.has(name)) return { ok: false, code: 'RESTORE_D1_DUPLICATE_TABLE', table: table.name };
+      names.add(name);
+      if (typeof table.schema !== 'string' || !table.schema.trim() || table.schema.includes('\0')) {
+        return { ok: false, code: 'RESTORE_D1_TABLE_INVALID', table: table.name };
+      }
+      if (table.rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+        return { ok: false, code: 'RESTORE_D1_ROW_INVALID', table: table.name };
+      }
     }
   }
   return {
@@ -46,7 +60,8 @@ function patrimonyNames(...exports) {
 }
 
 function validatePatrimonyExport(value) {
-  const validation = validateDatabaseExport(value);
+  // This comparator has its own patrimony-specific schema/ID/duplicate errors.
+  const validation = validateDatabaseExport(value, { strict: false });
   if (!validation.ok) return validation;
   const tables = new Map();
   for (const table of asArray(value.tables)) {
@@ -168,20 +183,24 @@ function validateR2Inventory(value) {
   if (!value || value.type !== 'MEL_R2_INVENTORY_V1') {
     return { ok: false, code: 'RESTORE_R2_INVENTORY_REQUIRED' };
   }
-  const objects = asArray(value.objects);
-  if (Number(value.objectCount || 0) !== objects.length) {
+  if (!Array.isArray(value.objects)) return { ok: false, code: 'RESTORE_R2_OBJECTS_REQUIRED' };
+  const objects = value.objects;
+  if (!Number.isSafeInteger(value.objectCount) || value.objectCount !== objects.length) {
     return { ok: false, code: 'RESTORE_R2_OBJECT_COUNT_MISMATCH' };
   }
+  const keys = new Set();
+  let totalBytes = 0;
   for (const object of objects) {
-    if (!object || !String(object.key || '').trim() || Number(object.size || 0) < 0) {
+    if (!object || typeof object.key !== 'string' || !object.key.trim() ||
+      !Number.isSafeInteger(object.size) || object.size < 0) {
       return { ok: false, code: 'RESTORE_R2_OBJECT_INVALID' };
     }
+    if (keys.has(object.key)) return { ok: false, code: 'RESTORE_R2_DUPLICATE_OBJECT' };
+    keys.add(object.key);
+    totalBytes += object.size;
+    if (!Number.isSafeInteger(totalBytes)) return { ok: false, code: 'RESTORE_R2_TOTAL_BYTES_INVALID' };
   }
-  return {
-    ok: true,
-    objectCount: objects.length,
-    totalBytes: objects.reduce((sum, object) => sum + Number(object.size || 0), 0),
-  };
+  return { ok: true, objectCount: objects.length, totalBytes };
 }
 
 function validateRuntimeDescriptor(value) {
