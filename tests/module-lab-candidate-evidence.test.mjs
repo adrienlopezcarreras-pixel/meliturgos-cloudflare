@@ -818,3 +818,38 @@ test('revocation veto: signed activation cannot use vetoed inert receipt after a
   assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
   assert.equal(r.calls.length,0);
 });
+
+test('every candidate module and original test read must cite the exact pinned commit',async t=>{
+  const f=fixture(t),base=f.reader.read,snapshot=f.snapshot();
+  for(const target of [path,testPath]){
+    for(const source_ref of [undefined,null,'',source]){
+      f.reader.read=async p=>{
+        const file=await base(p);
+        if(p!==target)return file;
+        if(source_ref===undefined){delete file.source_ref;return file;}
+        return {...file,source_ref};
+      };
+      await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_CANDIDATE_BLOB_INVALID'},JSON.stringify({target,source_ref}));
+      assert.equal(f.snapshot(),snapshot);
+    }
+  }
+  f.reader.read=base;
+  assert.equal((await f.verify()).candidate_sha,sha);
+});
+
+test('qualification expiry during the last asynchronous proof digest is denied before any receipt',async t=>{
+  const f=fixture(t),snapshot=f.snapshot(),envelope=f.storeMap.get('module-lab/qualification/v1/'+id+'.json');
+  const digest=crypto.subtle.digest.bind(crypto.subtle);
+  let clock=Date.now(),seen=0;
+  t.mock.method(Date,'now',()=>clock);
+  t.mock.method(crypto.subtle,'digest',async (algorithm,data)=>{
+    if(Buffer.from(data).toString('utf8')===envelope){
+      seen++;
+      clock=f.proof.expires_at;
+    }
+    return digest(algorithm,data);
+  });
+  await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_TIME_INVALID'});
+  assert.equal(seen,1);
+  assert.equal(f.snapshot(),snapshot);
+});
