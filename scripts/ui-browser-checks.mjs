@@ -468,3 +468,15 @@ export function roadmapFilterReceipt({id,controls,readSucceeded,initialMatches,s
  return {control,commandRisk,passed:Boolean(control&&readSucceeded===true&&initialMatches===true&&selected===true&&
    filteredMatches===true&&properSubset===true&&restored===true&&commandRisk===0)};
 }
+
+// Qualify only an inert local selection, never an archive pre-audit or import.
+export function memoryArchivePickerReceipt({controls,clicked,matched,initial,selected,cleared,traffic}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='chatgptFile'):[];
+ const control=matches.length===1&&matches[0].tag==='INPUT'&&matches[0].type==='file'&&
+   matches[0].panel==='memory'&&matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const safe=s=>s?.active===true&&s.importDisabled===true&&Array.isArray(s.files);
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&clicked===true&&matched===true&&safe(initial)&&safe(selected)&&safe(cleared)&&
+   initial.files.length===0&&selected.files.length===1&&selected.files[0]?.name==='local-audit-inert.json'&&selected.files[0]?.size===2&&
+   selected.verdict==='Nouveau fichier sélectionné : lance le pré-audit.'&&cleared.files.length===0&&commandRisk===0)};
+}

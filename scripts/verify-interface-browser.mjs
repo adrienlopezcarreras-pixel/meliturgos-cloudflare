@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -645,6 +645,37 @@ try{
     // proof of a read-only local interaction or a durable service result.
     linkLocalReceipt(receipt.control,receipt.passed,'Local direct navigation only; no command-risk request observed',JSON.stringify(evidence));
    }
+   // Select an inert local file, not a ChatGPT archive; never pre-audit or import.
+   let memoryOpened=await pointerClick('#nav button[data-view="memory"]');
+   if(!memoryOpened){const opened=await pointerClick('#mobileMoreNav');memoryOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="memory"]');}
+   await pause(300);
+   const archiveStart=navigationTraffic.length;
+   const archiveState=()=>evaluate("(()=>{const e=document.querySelector('#chatgptFile');return {active:document.querySelector('.view.active')?.dataset.panel==='memory',files:[...e.files].map(f=>({name:f.name,size:f.size})),importDisabled:document.querySelector('#chatgptImport').disabled,verdict:document.querySelector('#chatgptJourneyVerdict').textContent}})()");
+   const archiveInitial=await archiveState();
+   const archiveFixture=join(directory,'local-audit-inert.json');await writeFile(archiveFixture,'{}');
+   const archiveDom=await send('DOM.getDocument');
+   const archiveInput=await send('DOM.querySelector',{nodeId:archiveDom.root.nodeId,selector:'#chatgptFile'});
+   const archiveBackend=(await send('DOM.describeNode',{nodeId:archiveInput.nodeId})).node.backendNodeId;
+   const archiveChooserStart=chooserEvents.length;
+   let archiveClicked=false,archiveMatched=false;
+   await send('Page.setInterceptFileChooserDialog',{enabled:true});
+   try{
+    archiveClicked=memoryOpened&&await pointerClick('#chatgptFile');
+    for(let i=0;i<40&&chooserEvents.length===archiveChooserStart;i++)await pause(50);
+    const opened=chooserEvents.slice(archiveChooserStart);
+    archiveMatched=opened.length===1&&opened[0].backendNodeId===archiveBackend&&opened[0].mode==='selectSingle';
+    if(archiveMatched)await send('DOM.setFileInputFiles',{backendNodeId:archiveBackend,files:[archiveFixture]});
+   }finally{await send('Page.setInterceptFileChooserDialog',{enabled:false});}
+   const archiveSelected=await archiveState();
+   // Cleanup the audit-only selection; this is not a user-facing erase control.
+   if(archiveMatched)await evaluate("document.querySelector('#chatgptFile').value=''");
+   const archiveCleared=await archiveState();
+   await pause(100);
+   const archiveReceipt=memoryArchivePickerReceipt({controls:snapshot.controls,clicked:archiveClicked,matched:archiveMatched,
+    initial:archiveInitial,selected:archiveSelected,cleared:archiveCleared,traffic:navigationTraffic.slice(archiveStart)});
+   const archiveEvidence=JSON.stringify({archiveClicked,archiveMatched,archiveInitial,archiveSelected,archiveCleared,commandRisk:archiveReceipt.commandRisk});
+   record(path,'memory:local-archive-picker','real pointer file chooser, select inert JSON then audit cleanup','Local selection requests pre-audit; import stays disabled; no upload',archiveEvidence,archiveReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(archiveReceipt.control,archiveReceipt.passed,'Local file selection only, not pre-audit or import',archiveEvidence);
    // Filter actual locally authenticated roadmap data, not injected rows.
    let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
    if(!roadmapOpened){const opened=await pointerClick('#mobileMoreNav');roadmapOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="roadmap"]');}
@@ -951,6 +982,17 @@ try{
      await pause(100);
      const collapseReceipt=localControlReceipt({controls:snapshot.controls,id:'melCodeLiveCollapse',clicked:true,observed:wasExpanded&&closed&&reopened,traffic:navigationTraffic.slice(collapseStart)});
      linkLocalReceipt(collapseReceipt.control,collapseReceipt.passed,'Local activity disclosure, pointer collapse and keyboard reopen',JSON.stringify({wasExpanded,closed,reopened,commandRisk:collapseReceipt.commandRisk}));
+    // The local clear button must remove the displayed fixtures only, without
+    // issuing a server command. The subsequent document reload resets the UI.
+    const clearStart=navigationTraffic.length;
+    const historyPresent=await evaluate("document.querySelector('#melCodeLiveEvents').children.length>=40&&document.querySelector('#melCodeLiveEvents').lastElementChild?.textContent.includes('Local fixture event 39')");
+    const clearClicked=await pointerClick('#melCodeLiveClear');
+    const historyCleared=await evaluate("document.querySelector('#melCodeLiveEvents').children.length===0&&document.querySelector('#melCodeLiveStatus').textContent==='Historique affiché effacé.'");
+    await pause(100);
+    const clearReceipt=localControlReceipt({controls:snapshot.controls,id:'melCodeLiveClear',clicked:clearClicked,observed:historyPresent&&historyCleared,traffic:navigationTraffic.slice(clearStart)});
+    const clearEvidence=JSON.stringify({historyPresent,clearClicked,historyCleared,commandRisk:clearReceipt.commandRisk});
+    record(path,'activity:clear-displayed-history','real pointer on clear button','Displayed local history removed; no command',clearEvidence,clearReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(clearReceipt.control,clearReceipt.passed,'Local visible history only; no durable history deletion certified',clearEvidence);
     await navigateAuditDocument({send,evaluate,pause});
     await pause(100);
     const restored=await evaluate("document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')&&document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')==='false'");

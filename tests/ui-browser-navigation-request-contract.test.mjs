@@ -282,3 +282,17 @@ test('roadmap filter evidence requires the exact status or priority selector and
    assert.equal(roadmapFilterReceipt({...valid,...delta}).passed,false);
  }
 });
+
+import {memoryArchivePickerReceipt} from '../scripts/ui-browser-checks.mjs';
+test('archive picker qualifies only exact inert local selection, locked import and no writes',()=>{
+ const control={id:'chatgptFile',tag:'INPUT',type:'file',panel:'memory',disabled:false,accessibleName:true};
+ const state={active:true,importDisabled:true,files:[]};
+ const selected={...state,files:[{name:'local-audit-inert.json',size:2}],verdict:'Nouveau fichier sélectionné : lance le pré-audit.'};
+ const valid={controls:[control],clicked:true,matched:true,initial:state,selected,cleared:state,traffic:[]};
+ assert.deepEqual(memoryArchivePickerReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{matched:false},{clicked:false},{initial:{...state,importDisabled:false}},
+  {selected:{...selected,importDisabled:false}},{selected:{...selected,files:[{name:'other.json',size:2}]}},
+  {selected:{...selected,verdict:''}},{cleared:selected},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/memory/import',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(memoryArchivePickerReceipt({...valid,...delta}).passed,false);
+});
