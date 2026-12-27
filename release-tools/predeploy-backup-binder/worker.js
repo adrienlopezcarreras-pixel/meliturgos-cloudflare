@@ -297,14 +297,9 @@ async function pauseAutonomyForRelease(db){
   if(Number(written?.meta?.changes??written?.changes??-1)===0){
     throw new Error('PREDEPLOY_AUTONOMY_CONTROL_CHANGED');
   }
-  const stored=await db.prepare(
-    'SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?'
-  ).bind(AUTONOMY_CONTROL_ID).first();
-  const storedMeta=autonomyMetadata(stored?.metadata_json);
-  if(String(stored?.status||'').toUpperCase()!=='PAUSED'||storedMeta?.paused!==true){
-    throw new Error('PREDEPLOY_AUTONOMY_PAUSE_VERIFY_FAILED');
-  }
-  return {
+  const expected={revision,metadata:JSON.stringify(next)};
+  const storedMeta=await requireReleasePause(db,expected);
+  return { expected, autonomy:{
     paused:true,
     status:'PAUSED',
     max_autonomy:storedMeta?.max_autonomy===true,
@@ -315,12 +310,26 @@ async function pauseAutonomyForRelease(db){
       storedMeta?.max2_one_click_intent==null && storedMeta?.max2_one_click_review==null &&
       Boolean(continuousLocalPolicy(storedMeta)),
     source:'release-predeploy-binder',
-  };
+  }};
+}
+
+// The caller must not return a prepared receipt for an obsolete owner
+// decision. Verify the same persisted revision after asynchronous backup I/O.
+async function requireReleasePause(db,expected){
+  const stored=await db.prepare(
+    'SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?'
+  ).bind(AUTONOMY_CONTROL_ID).first();
+  const meta=autonomyMetadata(stored?.metadata_json);
+  if(stored?.status!=='PAUSED'||meta.paused!==true||meta.max_autonomy!==false||
+     Number(stored.last_seen)!==expected.revision||stored.metadata_json!==expected.metadata){
+    throw new Error('PREDEPLOY_AUTONOMY_CONTROL_CHANGED');
+  }
+  return meta;
 }
 
 export async function preparePredeployRelease(env,{nowMs=Date.now()}={}){
   if(!env?.DB||!env?.MEDIA_BUCKET) return {ok:false,status:'PREDEPLOY_BINDINGS_REQUIRED'};
-  const autonomy=await pauseAutonomyForRelease(env.DB);
+  const {autonomy,expected}=await pauseAutonomyForRelease(env.DB);
   const result=await env.DB.prepare(
     "SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE object_key LIKE 'backups/system/%' ORDER BY created_at DESC LIMIT 100"
   ).all();
@@ -336,6 +345,7 @@ export async function preparePredeployRelease(env,{nowMs=Date.now()}={}){
   if(!object||Number(object?.size||0)<=0){
     return {ok:false,status:'BACKUP_OBJECT_NOT_PROVEN',autonomy};
   }
+  await requireReleasePause(env.DB,expected);
   return {
     ok:true,
     status:'PREDEPLOY_RELEASE_PREPARED',
