@@ -1,0 +1,47 @@
+# Teacher Preview operational authority (qualification only)
+
+This is an isolated private authority adapter, not production admission, not
+an owner consent receipt and not a live Teacher activation. It deliberately
+does not modify the existing production MAX/MEL STOP state. A separate
+explicit Preview admission is required; the real owner STOP/revocation
+integration must be confirmed before a final physical end-to-end verdict.
+
+- Provision a **new dedicated D1 store** (no production DB or shared review
+  store), apply `scripts/sql/teacher-preview-authority.sql`, and verify it is
+  empty. Empty, disabled, unavailable, malformed and expired states deny.
+- The named `TeacherPreviewAuthority` WorkerEntrypoint provides only
+  `getTeacherEpoch` and `authorizeTeacherPrivate`. Both default and named
+  HTTP fetch surfaces return 404. The adapter only reads D1, beginning a new
+  first-primary session for each check; it has no mutation RPC.
+- Bind it privately to the relay as
+  `MEL_COMPANION_TEACHER_RELAY_AUTHORITY`, and the isolated independent
+  reviewer as `MEL_INDEPENDENT_TEACHER_PREVIEW_AUTHORITY`.
+- Pin repository, **candidate/teacher-preview-…** branch and full immutable target SHA
+  through `MEL_TEACHER_AUTHORITY_REPOSITORY`,
+  `MEL_TEACHER_AUTHORITY_BRANCH`, `MEL_TEACHER_AUTHORITY_TARGET_SHA`. Set
+  `MEL_TEACHER_AUTHORITY_ENABLED` to false until review complete. The
+  separate exact request ID/digest is supplied only by the authenticated
+  owner operator via the isolated D1 console when expressly admitting the
+  real request. Never insert an ACTIVE row to make an automated test pass.
+- Each owner event is append-only, with an auto-increment sequence. STOP or
+  expiry denies; a fresh explicitly admitted event creates a different
+  epoch. An ACTIVE admission lasts at most 15 minutes; no previous event is
+  consulted. STOP does not need a private key or an active OAuth grant.
+  The owner can append a STOPPED event through the private D1 console:
+  `INSERT INTO teacher_preview_authority_event(state,admitted_at) VALUES('STOPPED',unixepoch()*1000);`
+- The named `IndependentTeacherPreview` entrypoint accepts only the async
+  private dispatch/complete route and delegates to the canonical independent
+  endpoint. Its separate RPC binding
+  `MEL_INDEPENDENT_TEACHER_PREVIEW_SIGNER.signIndependentTeacherReceipt`
+  is mandatory; no default signing key. Relay and independent signer must
+  be operated with distinct private keys and separately verified signing
+  identities. This code does not establish that physical separation.
+- Keep public access/routes off for these private Workers. Do not bind a
+  write-capable production service, do not enable MAX3 or generation, and
+  do not infer release consent from a Teacher verdict.
+
+Local SQLite tests check absence/default denial, exact request identity,
+primary read use, STOP and rearm across two independent DB connections,
+expiry/future events, immutable history, unavailable DB and trust drift.
+Cloudflare runtime, actual owner authorization and global STOP integration
+remain qualification gates; an isolated test is not a real OAuth review.
