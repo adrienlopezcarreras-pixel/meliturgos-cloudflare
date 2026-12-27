@@ -443,3 +443,16 @@ export function coreJumpReceipt({controls,fixtureRendered,visibleBefore,clicked,
  return {control,commandRisk,passed:Boolean(control&&fixtureRendered===true&&visibleBefore===true&&clicked===true&&
    targetFocused===true&&targetVisible===true&&scrollChanged===true&&readUnchanged===true&&restored===true&&commandRisk===0)};
 }
+
+// A free-only environment selector must not offer a paid alternative. This is
+// a local presentation/keyboard check, not an OAuth or provider status proof.
+export function pipedreamFreeSelectorReceipt({controls,focused,initial,after,blurred,traffic}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='pipedreamEnvironment'):[];
+ const control=matches.length===1&&matches[0].tag==='SELECT'&&matches[0].type==='select-one'&&
+   matches[0].panel==='connections'&&matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const free=state=>state?.value==='development'&&Array.isArray(state.options)&&state.options.length===1&&
+   state.options[0]?.value==='development'&&state.options[0].disabled===false&&state.options[0].selected===true&&
+   typeof state.options[0].label==='string'&&state.options[0].label.includes('gratuit');
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&focused===true&&free(initial)&&free(after)&&blurred===true&&commandRisk===0)};
+}

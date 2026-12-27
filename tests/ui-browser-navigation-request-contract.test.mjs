@@ -257,3 +257,15 @@ test('CORE jump qualifies only exact local anchor, rendered fixture, real focus 
   {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(coreJumpReceipt({...valid,...delta}).passed,false);
 });
+
+import {pipedreamFreeSelectorReceipt} from '../scripts/ui-browser-checks.mjs';
+test('Pipedream free environment requires an exact single Development option and no command',()=>{
+ const control={id:'pipedreamEnvironment',tag:'SELECT',type:'select-one',panel:'connections',disabled:false,accessibleName:true};
+ const state={value:'development',options:[{value:'development',disabled:false,selected:true,label:'Development · gratuit uniquement'}]};
+ const valid={controls:[control],focused:true,initial:state,after:state,blurred:true,traffic:[]};
+ assert.deepEqual(pipedreamFreeSelectorReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{focused:false},{blurred:false},{initial:{...state,value:''}},
+  {after:{...state,options:[...state.options,{value:'production',disabled:false}]}},{after:{...state,value:'production'}},
+  {traffic:[{method:'POST',path:'/api/connections/pipedream',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(pipedreamFreeSelectorReceipt({...valid,...delta}).passed,false);
+});

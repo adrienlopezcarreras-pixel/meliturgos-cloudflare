@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -655,6 +655,26 @@ try{
    await pause(300);
    for(const id of ['pipedreamProjectId','pipedreamClientId','pipedreamClientSecret'])
     await checkSetupField(id,'#'+id,'local-audit-fixture');
+   // The existing environment selector intentionally offers only free Development.
+   // Operate it with real pointer and keyboard; never click Save or Test.
+   const readEnvironment=()=>evaluate(`(()=>{const e=document.querySelector('#pipedreamEnvironment');return {value:e.value,
+    options:[...e.options].map(o=>({value:o.value,disabled:o.disabled,selected:o.selected,label:o.textContent.trim()}))};})()`);
+   const environmentInitial=await readEnvironment();
+   const environmentStart=navigationTraffic.length;
+   const environmentClicked=await pointerClick('#pipedreamEnvironment');
+   const environmentFocused=environmentClicked&&await evaluate("document.activeElement?.id==='pipedreamEnvironment'");
+   for(const [key,code,vk] of [['ArrowDown','ArrowDown',40],['End','End',35],['Escape','Escape',27],['Tab','Tab',9]]){
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+   }
+   const environmentAfter=await readEnvironment();
+   const environmentBlurred=await evaluate("document.activeElement?.id!=='pipedreamEnvironment'");
+   const environmentReceipt=pipedreamFreeSelectorReceipt({controls:snapshot.controls,focused:environmentFocused,initial:environmentInitial,
+    after:environmentAfter,blurred:environmentBlurred,traffic:navigationTraffic.slice(environmentStart)});
+   const environmentEvidence=JSON.stringify({focused:environmentFocused,initial:environmentInitial,after:environmentAfter,
+    blurred:environmentBlurred,commandRisk:environmentReceipt.commandRisk});
+   record(path,'setup:pipedream-free-environment','real pointer and keyboard','Only free Development selectable; no save/test or command',environmentEvidence,environmentReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(environmentReceipt.control,environmentReceipt.passed,'Local free-only environment selector; no OAuth or real provider status certified',environmentEvidence);
    const googleWasOpen=await evaluate("document.querySelector('#googleAppConfig')?.open===true");
    if(!googleWasOpen)await pointerClick('#googleAppConfig summary');
    await checkSetupField('googleClientId','#googleClientId','local-audit-fixture');
