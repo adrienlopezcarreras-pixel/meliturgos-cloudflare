@@ -5,12 +5,14 @@ on:
     branches:
       - 'candidate/mel-clean-autonomy'
       - 'fix/lora-*'
+      - 'feat/mel-lora-*'
     paths:
       - 'src/learning/**'
       - 'src/evaluation/**'
       - 'src/api/native-chat.js'
       - 'src/professor-live-learning-entry.js'
       - 'src/pages/dual-lora-training-plan.js'
+      - 'src/pages/lora-training-profile-ui.js'
       - 'tests/qwen-kaggle-setup-guidance.test.mjs'
       - 'scripts/*lora*'
       - 'requirements-qwen3-lora.txt'
@@ -76,6 +78,7 @@ on:
       - 'src/api/native-chat.js'
       - 'src/professor-live-learning-entry.js'
       - 'src/pages/dual-lora-training-plan.js'
+      - 'src/pages/lora-training-profile-ui.js'
       - 'tests/qwen-kaggle-setup-guidance.test.mjs'
       - 'scripts/*lora*'
       - 'requirements-qwen3-lora.txt'
@@ -200,7 +203,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_mimo_snapshot_inventory.py' -v
 
       - name: MiMo CPU merge math dependency (CI only; pinned binary)
-        run: python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.3.5
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.3.5
 
       - name: MiMo local candidate merge (CPU synthetic weights; no activation)
         run: python -m unittest discover -s tests -p 'test_mimo_local_merge.py' -v
