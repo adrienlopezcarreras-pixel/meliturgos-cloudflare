@@ -140,3 +140,34 @@ test('owner can read the latest saved work file without guessing its id', async 
     assert.equal(body.delivery, false);
   } finally { DB.close(); }
 });
+
+test('publication credential UI certifies storage only and preserves an edited or unconfirmed draft', async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let channelReadVersion=0;'),end=html.indexOf("$('devtoForm').onsubmit",start);
+ assert.ok(start>=0&&end>start);
+ const nodes={channelState:{innerHTML:'',textContent:''},devtoSaveStatus:{},blueskySaveStatus:{}};
+ let reply,read={ok:true,channels:{image:false,devto:true,bluesky:false}};
+ const api=runInNewContext(html.slice(start,end)+'\n({renderChannels,saveChannel})',{
+  $:id=>nodes[id],esc:v=>String(v),getJson:async(url,opts)=>opts?.method==='POST'?reply:read,
+ });
+ const form=key=>{
+  const input={name:'api_key',value:key},btn={disabled:false};
+  return {input,btn,querySelector:()=>btn,querySelectorAll:()=>[input],reset(){input.value=''}};
+ };
+ const f=form('synthetic-fixture'),event={target:f,preventDefault(){}};
+ api.renderChannels(read);
+ assert.match(nodes.channelState.innerHTML,/identifiant enregistré \(connexion non vérifiée\)/);
+ assert.throws(()=>api.renderChannels({ok:true,channels:{}}),/non confirmé/);
+ reply=Promise.resolve({ok:true,channels:{image:false,devto:false,bluesky:false}});
+ await api.saveChannel(event,'devto');
+ assert.equal(f.input.value,'synthetic-fixture');
+ assert.match(nodes.devtoSaveStatus.textContent,/non confirmé.*brouillon est conservé/);
+ let resolve;reply=new Promise(r=>{resolve=r});
+ const pending=api.saveChannel(event,'devto');
+ f.input.value='new draft';
+ resolve(read);await pending;
+ assert.equal(f.input.value,'new draft');
+ assert.match(nodes.devtoSaveStatus.textContent,/enregistré.*connexion externe non vérifiée.*Nouveau brouillon conservé/);
+ reply=Promise.resolve(read);await api.saveChannel(event,'devto');assert.equal(f.input.value,'');
+});

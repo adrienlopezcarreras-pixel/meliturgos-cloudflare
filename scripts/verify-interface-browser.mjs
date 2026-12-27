@@ -1,7 +1,7 @@
 // Local browser acceptance against the production entrypoint. No production
 // identity, provider or device is simulated as a successful integration.
 import {createServer} from 'node:http';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm,mkdir,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -20,6 +20,7 @@ let blockedWorkerFetches=0;
 globalThis.fetch=async()=>{blockedWorkerFetches++;throw new Error('LOCAL_AUDIT_WORKER_EGRESS_DENIED');};
 const {default:worker}=await import('../src/visual-final-entry.js');
 const {setAutonomyControl,readAutonomyControl}=await import('../src/evolution/autonomy-control.js');
+const {createD1OAuthVaults}=await import('../src/connectors/d1-oauth-vault.js');
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
 const directory=await mkdtemp(join(tmpdir(),'mel-ui-audit-'));
@@ -40,6 +41,12 @@ let activityAuditDB=null,activityAuditArmed=false;
 const activityAuditReplies=[];
 let missionAuditDB=null,missionAuditArm=null;
 const missionAuditReplies=[];
+let revenueAuditEnv=null,revenueAuditArm=null;
+const revenueAuditReplies=[];
+const revenueAuditFixtures={
+ devto:{channel:'devto',api_key:'LocalAuditSyntheticKey_20261227'},
+ bluesky:{channel:'bluesky',handle:'fixture.invalid',app_password:'aaaa-bbbb-cccc-dddd'},
+};
 let chatAbortAuditActive=false,chatAbortAuditArm=null;
 const chatAbortAuditEvents=[];
 const chatAbortFixturePrefix='Local audit interruption fixture ';
@@ -161,6 +168,16 @@ try{
     missionAuditArm=null;scopedMissionOperation='MISSION_LOCAL_WRITE';
    }
    if(scopedMissionOperation)traffic.operation_class=scopedMissionOperation;
+   let revenueScope=revenueAuditEnv&&req.method==='GET'&&req.url==='/api/revenue/channels'?'REVENUE_LOCAL_VAULT_READ':null;
+   if(req.method==='POST'&&path==='/api/revenue/channels'){
+    let data=null;try{data=JSON.parse(body.toString('utf8'))}catch{}
+    const canonical=x=>JSON.stringify(Object.entries(x||{}).sort(([a],[b])=>a.localeCompare(b)));
+    if(!revenueAuditEnv||!revenueAuditArm||req.url!==path||canonical(data)!==canonical(revenueAuditArm)){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_REVENUE_WRITE_DENIED');return;
+    }
+    revenueAuditArm=null;revenueScope='REVENUE_LOCAL_VAULT_WRITE';
+   }
+   if(revenueScope)traffic.operation_class=revenueScope;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -195,7 +212,12 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,revenueScope?revenueAuditEnv:scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(revenueScope==='REVENUE_LOCAL_VAULT_WRITE'){
+    const d=await result.clone().json(),c=d.channels;
+    const leaked=Object.values(revenueAuditFixtures).some(f=>JSON.stringify(d).includes(f.api_key||f.app_password));
+    revenueAuditReplies.push({status:result.status,ok:d.ok,code:d.code,devto:c?.devto,bluesky:c?.bluesky,handleMatches:c?.bluesky_handle===revenueAuditFixtures.bluesky.handle,leaked});
+   }
    if(scopedMissionOperation==='MISSION_LOCAL_WRITE'){
     const d=await result.clone().json();missionAuditReplies.push({status:result.status,ok:d.ok,code:d.code,tick:d.tick,state:d.state?.recent_activity?.find(j=>j.id===missionFixtureId)});
    }
@@ -691,6 +713,46 @@ try{
    await checkSetupField('api_key','#devtoForm input[name="api_key"]','local-audit-fixture');
    await checkSetupField('handle','#blueskyForm input[name="handle"]','fixture.invalid');
    await checkSetupField('app_password','#blueskyForm input[name="app_password"]','local-audit-fixture');
+   // Isolate only the publishing-credential endpoint; no publishing, AI,
+   // revenue work, or external provider is ever authorized in this fixture.
+   const db=sqliteD1();
+   try{
+    await migrate(db);
+    revenueAuditEnv={...env,DB:db,MEL_OAUTH_ENCRYPTION_KEY_ID:'isolated-revenue-audit',MEL_OAUTH_ENCRYPTION_KEY_B64:randomBytes(32).toString('base64')};
+    const vault=createD1OAuthVaults(revenueAuditEnv);await vault.ready();
+    const rows=async()=>(await db.prepare('SELECT owner,connector_id,envelope_json FROM mel_oauth_tokens ORDER BY connector_id').all()).results;
+    await navigateAuditDocument({send,evaluate,pause});
+    for(let i=0;i<120;i++){if(await evaluate("document.querySelector('#channelState')?.textContent.includes('aucun identifiant lisible')"))break;await pause(50)}
+    const enter=async(selector,value)=>{if(!await pointerClick(selector))return false;await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);await send('Input.insertText',{text:value});return await evaluate(`document.querySelector(${JSON.stringify(selector)}).value===${JSON.stringify(value)}`)};
+    for(const channel of ['devto','bluesky']){
+     const form='#'+channel+'Form',fixture=revenueAuditFixtures[channel],bad={...fixture,[channel==='devto'?'api_key':'app_password']:'invalid'},invalidCode=channel==='devto'?'DEVTO_API_KEY_INVALID':'BLUESKY_APP_PASSWORD_INVALID';
+     const populate=async data=>{for(const [name,value] of Object.entries(data).filter(([k])=>k!=='channel'))if(!await enter(form+' input[name="'+name+'"]',value))return false;return true};
+     const observed=()=>evaluate(`(()=>{const f=document.querySelector(${JSON.stringify(form)}),out=document.querySelector('#channelState');return {empty:[...f.querySelectorAll('input')].every(e=>e.value===''),disabled:f.querySelector('button').disabled,status:document.querySelector('#'+${JSON.stringify(channel)}+'SaveStatus')?.textContent,state:out.textContent,secretVisible:${JSON.stringify(Object.values(revenueAuditFixtures).map(f=>f.api_key||f.app_password))}.some(v=>document.body.textContent.includes(v))}})()`);
+     const start=navigationTraffic.length,completed=requests.length,r0=revenueAuditReplies.length,egressBefore=blockedWorkerFetches,before=await rows();
+     const badFilled=await populate(bad);revenueAuditArm=bad;
+     const badClicked=badFilled&&await pointerClick(form+' button');
+     let invalid;
+     for(let i=0;i<120;i++){invalid=await observed();if(revenueAuditReplies.length===r0+1&&!invalid.disabled&&invalid.status?.includes('format invalide'))break;await pause(50)}
+     const badReceipt=revenueAuditReplies[r0],unchanged=JSON.stringify(await rows())===JSON.stringify(before);
+     const draftRetained=await evaluate(`Array.from(document.querySelector(${JSON.stringify(form)}).querySelectorAll('input')).every(e=>e.value===${JSON.stringify(bad)}[e.name])`);
+     const goodFilled=await populate(fixture);revenueAuditArm=fixture;
+     const goodClicked=goodFilled&&await pointerClick(form+' button');
+     let ui;
+     for(let i=0;i<120;i++){ui=await observed();if(revenueAuditReplies.length===r0+2&&!ui.disabled&&ui.empty&&ui.status?.includes('Identifiant enregistré dans le coffre')&&requests.slice(completed).some(x=>x.method==='GET'&&x.path==='/api/revenue/channels'&&x.status===200&&x.operation_class==='REVENUE_LOCAL_VAULT_READ'))break;await pause(50)}
+     const goodReceipt=revenueAuditReplies[r0+1],after=await rows(),entry=after.find(r=>r.connector_id==='work.'+channel),decoded=await vault.getToken({owner:env.MELITURGOS_USER,connector_id:'work.'+channel});
+     const envelope=entry?JSON.parse(entry.envelope_json):null;
+     const encrypted=entry?.owner===env.MELITURGOS_USER&&envelope?.algorithm==='AES-GCM-256'&&typeof envelope.ciphertext_b64==='string'&&!entry.envelope_json.includes(fixture.api_key||fixture.app_password);
+     const exact=decoded?.access_token===(fixture.api_key||fixture.app_password)&&(channel==='devto'||decoded.handle===fixture.handle);
+     const priorPreserved=after.length===before.length+1&&before.every(row=>after.some(r=>JSON.stringify(row)===JSON.stringify(r)));
+     const freshRead=requests.slice(completed).some(x=>x.method==='GET'&&x.path==='/api/revenue/channels'&&x.status===200&&x.operation_class==='REVENUE_LOCAL_VAULT_READ');
+     const writes=requests.slice(completed).filter(r=>r.method==='POST'),risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','REVENUE_LOCAL_VAULT_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='REVENUE_LOCAL_VAULT_WRITE'))).length;
+     const passed=badFilled&&badClicked&&badReceipt?.status===400&&badReceipt.ok===false&&badReceipt.code===invalidCode&&!badReceipt.leaked&&unchanged&&draftRetained&&invalid.status?.includes('format invalide')&&goodFilled&&goodClicked&&goodReceipt?.status===200&&goodReceipt.ok===true&&goodReceipt[channel]===true&&!goodReceipt.leaked&&(channel==='devto'||goodReceipt.handleMatches)&&encrypted&&exact&&priorPreserved&&freshRead&&ui.empty&&!ui.disabled&&ui.status?.includes('connexion externe non vérifiée')&&ui.state.includes('identifiant enregistré')&&!ui.secretVisible&&writes.length===2&&risk===0&&revenueAuditArm===null&&blockedWorkerFetches===egressBefore;
+     const evidence=JSON.stringify({badFilled,badClicked,badReceipt,unchanged,draftRetained,goodFilled,goodClicked,goodReceipt,encrypted,exact,priorPreserved,freshRead,ui,writes:writes.map(x=>x.status),risk,noEgress:blockedWorkerFetches===egressBefore});
+     record(path,'revenue:credential:'+channel,'real pointer and input, authenticated SQLite AES-GCM vault','Invalid credential rejected with draft intact; valid synthetic credential encrypted, read back and truthfully displayed, no publication',evidence,passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(snapshot.controls.find(c=>c.formId===channel+'Form'&&c.type==='submit'),passed,'Real isolated credential storage only; provider connectivity and publication not certified',evidence);
+    }
+   }finally{revenueAuditArm=null;revenueAuditEnv=null;db.close();}
+
   }
 
   const checkChatInterruption=async(normal,partial)=>{
