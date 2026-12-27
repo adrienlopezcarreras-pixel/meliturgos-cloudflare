@@ -159,5 +159,6 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $stage 'unexpected-directory') | Out-Null
     Expect-Failure { Get-FileInventory $stage } 'WINDOWS_DEFENDER_STAGE_NONREGULAR_ENTRY'
 } finally { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
-if ($script:passCount -ne 53) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
+Expect-Failure { Select-DefenderReviewRoot @() @() $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
+if ($script:passCount -ne 54) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
 Write-Output "DEFENDER_CORRELATION_TESTS_PASS=$script:passCount"

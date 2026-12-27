@@ -36,6 +36,7 @@ function Select-DefenderReviewRoot([string[]]$DriveRoots, [string[]]$ExcludedPat
         if (Test-ExcludedPath $candidate $ExcludedPaths) { continue }
         return $candidate
     }
+    Write-Host ('DEFENDER_REVIEW_REJECTED_FIXED_ROOT_COUNT=' + @($DriveRoots | Sort-Object -Unique).Count)
     throw 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
 }
 
@@ -47,6 +48,11 @@ $excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsN
 $driveRoots = @([IO.DriveInfo]::GetDrives() | Where-Object {
     $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady
 } | ForEach-Object { $_.RootDirectory.FullName })
+# Aggregate diagnostics only; never print raw exclusions or change protection.
+$reviewPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+Write-Host ('DEFENDER_REVIEW_PREFLIGHT_ADMIN=' + $reviewPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+Write-Host ('DEFENDER_REVIEW_READY_FIXED_ROOT_COUNT=' + @($driveRoots).Count)
+Write-Host ('DEFENDER_REVIEW_PATH_EXCLUSION_ENTRY_COUNT=' + @($excludedPaths).Count)
 $root = Select-DefenderReviewRoot $driveRoots $excludedPaths ([guid]::NewGuid().ToString('N'))
 Write-Host "DEFENDER_REVIEW_SELECTED_VOLUME=$([IO.Path]::GetPathRoot($root))"
 

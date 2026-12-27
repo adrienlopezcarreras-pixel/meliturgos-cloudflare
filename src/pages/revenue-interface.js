@@ -32,8 +32,8 @@ section.card{margin-top:14px}.row{display:flex;justify-content:space-between;gap
 <section class="card"><h2>Ce que MEL apprend</h2><p class="small">Quand elle ne gagne pas un contrat, MEL compare son livrable avec celui du gagnant et en tire des règles qu’elle applique ensuite.</p><div id="outcomes" class="small">Lecture…</div><div id="lessons" class="muted"></div></section>
 <section class="card" id="taskmarketSection"><h2>Remise Taskmarket sans ton PC</h2><div id="tmWallet" class="small">Lecture…</div><div id="tmLegal"></div></section>
 <section class="card" id="channelsSection"><h2>Comptes de publication de MEL</h2><p class="small">Avec ses propres comptes, MEL publie elle-même les missions « écris, illustre et publie ». Chaque publication indique qu’elle est rédigée par une IA. Les clés sont chiffrées dans son coffre.</p><div id="channelState" class="small">Lecture…</div>
-<form id="devtoForm" class="chan"><strong>dev.to</strong> <input name="api_key" type="password" aria-label="Clé API dev.to" placeholder="Clé API dev.to (Settings → Extensions)" autocomplete="off" required> <button type="submit">Enregistrer</button></form>
-<form id="blueskyForm" class="chan"><strong>Bluesky</strong> <input name="handle" aria-label="Identifiant Bluesky" placeholder="identifiant.bsky.social" autocomplete="off" required> <input name="app_password" type="password" aria-label="Mot de passe d’application Bluesky" placeholder="mot de passe d’application xxxx-xxxx-xxxx-xxxx" autocomplete="off" required> <button type="submit">Enregistrer</button></form></section>
+<form id="devtoForm" class="chan"><strong>dev.to</strong> <input name="api_key" type="password" aria-label="Clé API dev.to" placeholder="Clé API dev.to (Settings → Extensions)" autocomplete="off" required> <button type="submit">Enregistrer</button><span id="devtoSaveStatus" class="small" role="status" aria-live="polite"></span></form>
+<form id="blueskyForm" class="chan"><strong>Bluesky</strong> <input name="handle" aria-label="Identifiant Bluesky" placeholder="identifiant.bsky.social" autocomplete="off" required> <input name="app_password" type="password" aria-label="Mot de passe d’application Bluesky" placeholder="mot de passe d’application xxxx-xxxx-xxxx-xxxx" autocomplete="off" required> <button type="submit">Enregistrer</button><span id="blueskySaveStatus" class="small" role="status" aria-live="polite"></span></form></section>
 <section class="card"><h2>Nouvelles sources de revenus (veille de la nuit)</h2><p class="small muted">Chaque nuit, MEL installe d’elle-même jusqu’à 3 nouvelles sources : MAX code leur connecteur, MEL vous demande seulement une connexion ou un texte.</p><button id="installAllRevenue" type="button">Tout installer</button> <span id="installState" class="small"></span><div id="watchList" class="muted">Lecture…</div></section>
 <section class="card" id="docSection" hidden><h2 id="docTitle">Livrable</h2><pre class="doc" id="doc"></pre></section>
 </main><script>
@@ -83,8 +83,40 @@ async function loadTaskmarket(){try{const d=await getJson('/api/revenue/taskmark
   $('tmLegal').innerHTML='<p class="small">Taskmarket exige que tu acceptes une fois ses conditions pour ce portefeuille. Lis-les :</p>'+[...new Set(links)].slice(0,8).map(u=>'<div class="small">• <a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a></div>').join('')+'<button id="tmAccept" type="button" class="primary" style="margin-top:8px">J’accepte les conditions Taskmarket</button>';
   $('tmAccept').onclick=async()=>{const b=$('tmAccept');b.disabled=true;try{await getJson('/api/revenue/taskmarket/legal-accept',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({accept:true})});loadTaskmarket()}catch(e){alert('Acceptation refusée ('+e.message+').');b.disabled=false}}}
  else $('tmLegal').textContent=''}catch{$('tmWallet').textContent='État Taskmarket indisponible.'}}
-async function loadChannels(){try{const d=await getJson('/api/revenue/channels');const c=d.channels||{};$('channelState').innerHTML='Image : '+(c.image?'<span class="good">prête</span>':'<span class="warn">indisponible</span>')+' · dev.to : '+(c.devto?'<span class="good">connecté</span>':'<span class="warn">à connecter</span>')+' · Bluesky : '+(c.bluesky?'<span class="good">connecté'+(c.bluesky_handle?' ('+esc(c.bluesky_handle)+')':'')+'</span>':'<span class="warn">à connecter</span>')}catch{$('channelState').textContent='État des comptes indisponible.'}}
-async function saveChannel(e,channel){e.preventDefault();const f=e.target;const body={channel};for(const el of f.querySelectorAll('input'))body[el.name]=el.value.trim();const b=f.querySelector('button');b.disabled=true;try{await getJson('/api/revenue/channels',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});f.reset();loadChannels()}catch(err){alert('Enregistrement refusé ('+err.message+').')}finally{b.disabled=false}}
+let channelReadVersion=0;
+function renderChannels(d){
+ const c=d?.channels;
+ if(d?.ok!==true||typeof c?.image!=='boolean'||typeof c.devto!=='boolean'||typeof c.bluesky!=='boolean')throw Error('État des identifiants non confirmé');
+ $('channelState').innerHTML='Image : '+(c.image?'<span class="warn">liaisons disponibles, génération non vérifiée</span>':'<span class="warn">indisponible</span>')+' · dev.to : '+(c.devto?'<span class="good">identifiant enregistré (connexion non vérifiée)</span>':'<span class="warn">aucun identifiant lisible</span>')+' · Bluesky : '+(c.bluesky?'<span class="good">identifiant enregistré'+(typeof c.bluesky_handle==='string'?' ('+esc(c.bluesky_handle)+')':'')+' (connexion non vérifiée)</span>':'<span class="warn">aucun identifiant lisible</span>');
+}
+async function loadChannels(){
+ const version=++channelReadVersion;
+ try{const d=await getJson('/api/revenue/channels');if(version===channelReadVersion)renderChannels(d)}
+ catch{if(version===channelReadVersion)$('channelState').textContent='État des identifiants indisponible.'}
+}
+async function saveChannel(e,channel){
+ e.preventDefault();
+ const f=e.target,b=f.querySelector('button'),status=$(channel+'SaveStatus');
+ if(b.disabled)return;
+ const inputs=[...f.querySelectorAll('input')],original=inputs.map(el=>el.value),body={channel};
+ for(let i=0;i<inputs.length;i++)body[inputs[i].name]=original[i].trim();
+ b.disabled=true;status.textContent='Enregistrement en cours…';
+ try{
+  const d=await getJson('/api/revenue/channels',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const expectedHandle=channel==='bluesky'?body.handle.replace(/^@/,'').toLowerCase():null;
+  if(d?.ok!==true||d.channels?.[channel]!==true||(channel==='bluesky'&&d.channels.bluesky_handle!==expectedHandle))throw Error('Enregistrement non confirmé');
+  ++channelReadVersion;
+  renderChannels(d);
+  const unchanged=inputs.every((el,i)=>el.value===original[i]);
+  if(unchanged)f.reset();
+  status.textContent='Identifiant enregistré dans le coffre ; connexion externe non vérifiée.'+(unchanged?'':' Nouveau brouillon conservé.');
+  void loadChannels();
+ }catch(err){
+  // Never echo values or arbitrary upstream error text next to credentials.
+  const reason=String(err?.message||'');
+  status.textContent='Enregistrement non confirmé'+(['DEVTO_API_KEY_INVALID','BLUESKY_HANDLE_INVALID','BLUESKY_APP_PASSWORD_INVALID'].includes(reason)?' · format invalide':'')+'. Le brouillon est conservé.';
+ }finally{b.disabled=false}
+}
 $('devtoForm').onsubmit=e=>saveChannel(e,'devto');$('blueskyForm').onsubmit=e=>saveChannel(e,'bluesky');
 function refresh(){const n=nextRun();$('next').textContent=n?n.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'—';loadPc();loadSubmissions();loadWatch();loadTaskmarket();loadCycle();loadChannels()}
 refresh();setInterval(refresh,60000);
