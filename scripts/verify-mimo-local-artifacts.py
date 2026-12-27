@@ -228,6 +228,10 @@ def verify(folder, plan_path, expected_plan_sha):
           and integer(gpu.get("free_gpu_bytes"),10*1024**3,1024**5)
           and integer(gpu.get("total_gpu_bytes"),gpu["free_gpu_bytes"],1024**5),
           "MIMO_RECEIPT_GPU_PREFLIGHT_UNPROVEN")
+    check(gpu.get("backend") == proof["backend"]
+          and all(gpu.get(k) is True for k in ("nf4_double_quant_observed","nf4_forward_observed","nf4_backward_observed"))
+          and all(isinstance(gpu.get(k),str) and gpu[k].strip() for k in ("torch_version","bitsandbytes_version")),
+          "MIMO_RECEIPT_NF4_KERNEL_PREFLIGHT_UNPROVEN")
     if t4:
         check(proof["backend"] == "cuda" and gpu["gpu_name"].upper() in ("TESLA T4","NVIDIA T4","T4")
               and gpu.get("fp16_kernel_observed") is True and gpu.get("compute_capability") == [7,5],

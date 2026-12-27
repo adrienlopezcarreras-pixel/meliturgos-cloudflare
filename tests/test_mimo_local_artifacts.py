@@ -59,7 +59,8 @@ class TestMimoProof(unittest.TestCase):
             gpu_name="Synthetic GPU",peak_cuda_memory_mb=2048,train_loss=1.5,
             baseline_eval_loss=2.0,trained_eval_loss=1.6,target_modules=self.targets,
             gpu_preflight={"gpu_name":"Synthetic GPU","free_gpu_bytes":11*1024**3,
-                           "total_gpu_bytes":16*1024**3,"bf16_supported":True})
+                           "total_gpu_bytes":16*1024**3,"bf16_supported":True,"backend":"rocm","torch_version":"fixture","bitsandbytes_version":"fixture",
+                           "nf4_double_quant_observed":True,"nf4_forward_observed":True,"nf4_backward_observed":True})
         self.header = {}
         payload = bytearray()
         for target in self.targets:
@@ -136,7 +137,8 @@ class TestMimoProof(unittest.TestCase):
         self.proof.update(json.loads(res.stdout))
         self.proof.update(status="TRAINED_UNBENCHMARKED",backend="cuda",gpu_name="Tesla T4",
             gpu_preflight={"gpu_name":"TESLA T4","free_gpu_bytes":11*1024**3,
-            "total_gpu_bytes":16*1024**3,"fp16_kernel_observed":True,"compute_capability":[7,5]})
+            "total_gpu_bytes":16*1024**3,"fp16_kernel_observed":True,"compute_capability":[7,5],"backend":"cuda","torch_version":"fixture","bitsandbytes_version":"fixture",
+                           "nf4_double_quant_observed":True,"nf4_forward_observed":True,"nf4_backward_observed":True})
         self.write()
         self.assertFalse(self.verify()["gpu_qualified"])
         self.proof["gpu_preflight"]["fp16_kernel_observed"] = False
@@ -161,6 +163,14 @@ class TestMimoProof(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(ValueError,"GPU_PREFLIGHT_UNPROVEN"):
             self.verify()
+
+    def test_refuses_receipt_without_all_nf4_kernel_observations(self):
+        for key in ("nf4_double_quant_observed","nf4_forward_observed","nf4_backward_observed"):
+            original = self.proof["gpu_preflight"].pop(key)
+            self.write()
+            with self.assertRaisesRegex(ValueError,"NF4_KERNEL_PREFLIGHT_UNPROVEN"):
+                self.verify()
+            self.proof["gpu_preflight"][key] = original
 
     def test_refuses_rehashed_wrong_config(self):
         self.config["modules_to_save"] = ["lm_head"]

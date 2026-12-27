@@ -268,6 +268,38 @@ class TestQwen3Training(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,reason):
                     MOD.t4_gpu_preflight(SimpleNamespace(cuda=cuda,version=SimpleNamespace(hip=hip)))
 
+    def test_mimo_standalone_gpu_probe_refuses_without_consent_or_with_training_inputs(self):
+        from unittest.mock import patch
+        base = ["--model-profile", "mimo", "--mimo-gpu-preflight-only"]
+        consent = ["--mimo-gpu-consent", "ISOLATED_LOCAL_GPU_NF4_PROBE"]
+        with patch.dict(sys.modules, {"torch": None}):
+            for args in (base, base + consent + ["--dry-run"],
+                         base + consent + ["--dataset", str(self.data)],
+                         ["--mimo-gpu-preflight-only"] + consent):
+                with self.assertRaisesRegex(ValueError, "MIMO_GPU_PROBE_SCOPE_OR_CONSENT_REQUIRED"):
+                    MOD.run(args)
+            with self.assertRaisesRegex(RuntimeError, "MIMO_GPU_PROBE_DEPENDENCIES_MISSING"):
+                MOD.run(base + consent)
+        self.assertFalse(self.output.exists())
+
+    def test_mimo_compute_probe_fails_closed_before_nf4_dependency_on_bad_gpu(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        def gpu(available=True, count=1, bf16=True, free=12*1024**3):
+            return SimpleNamespace(cuda=SimpleNamespace(
+                is_available=lambda: available, device_count=lambda: count,
+                is_bf16_supported=lambda: bf16, mem_get_info=lambda i:(free,16*1024**3),
+                get_device_name=lambda i:"fixture GPU"), version=SimpleNamespace(hip="fixture"),
+                bfloat16="bf16")
+        with patch.dict(os.environ, {"WORLD_SIZE":"1","LOCAL_RANK":"-1"}), patch.dict(sys.modules, {"bitsandbytes":None}):
+            for device, expected in ((gpu(available=False),"MIMO_SINGLE_GPU_REQUIRED"),
+                                     (gpu(count=2),"MIMO_SINGLE_GPU_REQUIRED"),
+                                     (gpu(bf16=False),"MIMO_BFLOAT16_GPU_REQUIRED"),
+                                     (gpu(free=8*1024**3),"MIMO_INSUFFICIENT_FREE_GPU_MEMORY"),
+                                     (gpu(),"MIMO_NF4_DEPENDENCY_REQUIRED")):
+                with self.assertRaisesRegex(RuntimeError,expected):
+                    MOD.mimo_compute_preflight(device,"bf16")
+
     def test_t4_parameter_fingerprint_rejects_bad_scope_nonfinite_and_nonfp32(self):
         from types import SimpleNamespace
         import struct
