@@ -49,6 +49,13 @@ test('OAuth introspection over real loopback TLS: rotation, claims and redirects
         res.writeHead(307, { location: '/redirect-target' }).end();
         return;
       }
+      if (token === 'slow-body') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.flushHeaders();
+        await new Promise(resolve => setTimeout(resolve, 900));
+        if (!res.destroyed) res.end(JSON.stringify(good()));
+        return;
+      }
       let data = good();
       if (token === 'prior') { if (priorUses++ > 0) data.active = false; }
       else if (token === 'expired') data.exp = 1;
@@ -94,6 +101,20 @@ test('OAuth introspection over real loopback TLS: rotation, claims and redirects
         }
         for (const token of ['expired','wrong-audience','wrong-owner','missing-status','redirect'])
           denied(await verify(token));
+        const abortBefore = new AbortController();
+        abortBefore.abort();
+        denied(await verifyConfiguredCompanionOAuthOwner(new Request('https://fixture.invalid/mcp',
+          {headers:{authorization:'Bearer pre-aborted'},signal:abortBefore.signal}),env));
+        const abortBody = new AbortController();
+        const startedAt = performance.now();
+        const pending = verifyConfiguredCompanionOAuthOwner(new Request('https://fixture.invalid/mcp',
+          {headers:{authorization:'Bearer slow-body'},signal:abortBody.signal}),env);
+        const timer = setTimeout(()=>abortBody.abort(),200);
+        try {
+          denied(await pending);
+          assert.ok(performance.now()-startedAt<800,'real TLS abort must not wait for complete body');
+        } finally { clearTimeout(timer); }
+
       }
       assert.equal(fallbackCalls, 0);
     `;
@@ -111,7 +132,7 @@ test('OAuth introspection over real loopback TLS: rotation, claims and redirects
       { env, timeout: 10_000 });
     assert.deepEqual(observed.map(item => item.token), [
       'prior', 'prior', 'replacement', 'expired', 'wrong-audience',
-      'wrong-owner', 'missing-status', 'redirect',
+      'wrong-owner', 'missing-status', 'redirect', 'slow-body',
     ]);
     for (const item of observed) {
       assert.equal(item.tls, true);

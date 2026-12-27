@@ -28,6 +28,62 @@ async function boundedServiceTokenValidation(request, service, resource, token) 
   }
 }
 
+// Bound the entire HTTP verification (headers AND body), including adapters
+// that do not honor cancellation. Propagate abort to fetch and never await
+// upstream cleanup before denying the caller.
+async function boundedHttpIntrospection(request, operation) {
+  const incoming = request.signal;
+  if (incoming?.aborted) return null;
+  const controller = new AbortController();
+  let timer, stop;
+  const stopped = new Promise(resolve => {
+    stop = () => { resolve(null); controller.abort(); };
+    incoming?.addEventListener('abort', stop, { once: true });
+    timer = setTimeout(stop, OAUTH_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    if (incoming?.aborted) return null;
+    const data = await Promise.race([
+      Promise.resolve().then(() => controller.signal.aborted ? null : operation(controller.signal)),
+      stopped,
+    ]);
+    return incoming?.aborted || controller.signal.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    incoming?.removeEventListener('abort', stop);
+  }
+}
+
+async function readIntrospectionJson(res, signal) {
+  const type = res.headers.get('content-type') || '';
+  if (signal.aborted || !res.ok || !/^application\/json(?:\s*;|\s*$)/i.test(type) || !res.body?.getReader) {
+    // The response can arrive after caller cancellation. Release it without
+    // trusting the upstream source to settle cancellation.
+    void res.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = res.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const bytes = new Uint8Array(16384);
+  let offset = 0;
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return null;
+      if (done) return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
+      if (!(value instanceof Uint8Array) || !value.length || value.length > bytes.length - offset) return null;
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+    return null;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
 /**
  * Verify a Cloudflare Workers OAuth Provider 1.x token through a private
  * authorization-Worker Service Binding. Never accept token claims from the
@@ -108,40 +164,21 @@ export async function verifyCompanionOAuthOwner(request, env) {
     formEncode(clientId) + ':' + formEncode(clientSecret)
   )));
   try {
-    const res = await fetch(url.toString(), {
-      method: 'POST',
-      headers: {
-        authorization: 'Basic ' + basic,
-        'content-type': 'application/x-www-form-urlencoded',
-        accept: 'application/json'
-      },
-      body: new URLSearchParams({ token: match[1], token_type_hint: 'access_token' }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(OAUTH_VERIFY_TIMEOUT_MS)
+    const data = await boundedHttpIntrospection(request, async signal => {
+      const res = await fetch(url.toString(), {
+        method: 'POST',
+        headers: {
+          authorization: 'Basic ' + basic,
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json'
+        },
+        body: new URLSearchParams({ token: match[1], token_type_hint: 'access_token' }),
+        redirect: 'error',
+        signal
+      });
+      return readIntrospectionJson(res, signal);
     });
-    if (!res.ok) return { authenticated: false, owner: false };
-    // Do not parse unbounded or non-JSON responses from the identity provider.
-    const type = res.headers.get('content-type') || '';
-    if (!/^application\/json(?:\s*;|\s*$)/i.test(type))
-      return { authenticated: false, owner: false };
-    if (!res.body?.getReader) return { authenticated: false, owner: false };
-    const reader = res.body.getReader();
-    const bytes = new Uint8Array(16384);
-    let offset = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!(value instanceof Uint8Array) || !value.length || value.length > bytes.length - offset)
-          return { authenticated: false, owner: false };
-        bytes.set(value, offset);
-        offset += value.length;
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
+    if (!data || request.signal?.aborted) return { authenticated: false, owner: false };
     const now = Math.floor(Date.now() / 1000);
     const audience = Array.isArray(data?.aud) ? data.aud : [data?.aud];
     const scopes = typeof data?.scope === 'string' ? data.scope.split(/\s+/) : [];
