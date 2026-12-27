@@ -155,3 +155,37 @@ test('a pre-existing unindexed ciphertext is never overwritten by a retry',async
   assert.equal(f.src.prepare('SELECT id FROM backup_objects WHERE id=?').get('orphan'),undefined);
   assert.ok(created.integritySha256);
 });
+
+import { createEnvBackupEncryptionCodec } from '../src/backup/encrypted-backup-storage.js';
+
+test('same-ID authentic ciphertext must match indexed snapshot integrity',async t=>{
+  const f=await fixture(t),storage=backupStorageForEnv(f.env);
+  const second=await storage.get('second');
+  const alternate={...second,id:'first'};
+  assert.notEqual(alternate.integritySha256,f.first.integritySha256);
+  const envelope=await createEnvBackupEncryptionCodec(f.env).seal(alternate);
+  writeFileSync(f.objectPath(f.key('first')),JSON.stringify(envelope));
+  await assert.rejects(f.service.verify({id:'first'}),{code:'BACKUP_STORAGE_INTEGRITY_MISMATCH'});
+  await assert.rejects(createRestoreService({storage}).plan({id:'first'}),{code:'BACKUP_STORAGE_INTEGRITY_MISMATCH'});
+});
+
+test('same-ID legacy plaintext must match indexed snapshot integrity',async t=>{
+  const f=await fixture(t);
+  const env={...f.env};delete env.MEL_BACKUP_ENCRYPTION_KEY_B64;delete env.MEL_BACKUP_ENCRYPTION_KEY_ID;
+  const service=createSystemBackupService(env),storage=backupStorageForEnv(env);
+  const original=await service.create({id:'legacy-original'});
+  f.src.prepare('UPDATE dev_jobs SET status=? WHERE id=?').run('DISTINCT','j1');
+  await service.create({id:'legacy-other'});
+  const other=await storage.get('legacy-other');
+  assert.notEqual(other.integritySha256,original.integritySha256);
+  writeFileSync(f.objectPath('backups/system/legacy-original.json'),JSON.stringify({...other,id:'legacy-original'}));
+  await assert.rejects(service.verify({id:'legacy-original'}),{code:'BACKUP_STORAGE_INTEGRITY_MISMATCH'});
+});
+
+test('missing or malformed integrity index cannot authorize restoration',async t=>{
+  const f=await fixture(t),storage=backupStorageForEnv(f.env);
+  for(const metadata of ['{}','not JSON',JSON.stringify({integritySha256:'wrong'})]){
+    f.src.prepare('UPDATE backup_objects SET metadata_json=? WHERE id=?').run(metadata,'first');
+    await assert.rejects(storage.get('first'),{code:'BACKUP_STORAGE_INTEGRITY_MISMATCH'});
+  }
+});

@@ -143,7 +143,7 @@ async function standbyStorage(t) {
   const key='backups/system/'+snapshot.id+'.enc.json';
   const settings={MEL_BACKUP_ENCRYPTION_KEY_ID:'synthetic',MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')};
   const envelope=await createEnvBackupEncryptionCodec(settings).seal(snapshot);
-  await DB.prepare('INSERT INTO backup_objects VALUES(?,?,?,?)').bind(snapshot.id,key,JSON.stringify({encrypted:true}),1).run();
+  await DB.prepare('INSERT INTO backup_objects VALUES(?,?,?,?)').bind(snapshot.id,key,JSON.stringify({encrypted:true,integritySha256:snapshot.integritySha256}),1).run();
   let gets=0;
   function run({config=settings,body=envelope,snapshot_id=snapshot.id,owner=true,approved=true,expectedKey=key}={}){
     let handle;
@@ -188,8 +188,8 @@ test('cold standby never falls back to plaintext or another snapshot after a fai
   corrupted.ciphertext_b64=(data.startsWith('A')?'B':'A')+data.slice(1);
   await assert.rejects(run({body:corrupted}),error=>/^BACKUP_/.test(error.code));
   await DB.prepare('UPDATE backup_objects SET id=?').bind('wrong').run();
-  await assert.rejects(run({snapshot_id:'wrong'}),{code:'COLD_STANDBY_BACKUP_ID_MISMATCH'});
-  assert.equal(gets(),6);
+  await assert.rejects(run({snapshot_id:'wrong'}),{code:'BACKUP_STORAGE_OBJECT_KEY_MISMATCH'});
+  assert.equal(gets(),5);
 });
 
 test('the encrypted archive reader cannot write backups and legacy plaintext needs a plaintext index',async t=>{
@@ -202,7 +202,7 @@ test('the encrypted archive reader cannot write backups and legacy plaintext nee
   await DB.prepare('UPDATE backup_objects SET object_key=?').bind('other/'+snapshot.id+'.json').run();
   await assert.rejects(run(),{code:'COLD_STANDBY_BACKUP_NOT_FOUND'});
   assert.equal(gets(),0);
-  await DB.prepare('UPDATE backup_objects SET object_key=?,metadata_json=?').bind('backups/system/'+snapshot.id+'.json','{}').run();
+  await DB.prepare('UPDATE backup_objects SET object_key=?,metadata_json=?').bind('backups/system/'+snapshot.id+'.json',JSON.stringify({integritySha256:snapshot.integritySha256})).run();
   const result=await run({body:snapshot,config:{},expectedKey:'backups/system/'+snapshot.id+'.json'});
   assert.equal(result.recovery_drill.state,'PASSED');
   assert.equal(result.activation_performed,false);
