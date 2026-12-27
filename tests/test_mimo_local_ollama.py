@@ -35,6 +35,7 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   manifests=[p for p in (root/'manifests').rglob('*') if p.is_file()]
   if self.path=='/api/version':self.send_json({'version':'1.2.3'})
+  elif self.path=='/api/status':self.send_json({'cloud':{'disabled':True}})
   elif self.path=='/api/tags':self.send_json({'models':[{'name':p.parent.name+':'+p.name,'digest':hashlib.sha256(p.read_bytes()).hexdigest()} for p in manifests]})
   elif self.path=='/api/ps':self.send_json({'models':[]})
   else:self.send_error(404)
@@ -76,6 +77,7 @@ class MimoOllamaTests(unittest.TestCase):
         self.assertEqual(result['status'],'MIMO_OLLAMA_SMOKE_OBSERVED_UNATTESTED')
         evidence=json.loads((self.args.output/'ollama-evidence.json').read_text())
         self.assertTrue(evidence['smoke']['exact_ok'])
+        self.assertIs(evidence['daemon_cloud_disabled_observed'],True)
         self.assertTrue(all(evidence[k] is False for k in O.G.REQUIRED_FALSE))
         self.assertFalse((self.args.output/'INCOMPLETE').exists())
         self.assertEqual(evidence['gguf_sha256'],O.V.digest(self.args.converted/'model-bf16.gguf'))
@@ -112,6 +114,18 @@ class MimoOllamaTests(unittest.TestCase):
         with patch.object(O,'isolated_network'),patch.object(O,'check_resources'):
             with self.assertRaisesRegex(ValueError,'STORE_NOT_EMPTY'):O.run(self.args)
         self.assertFalse((self.args.output/'create.log').exists())
+
+    def test_missing_false_or_string_cloud_disable_refused_before_import(self):
+        original=self.exe.read_text()
+        for value in ("{}", "{'cloud':{'disabled':False}}", "{'cloud':{'disabled':'true'}}"):
+            with self.subTest(value=value):
+                self.args.output=self.fixture.root/('denied-'+str(len(value)))
+                self.exe.write_text(original.replace("{'cloud':{'disabled':True}}",value))
+                self.args.ollama_sha256=O.V.digest(self.exe)
+                with patch.object(O,'isolated_network'),patch.object(O,'check_resources'):
+                    with self.assertRaisesRegex(ValueError,'CLOUD_DISABLED_UNCONFIRMED'):O.run(self.args)
+                self.assertTrue((self.args.output/'INCOMPLETE').exists())
+                self.assertFalse((self.args.output/'create.log').exists())
 
     def test_real_guard_rejects_non_loopback_interfaces(self):
         with patch.object(O.os,'geteuid',return_value=1000),patch.object(O.os,'listdir',return_value=['lo','eth0']):

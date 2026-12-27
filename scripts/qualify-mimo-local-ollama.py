@@ -83,7 +83,7 @@ def check_resources(output,size):
 
 
 def request(port,method,path,body=None,timeout=10):
-    require(path in ('/api/version','/api/tags','/api/generate','/api/ps'),'MIMO_OLLAMA_ROUTE_SCOPE')
+    require(path in ('/api/version','/api/status','/api/tags','/api/generate','/api/ps'),'MIMO_OLLAMA_ROUTE_SCOPE')
     conn=http.client.HTTPConnection('127.0.0.1',port,timeout=timeout)
     try:
         raw=json.dumps(body).encode() if body is not None else None
@@ -95,6 +95,14 @@ def request(port,method,path,body=None,timeout=10):
         return V.decode(data)
     finally:
         conn.close()
+
+
+def require_cloud_disabled(port):
+    # The canonical strict-local contract requires the daemon's own explicit
+    # boolean, not an assumption from OLLAMA_NO_CLOUD or localhost binding.
+    status=request(port,'GET','/api/status')
+    require(isinstance(status.get('cloud'),dict) and status['cloud'].get('disabled') is True,
+            'MIMO_OLLAMA_CLOUD_DISABLED_UNCONFIRMED')
 
 
 def private_env(output,port):
@@ -202,6 +210,7 @@ def run(args):
                     break
                 except (OSError,http.client.HTTPException):time.sleep(.25)
             require(version.get('version')==args.ollama_version and proc.poll() is None,'MIMO_OLLAMA_VERSION_MISMATCH')
+            require_cloud_disabled(port)
             require(request(port,'GET','/api/tags').get('models')==[],'MIMO_OLLAMA_STORE_NOT_EMPTY')
             isolated_network()
             with (output/'create.log').open('xb') as create_log:
@@ -216,6 +225,7 @@ def run(args):
             tags=request(port,'GET','/api/tags').get('models')
             require(isinstance(tags,list) and len(tags)==1 and tags[0].get('name')==tag
                     and tags[0].get('digest')==manifest_sha[7:],'MIMO_OLLAMA_TAG_MISMATCH')
+            require_cloud_disabled(port)
             result=request(port,'POST','/api/generate',{'model':tag,'prompt':PROMPT,'stream':False,'keep_alive':0,
                 'options':{'num_predict':32,'num_ctx':1024,'temperature':0,'seed':42,'num_gpu':0,'num_thread':2}},timeout=900)
             smoke=valid_generation(result,tag)
@@ -223,6 +233,7 @@ def run(args):
             while request(port,'GET','/api/ps').get('models')!=[]:
                 require(time.monotonic()<unload_deadline,'MIMO_OLLAMA_UNLOAD_UNCONFIRMED')
                 time.sleep(.25)
+            require_cloud_disabled(port)
             require(checked_manifest(output/'models',tag,expected)==manifest_sha,'MIMO_OLLAMA_MANIFEST_CHANGED')
             isolated_network()
         finally:stop_group(proc)
@@ -233,6 +244,7 @@ def run(args):
         'source_revision':V.MIMO_REVISION,'conversion_evidence_sha256':args.conversion_evidence_sha256,
         'gguf_sha256':expected['gguf_sha256'],'isolated_tag':tag,'manifest_sha256':manifest_sha,
         'ollama_sha256':args.ollama_sha256,'ollama_version':args.ollama_version,'smoke':smoke,
+        'daemon_cloud_disabled_observed':True,'network_scope':'loopback-only-observed',
         'wrapper_sha256':V.digest(Path(__file__)),'server_log_sha256':V.digest(output/'server.log'),
         'create_log_sha256':V.digest(output/'create.log'),**{k:False for k in G.REQUIRED_FALSE}}
     with (output/'ollama-evidence.json').open('x') as f:json.dump(receipt,f,indent=2,sort_keys=True);f.write('\n')
