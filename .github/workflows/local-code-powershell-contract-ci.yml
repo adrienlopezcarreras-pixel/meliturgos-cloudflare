@@ -1,0 +1,46 @@
+name: Local Code PowerShell Contract CI
+
+on:
+  pull_request:
+    paths:
+      - 'src/models/local-pc-model.js'
+      - 'tests/local-code-local-only.test.mjs'
+      - '.github/workflows/local-code-powershell-contract-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-code-powershell-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native-command:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - name: Run exact native PowerShell local-only contract
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($env:EXPECTED_SHA -notmatch '^[a-f0-9]{40}$' -or $actual -cne $env:EXPECTED_SHA) {
+            throw 'LOCAL_CODE_NATIVE_SHA_MISMATCH'
+          }
+          Write-Host "LOCAL_CODE_NATIVE_TEST_SHA=$actual"
+          Get-Command pwsh -ErrorAction Stop | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP 'local-code-powershell-contract.tap'
+          node --test --test-reporter=tap tests/local-code-local-only.test.mjs | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_CODE_NATIVE_CONTRACT_FAILED' }
+          $lines = Get-Content -LiteralPath $log
+          if (-not ($lines -match '^# tests 4$') -or -not ($lines -match '^# pass 4$') -or -not ($lines -match '^# skipped 0$')) {
+            throw 'LOCAL_CODE_NATIVE_TESTS_NOT_ALL_EXECUTED'
+          }
