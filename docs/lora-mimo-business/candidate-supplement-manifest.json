@@ -1,0 +1,52 @@
+{
+  "schema": "mel-mimo-business-supplement/v1",
+  "status": "DRAFT_PENDING_INDEPENDENT_REVIEW",
+  "dataset_sha256": "sha256:47a95e1c7ee3c0dede69c63610f514d4f11b2aa259cfbb314e822ad9997cc95e",
+  "examples": 24,
+  "source_snapshot": "aab7ea40cbf44b43073345de99658b17cc35933c",
+  "sources": [
+    {
+      "id": "transport",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MAX3_LAB_COMMAND_TRANSPORT.md",
+      "git_blob": "cc71d2d7ea9799af5540ec84ea864a823505fb4a",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "mission",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MAX3_FIRST_MISSION_QUALIFICATION.md",
+      "git_blob": "f62fe2f56ed31bbfe441bb2883e9ed36ad8a228a",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "lab",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MODULE_LAB_INDEPENDENT_ADMISSION.md",
+      "git_blob": "17b664c3efb830f4ff70dc156ed0176726e1bee3",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "teacher",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/INDEPENDENT_TEACHER_AND_LEGACY_QUALIFICATION.md",
+      "git_blob": "d6a898a5a7e04f7a7e1a3df2e2815640d371d01e",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    }
+  ],
+  "license_review_passed": false,
+  "training_authorized": false,
+  "independent_review_passed": false,
+  "original_corpus_unchanged": true,
+  "overlap_scope": "NFKC/casefold/whitespace/digits exact prompt comparison with frozen train, eval and external holdout only; no semantic or independent review claim",
+  "comparison": {
+    "original_archive_sha256": "5f2d9bd28bea4a2bc27404753cf1350ee70a51590e4bfc2cfdc470b00efe1d6e",
+    "external_holdout_sha256": "3b0e49c08c7c6879abe09f25123662aba5da80d040c57783f2e51159d632e492",
+    "train_examples": 384,
+    "eval_examples": 48,
+    "external_holdout_examples": 48,
+    "normalized_exact_overlap_train": 0,
+    "normalized_exact_overlap_eval": 0,
+    "normalized_exact_overlap_external_holdout": 0
+  }
+}

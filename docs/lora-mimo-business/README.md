@@ -1,0 +1,7 @@
+# Complément métier MiMo — proposition à relire
+
+24 exercices originaux de raisonnement sur les contrats MEL : transport MAX3 (8), mission (7), admission Module Lab (5), Teacher/LEGACY (4). Ils sont fondés sur des documents du candidat exact indiqué dans le manifeste ; ce ne sont ni des reçus réels ni des traces issues d'une mission. Les réponses décrivent les gardes à respecter, y compris les conditions non qualifiées. Le snapshot source, l'identité de chaque document et l'empreinte du JSONL sont figés pour une revue contradictoire.
+
+Ce complément **n'est pas admissible à l'entraînement** : le manifeste maintient les trois indicateurs de revue/licence/autorisation à false. Ne pas l'utiliser comme holdout, ne pas toucher à l'archive cycle 3 ni au holdout externe. La comparaison normalisée (NFKC, casse, espaces, nombres) ne détecte aucun chevauchement exact avec les 384 exemples train, les 48 eval et les 48 prompts externes. Ce contrôle ne prouve pas l'absence de fuite sémantique ou la pertinence métier indépendante.
+
+À revoir par une personne/instance indépendante : fidélité à chaque contrat exact et au candidat final retenu, diversité sémantique, séparation du corpus d'évaluation et licence ; compléter selon les lacunes restantes (OAuth, sauvegarde/rollback, UX, commandes de projets, cas adversariaux). Après revue seulement, produire un nouveau manifeste d'entraînement et revalider le corpus fusionné. Aucune fusion automatique, aucune étape GPU, aucun lancement ou activation.
