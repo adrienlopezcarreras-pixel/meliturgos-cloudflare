@@ -176,15 +176,11 @@ def stop_group(proc):
         pass
 
 
-def run(args):
-    output=Path(args.output).absolute()
-    require(output.parent.is_dir() and output.parent.resolve()==output.parent and not output.exists() and not output.is_symlink()
-            and all(not output.is_relative_to(Path(p).resolve()) for p in (args.converted,args.merged,args.adapter_dir,args.converter_checkout)),
-            'MIMO_OLLAMA_OUTPUT_REQUIRED')
-    require(args.preflight_only or args.consent==CONSENT,'MIMO_OLLAMA_CONSENT_REQUIRED')
-    source,expected,exe=checked_inputs(args)
-    if args.preflight_only:
-        return {'status':'MIMO_OLLAMA_INPUTS_VALIDATED_UNRUN','activated':False,'ollama_compatibility_verified':False}
+def observe_isolated_model(output,source,expected,exe,version_pin,observe):
+    # Shared private runtime lifecycle for smoke and paired benchmark. Keep
+    # INCOMPLETE until the caller has revalidated its independent inputs.
+    require(output.parent.is_dir() and output.parent.resolve()==output.parent and
+            not output.exists() and not output.is_symlink(),'MIMO_OLLAMA_OUTPUT_REQUIRED')
     isolated_network()
     check_resources(output,expected['gguf_size'])
     output.mkdir(mode=0o700)
@@ -209,7 +205,7 @@ def run(args):
                     version=request(port,'GET','/api/version')
                     break
                 except (OSError,http.client.HTTPException):time.sleep(.25)
-            require(version.get('version')==args.ollama_version and proc.poll() is None,'MIMO_OLLAMA_VERSION_MISMATCH')
+            require(version.get('version')==version_pin and proc.poll() is None,'MIMO_OLLAMA_VERSION_MISMATCH')
             require_cloud_disabled(port)
             require(request(port,'GET','/api/tags').get('models')==[],'MIMO_OLLAMA_STORE_NOT_EMPTY')
             isolated_network()
@@ -226,9 +222,7 @@ def run(args):
             require(isinstance(tags,list) and len(tags)==1 and tags[0].get('name')==tag
                     and tags[0].get('digest')==manifest_sha[7:],'MIMO_OLLAMA_TAG_MISMATCH')
             require_cloud_disabled(port)
-            result=request(port,'POST','/api/generate',{'model':tag,'prompt':PROMPT,'stream':False,'keep_alive':0,
-                'options':{'num_predict':32,'num_ctx':1024,'temperature':0,'seed':42,'num_gpu':0,'num_thread':2}},timeout=900)
-            smoke=valid_generation(result,tag)
+            observed=observe(port,tag)
             unload_deadline=time.monotonic()+15
             while request(port,'GET','/api/ps').get('models')!=[]:
                 require(time.monotonic()<unload_deadline,'MIMO_OLLAMA_UNLOAD_UNCONFIRMED')
@@ -237,6 +231,28 @@ def run(args):
             require(checked_manifest(output/'models',tag,expected)==manifest_sha,'MIMO_OLLAMA_MANIFEST_CHANGED')
             isolated_network()
         finally:stop_group(proc)
+    require(V.digest(local)==expected['gguf_sha256'],'MIMO_OLLAMA_STAGED_BYTES_CHANGED')
+    return observed,tag,manifest_sha
+
+
+def observe_smoke(port,tag):
+    result=request(port,'POST','/api/generate',{'model':tag,'prompt':PROMPT,'stream':False,'keep_alive':0,
+        'options':{'num_predict':32,'num_ctx':1024,'temperature':0,'seed':42,'num_gpu':0,'num_thread':2}},timeout=900)
+    return valid_generation(result,tag)
+
+
+def run(args):
+    output=Path(args.output).absolute()
+    require(output.parent.is_dir() and output.parent.resolve()==output.parent and not output.exists() and not output.is_symlink()
+            and all(not output.is_relative_to(Path(p).resolve()) for p in (args.converted,args.merged,args.adapter_dir,args.converter_checkout)),
+            'MIMO_OLLAMA_OUTPUT_REQUIRED')
+    require(args.preflight_only or args.consent==CONSENT,'MIMO_OLLAMA_CONSENT_REQUIRED')
+    source,expected,exe=checked_inputs(args)
+    if args.preflight_only:
+        return {'status':'MIMO_OLLAMA_INPUTS_VALIDATED_UNRUN','activated':False,'ollama_compatibility_verified':False}
+    smoke,tag,manifest_sha=observe_isolated_model(output,source,expected,exe,args.ollama_version,observe_smoke)
+    local=output/'model-bf16.gguf'
+    marker=output/'INCOMPLETE'
     require(checked_inputs(args)[1:]==(expected,exe) and V.digest(local)==expected['gguf_sha256'],
             'MIMO_OLLAMA_INPUT_CHANGED')
     # The prompt outcome is recorded rather than claimed as benchmark quality.
