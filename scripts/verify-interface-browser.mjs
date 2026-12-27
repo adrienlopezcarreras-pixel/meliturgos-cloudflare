@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, localControlReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -102,6 +102,48 @@ try{
    if(!row)throw Error('UI_LOCAL_RECEIPT_INVENTORY_MISSING');
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
   };
+
+  if(path==='/fides'){
+   const check=async(control,selector,observation,expected)=>{
+    const start=navigationTraffic.length;
+    const clicked=await pointerClick(selector);
+    await pause(80);
+    const observed=await evaluate(observation);
+    const traffic=navigationTraffic.slice(start);
+    const passed=fidesLocalReceipt({control,clicked,observed,traffic});
+    const obtained=JSON.stringify({clicked,observed,requests:traffic.length});
+    if(passed)linkLocalReceipt(control,true,expected,obtained);
+    else record(path,selector,'local browser interaction only',expected,obtained,'FAIL','browser-results.json');
+   };
+   for(const view of ['presentation','method','chat']){
+    const control=snapshot.controls.find(c=>c.view===view);
+    const before=await evaluate('document.body.dataset.currentPanel');
+    await check(control,'button[data-view="'+view+'"]',`(()=>{
+     const view=${JSON.stringify(view)},nav=[...document.querySelectorAll('button[data-view]')];
+     const panels=[...document.querySelectorAll('[data-panel]')];
+     return ${JSON.stringify(before)}!==view && document.body.dataset.currentPanel===view &&
+      nav.length===3 && nav.every(b=>b.getAttribute('aria-pressed')===String(b.dataset.view===view)&&b.classList.contains('active')===(b.dataset.view===view)) &&
+      panels.length===3 && panels.some(p=>p.dataset.panel===view) &&
+      panels.every(p=>(p.getClientRects().length>0)===(p.dataset.panel===view));
+    })()`,'Switch to '+view+' only, with matching pressed state and no request');
+   }
+   for(let i=1;i<=4;i++){
+    const selector='.suggestions button:nth-of-type('+i+')';
+    const control=snapshot.controls.filter(c=>c.tag==='BUTTON'&&c.panel==='chat'&&!c.id)[i-1];
+    const opened=await pointerClick('.chat-head summary');
+    const ready=opened&&await evaluate(`(()=>{
+     const b=document.querySelector(${JSON.stringify(selector)});
+     return !!b && b.type==='button' && b.closest('details').open &&
+      b.textContent.trim()===${JSON.stringify(control?.label)} && b.textContent!==document.querySelector('#message').value;
+    })()`);
+    if(!ready){record(path,selector,'open example','Example available',false,'FAIL','browser-results.json');continue;}
+    await check(control,selector,`(()=>{
+     const input=document.querySelector('#message');
+     return document.activeElement===input && input.value===${JSON.stringify(control.label)} &&
+       !document.querySelector('.chat-head details').open && !document.querySelector('#chatlog .user');
+    })()`,'Insert exact example, close choices and focus draft without sending');
+   }
+  }
 
   // Exercise only explicit same-origin document links in the isolated browser.
   // Include the three visible return links observed in the audit inventory.
