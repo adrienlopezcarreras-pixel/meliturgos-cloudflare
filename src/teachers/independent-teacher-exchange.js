@@ -107,6 +107,7 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
       controller.signal.throwIfAborted();
       if(now()-started>=timeoutMs)fail('TEACHER_EXCHANGE_DEADLINE');
       requireCurrentTrust();
+      checkReceiptLifetime(r.issued_at,r.expires_at,now(),5*60_000);
       return {status:'SIGNED_REVIEW_VERIFIED',request_id:r.request_id,target_sha:r.target_sha,
         request_sha256:digest,review_verdict:r.verdict,evidence_sha256:r.evidence_sha256,
         receipt_sha256:receiptDigest,

@@ -1,6 +1,6 @@
 import { inspectIndependentTeacherCandidate, captureIndependentInspectionTrust } from './independent-review-inspection.js';
 import { independentTeacherSigningTuple } from './independent-teacher-exchange.js';
-import { independentKeyIdentity, receiptBytes, receiptSha256, verifyIndependentSignature } from '../security/independent-signed-receipt.js';
+import { independentKeyIdentity, receiptBytes, receiptSha256, verifyIndependentSignature, checkReceiptLifetime } from '../security/independent-signed-receipt.js';
 
 import { createCompanionTeacherReviewer, COMPANION_TEACHER_TRUST_FIELDS } from './companion-teacher-review.js';
 
@@ -49,7 +49,8 @@ export function createIndependentTeacherPrivateEndpoint({env={},authorize,review
     if(asyncMode&&(env.MEL_COMPANION_TEACHER_ASYNC_ENABLED!=='true'||env.MEL_COMPANION_TEACHER_ENABLED!=='true'||
       typeof getAuthorizationEpoch!=='function'))return reject(503);
     if(request.headers.get('content-type')!=='application/json')return reject(415);
-    const selectedReview = env.MEL_COMPANION_TEACHER_ENABLED==='true' ? createCompanionTeacherReviewer({env}) : review;
+    const companionSelected=env.MEL_COMPANION_TEACHER_ENABLED==='true';
+    const selectedReview = companionSelected ? createCompanionTeacherReviewer({env}) : review;
     if(env.MEL_INDEPENDENT_TEACHER_SERVICE_ENABLED!=='true'||typeof authorize!=='function'||
       typeof selectedReview!=='function'||typeof sign!=='function'||!env.MEL_INDEPENDENT_TEACHER_REVIEW_DB?.prepare||
       !env.MEL_GITHUB_REPOSITORY||!env.MEL_GITHUB_BRANCH||!HEX.test(env.MEL_INDEPENDENT_TEACHER_KEY_SHA256||''))return reject(503);
@@ -165,26 +166,37 @@ export function createIndependentTeacherPrivateEndpoint({env={},authorize,review
         typeof result.feedback!=='string'||result.feedback.length>4000||
         typeof result.evidence!=='string'||!result.evidence.trim()||encoder.encode(result.evidence).length>MAX_EVIDENCE)fail(502);
       const {verdict,feedback,evidence}=result;
+      // Never extend a signed relay assertion's lifetime through finalization.
+      const assertRelayFresh=()=>{
+        if(companionSelected)checkReceiptLifetime(result.relay_issued_at,result.relay_expires_at,Date.now(),60_000);
+      };
+      assertRelayFresh();
       const evidenceSha=await receiptSha256(encoder.encode(evidence));
       await authorized();checkExpiry();
+      assertRelayFresh();
       const issued=Date.now();
       const receipt={schema:'mel.teacher.independent-exchange/v1',key_sha256:keySha,request_id:identity.request_id,
         target_sha:identity.target_sha,request_sha256:digest,verdict,feedback,
-        evidence_sha256:evidenceSha,issued_at:issued,expires_at:issued+60_000};
+        evidence_sha256:evidenceSha,issued_at:issued,expires_at:companionSelected?Math.min(issued+60_000,result.relay_expires_at):issued+60_000};
+      const assertReceiptFresh=()=>{assertRelayFresh();checkReceiptLifetime(receipt.issued_at,receipt.expires_at,Date.now(),60_000);};
+      assertReceiptFresh();
       const tuple=independentTeacherSigningTuple(receipt);
       receipt.signature=await sign({bytes:receiptBytes(tuple),identity,signal});
-      guard();
+      checkExpiry();assertReceiptFresh();
       await verifyIndependentSignature({jwk,expectedKeySha256:keySha,tuple,signature:receipt.signature});
+      checkExpiry();assertReceiptFresh();
       const body=JSON.stringify(receipt);
       if(encoder.encode(body).length>MAX_RESPONSE)fail(502);
       const receiptSha=await receiptSha256(receiptBytes([...tuple,receipt.signature]));
       await authorized();checkExpiry();
+      assertReceiptFresh();
       const record=await db.prepare(`UPDATE independent_teacher_review_ledger SET state='REVIEWED_DIAGNOSTIC',
         evidence_sha256=?,evidence=?,receipt_sha256=? WHERE request_id=? AND request_sha256=? AND key_sha256=?
         AND state='CLAIMED_NON_REPLAYABLE'`).bind(evidenceSha,evidence,receiptSha,identity.request_id,digest,keySha).run();
       guard();
       if(record?.success!==true||record.meta?.changes!==1)fail(409);
       await authorized();checkExpiry();
+      assertReceiptFresh();
       if(phase==='complete'){
         const done=await db.prepare(`UPDATE independent_teacher_async_ledger SET state='FINALIZED'
           WHERE request_id=? AND request_sha256=? AND state='FINALIZING' AND epoch=? AND trust_sha256=? AND expires_at>?`)
@@ -192,6 +204,7 @@ export function createIndependentTeacherPrivateEndpoint({env={},authorize,review
         checkExpiry();if(done?.success!==true||done.meta?.changes!==1)fail(409);
         await authorized();checkExpiry();
       }
+      assertReceiptFresh();
       return new Response(body,{status:200,headers:{'content-type':'application/json','cache-control':'no-store'}});
     };
     try{return await Promise.race([process(),veto]);}

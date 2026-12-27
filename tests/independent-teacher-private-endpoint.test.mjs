@@ -317,3 +317,88 @@ test('async client persisted body tampering blocks continuation before service',
   await assert.rejects(continueIndependentTeacherQualification({env:f.params.env,job:f.params.job}));
   assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
 });
+for(const phase of ['relay-signature','before-outer-signature','outer-signature','before-ledger']){
+  test('expired Companion assertion at '+phase+' cannot become a reviewed proof',async t=>{
+    const fixed=Date.now(); let clock=fixed;
+    t.mock.method(Date,'now',()=>clock);
+    const originalVerify=crypto.subtle.verify.bind(crypto.subtle);
+    let expired=false;
+    const advance=()=>{expired=true;clock=fixed+101;};
+    t.mock.method(crypto.subtle,'verify',async (...args)=>{
+      const valid=await originalVerify(...args);
+      const tuple=JSON.parse(new TextDecoder().decode(args[3]));
+      if(valid&&((phase==='relay-signature'&&tuple[0]==='mel.teacher.companion-review/v1')||
+        (phase==='outer-signature'&&tuple[0]==='mel.teacher.independent-exchange/v1')))advance();
+      return valid;
+    });
+    const f=setup(t,{companion:true,relayHook:({reply})=>{reply.issued_at=fixed;reply.expires_at=fixed+100;},
+      authorizeHook:n=>{if((phase==='before-outer-signature'&&n===4)||(phase==='before-ledger'&&n===5))advance();return true;}});
+    await assert.rejects(qualifyIndependentTeacher(f.params));
+    assert.equal(expired,true);
+    assert.equal(f.stats.sign,['outer-signature','before-ledger'].includes(phase)?1:0);
+    assert.equal(f.stats.review,0);assert.equal(f.stats.relay,1);
+    assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+    assert.equal((await f.replay()).status,409);
+  });
+}
+
+test('fresh Companion relay assertion constrains outer expiry; no lifetime extension',async t=>{
+  const fixed=Date.now();t.mock.method(Date,'now',()=>fixed);
+  const f=setup(t,{companion:true,relayHook:({reply})=>{reply.issued_at=fixed;reply.expires_at=fixed+500;}});
+  const service=f.params.env.MEL_INDEPENDENT_TEACHER_SERVICE, fetch=service.fetch.bind(service);
+  let outer;service.fetch=async(...args)=>{const response=await fetch(...args);outer=await response.clone().json();return response;};
+  const result=await qualifyIndependentTeacher(f.params);
+  assert.equal(result.status,'SIGNED_REVIEW_VERIFIED');
+  const [row]=f.rows();assert.equal(row.state,'REVIEWED_DIAGNOSTIC');assert.equal(f.stats.sign,1);
+  assert.equal(outer.expires_at,fixed+500);
+});
+
+test('client refuses valid outer signature expiring during its own verification',async t=>{
+  const fixed=Date.now();let clock=fixed,outerChecks=0;
+  t.mock.method(Date,'now',()=>clock);
+  const originalVerify=crypto.subtle.verify.bind(crypto.subtle);
+  t.mock.method(crypto.subtle,'verify',async (...args)=>{
+    const valid=await originalVerify(...args);
+    const tuple=JSON.parse(new TextDecoder().decode(args[3]));
+    if(valid&&tuple[0]==='mel.teacher.independent-exchange/v1'&&++outerChecks===2)clock=fixed+501;
+    return valid;
+  });
+  const f=setup(t,{companion:true,relayHook:({reply})=>{reply.issued_at=fixed;reply.expires_at=fixed+500;}});
+  await assert.rejects(qualifyIndependentTeacher(f.params),{code:'INDEPENDENT_RECEIPT_TIME_INVALID'});
+  assert.equal(outerChecks,2);
+  assert.equal(f.stats.sign,1);
+  // Server's valid, earlier committed diagnostic is immutable and not replayed.
+  assert.equal(f.rows()[0].state,'REVIEWED_DIAGNOSTIC');
+  assert.equal((await f.replay()).status,409);
+});
+test('async relay assertion expired during verification cannot finalize',async t=>{
+  const fixed=Date.now();let clock=fixed;
+  t.mock.method(Date,'now',()=>clock);
+  const originalVerify=crypto.subtle.verify.bind(crypto.subtle);
+  t.mock.method(crypto.subtle,'verify',async (...args)=>{
+    const valid=await originalVerify(...args);
+    const tuple=JSON.parse(new TextDecoder().decode(args[3]));
+    if(valid&&tuple[0]==='mel.teacher.companion-review/v1')clock=fixed+101;
+    return valid;
+  });
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase,reply})=>{
+    if(phase==='complete'){reply.issued_at=fixed;reply.expires_at=fixed+100;}
+  }});
+  const req=await startAsync(f);
+  await assert.rejects(step(f,req));
+  assert.equal(f.stats.sign,0);
+  assert.notEqual(f.asyncRows()[0].state,'FINALIZED');
+  assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+test('async relay assertion caps outer receipt lifetime',async t=>{
+  const fixed=Date.now();t.mock.method(Date,'now',()=>fixed);
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase,reply})=>{
+    if(phase==='complete'){reply.issued_at=fixed;reply.expires_at=fixed+500;}
+  }});
+  const req=await startAsync(f);
+  const service=f.params.env.MEL_INDEPENDENT_TEACHER_SERVICE,fetch=service.fetch.bind(service);
+  let outer;service.fetch=async(...args)=>{const response=await fetch(...args);outer=await response.clone().json();return response;};
+  await step(f,req);
+  assert.equal(outer.expires_at,fixed+500);
+  assert.equal(f.asyncRows()[0].state,'FINALIZED');
+});
