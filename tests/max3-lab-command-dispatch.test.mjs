@@ -9,7 +9,7 @@ const body=value=>new TextEncoder().encode(JSON.stringify(value));
 const parse=r=>JSON.parse(new TextDecoder().decode(r.body));
 const get=(dispatch,path)=>dispatch({method:'GET',path:'/api/computer/v1/'+path,body:new Uint8Array()});
 const post=(dispatch,path,data)=>dispatch({method:'POST',path:'/api/computer/v1/'+path,body:body(data)});
-import {withCommandDatabase,exerciseCommandHttp,configuration,answer} from './max3-command-fixture.mjs';
+import {withCommandDatabase,exerciseCommandHttp,exercisePersistentCommandHttp,configuration,answer} from './max3-command-fixture.mjs';
 function fixture(fn){
  return withCommandDatabase(binding,async({db,run,commandId})=>{
   let live=true;
@@ -234,3 +234,7 @@ test('startup refuses a stalled authority read and discards late permission',()=
   await assert.rejects(listener.start(),/ONE_SHOT/);
  }finally{db.prepare=prepare;finish(null);await listener.stop();}
 }));
+
+test('real HTTP command authority on a persistent lab DB preserves receipt and STOP after reopen',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
+ ()=>exercisePersistentCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true})));

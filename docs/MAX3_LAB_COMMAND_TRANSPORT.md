@@ -55,3 +55,39 @@ Tests : contrats et cryptographie Node, fixture de canal nommé Windows et fixtu
 ### Qualification inter-comptes du vrai canal
 
 Le job Windows natif 160852528167 a révélé une fermeture prématurée du handle APM avant `PipeStream.EndRead` sous .NET Framework. Les appels `EndRead/EndWrite/EndWaitForConnection` conservent désormais leur handle jusqu'à la fin de leur opération ; la même correction est appliquée au client de fixture. Le harness hébergé crée en plus un Worker non administrateur distinct des deux comptes précédents : le superviseur inerte publie seulement les paramètres RSA publics et le scope exact dans son espace de fixture partagé en lecture. Le vrai client Node, lancé sous le Worker, exige deux preuves fraîches du pipe C# ; le compte étranger (possédant le même pin public) et le Worker après la fermeture doivent être refusés. Aucun accès au poste du propriétaire, aucun certificat de release, aucun grant ni mission. Les marqueurs de la nouvelle CI doivent confirmer la compilation et les trois sondes ; les tests Node locaux seuls ne constituent pas cette qualification Windows.
+
+## Base persistante des commandes (préparation hors ligne)
+
+`scripts/max3-lab-command-database.mjs` provisionne exclusivement un fichier
+neuf `MEL-Max3-Lab/worker/max3-lab-command.sqlite` dans un répertoire déjà
+qualifié indépendamment. Il applique les migrations canoniques sur une
+base vide et crée les tables spécifiques de commandes et de nonces ; aucune
+association, permission, commande ou ligne d'admission n'est ajoutée.
+Le marqueur `MAX3_LAB_COMMAND_ONLY` est distinct de celui de l'appairage.
+
+Le mode CLI `--provision-db` accepte seulement un environnement construit
+séparément avec `MAX3_LAB_COMMAND_PROVISION_ENABLED=true`,
+`MAX3_LAB_COMMAND_DB_FILE`, `MAX3_LAB_DB_ID` et `MAX3_LAB_SOURCE_SHA`,
+ainsi que les variables système minimales. Il n'existe aucun mode CLI
+d'ouverture du listener ou d'activation dans ce fichier.
+
+L'adaptateur D1 local vérifie les identités de fichier et d'ancêtres,
+le mode journal, le marqueur, le DDL exact et le registre de migrations.
+Les mutations passent par des transactions synchrones bornées par la
+vérification de la base avant/après ; les instructions de création
+idempotentes déjà couvertes par le schéma sont des non-op exactes.
+Les nonces sont append-only. Les fichiers préexistants, liens et
+auxiliaires orphelins sont refusés ; aucun nettoyage automatique d'un
+provisionnement interrompu. Ces contrôles ponctuels nécessitent encore
+les ACL/identités et les handles de stockage du superviseur natif.
+L'adaptateur n'établit pas à lui seul l'autorité propriétaire ni la
+protection contre un administrateur ou le remplacement hors ligne.
+
+Tests : base SQLite physique, refus des fichiers/identités/schémas
+étrangers, transactions annulées, commande et reçu synthétiques,
+nonce et STOP durables après fermeture/réouverture. Le harness
+intercomptes Windows utilise désormais cette base persistante pour
+le reçu HTTP native ; il exige un marqueur séparé du redémarrage.
+Aucun modèle réel ni clé de production n'est utilisé. Le bootstrap
+signé, la création indépendante des associations et l'activation
+restent distincts et non réalisés.

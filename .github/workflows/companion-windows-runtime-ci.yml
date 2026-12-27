@@ -44,6 +44,8 @@ on:
       - 'tests/windows/companion-lab-command-http-smoke.mjs'
       - 'src/max3/lab-command-dispatch.js'
       - 'scripts/max3-lab-command-server.mjs'
+      - 'scripts/max3-lab-command-database.mjs'
+      - 'tests/max3-lab-command-database.test.mjs'
       - 'tests/max3-lab-command-dispatch.test.mjs'
       - 'scripts/max3-native-supervisor-admission.mjs'
       - 'tests/max3-native-supervisor-admission.test.mjs'
@@ -121,7 +123,7 @@ jobs:
         shell: powershell
         env:
           MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'
-        run: node --test tests/max3-lab-command-dispatch.test.mjs
+        run: node --test tests/max3-lab-command-dispatch.test.mjs tests/max3-lab-command-database.test.mjs
       - name: Qualify fresh native admission challenge on Windows named pipe
         shell: powershell
         run: node --test tests/max3-native-supervisor-admission.test.mjs

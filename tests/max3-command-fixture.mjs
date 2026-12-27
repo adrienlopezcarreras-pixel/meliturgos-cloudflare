@@ -9,22 +9,28 @@ import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {randomBytes} from 'node:crypto';
+import {mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
 const owner='max3-lab-owner',repo='test/lab-repo',ref='candidate/mel-clean-autonomy',digest='a'.repeat(64);
 export const configuration={MEL_PERMISSION_OWNER_ID:owner,MELITURGOS_USER:owner,MELITURGOS_PASSWORD:'synthetic-fixture-only-password-123456',
  MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',MAX3_CODER_ENABLED:'true',MAX3_MIMO_MODEL_DIGEST:digest,
  MEL_GITHUB_REPOSITORY:repo,MEL_GITHUB_BRANCH:ref};
 const body=value=>new TextEncoder().encode(JSON.stringify(value));
 const parse=r=>JSON.parse(new TextDecoder().decode(r.body));
-export async function withCommandDatabase(binding,fn,roadmapId='MEL-LIFE-01'){
- const db=sqliteD1();
+export async function withCommandDatabase(binding,fn,roadmapId='MEL-LIFE-01',existingDb=null){
+ const db=existingDb||sqliteD1();
  const run=(s,...a)=>db.prepare(s).bind(...a).run();
  try{
   const repository=new D1DevJobRepository(db);await repository.init();
   const now=Date.now();
   await run("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES('mel-autonomy-control',?,'MAX_AUTONOMY',?)",now,JSON.stringify({max_autonomy:true,paused:false,owner_control_version:1,launch_approved_sha:binding.source_sha}));
+  if(!existingDb){
   await run("CREATE TABLE IF NOT EXISTS permission_device_bindings(device_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,token_hash TEXT NOT NULL,created_at INTEGER NOT NULL,revoked_at INTEGER)");
   await run("CREATE TABLE IF NOT EXISTS max3_authorizations(owner_id TEXT PRIMARY KEY,authorization_id TEXT NOT NULL,device_id TEXT NOT NULL,repository TEXT NOT NULL,base_ref TEXT NOT NULL,scope_json TEXT NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL)");
   await run("CREATE TABLE IF NOT EXISTS computer_historical_replay_fences(command_id TEXT PRIMARY KEY)");
+  }
   const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',engine_version:'1.5.50',engine_heartbeat_at:now,
     local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',max2_observed_cpu_guard_contract:'v3',
     local_compute_telemetry:{observed_at:now,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
@@ -42,20 +48,22 @@ export async function withCommandDatabase(binding,fn,roadmapId='MEL-LIFE-01'){
   const receipt={command_id:commandId,device_id:binding.device_id,session_id:session,plan_sha256:await planSha256(planJson),deadline_at:deadline};
   await run("UPDATE dev_jobs SET status='MAX3_ASSIGNED',result_json=?,updated_at=? WHERE id=?",JSON.stringify({max3_assignment:assignment,max3_coder:receipt}),now,job.id);
   await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,'PENDING',?)",commandId,binding.device_id,session,planJson,now);
+  if(!existingDb){
   await run("CREATE TABLE max3_lab_database_identity(singleton INTEGER PRIMARY KEY,lab_id TEXT,scope TEXT,source_sha TEXT)");
   await run("INSERT INTO max3_lab_database_identity VALUES(1,?,'MAX3_LAB_COMMAND_ONLY',?)",binding.lab_id,binding.source_sha);
   await run(LAB_COMMAND_ADMISSION_SQL);
   await run(LAB_COMMAND_NONCE_TABLE_SQL);
+  }
   await run("INSERT INTO max3_lab_command_admission VALUES(1,?,?,?,?,?,?,1,?)",binding.lab_id,binding.pairing_id,binding.device_id,binding.source_sha,binding.key_id,owner,now+120000);
   await fn({db,run,commandId});
- }finally{db.close();}
+ }finally{if(!existingDb)db.close();}
 }
 export const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',model:'mimo-v2.6:9b-q4_K_M',model_digest:digest,
  text:'Synthetic inference answer.',network_scope:'localhost-only',ollama_cloud_disabled:true}]};
 
 // One in-memory command. The Windows worker supplies the real native listener.
 // No model is run and no production credentials or database are used.
-export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01'){
+export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
   const listener=open({binding,secret,db,configuration});
@@ -95,11 +103,33 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01'){
    await send('GET','/api/computer/v1/commands',new Uint8Array(),true);
   }finally{await listener.stop();}
   await assert.rejects(listener.start(),/ONE_SHOT/);
- },roadmapId);
+ },roadmapId,existingDb);
+}
+
+// A real file owned by the test worker. No production DB or credentials.
+// The HTTP receipt and STOP must still be present on a fresh SQLite handle.
+export async function exercisePersistentCommandHttp(binding,open){
+ const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-command-http-'));
+ const dir=join(root,'MEL-Max3-Lab','worker');
+ let active;
+ try{
+  mkdirSync(dir,{recursive:true});
+  const options={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+  await provisionLabCommandDatabase(options);
+  active=await openLabCommandDatabase(options);
+  await exerciseCommandHttp(binding,open,'MEL-LIFE-01',active.db);
+  active.close();active=await openLabCommandDatabase(options);
+  assert.equal(await active.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
+  assert.equal(await active.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);
+  assert.ok(await active.db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n')>=3);
+ }finally{
+  if(active)active.close();
+  rmSync(root,{recursive:true,force:true});
+ }
 }
 
 export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
- return exerciseCommandHttp(binding, options=>createAuthenticatedNativeLabCommandListener({
+ return exercisePersistentCommandHttp(binding, options=>createAuthenticatedNativeLabCommandListener({
    ...options,publicKeyPem,publicKeySha256
  }));
 }

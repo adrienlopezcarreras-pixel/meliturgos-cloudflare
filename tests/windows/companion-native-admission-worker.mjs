@@ -38,5 +38,6 @@ if(expected){
   const {exerciseNativeCommands}=await import('../max3-command-fixture.mjs');
   await exerciseNativeCommands(record.binding,publicKeyPem,publicKeySha256);
   console.log('MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK');
+  console.log('MAX3_NATIVE_CROSS_ACCOUNT_PERSISTENT_COMMAND_DB_OK');
 }
 console.log(expected?'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK':'MAX3_NATIVE_ADMISSION_PEER_REFUSED');
