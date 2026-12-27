@@ -542,3 +542,16 @@ test('hosted positive fixture requires the distributed engine, native stop, jour
   assert.match(ps,/MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK/);
   assert.match(ps,/RUNNER_ENVIRONMENT -cne 'github-hosted'/);
 });
+
+test('offline transport enrollment binds both identities and model, seals separate user stores, and refuses replacement',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-enrollment.ps1',import.meta.url),'utf8');
+  const native=await readFile(new URL('../scripts/max3-lab-credential-store.cs',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-command-enrollment-fixture.ps1',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  for(const marker of ['GetCurrent($true)','S-1-5-32-544','CngExportPolicies]::None','MEL-MAX3-LAB-TRANSFER-','MEL-MAX3-LAB-ADMISSION-','CngKeyUsages]::Decryption','CngKeyUsages]::Signing','OaepSHA256','mel.max3.lab-enrollment-oaep/v1','DataProtectionScope]::CurrentUser','New-Max3LabCommandBootstrap','Read-Max3LabCommandBootstrap','CreateCommandBootstrap','CreateWorkerTransport','MAX3_LAB_ENROLLMENT_CONTEXT_REFUSED','[Array]::Clear'])assert.ok(ps.includes(marker),marker);
+  assert.doesNotMatch(ps,/Start-Process|Invoke-WebRequest|Invoke-RestMethod|New-LocalUser|Set-Acl|Remove-Item|WriteAllBytes/);
+  for(const marker of ['FileMode.CreateNew','FileOptions.WriteThrough','lab-command-bootstrap-v1.json','worker-transport-key.dpapi','Environment.SpecialFolder.LocalApplicationData','WindowsIdentity.GetCurrent(true)','parent.Verify()'])assert.ok(native.includes(marker),marker);
+  for(const marker of ['BAD_INVITE_PIN','BAD_ENVELOPE_PIN','BAD_MODEL','BAD_TRANSPORT_PIN','OVERWRITE_CNG','OVERWRITE_SUPERVISOR','OVERWRITE_BOOTSTRAP','OVERWRITE_WORKER','CROSS_ACCOUNT_DPAPI','CryptographicException'])assert.ok(fixture.includes(marker),marker);
+  for(const marker of ['MAX3_NATIVE_ENROLLMENT_INVITE_OK','MAX3_NATIVE_ENROLLMENT_LAB_OK','MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'])assert.ok(harness.includes(marker),marker);
+  assert.match(harness,/Invoke-CommandEnrollmentPhase 'Invite' \$worker[\s\S]*?Invoke-CommandEnrollmentPhase 'Lab' \$lab[\s\S]*?Invoke-CommandEnrollmentPhase 'Worker' \$worker/);
+});

@@ -65,6 +65,46 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
     Write-Output $marker
   } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }
 }
+# Three separate standard-account processes perform an actual RSA-OAEP /
+# DPAPI enrollment. Only public records/ciphertexts pass through the runner.
+function Invoke-CommandEnrollmentPhase([string]$phase,$account,[Security.SecureString]$password,[string]$runId,[string]$marker) {
+  $psi=[Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+  $psi.Arguments=('-NoLogo -NoProfile -NonInteractive -File "{0}" -Phase {1} -LabSid {2} -WorkerSid {3} -ProductionSid {4} -RunId {5}' -f
+    (Join-Path $base 'companion-command-enrollment-fixture.ps1'),$phase,$lab.SID.Value,$worker.SID.Value,$foreign.SID.Value,$runId)
+  $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
+  $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+  $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+  $child=$null
+  try{
+    $child=[Diagnostics.Process]::Start($psi)
+    $outTask=$child.StandardOutput.ReadToEndAsync();$errTask=$child.StandardError.ReadToEndAsync()
+    if(!$child.WaitForExit(60000)){$child.Kill();$child.WaitForExit();throw 'MAX3_NATIVE_ENROLLMENT_PHASE_TIMEOUT'}
+    $output=$outTask.GetAwaiter().GetResult();$errorText=$errTask.GetAwaiter().GetResult()
+    if($child.ExitCode -ne 0){throw ('MAX3_NATIVE_ENROLLMENT_PHASE_FAILED '+$phase+' '+$errorText.Substring(0,[Math]::Min(1500,$errorText.Length)))}
+    $record=ConvertFrom-Json -InputObject $output -ErrorAction Stop
+    if($record.marker -cne $marker){throw 'MAX3_NATIVE_ENROLLMENT_PHASE_MARKER_MISSING'}
+    return $record
+  }finally{if($null -ne $child){if(!$child.HasExited){$child.Kill();$child.WaitForExit()};$child.Dispose()}}
+}
+function Invoke-CommandEnrollmentFixture {
+  foreach($relative in @('scripts/max3-lab-command-auth.ps1','scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-credential-store.cs',
+      'tests/windows/companion-command-enrollment-fixture.ps1')){
+    [IO.File]::Copy((Resolve-Path -LiteralPath $relative).ProviderPath,(Join-Path $base ([IO.Path]::GetFileName($relative))),$false)
+  }
+  $runId=[Guid]::NewGuid().ToString('N')
+  $invite=Invoke-CommandEnrollmentPhase 'Invite' $worker $workerPassword $runId 'MAX3_NATIVE_ENROLLMENT_INVITE_OK'
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_INVITE_OK'
+  $handoff=Join-Path $base 'enrollment-record.json'
+  [IO.File]::WriteAllText($handoff,(ConvertTo-Json -InputObject $invite -Compress),[Text.UTF8Encoding]::new($false))
+  $envelope=Invoke-CommandEnrollmentPhase 'Lab' $lab $labPassword $runId 'MAX3_NATIVE_ENROLLMENT_LAB_OK'
+  if($envelope.invite_pin -cne $invite.invite_pin){throw 'MAX3_NATIVE_ENROLLMENT_INVITE_CHANGED'}
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_LAB_OK'
+  [IO.File]::WriteAllText($handoff,(ConvertTo-Json -InputObject $envelope -Compress),[Text.UTF8Encoding]::new($false))
+  $receipt=Invoke-CommandEnrollmentPhase 'Worker' $worker $workerPassword $runId 'MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'
+  if($receipt.transport_pin -cne $envelope.transport_pin){throw 'MAX3_NATIVE_ENROLLMENT_PIN_MISMATCH'}
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'
+}
 function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$password,[string]$marker) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
   $psi.FileName=$exe
@@ -199,6 +239,7 @@ try {
     throw 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_MISSING'
   }
   Write-Output 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED'
+  Invoke-CommandEnrollmentFixture
   Invoke-StorageFixture 'child-job' $lab $labPassword 'MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK'
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
   Invoke-StorageFixture 'foreign' $foreign $foreignPassword 'MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED'
