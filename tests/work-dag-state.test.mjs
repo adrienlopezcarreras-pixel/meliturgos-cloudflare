@@ -56,3 +56,12 @@ test('blocked and Teacher-waiting states remain observable and fail closed', () 
   assert.equal(waitingSummary.terminal, false);
   assert.deepEqual(waitingSummary.waiting_teacher_node_ids, ['teacher']);
 });
+
+test('DAG creation and its first audit event share one instant across a clock tick', t => {
+  let clock = 1760000000000;
+  t.mock.method(Date, 'now', () => clock++);
+  const current = dag([{ id: 'plan', kind: 'TASK', idempotent: true }]);
+  assert.equal(current.audit[0].event, 'WORK_DAG_CREATED');
+  assert.equal(current.created_at, current.audit[0].at);
+  assert.equal(current.updated_at, current.created_at);
+});
