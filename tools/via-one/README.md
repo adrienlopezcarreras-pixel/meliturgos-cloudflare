@@ -11,11 +11,11 @@
 
 ## Préparation reproductible
 
-Les entrées privées sont le dossier `compile-inputs-signed-engine` de la revue 6.0.12 (C# + 33 ressources + `input-proof.json`). Le script refuse tout autre jeu d'entrées, conserve le moteur signé à l'identique, génère un nouvel identifiant de composants et un manifeste non approuvé. Ne modifie jamais la version en cours. Aucun binaire ni secret dans ce lot.
+Les entrées privées sont le dossier `compile-inputs-signed-engine` de la revue 6.0.12 (C# + 33 ressources + `input-proof.json`). Le script exige une empreinte SHA-256 indépendante du fichier `input-proof.json` exact, reçue de la référence de revue approuvée hors du dossier des entrées (ne pas calculer le pin à partir du dossier à qualifier). Il refuse tout autre jeu d'entrées, conserve le moteur signé à l'identique, génère un nouvel identifiant de composants et un manifeste non approuvé. Ne modifie jamais la version en cours. Aucun binaire ni secret dans ce lot.
 
 ```sh
-python3 prepare_via_mimo.py /path/to/compile-inputs-signed-engine /new/private/output
-VIA_6012_INPUTS=/path/to/compile-inputs-signed-engine python3 test_prepare_via_mimo.py -v
+python3 prepare_via_mimo.py /path/to/compile-inputs-signed-engine /new/private/output --expected-input-proof-sha256 "$VIA_6012_INPUT_PROOF_SHA256"
+VIA_6012_INPUTS=/path/to/compile-inputs-signed-engine VIA_6012_INPUT_PROOF_SHA256="$VIA_6012_INPUT_PROOF_SHA256" python3 test_prepare_via_mimo.py -v
 ```
 
 Choix automatique exact MiMo, absence bloquante, aucun fallback automatique, contexte 8192, validation du modèle retourné et de la fin de génération, suppression du préchauffage implicite, demande directe sans réponse prédéfinie, reprise d'ancien travail de développement bloquée plutôt que changement de modèle silencieux. Les choix manuels hors développement restent possibles. Pas d'exécution de commandes issue du texte généré.

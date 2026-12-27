@@ -8,6 +8,7 @@ import unittest
 from prepare_via_mimo import *
 
 BASE = os.environ.get('VIA_6012_INPUTS')
+INPUT_PROOF_PIN = os.environ.get('VIA_6012_INPUT_PROOF_SHA256')
 
 class Contracts(unittest.TestCase):
     def test_hash_rejection(self):
@@ -24,7 +25,7 @@ class Integration(unittest.TestCase):
         cls.tmp=tempfile.TemporaryDirectory()
         cls.inputs=Path(BASE)
         cls.out=Path(cls.tmp.name)/'candidate'
-        cls.manifest=prepare(cls.inputs,cls.out)
+        cls.manifest=prepare(cls.inputs,cls.out,expected_input_proof_sha256=INPUT_PROOF_PIN)
         cls.cs=(cls.out/'VIA.6013.mimo.review.cs').read_text(encoding='utf-8')
         cls.html=(cls.out/'resources'/'VIA-ONE.html').read_text(encoding='utf-8')
     @classmethod
@@ -61,7 +62,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(sha(cs),self.manifest['source_sha256'])
         self.assertEqual(sha(html),self.manifest['resources']['via.VIA-ONE.html'])
         self.assertEqual(build,self.manifest['component_id'])
-        with self.assertRaises(ValueError):prepare(self.inputs,self.out)
+        with self.assertRaises(ValueError):prepare(self.inputs,self.out,expected_input_proof_sha256=INPUT_PROOF_PIN)
     def test_refresh_missing_asset_is_truthful_and_throttled(self):
         refresh=self.cs.split('public static bool MaybeRefreshCompanionEngine(bool force)',1)[1].split('private static bool FinishEngineRefresh()',1)[0]
         self.assertIn('catch (WebException ex)',refresh)
@@ -102,6 +103,7 @@ class ResourceInventoryContracts(unittest.TestCase):
         (self.inputs/SOURCE).write_bytes(b'source fixture')
         (self.inputs/'input-proof.json').write_text(json.dumps({
             'source_sha256':SOURCE_SHA,'resources':{'via.'+n:sha(v) for n,v in self.data.items()}}))
+        self.proof_pin=sha((self.inputs/'input-proof.json').read_bytes())
         self.addCleanup(patch.stopall)
         patch('prepare_via_mimo.ENGINE_SHA',sha(self.data['MEL-Computer-Companion.ps1'])).start()
         self.transform=patch('prepare_via_mimo.transform',return_value=(b'new source',b'new html','fixture-build')).start()
@@ -111,7 +113,7 @@ class ResourceInventoryContracts(unittest.TestCase):
         extra.mkdir()
         (extra/'private.txt').write_text('fixture only')
         with self.assertRaises(ValueError):
-            prepare(self.inputs,self.out)
+            prepare(self.inputs,self.out,expected_input_proof_sha256=self.proof_pin)
         self.assertFalse(self.out.exists())
 
     def test_unlisted_symlink_is_rejected_not_followed(self):
@@ -119,7 +121,25 @@ class ResourceInventoryContracts(unittest.TestCase):
         external.write_text('fixture only')
         (self.resources/'unexpected.txt').symlink_to(external)
         with self.assertRaises(ValueError):
-            prepare(self.inputs,self.out)
+            prepare(self.inputs,self.out,expected_input_proof_sha256=self.proof_pin)
+        self.assertFalse(self.out.exists())
+
+    def test_substituted_resource_and_manifest_are_refused(self):
+        manifest_path=self.inputs/'input-proof.json'
+        changed=b'substituted resource fixture'
+        (self.resources/'file-0.txt').write_bytes(changed)
+        manifest=json.loads(manifest_path.read_text())
+        manifest['resources']['via.file-0.txt']=sha(changed)
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError,'Independent input proof SHA-256 mismatch'):
+            prepare(self.inputs,self.out,expected_input_proof_sha256=self.proof_pin)
+        self.assertFalse(self.out.exists())
+        self.transform.assert_not_called()
+
+    def test_missing_or_invalid_pin_is_refused(self):
+        for pin in (None, '', 'z'*64, 'A'*64, 123):
+            with self.subTest(pin=pin), self.assertRaisesRegex(ValueError,'Independent input proof SHA-256 required'):
+                prepare(self.inputs,self.out,expected_input_proof_sha256=pin)
         self.assertFalse(self.out.exists())
 
     def test_resource_copy_uses_verified_snapshot_not_changed_input(self):
@@ -127,8 +147,9 @@ class ResourceInventoryContracts(unittest.TestCase):
             (self.resources/'file-0.txt').write_bytes(b'changed after verification')
             return b'new source',b'new html','fixture-build'
         self.transform.side_effect=changed
-        manifest=prepare(self.inputs,self.out)
+        manifest=prepare(self.inputs,self.out,expected_input_proof_sha256=self.proof_pin)
         output_files={ 'via.'+p.name:sha(p.read_bytes()) for p in (self.out/'resources').iterdir()}
+        self.assertEqual(manifest['baseline_input_proof_sha256'],self.proof_pin)
         self.assertEqual(output_files,manifest['resources'])
         self.assertEqual((self.out/'resources'/'file-0.txt').read_bytes(),self.data['file-0.txt'])
 

@@ -5,6 +5,7 @@ Never signs, compiles, installs, runs or changes the live application.
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 MODEL = 'mimo-v2.6:9b-q4_K_M'
@@ -98,9 +99,19 @@ def transform(cs_bytes, html_bytes):
     cs = replace(cs, OLD_ID, component_id, 2)
     return cs.encode('utf-8'), html.encode('utf-8'), component_id
 
-def prepare(inputs, output):
+def prepare(inputs, output, *, expected_input_proof_sha256):
     if output.exists(): raise ValueError('Output already exists')
-    proof = json.loads((inputs/'input-proof.json').read_text())
+    if not isinstance(expected_input_proof_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_input_proof_sha256):
+        raise ValueError('Independent input proof SHA-256 required')
+    proof_path = inputs/'input-proof.json'
+    if proof_path.is_symlink() or not proof_path.is_file():
+        raise ValueError('Input proof is not a regular file')
+    # The caller must receive the pin independently of the input directory.
+    # Check and parse the same bytes; never re-read a mutable manifest.
+    proof_bytes = proof_path.read_bytes()
+    if sha(proof_bytes) != expected_input_proof_sha256:
+        raise ValueError('Independent input proof SHA-256 mismatch')
+    proof = json.loads(proof_bytes)
     resources = inputs/'resources'
     if resources.is_symlink() or not resources.is_dir():
         raise ValueError('Resource inventory mismatch')
@@ -120,11 +131,12 @@ def prepare(inputs, output):
         (output/'resources'/name).write_bytes(data)
     (output/'resources'/'VIA-ONE.html').write_bytes(html)
     (output/'VIA.6013.mimo.review.cs').write_bytes(cs)
-    manifest={'baseline_source_sha256':SOURCE_SHA,'source_sha256':sha(cs),'engine_sha256':ENGINE_SHA,'component_id':build,'resources':dict(actual, **{'via.VIA-ONE.html':sha(html)}),'host_compiled':False,'host_signed':False,'release_approved':False,'installed':False,'model':MODEL}
+    manifest={'baseline_input_proof_sha256':expected_input_proof_sha256,'baseline_source_sha256':SOURCE_SHA,'source_sha256':sha(cs),'engine_sha256':ENGINE_SHA,'component_id':build,'resources':dict(actual, **{'via.VIA-ONE.html':sha(html)}),'host_compiled':False,'host_signed':False,'release_approved':False,'installed':False,'model':MODEL}
     (output/'input-proof.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return manifest
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inputs',type=Path);parser.add_argument('output',type=Path)
-    args=parser.parse_args();print(json.dumps(prepare(args.inputs,args.output),indent=2))
+    parser.add_argument('--expected-input-proof-sha256', required=True, help='Independent SHA-256 of exact baseline input-proof.json bytes')
+    args=parser.parse_args();print(json.dumps(prepare(args.inputs,args.output,expected_input_proof_sha256=args.expected_input_proof_sha256),indent=2))
