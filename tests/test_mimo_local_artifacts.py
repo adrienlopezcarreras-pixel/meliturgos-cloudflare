@@ -30,9 +30,17 @@ class TestMimoProof(unittest.TestCase):
                   "license_review_passed":True, "eval_license_review_passed":True,
                   "sources":[source], "eval_sources":[source]}))
         # Plan produced by the actual trainer CPU dry-run, not a copied schema.
+        snapshot_manifest = self.root/"snapshot-inventory.json"
+        # This is a structure-only fixture; no model checkpoint is present.
+        snapshot_manifest.write_text(json.dumps({"schema":"mel-mimo-snapshot-manifest/v1",
+            "source_model":V.MIMO_MODEL,"source_revision":V.MIMO_REVISION,
+            "files":[{"path":name,"size":128,"sha256":"sha256:"+"a"*64}
+               for name in ("config.json","tokenizer.json","tokenizer_config.json","model.safetensors")]}))
         self.plan_command = [sys.executable,str(SCRIPTS/"train-qwen3-lora.py"),"--model-profile","mimo",
             "--dataset",str(train),"--eval-dataset",str(ev),"--manifest",str(sources),
-            "--dry-run","--max-steps","1","--rank","8","--alpha","16"]
+            "--dry-run","--max-steps","1","--rank","8","--alpha","16",
+            "--mimo-snapshot-manifest",str(snapshot_manifest),
+            "--mimo-snapshot-manifest-sha256",V.digest(snapshot_manifest)]
         result = subprocess.run(self.plan_command+["--output",str(self.folder)],check=True,capture_output=True)
         self.assertFalse(self.folder.exists())
         self.plan_path.write_bytes(result.stdout)
@@ -44,6 +52,8 @@ class TestMimoProof(unittest.TestCase):
             "r":8,"lora_alpha":16,"target_modules":self.targets}
         self.proof = dict(self.plan,status="TRAINED_UNBENCHMARKED",training_step_observed=True,
             steps_executed=1,optimizer_update_observed=True,optimizer_step_skipped=False,
+            snapshot_integrity_observed=True,snapshot_verified_files=self.plan["snapshot_files"],
+            snapshot_verified_bytes=self.plan["snapshot_bytes"],
             adapter_before_sha256="sha256:"+"a"*64,adapter_after_sha256="sha256:"+"b"*64,
             ollama_adapter_compatibility="UNVERIFIED",cuda_available=True,backend="rocm",
             gpu_name="Synthetic GPU",peak_cuda_memory_mb=2048,train_loss=1.5,
@@ -82,6 +92,7 @@ class TestMimoProof(unittest.TestCase):
         self.assertTrue(result["tensor_scope_checked"])
         for key in ["physical_training_verified","independent_attestation_verified","gpu_qualified",
             "benchmark_verified","ollama_compatibility_verified","registry_admitted","activation_qualified",
+            "snapshot_independently_attested",
             "promoted","activated"]:
             self.assertIs(result[key],False,key)
 
@@ -137,6 +148,12 @@ class TestMimoProof(unittest.TestCase):
         self.plan["trainer_sha256"] = "sha256:"+"0"*64
         self.plan_path.write_text(json.dumps(self.plan))
         with self.assertRaisesRegex(ValueError,"PLAN_TRAINER_MISMATCH"):
+            self.verify()
+
+    def test_refuses_receipt_without_snapshot_receipt(self):
+        self.proof["snapshot_integrity_observed"] = False
+        self.write()
+        with self.assertRaisesRegex(ValueError,"RECEIPT_SNAPSHOT_UNPROVEN"):
             self.verify()
 
     def test_refuses_gpu_below_floor(self):

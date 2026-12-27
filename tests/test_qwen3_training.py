@@ -295,5 +295,144 @@ class TestQwen3Training(unittest.TestCase):
                 MOD.trainable_fingerprint(model(name,value),torch)
 
 
+class TestMiMoSnapshotIntegrity(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.snapshot = self.root / MOD.MIMO_REVISION
+        self.snapshot.mkdir()
+        (self.snapshot/"config.json").write_text(json.dumps({"model_type":"qwen3_5",
+            "architectures":["Qwen3_5ForConditionalGeneration"]}))
+        (self.snapshot/"tokenizer_config.json").write_text(json.dumps({"chat_template":"synthetic fixture only"}))
+        (self.snapshot/"tokenizer.json").write_text("{}")
+        (self.snapshot/"model.safetensors").write_bytes(b"fixture bytes, not neural weights")
+        self.manifest = self.root/"snapshot-inventory.json"
+        self.write_manifest()
+
+    def write_manifest(self):
+        self.document = {"schema":"mel-mimo-snapshot-manifest/v1","source_model":MOD.MIMO_MODEL,
+                         "source_revision":MOD.MIMO_REVISION,"files":[
+            {"path":f.relative_to(self.snapshot).as_posix(),"size":f.stat().st_size,"sha256":MOD.sha256(f)}
+            for f in sorted(self.snapshot.rglob("*")) if f.is_file()]}
+        self.manifest.write_text(json.dumps(self.document))
+        self.expected_digest = MOD.sha256(self.manifest)
+
+    def verify(self):
+        files = MOD.load_mimo_snapshot_manifest(self.manifest,self.expected_digest)
+        return MOD.verify_mimo_snapshot(self.snapshot,files)
+
+    def test_exact_snapshot_fixture_integrity_and_tamper(self):
+        r = self.verify()
+        self.assertEqual(r["snapshot_verified_files"],4)
+        self.assertTrue(r["snapshot_integrity_observed"])
+        weights=self.snapshot/"model.safetensors"
+        b=bytearray(weights.read_bytes())
+        b[-1] ^= 1
+        weights.write_bytes(b)
+        with self.assertRaisesRegex(ValueError,"FILE_DIGEST_MISMATCH"):
+            self.verify()
+
+    def test_manifest_digest_and_path_identity(self):
+        with self.assertRaisesRegex(ValueError,"MANIFEST_DIGEST_MISMATCH"):
+            MOD.load_mimo_snapshot_manifest(self.manifest,"sha256:"+"0"*64)
+        for path in ("../config.json","/etc/passwd","C:/file","CONFIG.JSON","dir\file"):
+            with self.subTest(path=path):
+                bad=dict(self.document)
+                bad["files"]=[*self.document["files"],{"path":path,"size":1,"sha256":"sha256:"+"a"*64}]
+                p=self.root/"bad.json"
+                p.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError,"MANIFEST_FILE_INVALID"):
+                    MOD.load_mimo_snapshot_manifest(p,MOD.sha256(p))
+
+    def test_refuses_unlisted_extra_and_wrong_revision(self):
+        (self.snapshot/"unlisted.txt").write_text("extra")
+        with self.assertRaisesRegex(ValueError,"FILE_INVENTORY_MISMATCH"):
+            self.verify()
+        files=MOD.load_mimo_snapshot_manifest(self.manifest,self.expected_digest)
+        with self.assertRaisesRegex(ValueError,"PINNED_LOCAL_SNAPSHOT_REQUIRED"):
+            MOD.verify_mimo_snapshot(self.root,files)
+
+    def test_rejects_rehashed_wrong_architecture_and_absent_template(self):
+        config=self.snapshot/"config.json"
+        original=config.read_bytes()
+        config.write_text('{"model_type":"mistral"}')
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError,"ARCHITECTURE_MISMATCH"):
+            self.verify()
+        config.write_bytes(original)
+        (self.snapshot/"tokenizer_config.json").write_text("{}")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError,"CHAT_TEMPLATE_MISSING"):
+            self.verify()
+
+    def test_shards_require_complete_mapping(self):
+        (self.snapshot/"model.safetensors").unlink()
+        for name in ("model-00001-of-00002.safetensors","model-00002-of-00002.safetensors"):
+            (self.snapshot/name).write_bytes(b"synthetic shard")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError,"INDEX_REQUIRED"):
+            self.verify()
+        index=self.snapshot/"model.safetensors.index.json"
+        index.write_text(json.dumps({"weight_map":{"a":"model-00001-of-00002.safetensors"}}))
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError,"WEIGHT_INDEX_MISMATCH"):
+            self.verify()
+        index.write_text(json.dumps({"weight_map":{"a":"model-00001-of-00002.safetensors",
+                                                  "b":"model-00002-of-00002.safetensors"}}))
+        self.write_manifest()
+        self.assertEqual(self.verify()["snapshot_verified_files"],6)
+
+    def test_symlink_outside_cache_refused(self):
+        weights=self.snapshot/"model.safetensors"
+        outside=self.root/"external-file"
+        outside.write_bytes(weights.read_bytes())
+        weights.unlink()
+        try:
+            weights.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlink unavailable on this test host")
+        with self.assertRaisesRegex(ValueError,"LINK_OUTSIDE_CACHE"):
+            self.verify()
+
+    def test_huggingface_file_link_to_same_cache_bytes_supported(self):
+        old=self.snapshot
+        model_cache=self.root/"models--owner--model"
+        self.snapshot=model_cache/"snapshots"/MOD.MIMO_REVISION
+        self.snapshot.parent.mkdir(parents=True)
+        old.rename(self.snapshot)
+        blobs=model_cache/"blobs"
+        blobs.mkdir()
+        weights=self.snapshot/"model.safetensors"
+        blob=blobs/"fixture"
+        weights.rename(blob)
+        try:
+            weights.symlink_to(blob)
+        except OSError:
+            self.skipTest("symlink unavailable on this test host")
+        self.assertTrue(self.verify()["snapshot_integrity_observed"])
+
+    def test_real_cpu_dry_run_verifies_fixture_without_loading_model(self):
+        train, ev, sources = [self.root / name for name in ("train.jsonl","eval.jsonl","sources.json")]
+        for path,label,count in [(train,"train",50),(ev,"eval",5)]:
+            path.write_text("".join(json.dumps({"messages":[{"role":"user","content":f"{label} fixture {i}"},
+                {"role":"assistant","content":f"synthetic answer {i}"}]})+"\n" for i in range(count)))
+        ref={"id":"fixture","revision":"fixture-v1","license":"synthetic test material"}
+        sources.write_text(json.dumps({"dataset_sha256":MOD.sha256(train),"eval_dataset_sha256":MOD.sha256(ev),
+            "license_review_passed":True,"eval_license_review_passed":True,"sources":[ref],"eval_sources":[ref]}))
+        output=self.root/"never-created"
+        args=["--model-profile","mimo","--dataset",str(train),"--eval-dataset",str(ev),"--manifest",str(sources),
+              "--output",str(output),"--max-steps","1","--rank","8","--alpha","16"]
+        with self.assertRaisesRegex(ValueError,"SNAPSHOT_MANIFEST_REQUIRED"):
+            MOD.run(args)
+        result=MOD.run(args+["--dry-run","--mimo-snapshot-manifest",str(self.manifest),
+                "--mimo-snapshot-manifest-sha256",self.expected_digest,"--mimo-local-snapshot",str(self.snapshot)])
+        self.assertEqual(result["status"],"TRAINING_PLAN_VALIDATED_UNTRAINED")
+        self.assertTrue(result["snapshot_integrity_observed"])
+        self.assertFalse(result["gpu_qualified"])
+        self.assertFalse(result["activated"])
+        self.assertFalse(output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

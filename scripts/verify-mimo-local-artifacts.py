@@ -180,7 +180,7 @@ def verify(folder, plan_path, expected_plan_sha):
     check(plan.get("status") == "TRAINING_PLAN_VALIDATED_UNTRAINED"
           and all(type(plan.get(k)) is type(v) and plan[k] == v for k, v in id_fields.items()),
           "MIMO_PLAN_IDENTITY_MISMATCH")
-    for field in ("dataset_sha256", "eval_dataset_sha256", "source_manifest_sha256", "trainer_sha256"):
+    for field in ("dataset_sha256", "eval_dataset_sha256", "source_manifest_sha256", "trainer_sha256","snapshot_manifest_sha256"):
         check(sha(plan.get(field)), "MIMO_PLAN_PROVENANCE:" + field)
     check(plan["trainer_sha256"] == digest(Path(__file__).with_name("train-qwen3-lora.py")),
           "MIMO_PLAN_TRAINER_MISMATCH")
@@ -188,7 +188,7 @@ def verify(folder, plan_path, expected_plan_sha):
     for key, low, high in (("train_examples",50,25000000),("evaluation_examples",5,25000000),
                            ("rank",1,16),("alpha",1,1024),("max_length",128,512),
                            ("source_count",1,250000),("eval_source_count",1,250000),
-                           ("seed",0,2**32-1)):
+                           ("seed",0,2**32-1),("snapshot_files",4,4096),("snapshot_bytes",1,64*1024**3)):
         check(integer(plan.get(key),low,high),"MIMO_PLAN_PARAMETER:" + key)
     check(type(plan.get("max_steps")) is int and plan["max_steps"] == 1
           and type(plan.get("examples")) is int and plan["examples"] == plan["train_examples"]
@@ -204,6 +204,12 @@ def verify(folder, plan_path, expected_plan_sha):
     check(proof.get("status") == "TRAINED_UNBENCHMARKED", "MIMO_TRAINER_RECEIPT_REQUIRED")
     check(all(k in proof and type(proof[k]) is type(v) and proof[k] == v
               for k,v in plan.items() if k != "status"), "MIMO_RECEIPT_PLAN_MISMATCH")
+    check(proof.get("snapshot_integrity_observed") is True
+          and type(proof.get("snapshot_verified_files")) is int
+          and proof["snapshot_verified_files"] == plan["snapshot_files"]
+          and type(proof.get("snapshot_verified_bytes")) is int
+          and proof["snapshot_verified_bytes"] == plan["snapshot_bytes"],
+          "MIMO_RECEIPT_SNAPSHOT_UNPROVEN")
     check(proof.get("training_step_observed") is True
           and type(proof.get("steps_executed")) is int and proof["steps_executed"] == 1
           and proof.get("optimizer_update_observed") is True
@@ -237,6 +243,7 @@ def verify(folder, plan_path, expected_plan_sha):
     return {"status":"MIMO_ARTIFACT_BYTES_MATCH_PLAN_UNATTESTED","model_profile":"mimo",
             "expected_plan_sha256":plan_digest,"trainer_sha256":plan["trainer_sha256"],
             "training_evidence_sha256":evidence_digest,"adapter_sha256":proof["adapter_sha256"],
+            "snapshot_manifest_sha256":plan["snapshot_manifest_sha256"],"snapshot_independently_attested":False,
             "adapter_config_sha256":config_digest,"tensor_scope_checked":True,
             "artifact_consistency_verified":True,"physical_training_verified":False,
             "independent_attestation_verified":False,"gpu_qualified":False,

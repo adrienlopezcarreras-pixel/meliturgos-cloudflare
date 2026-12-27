@@ -76,6 +76,130 @@ def sha256(path: Path) -> str:
     return "sha256:" + hasher.hexdigest()
 
 
+def load_mimo_snapshot_manifest(path, expected_digest):
+    """The expected hash must come from an independently reviewed inventory."""
+    file = Path(path)
+    if (not isinstance(expected_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest)
+            or not file.is_file() or file.is_symlink() or not 0 < file.stat().st_size <= 4 * 1024**2):
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_REQUIRED")
+    raw = file.read_bytes()
+    if len(raw) > 4 * 1024**2 or "sha256:" + hashlib.sha256(raw).hexdigest() != expected_digest:
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_DIGEST_MISMATCH")
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("MIMO_SNAPSHOT_MANIFEST_DUPLICATE_KEY")
+            obj[key] = value
+        return obj
+    doc = json.loads(raw, object_pairs_hook=unique)
+    if (not isinstance(doc, dict) or doc.get("schema") != "mel-mimo-snapshot-manifest/v1"
+            or doc.get("source_model") != MIMO_MODEL or doc.get("source_revision") != MIMO_REVISION
+            or not isinstance(doc.get("files"), list) or not 1 <= len(doc["files"]) <= 4096):
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_IDENTITY_MISMATCH")
+    files = {}
+    folded = set()
+    for entry in doc["files"]:
+        if not isinstance(entry, dict):
+            raise ValueError("MIMO_SNAPSHOT_MANIFEST_FILE_INVALID")
+        name, size, digest = entry.get("path"), entry.get("size"), entry.get("sha256")
+        if (not isinstance(name, str) or len(name) > 512 or any(
+                not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in {".", ".."}
+                for part in name.split("/")) or name.casefold() in folded
+                or type(size) is not int or not 0 <= size <= 64 * 1024**3
+                or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
+            raise ValueError("MIMO_SNAPSHOT_MANIFEST_FILE_INVALID")
+        if name.lower().endswith((".bin",".pt",".pth",".pkl",".pickle",".gguf")):
+            raise ValueError("MIMO_SNAPSHOT_UNSUPPORTED_WEIGHT_FORMAT")
+        folded.add(name.casefold())
+        files[name] = (size, digest)
+    required = {"config.json", "tokenizer.json", "tokenizer_config.json"}
+    weights = {name for name in files if name.endswith(".safetensors")}
+    if not required <= files.keys() or not weights or any(files[name][0] <= 0 for name in required | weights):
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_INCOMPLETE")
+    if sum(size for size, _ in files.values()) > 64 * 1024**3:
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_SIZE_LIMIT")
+    if len(weights) > 1 and "model.safetensors.index.json" not in files:
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_INDEX_REQUIRED")
+    if (len(weights) == 1 and weights != {"model.safetensors"}
+            and "model.safetensors.index.json" not in files):
+        raise ValueError("MIMO_SNAPSHOT_MANIFEST_INDEX_REQUIRED")
+    return files
+
+
+def verify_mimo_snapshot(snapshot, expected_files):
+    """Read/hash an already local snapshot; never download or load a model."""
+    root = Path(snapshot)
+    if root.name != MIMO_REVISION or root.is_symlink() or not root.is_dir():
+        raise ValueError("MIMO_PINNED_LOCAL_SNAPSHOT_REQUIRED")
+    root = root.resolve()
+    # Hugging Face caches expose file-level symlinks to their sibling blobs
+    # directory. No directory symlink or unrelated external file is admitted.
+    blobs = root.parent.parent / "blobs" if root.parent.name == "snapshots" else None
+    if blobs is not None and (not blobs.is_dir() or blobs.is_symlink()):
+        blobs = None
+    actual = {}
+    for index, file in enumerate(root.rglob("*")):
+        if index >= 16384:
+            raise ValueError("MIMO_SNAPSHOT_FILE_INVENTORY_LIMIT")
+        if file.is_symlink():
+            resolved = file.resolve(strict=True)
+            if blobs is None or not resolved.is_relative_to(blobs.resolve()) or not resolved.is_file():
+                raise ValueError("MIMO_SNAPSHOT_LINK_OUTSIDE_CACHE")
+        elif file.is_dir():
+            continue
+        if not file.is_file():
+            raise ValueError("MIMO_SNAPSHOT_FILE_REQUIRED")
+        name = file.relative_to(root).as_posix()
+        if name not in expected_files:
+            raise ValueError("MIMO_SNAPSHOT_FILE_INVENTORY_MISMATCH")
+        actual[name] = file
+    if set(actual) != set(expected_files):
+        raise ValueError("MIMO_SNAPSHOT_FILE_INVENTORY_MISMATCH")
+    for name in sorted(actual):
+        file = actual[name]
+        expected_size, expected_hash = expected_files[name]
+        before = file.stat()
+        if before.st_size != expected_size or sha256(file) != expected_hash:
+            raise ValueError("MIMO_SNAPSHOT_FILE_DIGEST_MISMATCH:" + name)
+        after = file.stat()
+        identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if identity(before) != identity(after):
+            raise ValueError("MIMO_SNAPSHOT_FILE_CHANGED_DURING_READ:" + name)
+    # Check that every declared shard is referenced, and that tokenizer chat
+    # formatting is actually present. Hash checks alone do not prove this.
+    def read_small_json(name):
+        if expected_files[name][0] > 32 * 1024**2:
+            raise ValueError("MIMO_SNAPSHOT_JSON_SIZE_LIMIT:" + name)
+        raw = actual[name].read_bytes()
+        if len(raw) != expected_files[name][0] or "sha256:" + hashlib.sha256(raw).hexdigest() != expected_files[name][1]:
+            raise ValueError("MIMO_SNAPSHOT_FILE_CHANGED_DURING_READ:" + name)
+        obj = json.loads(raw)
+        if not isinstance(obj, dict):
+            raise ValueError("MIMO_SNAPSHOT_JSON_OBJECT_REQUIRED:" + name)
+        return obj
+    config = read_small_json("config.json")
+    if (config.get("model_type") != "qwen3_5" or not isinstance(config.get("architectures"),list)
+            or "Qwen3_5ForConditionalGeneration" not in config["architectures"]):
+        raise ValueError("MIMO_CHECKPOINT_ARCHITECTURE_MISMATCH")
+    tokenizer = read_small_json("tokenizer_config.json")
+    if not tokenizer.get("chat_template") and not any(
+            name.endswith(".jinja") and ("chat_template" in name) and expected_files[name][0] > 0
+            for name in actual):
+        raise ValueError("MIMO_SNAPSHOT_CHAT_TEMPLATE_MISSING")
+    if "model.safetensors.index.json" in actual:
+        index = read_small_json("model.safetensors.index.json")
+        weight_map = index.get("weight_map")
+        weights = {name for name in actual if name.endswith(".safetensors")}
+        if (not isinstance(weight_map, dict) or not weight_map
+                or not all(isinstance(value, str) for value in weight_map.values())
+                or set(weight_map.values()) != weights):
+            raise ValueError("MIMO_SNAPSHOT_WEIGHT_INDEX_MISMATCH")
+    return {"snapshot_integrity_observed": True,
+            "snapshot_verified_files": len(actual),
+            "snapshot_verified_bytes": sum(size for size, _ in expected_files.values())}
+
+
 def read_corpus(path: Path, minimum=MIN_ROWS):
     rows = []
     seen = set()
@@ -203,6 +327,9 @@ def parse_args(argv=None):
     ap.add_argument("--model-profile", choices=("qwen3", "mimo"), default="qwen3")
     ap.add_argument("--mimo-compute-profile", choices=("bf16", "t4-fp16-experimental"), default="bf16")
     ap.add_argument("--eval-dataset", help="Separate reviewed MiMo holdout JSONL (never trained on)")
+    ap.add_argument("--mimo-snapshot-manifest", help="Independent exact inventory of local checkpoint files")
+    ap.add_argument("--mimo-snapshot-manifest-sha256", help="Expected independent manifest SHA-256")
+    ap.add_argument("--mimo-local-snapshot", help="Explicit local snapshot; --dry-run verifies bytes if provided")
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--manifest", required=True, help="Reviewed source manifest with dataset_sha256")
     ap.add_argument("--output", required=True)
@@ -235,7 +362,15 @@ def run(argv=None):
     manifest = validate_manifest(source_manifest, digest)
     rows = read_corpus(dataset)
     mimo = args.model_profile == "mimo"
+    snapshot_files = None
+    if any((args.mimo_snapshot_manifest,args.mimo_snapshot_manifest_sha256,args.mimo_local_snapshot)) and not mimo:
+        raise ValueError("MIMO_SNAPSHOT_PROFILE_REQUIRED")
     if mimo:
+        if args.mimo_snapshot_manifest or args.mimo_snapshot_manifest_sha256 or args.mimo_local_snapshot or not args.dry_run:
+            if not args.mimo_snapshot_manifest or not args.mimo_snapshot_manifest_sha256:
+                raise ValueError("MIMO_SNAPSHOT_MANIFEST_REQUIRED")
+            snapshot_files = load_mimo_snapshot_manifest(args.mimo_snapshot_manifest,args.mimo_snapshot_manifest_sha256)
+
         if not args.eval_dataset:
             raise ValueError("MIMO_SEPARATE_EVALUATION_REQUIRED")
         eval_path = Path(args.eval_dataset).resolve()
@@ -298,7 +433,13 @@ def run(argv=None):
     if mimo:
         plan.update({"compute_profile": args.mimo_compute_profile,
                      "experimental_only": t4, "gradient_accumulation_steps": 1 if t4 else 8})
+    if snapshot_files is not None:
+        plan.update({"snapshot_manifest_sha256": args.mimo_snapshot_manifest_sha256,
+                     "snapshot_files": len(snapshot_files),
+                     "snapshot_bytes": sum(size for size, _ in snapshot_files.values())})
     if args.dry_run:
+        if args.mimo_local_snapshot:
+            plan.update(verify_mimo_snapshot(args.mimo_local_snapshot,snapshot_files))
         print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
         return plan
 
@@ -332,15 +473,12 @@ def run(argv=None):
                                      "free_gpu_bytes": free, "total_gpu_bytes": total,
                                      "bf16_supported": True}
         try:
-            snapshot = Path(snapshot_download(repo_id=MIMO_MODEL, revision=MIMO_REVISION,
-                                              local_files_only=True))
+            snapshot = (Path(args.mimo_local_snapshot) if args.mimo_local_snapshot
+                        else Path(snapshot_download(repo_id=MIMO_MODEL, revision=MIMO_REVISION,
+                                                    local_files_only=True)))
         except Exception as exc:
             raise RuntimeError("MIMO_PINNED_LOCAL_SNAPSHOT_REQUIRED") from exc
-        if snapshot.name != MIMO_REVISION:
-            raise RuntimeError("MIMO_PINNED_LOCAL_SNAPSHOT_REQUIRED")
-        config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
-        if config.get("model_type") != "qwen3_5" or "Qwen3_5ForConditionalGeneration" not in config.get("architectures", []):
-            raise RuntimeError("MIMO_CHECKPOINT_ARCHITECTURE_MISMATCH")
+        plan.update(verify_mimo_snapshot(snapshot,snapshot_files))
         tokenizer = AutoTokenizer.from_pretrained(str(snapshot), local_files_only=True, trust_remote_code=False)
         model_class = Qwen3_5ForConditionalGeneration
         model_source = str(snapshot)

@@ -30,6 +30,21 @@ Le prévol retourne `TRAINING_PLAN_VALIDATED_UNTRAINED`; il ne crée ni adaptate
 5. Mesurer les benchmarks métier MEL contre la même base et un holdout indépendant. Qualifier la conversion/merge et le runtime candidat Ollama sous un tag distinct à provenance exacte (la compatibilité d'un adaptateur PEFT MiMo avec l'API ADAPTER n'est pas établie). Aucune activation automatique ; préserver base, arrêt, consentements, mécanisme de retour et politique zéro surcoût.
 6. Raccorder le dispatch Companion, le registre LearningEngine et l'UI LoRA existante au reçu local vérifié. Réconcilier la chaîne legacy sans effacer son historique. Aucun lancement de MAX3 ni laboratoire, aucune fusion/deploy.
 
+## Vérification du snapshot local avant chargement
+
+Un vrai entraînement MiMo exige maintenant un inventaire **indépendamment revu** et son SHA-256 attendu, obtenus séparément du cache candidat. L'inventaire utilise le schéma `mel-mimo-snapshot-manifest/v1`, avec `source_model`, `source_revision` épinglés ci-dessus et `files` (une entrée par fichier : `path` POSIX relatif, `size` en octets, `sha256` préfixé). Inclure tous les fichiers réellement présents, y compris config, tokenizer, template de chat et index/shards safetensors. Ne jamais fabriquer le manifeste de confiance en hachant uniquement le cache qui doit être contrôlé.
+
+Pour une qualification hors GPU, ajouter au prévol du corpus les paramètres suivants, avec un snapshot local déjà disponible :
+
+```text
+--mimo-snapshot-manifest independent/snapshot-inventory.json
+--mimo-snapshot-manifest-sha256 sha256:EMPREINTE_INDEPENDANTE
+--mimo-local-snapshot local/1f09ddcc1a0ea45751ae0dfe2af20d533168c46f
+--dry-run
+```
+
+Le prévol compare les octets et tailles de tous les fichiers, refuse les chemins invalides, format de poids alternatif, fichier manquant/supplémentaire, index incomplet, mauvaise architecture et template absent. Seuls les liens fichier du cache Hugging Face vers son propre dossier blobs sont admis. Il contrôle l'empreinte pendant la lecture sans écrire, charger des poids ou joindre un service. Un prévol corpus seul reste possible sans snapshot mais n'autorise aucun entraînement. Le plan du pilote doit contenir l'empreinte de l'inventaire, et le reçu local doit rapporter la vérification exhaustive avant d'être contrôlé par le vérificateur offline d'adaptateur. Cette observation locale ne prouve ni garde indépendante des octets ni impossibilité d'une modification ultérieure ; le stockage isolé/read-only et l'attestation restent nécessaires. Le vrai snapshot de 18,8 Go n'a pas été vérifié dans ce lot ; aucun téléchargement ni action sur le poste.
+
 ## Réception locale de l'adaptateur (avant registre)
 
 Le trainer MiMo lie désormais le plan et son reçu à l'empreinte SHA-256 du fichier trainer. Pour les deux profils BF16 et T4 expérimental, un pas d'optimisation non ignoré avec tenseurs LoRA FP32 finis et empreintes avant/après différentes est obligatoire ; un simple compteur de pas ne suffit pas. L'état GPU et les pertes restent des déclarations locales à attester indépendamment.
