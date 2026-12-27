@@ -1,217 +1,38 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "meliturgos",
-  "main": "src/visual-final-entry.js",
-  "compatibility_date": "2026-09-04",
+  "name": "mel-teacher-preview-auth",
+  "main": "src/companion-auth/index.js",
+  "compatibility_date": "2026-09-18",
   "compatibility_flags": [
     "global_fetch_strictly_public"
   ],
-  "workers_dev": true,
-  "durable_objects": {
-    "bindings": [{ "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" }]
-  },
-  "migrations": [{ "tag": "companion-proposal-wake-v1", "new_sqlite_classes": ["CompanionProposalWake"] }],
-  "secrets": {
-    "required": [
-      "MELITURGOS_PASSWORD",
-      "MEL_BACKUP_ENCRYPTION_KEY_ID",
-      "MEL_BACKUP_ENCRYPTION_KEY_B64",
-      "GEMINI_API_KEY"
-    ]
-  },
-  "assets": {
-    "directory": "./dist",
-    "binding": "ASSETS"
-  },
-  "observability": {
-    "enabled": true,
-    "logs": {
-      "head_sampling_rate": 1
-    }
-  },
-  "triggers": {
-    "crons": [
-      "* * * * *",
-      "17 * * * *",
-      "43 2 * * *"
-    ]
-  },
-  "ai": {
-    "binding": "AI"
-  },
-  "services": [
+  "workers_dev": false,
+  "kv_namespaces": [
     {
-      "binding": "MEL_BROWSER_COMPANION",
-      "service": "mel-browser-companion"
-    },
-    {
-      "binding": "AUTH_SERVER",
-      "service": "mel-companion-auth"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "MEDIA_BUCKET",
-      "bucket_name": "meliturgos-private-media"
-    }
-  ],
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "meliturgos-memory",
-      "database_id": "6d502448-8780-4cf0-8c82-863cccb2e1cd"
+      "binding": "OAUTH_KV",
+      "id": "dae29daf8fb3491a91d4a82f052c7bba"
     }
   ],
   "vars": {
-    "MEL_AUTONOMY_ENGINE": "MAX2_ONLY",
-    "MEL_MAX2_RETIRED": "true",
-    "MEL_MAX2_RUNTIME_ENABLED": "true",
-    "MEL_MAX2_LOCAL_RUNTIME_ENABLED": "true",
-    "MEL_MAX2_LOCAL_TEACHER_ENABLED": "true",
-    "MEL_MAX2_TEACHER_CPU_RECOVERY": "COOLDOWN_AND_ROTATE",
-    "MEL_MAX2_TEACHER_PARK_EXHAUSTED": "PINNED_INCOMPLETE",
-    "MEL_MAX2_LOCAL_PUBLICATION_ENABLED": "OWNER_SIGNED_CANDIDATE",
-    "MEL_MAX2_ONE_CLICK_LOCAL_MODELS": "{\"deviceBinding\":\"MEL_MAX2_ONE_CLICK_DEVICE_ID\",\"models\":[{\"model\":\"qwen2.5:1.5b\",\"modelDigest\":\"65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b\"},{\"model\":\"qwen2.5-coder:1.5b-instruct-q4_K_M\",\"modelDigest\":\"d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668\"}]}",
-    "OWNER_NAME": "Adrien",
-    "MELITURGOS_USER": "adrien",
-    "MEL_GITHUB_REPOSITORY": "adrienlopezcarreras-pixel/meliturgos-cloudflare",
-    "MEL_GITHUB_BRANCH": "candidate/mel-clean-autonomy",
-    "MEL_QWEN_KAGGLE_DATASET_SLUG": "adrienlopezcarreras/mel-qwen3-corpus-a82da993e32d",
-    "MEL_GITHUB_WRITABLE_WORKFLOWS": "gen2-36-provider-write-smoke.yml,shardvault-github-code-mirror.yml",
-    "MEL_CLOUDFLARE_SCRIPT": "meliturgos",
-    "MEL_PUBLIC_ORIGIN": "https://meliturgos.adrien-lopezcarreras.workers.dev",
-    "MEL_TEACHER_BRANCH": "candidate/mel-clean-autonomy",
-    "MEL_TEACHER_TRANSPORT_BRANCH": "teacher-bridge/runtime",
-    "MEL_TEACHER_REPLIES_URL": "https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/refs/heads/teacher-bridge/runtime/teacher-bridge/replies.jsonl",
-    "MEL_TEACHER_COMPLETIONS_URL": "https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/refs/heads/teacher-bridge/runtime/teacher-bridge/completions.jsonl",
-    "MEL_SELF_AUDIT_HEARTBEAT_MS": "3600000",
-    "MEL_SELF_AUDIT_DAILY_MS": "86400000",
-    "MEL_SELF_AUDIT_WEEKLY_MS": "604800000",
-    "MEL_SELF_AUDIT_MONTHLY_MS": "2592000000",
-    "MEL_LORA_CONTINUOUS_TRAINING": "true",
-    "MEL_LORA_HEARTBEAT_INTERVAL_MINUTES": "15",
-    "MEL_LORA_HEARTBEAT_RETRY_MINUTES": "60",
-    "MEL_LORA_KAGGLE_SHARD_SIZE": "750",
-    "MEL_LORA_KAGGLE_MAX_CYCLES": "1000",
-    "MEL_LORA_KAGGLE_WORKFLOW": "lora-kaggle-free-gpu.yml",
-    "MEL_OWNER_PERSONAL_AGENT": "true",
-    "CAPABILITY_PERMISSIONS": "browser.control",
-    "MEL_SHARDVAULT_ENABLED": "true",
-    "MEL_VAULT_ID": "mel-primary",
-    "MEL_DATA_SHARDS": "4",
-    "MEL_TOTAL_SHARDS": "7",
-    "MEL_SHARDVAULT_ROADMAP_PAUSED": "false",
-    "MEL_SHARDVAULT_INTERVAL_HOURS": "24",
-    "MEL_SHARDVAULT_EXPORT_LIMIT": "10000",
-    "MEL_RELEASE_BACKUP_MAX_AGE_MS": "172800000",
-    "MEL_WATCH_MAX_PER_OPERATOR": "2",
-    "MEL_WATCH_MAX_PER_PROVIDER": "2",
-    "MEL_SHARDVAULT_AUTONOMOUS": "true",
-    "MEL_AUTONOMOUS_POLICY_MAX_AGE_DAYS": "180",
-    "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
-    "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
-    "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
-    "COMPANION_SIGNED_PROPOSALS_ENABLED": "true",
-    "MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
-    "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
-    "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
-    "MCP_OAUTH_VALIDATION_MODE": "service-binding",
+    "MEL_TEACHER_OAUTH_ONLY": "true",
+    "MCP_OAUTH_ISOLATED": "true",
+    "MCP_OAUTH_ISSUER": "https://mel-teacher-preview-auth.adrien-lopezcarreras.workers.dev",
+    "MCP_RESOURCE_URL": "https://mel-teacher-preview-relay.adrien-lopezcarreras.workers.dev/mcp/teacher",
+    "MEL_COMPANION_TEACHER_OAUTH_AUDIENCE": "https://mel-teacher-preview-relay.adrien-lopezcarreras.workers.dev/mcp/teacher",
+    "MEL_COMPANION_TEACHER_OAUTH_SUBJECT": "github%3A325292704",
+    "MEL_COMPANION_TEACHER_OAUTH_CLIENT_ID": "",
+    "GITHUB_OWNER_USER_ID": "325292704",
+    "GITHUB_OAUTH_ENABLED": "false",
+    "GITHUB_OAUTH_CLIENT_ID": "Ov23liDBRK5l5Pnk30Ib",
+    "GITHUB_OAUTH_REDIRECT_URI": "https://mel-teacher-preview-auth.adrien-lopezcarreras.workers.dev/github/callback",
+    "COMPANION_MCP_POWERSHELL_ENABLED": "false",
     "MEL_CAPABILITY_MCP_ENABLED": "false",
-    "COMPANION_MCP_HTTP_ENABLED": "true",
-"MEL_CAPABILITY_MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp/capabilities",
-"MEL_CAPABILITY_MCP_HTTP_ENABLED": "false",
-"MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false",
-    "COMPANION_MCP_DESKTOP_ENABLED": "false"
+    "MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false"
   },
-  "env": {
-    "preview": {
-      "durable_objects": {
-        "bindings": [
-          { "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" },
-          { "name": "COMPANION_HISTORICAL_FENCE_BOOTSTRAP", "class_name": "CompanionHistoricalFenceRegistry" }
-        ]
-      },
-      "migrations": [
-        { "tag": "companion-proposal-wake-v1", "new_sqlite_classes": ["CompanionProposalWake"] },
-        { "tag": "companion-historical-fence-v1", "new_sqlite_classes": ["CompanionHistoricalFenceRegistry"] }
-      ],
-      "triggers": {
-        "crons": []
-      },
-      "ai": {
-        "binding": "AI"
-      },
-      "r2_buckets": [
-        {
-          "binding": "MEDIA_BUCKET"
-        }
-      ],
-      "d1_databases": [
-        {
-          "binding": "DB"
-        }
-      ],
-      "vars": {
-        "OWNER_NAME": "Adrien",
-        "MELITURGOS_USER": "adrien",
-        "MEL_GITHUB_REPOSITORY": "adrienlopezcarreras-pixel/meliturgos-cloudflare",
-        "MEL_GITHUB_BRANCH": "candidate/mel-clean-autonomy",
-        "MEL_GITHUB_WRITABLE_WORKFLOWS": "gen2-36-provider-write-smoke.yml,shardvault-github-code-mirror.yml",
-        "MEL_CLOUDFLARE_SCRIPT": "meliturgos",
-        "MEL_PUBLIC_ORIGIN": "https://meliturgos.adrien-lopezcarreras.workers.dev",
-        "MEL_TEACHER_BRANCH": "candidate/mel-clean-autonomy",
-        "MEL_TEACHER_TRANSPORT_BRANCH": "teacher-bridge/runtime",
-        "MEL_TEACHER_REPLIES_URL": "https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/refs/heads/teacher-bridge/runtime/teacher-bridge/replies.jsonl",
-        "MEL_TEACHER_COMPLETIONS_URL": "https://raw.githubusercontent.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/refs/heads/teacher-bridge/runtime/teacher-bridge/completions.jsonl",
-        "MEL_RUNTIME_ENV": "preview",
-        "MEL_PREVIEW_ISOLATED": "true",
-        "MEL_AUTONOMY_ENGINE": "MAX2_ONLY",
-        "MEL_MAX2_RETIRED": "true",
-        "MEL_MAX2_RUNTIME_ENABLED": "true",
-        "MEL_MAX2_LOCAL_RUNTIME_ENABLED": "true",
-        "MEL_PREVIEW_AUTH_VERIFY_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/sw.js",
-        "MEL_SELF_AUDIT_HEARTBEAT_MS": "3600000",
-        "MEL_SELF_AUDIT_DAILY_MS": "86400000",
-        "MEL_SELF_AUDIT_WEEKLY_MS": "604800000",
-        "MEL_SELF_AUDIT_MONTHLY_MS": "2592000000",
-        "MEL_LORA_CONTINUOUS_TRAINING": "true",
-        "MEL_LORA_HEARTBEAT_INTERVAL_MINUTES": "15",
-        "MEL_LORA_HEARTBEAT_RETRY_MINUTES": "60",
-        "MEL_LORA_KAGGLE_SHARD_SIZE": "750",
-        "MEL_LORA_KAGGLE_MAX_CYCLES": "1000",
-        "MEL_LORA_KAGGLE_WORKFLOW": "lora-kaggle-free-gpu.yml",
-        "MEL_OWNER_PERSONAL_AGENT": "true",
-        "MEL_SHARDVAULT_ENABLED": "true",
-        "MEL_VAULT_ID": "mel-primary",
-        "MEL_DATA_SHARDS": "4",
-        "MEL_TOTAL_SHARDS": "7",
-        "MEL_SHARDVAULT_ROADMAP_PAUSED": "false",
-        "MEL_SHARDVAULT_INTERVAL_HOURS": "24",
-        "MEL_SHARDVAULT_EXPORT_LIMIT": "10000",
-        "MEL_WATCH_MAX_PER_OPERATOR": "2",
-        "MEL_WATCH_MAX_PER_PROVIDER": "2",
-        "MEL_SHARDVAULT_AUTONOMOUS": "true",
-        "MEL_AUTONOMOUS_POLICY_MAX_AGE_DAYS": "180",
-        "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
-        "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
-        "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
-        "COMPANION_SIGNED_PROPOSALS_ENABLED": "false",
-        "MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
-        "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
-        "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
-        "MCP_OAUTH_VALIDATION_MODE": "service-binding",
-        "MEL_CAPABILITY_MCP_ENABLED": "false",
-        "COMPANION_MCP_HTTP_ENABLED": "false",
-        "MEL_CAPABILITY_MCP_RESOURCE_URL": "https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities",
-        "MEL_CAPABILITY_MCP_HTTP_ENABLED": "false",
-        "MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false"
-      },
-      "services": [
-        {
-          "binding": "AUTH_SERVER",
-          "service": "mel-companion-auth"
-        }
-      ]
-    }
-  }
+  "secrets": {
+    "required": [
+      "GITHUB_OAUTH_CLIENT_SECRET"
+    ]
+  },
+  "preview_urls": false
 }
