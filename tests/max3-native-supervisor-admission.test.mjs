@@ -5,7 +5,7 @@ import {createServer} from 'node:net';
 import {mkdtempSync,mkdirSync,rmSync,realpathSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
+import {provisionLabCommandDatabase,openLabCommandDatabase,labMissionDatabaseName} from '../scripts/max3-lab-command-database.mjs';
 import {configuration,makeFixtureLaunchApproval,withCommandDatabase} from './max3-command-fixture.mjs';
 import {verifyLabLaunchApproval,reserveLabLaunchApproval} from '../scripts/max3-lab-owner-approval.mjs';
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
@@ -39,7 +39,7 @@ test('native listener owns an exact persistent database and refuses startup with
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
  const scope={...binding,lab_id:randomBytes(32).toString('hex')};
- const databasePath=join(dir,'max3-lab-command.sqlite');
+ const databasePath=join(dir,labMissionDatabaseName('lab-command-fixture'));
  const dbOptions={databasePath,labId:scope.lab_id,sourceSha:scope.source_sha};
  const args={...options,binding:scope,databasePath,secret:'e'.repeat(64),configuration};
  await assert.rejects(createAuthenticatedNativeLabCommandListener(args),{code:'ENOENT'});
@@ -86,7 +86,7 @@ test('owner approval is consumed once for exact pending plan, persists across re
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-owner-launch-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
- const dbOptions={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+ const dbOptions={databasePath:join(dir,labMissionDatabaseName('lab-command-fixture')),labId:binding.lab_id,sourceSha:binding.source_sha};
  await provisionLabCommandDatabase(dbOptions);
  let connection=await openLabCommandDatabase(dbOptions);
  let proof,planJson;

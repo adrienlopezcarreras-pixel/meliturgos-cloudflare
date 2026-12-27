@@ -106,14 +106,26 @@ public static class MelLabWorkerFileInfo {
   foreach($dir in @($root,$worker,$code,$tmp)){Assert-PlainPath $dir $true;Assert-PrivateAcl $dir}
   if(!(Get-Acl -LiteralPath $root).AreAccessRulesProtected){throw 'MAX3_LAB_WORKER_ACL_REFUSED'}
   if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))).DriveFormat -cne 'NTFS'){throw 'MAX3_LAB_WORKER_PATH_REFUSED'}
+  # A single exclusive lease covers the worker's entire native launch or
+  # provision operation. OS releases it on exit; never delete the lease file.
+  $lockPath=Join-Path $worker 'mission-lease.lock'
+  if(Test-Path -LiteralPath $lockPath){Assert-PlainPath $lockPath $false;Assert-PrivateAcl $lockPath}
+  $missionLease=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  $leases.Add($missionLease)
+  Assert-PlainPath $lockPath $false;Assert-PrivateAcl $lockPath
+  if(![MelLabWorkerFileInfo]::SingleRegularFile($missionLease.SafeFileHandle) -or $missionLease.Length -ne 0){throw 'MAX3_LAB_WORKER_LEASE_REFUSED'}
   $manifestLeaf=if($ProvisionOnly){'provision-manifest.json'}else{'launch-manifest.json'}
   $manifestStream=Open-PinnedFile (Join-Path $worker $manifestLeaf) $ManifestSha256 32768
   $manifestBytes=Read-LeasedBytes $manifestStream
   $manifest=ConvertFrom-Json -InputObject ([Text.UTF8Encoding]::new($false,$true).GetString($manifestBytes))
   $approval=if($ProvisionOnly){$manifest.launchApproval}else{$manifest.approval}
   $expectedSchema=if($ProvisionOnly){'mel.max3.lab-worker-provision.v1'}else{'mel.max3.lab-worker-launch.v1'}
+  if($approval.command_id -isnot [string] -or $approval.command_id -cnotmatch '\A[A-Za-z0-9._~-]{1,128}\z'){throw 'MAX3_LAB_WORKER_MANIFEST_REFUSED'}
+  $commandHash=[Security.Cryptography.SHA256]::Create()
+  try{$commandPin=[BitConverter]::ToString($commandHash.ComputeHash([Text.Encoding]::ASCII.GetBytes($approval.command_id.ToLowerInvariant()))).Replace('-','').ToLowerInvariant()}finally{$commandHash.Dispose()}
+  $expectedDatabase=Join-Path $worker ('max3-lab-command-'+$commandPin+'.sqlite')
   if($manifest.schema -cne $expectedSchema -or
-    $manifest.databasePath -ine (Join-Path $worker 'max3-lab-command.sqlite') -or
+    $manifest.databasePath -cne $expectedDatabase -or
     $approval.owner_public_key_sha256 -cne $OwnerPublicKeySha256 -or
     $approval.supervisor_public_key_sha256 -cne $SupervisorPublicKeySha256){throw 'MAX3_LAB_WORKER_MANIFEST_REFUSED'}
   Assert-Pin $approval.scope_sha256

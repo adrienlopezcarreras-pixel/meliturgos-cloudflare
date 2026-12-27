@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,renameSync,linkSync,realpathSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
+import {provisionLabCommandDatabase,openLabCommandDatabase,labMissionDatabaseName} from '../scripts/max3-lab-command-database.mjs';
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createLabCommandNonceClaim} from '../src/max3/lab-command-auth.js';
 import {withCommandDatabase,configuration,answer} from './max3-command-fixture.mjs';
@@ -14,7 +14,7 @@ const fixture=t=>{
   const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-max3-command-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
-  return {databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+  return {databasePath:join(dir,labMissionDatabaseName('lab-command-fixture')),labId:binding.lab_id,sourceSha:binding.source_sha};
 };
 const dispatch=db=>createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted:async()=>true});
 const req=(method,path,body=new Uint8Array())=>({method,path:'/api/computer/v1/'+path,body});
@@ -39,7 +39,7 @@ test('offline provision creates canonical empty authority tables, refuses repeat
 
 test('reject foreign paths, symlink/hard-link aliases, stale sidecars and modified identity/schema',async t=>{
   const o=fixture(t);
-  await assert.rejects(provisionLabCommandDatabase({...o,databasePath:o.databasePath.replace('command.sqlite','pairing.sqlite')}),/PATH_INVALID/);
+  await assert.rejects(provisionLabCommandDatabase({...o,databasePath:o.databasePath.replace('max3-lab-command-','max3-lab-pairing-')}),/PATH_INVALID/);
   writeFileSync(o.databasePath+'-wal','foreign');
   await assert.rejects(provisionLabCommandDatabase(o),/SIDECAR_PRESENT/);
   rmSync(o.databasePath+'-wal');

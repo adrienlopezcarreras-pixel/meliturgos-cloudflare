@@ -4,7 +4,7 @@
 import {createHash,createPublicKey,randomBytes,verify} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {readPrivateInput} from './max3-lab-command-worker.mjs';
-import {provisionLabCommandDatabase,openLabCommandDatabase} from './max3-lab-command-database.mjs';
+import {provisionLabCommandDatabase,openLabCommandDatabase,assertLabMissionDatabasePath} from './max3-lab-command-database.mjs';
 import {labLaunchApprovalTranscript,verifyLabLaunchApproval} from './max3-lab-owner-approval.mjs';
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
 import {auditContractForTask} from '../src/max3/audit-edit-contracts.js';
@@ -60,6 +60,7 @@ export async function provisionApprovedLabMission(input){
    payload.owner_inference_deadline_ms!==a.expires_at||payload.owner_inference_deadline_ms-a.issued_at>120000||
    proof.scopeSha256!==nativeAdmissionScope(d.binding).toString('hex')||!proof.isLive())fail();
 
+ assertLabMissionDatabasePath(databasePath,d.command_id);
  const dbOptions={databasePath,labId:d.binding.lab_id,sourceSha:d.binding.source_sha};
  // This path is create-once; any prior DB (even HALTED) is refused.
  // Native ACL/identity and exact path qualification are separate prerequisites.
