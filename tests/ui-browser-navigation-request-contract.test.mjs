@@ -155,3 +155,24 @@ test('pointer proof uses visible inline fragments rather than empty bounding-uni
  assert.equal(pointerHitPoint(wrapped,second,0,100),null);
  assert.equal(pointerHitPoint(null,second,500,100),null);
 });
+
+import {setupFieldReceipt} from '../scripts/ui-browser-checks.mjs';
+test('setup draft proof is exact, empty-only, masked when required and request-free',()=>{
+ for(const [path,key,fields] of [
+  ['/revenus','api_key',{name:'api_key',formId:'devtoForm',type:'password'}],
+  ['/revenus','handle',{name:'handle',formId:'blueskyForm',type:'text'}],
+  ['/revenus','app_password',{name:'app_password',formId:'blueskyForm',type:'password'}],
+  ['/professor','androidPairHost',{id:'androidPairHost',panel:'terminal',type:'text'}],
+  ['/professor','pipedreamClientSecret',{id:'pipedreamClientSecret',panel:'connections',type:'password'}],
+  ['/professor','googleClientSecret',{id:'googleClientSecret',panel:'connections',type:'password'}],
+ ]){
+  const control={...fields,tag:'INPUT',disabled:false,accessibleName:true};
+  const valid={path,key,controls:[control],initialEmpty:true,focused:true,edited:true,restored:true,traffic:[]};
+  assert.deepEqual(setupFieldReceipt(valid),{control,requestCount:0,passed:true});
+  for(const delta of [{path:'/unknown'},{key:'__proto__'},{controls:[control,control]},
+   {controls:[{...control,type:'file'}]},{controls:[{...control,accessibleName:false}]},
+   {controls:[{...control,disabled:true}]},{initialEmpty:false},{focused:false},{edited:false},
+   {restored:false},{traffic:null},{traffic:[{operation_class:'HTTP_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(setupFieldReceipt({...valid,...delta}).passed,false);
+ }
+});

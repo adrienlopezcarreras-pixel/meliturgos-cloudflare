@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -93,7 +93,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -140,6 +140,39 @@ try{
    record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without submitting or altering the output',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(receipt.control,receipt.passed,'Local draft editing only; no message sent or service result certified',evidence);
   };
+
+  // Use only empty, isolated inputs; never retrieve or log an actual value.
+  // Synthetic endpoint/secret drafts must be erased without ANY request.
+  const checkSetupField=async(key,selector,fixture)=>{
+   const initialEmpty=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return Boolean(e&&e.tagName==='INPUT'&&!e.disabled&&!e.readOnly&&e.value==='')})()`);
+   const start=navigationTraffic.length;
+   const clicked=initialEmpty&&await pointerClick(selector);
+   const focused=clicked&&await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e===document.activeElement&&e.value===''})()`);
+   let edited=false,restored=false;
+   if(focused){
+    await send('Input.insertText',{text:fixture});
+    edited=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e===document.activeElement&&e.value===${JSON.stringify(fixture)}})()`);
+    const selected=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(e!==document.activeElement)return false;e.select();return true})()`);
+    if(selected){
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+     // Real Tab key commits the local blur, never Enter or a submit button.
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+     restored=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e.value===''&&e!==document.activeElement})()`);
+    }
+   }
+   await pause(120);
+   const receipt=setupFieldReceipt({path,key,controls:snapshot.controls,initialEmpty,focused,edited,restored,traffic:navigationTraffic.slice(start)});
+   const evidence=JSON.stringify({initialEmpty,focused,edited,restored,requestCount:receipt.requestCount});
+   record(path,'setup-draft:'+key,'real pointer and keyboard, erase fixture and blur','Empty isolated input changed and restored, no request or submission',evidence,receipt.passed?'PASS':initialEmpty?'FAIL':'BLOCKED','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Local draft only, no credential stored, connection or pairing attempted',evidence);
+  };
+  if(path==='/revenus'){
+   await checkSetupField('api_key','#devtoForm input[name="api_key"]','local-audit-fixture');
+   await checkSetupField('handle','#blueskyForm input[name="handle"]','fixture.invalid');
+   await checkSetupField('app_password','#blueskyForm input[name="app_password"]','local-audit-fixture');
+  }
 
   if(path==='/')await checkDraft('promptInput','#messages .user','charCount');
   if(path==='/public/wordpress-chat')await checkDraft('q','#answer,#status,#sources',null,true);
@@ -529,6 +562,21 @@ try{
     // proof of a read-only local interaction or a durable service result.
     linkLocalReceipt(receipt.control,receipt.passed,'Local direct navigation only; no command-risk request observed',JSON.stringify(evidence));
    }
+   // Pairing endpoint drafts only. RFC 5737 documentation addresses never
+   // leave this local browser: no Android command or connection is attempted.
+   await pointerClick('#nav button[data-view="terminal"]');await pause(300);
+   for(const [id,value] of [['androidPairHost','192.0.2.1:12345'],['androidPairCode','123456'],['androidConnectHost','192.0.2.2:12345']])
+    await checkSetupField(id,'#'+id,value);
+   const connectionMenu=await pointerClick('#mobileMoreNav');
+   if(connectionMenu)await pointerClick('#mobileMoreMenu [data-jump="connections"]');
+   await pause(300);
+   for(const id of ['pipedreamProjectId','pipedreamClientId','pipedreamClientSecret'])
+    await checkSetupField(id,'#'+id,'local-audit-fixture');
+   const googleWasOpen=await evaluate("document.querySelector('#googleAppConfig')?.open===true");
+   if(!googleWasOpen)await pointerClick('#googleAppConfig summary');
+   await checkSetupField('googleClientId','#googleClientId','local-audit-fixture');
+   await checkSetupField('googleClientSecret','#googleClientSecret','local-audit-fixture');
+   if(!googleWasOpen)await pointerClick('#googleAppConfig summary');
    // Each overview shortcut is a distinct inventory control. Start from
    // the actual overview, click the shortcut itself, and observe its panel.
    for(const view of ['chat','roadmap','diagnostics']){

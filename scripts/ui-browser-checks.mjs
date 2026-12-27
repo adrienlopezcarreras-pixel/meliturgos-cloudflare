@@ -343,3 +343,33 @@ export function consultationOptionReceipt({controls,id,focused,before,changed,re
  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
  return {control,commandRisk,passed:Boolean(control&&focused===true&&allowed.includes(before)&&allowed.includes(changed)&&before!==changed&&restored===before&&unchangedOutput===true&&commandRisk===0)};
 }
+
+// Credentials and Android endpoints are local drafts only. Never test a
+// populated value, submit a form, pair a device or expose an entered value.
+// Tie the receipt to an exact allowlisted input, including its type and form.
+export function setupFieldReceipt({path,key,controls,initialEmpty,focused,edited,restored,traffic}={}) {
+ const allowed={
+  '/revenus':{
+   api_key:{name:'api_key',formId:'devtoForm',type:'password'},
+   handle:{name:'handle',formId:'blueskyForm',type:'text'},
+   app_password:{name:'app_password',formId:'blueskyForm',type:'password'},
+  },
+  '/professor':{
+   androidPairHost:{id:'androidPairHost',panel:'terminal',type:'text'},
+   androidPairCode:{id:'androidPairCode',panel:'terminal',type:'text'},
+   androidConnectHost:{id:'androidConnectHost',panel:'terminal',type:'text'},
+   pipedreamProjectId:{id:'pipedreamProjectId',panel:'connections',type:'text'},
+   pipedreamClientId:{id:'pipedreamClientId',panel:'connections',type:'text'},
+   pipedreamClientSecret:{id:'pipedreamClientSecret',panel:'connections',type:'password'},
+   googleClientId:{id:'googleClientId',panel:'connections',type:'text'},
+   googleClientSecret:{id:'googleClientSecret',panel:'connections',type:'password'},
+  },
+ };
+ const page=Object.hasOwn(allowed,path)?allowed[path]:null;
+ const rule=page&&Object.hasOwn(page,key)?page[key]:null;
+ const matches=rule&&Array.isArray(controls)?controls.filter(c=>c?.tag==='INPUT'&&
+  Object.entries(rule).every(([k,v])=>c[k]===v)): [];
+ const control=matches.length===1&&matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const requestCount=Array.isArray(traffic)?traffic.length:null;
+ return {control,requestCount,passed:Boolean(control&&initialEmpty===true&&focused===true&&edited===true&&restored===true&&requestCount===0)};
+}
