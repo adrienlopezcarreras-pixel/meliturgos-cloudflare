@@ -157,7 +157,10 @@ if($${stale?'true':'false'}){Save-CommandResult @{schema='fixture-stale'} ($scri
 $denied=$false
 try {
  try { Invoke-Max3LabJournaledMimoCycle } catch {
-   if($_.Exception.Message -cne '${mismatch?'MAX3_LAB_READY_PROOF_REFUSED':stale?'MAX3_LAB_JOURNAL_UNRESOLVED':lost?'FIXTURE_LOST_RESULT':'UNEXPECTED_FAILURE'}'){throw}
+   if($_.Exception.Message -cne '${mismatch?'MAX3_LAB_READY_PROOF_REFUSED':stale?'MAX3_LAB_JOURNAL_UNRESOLVED':lost?'FIXTURE_LOST_RESULT':'UNEXPECTED_FAILURE'}'){
+     $names=@([IO.Directory]::EnumerateFileSystemEntries($root)|ForEach-Object {[IO.Path]::GetFileName($_)})
+     throw ('FIXTURE_MODE_${mode}: '+$_.Exception.Message+'; journal leaves: '+($names -join ','))
+   }
    $denied=$true
  }
  if($denied -ne $${mode==='success'?'false':'true'} -or $script:calls -ne ${mismatch||stale?0:1}){throw 'UNEXPECTED_CYCLE'}

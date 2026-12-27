@@ -191,7 +191,13 @@ function Assert-Max3LabMimoJournalClear {
   }
   $leaf=[IO.Path]::GetFileName($script:ResultJournal)
   foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($folder.FullName,$leaf+'*',[IO.SearchOption]::TopDirectoryOnly)) {
-    if ($entry -ine ($script:ResultJournal+'.lane-lock')) { throw 'MAX3_LAB_JOURNAL_UNRESOLVED' }
+    # Enumeration is already anchored to the checked directory. Compare
+    # only the leaf: Win32 may expand an 8.3 parent alias in FullName.
+    if ([IO.Path]::GetFileName($entry) -ine ($leaf+'.lane-lock')) { throw 'MAX3_LAB_JOURNAL_UNRESOLVED' }
+    $lockInfo=[IO.FileInfo]::new($entry)
+    if (!$lockInfo.Exists -or ($lockInfo.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+      throw 'MAX3_LAB_JOURNAL_PATH_REFUSED'
+    }
   }
 }
 

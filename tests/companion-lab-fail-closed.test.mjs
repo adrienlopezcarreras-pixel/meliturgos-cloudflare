@@ -44,7 +44,7 @@ test('PowerShell laboratory opt-in refuses before reading production credentials
   const refusal = assets.indexOf('throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"', gate);
   assert.ok(gate >= 0 && refusal > gate);
   for (const action of ['Add-Type -AssemblyName', '$MelDir =', '$config =', '$Token =']) {
-    assert.ok(assets.indexOf(action) > refusal, action);
+    assert.ok(assets.indexOf(action, refusal) > refusal, action);
   }
   assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
   assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
@@ -129,13 +129,13 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
   assert.doesNotMatch(env,/GetEnvironmentVariable|GetEnvironmentVariables|EnvironmentVariables\[/);
   for (const key of ['TEMP','TMP','HOME','USERPROFILE','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT','MEL_LAB_MODE','MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY'])
     assert.ok(env.includes('env["'+key+'"]'), key);
-  // A tested primitive is not a launch authorization. Only the reserved,
-  // non-admitting read-only preflight CLI may instantiate it.
+  // Only the two reserved lab CLIs may instantiate a native job.
+  // The actual one-shot CLI is still gated by independent mission approval.
   const desktop = source.slice(source.indexOf('static class MelApp'));
   const cliStart=desktop.indexOf('// Read-only actual engine preflight under the dedicated non-admin SID.');
   const cliEnd=desktop.indexOf('// Reserved read-only storage check.',cliStart);
   assert.ok(cliStart>=0 && cliEnd>cliStart);
-  assert.equal((desktop.slice(cliStart,cliEnd).match(/new CompanionLabChildJob\(/g)||[]).length,1);
+  assert.equal((desktop.slice(cliStart,cliEnd).match(/new CompanionLabChildJob\(/g)||[]).length,2);
   assert.doesNotMatch(desktop.slice(0,cliStart)+desktop.slice(cliEnd),/new CompanionLabChildJob\(/);
   const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
   assert.match(fixture,/job\.Contains\(direct\) && job\.Contains\(grandchild\)/);
@@ -302,7 +302,7 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(entry, /lock \(gate\)/);
   assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
   assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
-  assert.match(entry, /"-Max3Lab", "-LabBootstrapSha256", expectedBootstrapSha256 \};/);
+  assert.match(entry, /"-Max3Lab", "-Run", "-LabRunOnce", "-LabBootstrapSha256", expectedBootstrapSha256/);
   assert.match(entry, /StartCore\(powershell, arguments, expectedPowerShellSha256, true\)/);
   assert.match(entry, /"-LabValidateOnly"[\s\S]*"-LabProductionSid", productionSid/);
   assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
@@ -430,18 +430,18 @@ test('actual engine preflight remains read-only, scoped, and excluded from comma
   const preflight=assets.slice(assets.indexOf('function Invoke-CompanionLabStartupPreflight'),assets.indexOf('if ($Max3Lab -or'));
   for(const marker of ['MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY','S-1-5-32-544',
     'MAX3_LAB_STARTUP_PIN_REQUIRED','Get-FileHash -InputStream','Read-Max3LabCommandBootstrap',
-    'ProductionSid -cne $ProductionSid','Test-CompanionContextConfiguration',
-    'computer_id -cne $opened.CommandBinding.device_id','[Array]::Clear($opened.CommandKey',
+    'ProductionSid -cne $ProductionSid','Read-CompanionLabConsent $Root $context $opened.CommandBinding.device_id',
+    '[Array]::Clear($opened.CommandKey',
     'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK']) assert.ok(preflight.includes(marker),marker);
   assert.doesNotMatch(preflight,/Invoke-RestMethod|Invoke-WebRequest|Invoke-Max3LabMimoCycle|Start-Process|WriteAllText|CreateDirectory|Unprotect-Text/);
   const gate=assets.slice(assets.indexOf('if ($Max3Lab -or'),assets.indexOf('$ErrorActionPreference = "Stop"'));
-  assert.ok(gate.includes('$Max3Lab -and $LabValidateOnly -and -not $Run'));
+  assert.ok(gate.includes('$Max3Lab -and $LabValidateOnly -and -not $Run -and -not $LabRunOnce'));
   assert.ok(gate.includes('exit 0'));
   assert.ok(gate.includes('MAX3_LAB_ISOLATION_NOT_IMPLEMENTED'));
   assert.match(native,/engineValidationOnly = validateOnly/);
   assert.match(native,/stopConfirmed \|\| engineValidationOnly/);
   const main=native.slice(native.indexOf('static void Main(string[] args)'));
-  const cli=main.slice(main.indexOf('"--max3-lab-engine-preflight"'),main.indexOf('// Reserved read-only storage check.'));
+  const cli=main.slice(main.indexOf('"--max3-lab-engine-preflight"'),main.indexOf('// A distinct, one-shot laboratory entry'));
   assert.ok(cli.includes('args.Length != 8'));
   assert.ok(cli.includes('Environment.ExitCode = 2'));
   assert.ok(cli.includes('new CompanionLabChildJob(context, args[1], args[2])'));
@@ -484,6 +484,7 @@ test('lab journal locks and persists the approved intent before claim, with no a
   assert.match(clear,/max3-lab-mimo-result\.bin/);
   assert.match(clear,/ReparsePoint/);
   assert.match(clear,/MAX3_LAB_JOURNAL_UNRESOLVED/);
+  assert.match(clear,/\[IO\.Path\]::GetFileName\(\$entry\) -ine \(\$leaf\+'\.lane-lock'\)/);
   const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
   const order=['Enter-ViaExecutionCycle','Wait-Max3LabAuthenticatedReady','Save-CommandResult $intent','Invoke-Max3LabMimoCycle -ExpectedCommandId','MAX3_LAB_RESULT_ACK_UNCONFIRMED'];
   for(let i=1;i<order.length;i++)assert.ok(cycle.indexOf(order[i-1])<cycle.indexOf(order[i]),order[i]);
@@ -495,4 +496,32 @@ test('lab journal locks and persists the approved intent before claim, with no a
   assert.equal((submit.match(/Send-CompanionLabHttp/g)||[]).length,1);
   assert.match(engine,/function Submit-CommandResult\(\$body\) \{\s+if \(\$script:CompanionContext.IsLaboratory\) \{ return \(Submit-Max3LabMimoResult \$body\) \}/);
   for(const marker of ['FIXTURE_LOST_RESULT','JOURNAL_EVIDENCE_INVALID','UNSAFE_REPLAY','MAX3_LAB_JOURNAL_UNRESOLVED'])assert.ok(fixture.includes(marker),marker);
+});
+
+test('actual one-shot laboratory engine imports only pinned runtime functions and never reaches production startup',async()=>{
+  const ps=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+  const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  const consent=ps.slice(ps.indexOf('function Read-CompanionLabConsent'),ps.indexOf('function Invoke-CompanionLabRuntime'));
+  for(const marker of ['ReparsePoint','$cfg.computer_id -cne $DeviceId','remote_access_enabled -isnot [bool]','local_compute_enabled -isnot [bool]','local_compute_gpu_enabled -isnot [bool]'])assert.ok(consent.includes(marker),marker);
+  const runtime=ps.slice(ps.indexOf('function Invoke-CompanionLabRuntime'),ps.indexOf('function Invoke-CompanionLabStartupPreflight'));
+  assert.ok(runtime.indexOf('MAX3_LAB_STARTUP_CONSENT_REFUSED')<runtime.indexOf('Add-Type'));
+  assert.match(runtime,/\$ast\.EndBlock\.Statements/);
+  assert.match(runtime,/\$definitions\.Count -ne 1/);
+  assert.match(runtime,/GetSystemTimes/);
+  assert.doesNotMatch(runtime,/user32\.dll|Start-Process|Windows\.Forms|Unprotect-Text|Start-SovereigntyAiBootstrap|while \(/);
+  assert.match(runtime,/Invoke-Max3LabJournaledMimoCycle\s+Write-Output 'MAX3_LAB_ENGINE_MISSION_RECEIPT_OK'/);
+  assert.match(ps,/\$Max3Lab -and \$LabRunOnce -and \$Run -and -not \$LabValidateOnly/);
+  for(const name of ['Get-LocalComputeProfile','Get-LocalGpuConsent','Assert-LocalRemoteAccess']){
+    const fn=ps.slice(ps.indexOf('function '+name+' {'));
+    assert.match(fn.slice(0,600),/Read-CompanionLabConsent/);
+  }
+  const main=native.slice(native.indexOf('static void Main(string[] args)'));
+  const cli=main.slice(main.indexOf('// A distinct, one-shot laboratory entry'),main.indexOf('// Reserved read-only storage check.'));
+  for(const marker of ['args.Length != 10','job.AssertAdmissionPeer(args[9])','new CompanionLabNativeSupervisor(job, args[8], args[9], 180000)','supervisor.Start()','engine.WaitForExit(185000)','supervisor.StopAndConfirm()','!supervisor.StopConfirmed','MAX3_LAB_ENGINE_MISSION_EXIT_CONFIRMED','return;'])assert.ok(cli.includes(marker),marker);
+  assert.doesNotMatch(cli,/MelApp\.|Process\.Start|CngKey\.Create|File\.Write/);
+  assert.ok(fixture.includes('actual engine loaded isolated runtime and attempted exactly one readiness'));
+  assert.ok(fixture.includes('unsigned authority could not create durable intent'));
+  assert.ok(harness.includes('MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK'));
 });

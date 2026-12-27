@@ -2,6 +2,7 @@
   [switch]$Run,
   [switch]$Max3Lab,
   [switch]$LabValidateOnly,
+  [switch]$LabRunOnce,
   [string]$LabBootstrapSha256,
   [string]$LabAuthModuleSha256,
   [string]$LabHttpModuleSha256,
@@ -27,10 +28,95 @@ function Test-CompanionContextConfiguration($Context, [string]$Server, [string]$
     $ComputerId.Length -le 80 -and $ComputerId -cmatch '^max3-lab-[a-z0-9-]+$')
 }
 
+# Exact live consent read for both initial validation and each inference guard.
+# This file may revoke permission but cannot introduce a new device or endpoint.
+function Read-CompanionLabConsent([string]$Root,$context,[string]$DeviceId) {
+  $ErrorActionPreference='Stop'
+  # Local consent is deliberately mutable; it is NOT a source of keys,
+  # endpoints or authority. Require a small, unlinked-looking snapshot.
+  $configPath=Join-Path $Root 'computer.json'
+  $info=[IO.FileInfo]::new($configPath)
+  if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  $configLease=[IO.File]::Open($configPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($configLease.Length -lt 1 -or $configLease.Length -gt 8192) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+    $reader=[IO.StreamReader]::new($configLease,[Text.UTF8Encoding]::new($false,$true),$false,1024,$true)
+    try { $cfg=ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -ErrorAction Stop } finally { $reader.Dispose() }
+  } finally { $configLease.Dispose() }
+  $names=@('server_url','computer_id','remote_access_enabled','local_compute_enabled','local_compute_profile','local_compute_gpu_enabled')
+  if ($cfg -isnot [PSCustomObject] -or @($cfg.PSObject.Properties).Count -ne $names.Count) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+  foreach ($name in $names) { if (@($cfg.PSObject.Properties.Name) -cnotcontains $name) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' } }
+  if ($cfg.server_url -isnot [string] -or $cfg.computer_id -isnot [string] -or
+      -not (Test-CompanionContextConfiguration $context $cfg.server_url $cfg.computer_id) -or
+      $cfg.computer_id -cne $DeviceId -or
+      $cfg.remote_access_enabled -isnot [bool] -or $cfg.local_compute_enabled -isnot [bool] -or
+      $cfg.local_compute_gpu_enabled -isnot [bool] -or $cfg.local_compute_profile -isnot [string] -or
+      $cfg.local_compute_profile -cnotin @('light','balanced','performance')) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  return $cfg
+}
+
+# Deliberately load only the reviewed functions of the pinned engine script.
+# No production top-level statements, native UI bindings or background loops.
+function Invoke-CompanionLabRuntime([string]$Root,$context,$opened) {
+  $ErrorActionPreference='Stop'
+  $script:CompanionContext=$context
+  $context | Add-Member -NotePropertyName CommandBinding -NotePropertyValue $opened.CommandBinding
+  $context | Add-Member -NotePropertyName CommandKey -NotePropertyValue $opened.CommandKey
+  $context | Add-Member -NotePropertyName MimoDigest -NotePropertyValue $opened.MimoDigest
+  $Server=$context.RequiredServer
+  $ComputerId=$opened.CommandBinding.device_id
+  $ConfigPath=Join-Path $Root 'computer.json'
+  $script:ResultJournal=Join-Path $Root 'max3-lab-mimo-result.bin'
+  $script:MelExitRequested=$false
+  $script:CommandAppCleanup=$null
+  # Consent refuses before compiler, listener connection or durable intent.
+  $cfg=Read-CompanionLabConsent $Root $context $ComputerId
+  if (!$cfg.remote_access_enabled -or !$cfg.local_compute_enabled) { throw 'MAX3_LAB_STARTUP_CONSENT_REFUSED' }
+  Add-Type -AssemblyName System.Security
+  Add-Type -AssemblyName System.Net.Http
+  # Only the read-only CPU sampler is required in this process, not the
+  # production MelNative class with desktop input and control APIs.
+  Add-Type -Language CSharp -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class MelNative {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    public static long[] ReadMax2CpuCounters() {
+        long idle, kernel, user;
+        return GetSystemTimes(out idle, out kernel, out user) ? new long[] { idle, kernel, user } : null;
+    }
+}
+'@
+  $tokens=$null; $errors=$null
+  $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'MEL-Computer-Companion.ps1'),[ref]$tokens,[ref]$errors)
+  if ($errors.Count -ne 0) { throw 'MAX3_LAB_ENGINE_PARSE_REFUSED' }
+  $functions=@('Assert-CompanionLabRequest','Convert-CompanionLabResponse','Send-CompanionLabHttp','Invoke-MelJson',
+    'Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Get-LocalComputeProfile','Get-LocalGpuConsent',
+    'Assert-OllamaCloudDisabled','Get-StrictLocalOllamaJson','Get-SovereigntyLocalAiState','Invoke-OllamaWithCooperativeCancel',
+    'Read-Max2CpuCounters','Assert-Max2LightCpuSample','Assert-SovereigntyAiPreflight','Perform-SovereigntyAi',
+    'Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup','Perform-Step',
+    'Save-CommandResult','Enter-ViaExecutionCycle','Submit-CommandResult')
+  foreach ($name in $functions) {
+    $definitions=@($ast.EndBlock.Statements | Where-Object {
+      $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+    })
+    if ($definitions.Count -ne 1) { throw 'MAX3_LAB_ENGINE_FUNCTION_REFUSED' }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+  }
+  # The journaled cycle obtains an independently authenticated, exact approval
+  # before its single claim. No automatic retry or ordinary startup is possible.
+  Invoke-Max3LabJournaledMimoCycle
+  Write-Output 'MAX3_LAB_ENGINE_MISSION_RECEIPT_OK'
+}
+
 # Read-only actual-engine entry. The native job independently pins all three
-# files and provides the isolated environment. This entry never claims work,
-# starts Ollama, reads a production token or loads the production tray.
-function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin,[string]$AuthPin,[string]$HttpPin,[string]$ProductionSid) {
+# files and provides the isolated environment. Preflight never claims work;
+# run-once is separate and cannot load a production token or tray.
+function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin,[string]$AuthPin,[string]$HttpPin,[string]$ProductionSid,[switch]$RunOnce) {
   $ErrorActionPreference='Stop'
   if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
       $env:MEL_LAB_MODE -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '1' -or
@@ -79,43 +165,26 @@ function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin
     if ($opened.ProductionSid -cne $ProductionSid) { throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED' }
     $context=New-CompanionExecutionContext $true ([IO.Path]::GetDirectoryName($Root))
     if ($context.DataDirectory -ine $Root) { throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED' }
-    # Local consent is deliberately mutable; it is NOT a source of keys,
-    # endpoints or authority. Require a small, unlinked-looking snapshot.
-    $configPath=Join-Path $Root 'computer.json'
-    $info=[IO.FileInfo]::new($configPath)
-    if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
-      throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+    $null=Read-CompanionLabConsent $Root $context $opened.CommandBinding.device_id
+    if ($RunOnce) {
+      Invoke-CompanionLabRuntime $Root $context $opened
+    } else {
+      Write-Output 'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK'
     }
-    $configLease=[IO.File]::Open($configPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-    try {
-      if ($configLease.Length -lt 1 -or $configLease.Length -gt 8192) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
-      $reader=[IO.StreamReader]::new($configLease,[Text.UTF8Encoding]::new($false,$true),$false,1024,$true)
-      try { $cfg=ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -ErrorAction Stop } finally { $reader.Dispose() }
-    } finally { $configLease.Dispose() }
-    $names=@('server_url','computer_id','remote_access_enabled','local_compute_enabled','local_compute_profile','local_compute_gpu_enabled')
-    if ($cfg -isnot [PSCustomObject] -or @($cfg.PSObject.Properties).Count -ne $names.Count) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
-    foreach ($name in $names) { if (@($cfg.PSObject.Properties.Name) -cnotcontains $name) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' } }
-    if ($cfg.server_url -isnot [string] -or $cfg.computer_id -isnot [string] -or
-        -not (Test-CompanionContextConfiguration $context $cfg.server_url $cfg.computer_id) -or
-        $cfg.computer_id -cne $opened.CommandBinding.device_id -or
-        $cfg.remote_access_enabled -isnot [bool] -or $cfg.local_compute_enabled -isnot [bool] -or
-        $cfg.local_compute_gpu_enabled -isnot [bool] -or $cfg.local_compute_profile -isnot [string] -or
-        $cfg.local_compute_profile -cnotin @('light','balanced','performance')) {
-      throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
-    }
-    # This is deliberately a preflight only. No transport authority is
-    # manufactured, no listener is contacted and no key is returned.
-    Write-Output 'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK'
   } finally {
     if ($null -ne $opened) { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) }
     foreach ($lease in $leases) { $lease.Dispose() }
   }
 }
 
-if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or
+if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or $LabRunOnce -or
     $LabBootstrapSha256 -or $LabAuthModuleSha256 -or $LabHttpModuleSha256 -or $LabProductionSid) {
-  if ($Max3Lab -and $LabValidateOnly -and -not $Run -and $env:MEL_LAB_MODE -ceq '1') {
+  if ($Max3Lab -and $LabValidateOnly -and -not $Run -and -not $LabRunOnce -and $env:MEL_LAB_MODE -ceq '1') {
     Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid
+    exit 0
+  }
+  if ($Max3Lab -and $LabRunOnce -and $Run -and -not $LabValidateOnly -and $env:MEL_LAB_MODE -ceq '1') {
+    Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid -RunOnce
     exit 0
   }
   throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
@@ -4584,6 +4653,11 @@ function Get-SovereigntyLocalAiState {
 
 
 function Get-LocalComputeProfile {
+  if ($script:CompanionContext.IsLaboratory) {
+    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_profile
+  }
   # Re-read the atomic owner config before each local inference. An outdated
   # process snapshot or remote-control permission cannot enable CPU/GPU work.
   try {
@@ -4597,6 +4671,11 @@ function Get-LocalComputeProfile {
 }
 
 function Get-LocalGpuConsent {
+  if ($script:CompanionContext.IsLaboratory) {
+    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_gpu_enabled
+  }
   try {
     $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     return ($saved.local_compute_enabled -eq $true -and $saved.local_compute_gpu_enabled -eq $true)
@@ -5461,6 +5540,11 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
 }
 
 function Assert-LocalRemoteAccess {
+  if ($script:CompanionContext.IsLaboratory) {
+    $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
+    return
+  }
   # Never rely on a process-start snapshot: the owner may revoke access at any time.
   try {
     if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }

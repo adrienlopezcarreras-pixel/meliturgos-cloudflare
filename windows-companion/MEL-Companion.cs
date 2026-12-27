@@ -700,7 +700,9 @@ internal sealed class CompanionLabChildJob : IDisposable
                         "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
                         "-LabProductionSid", productionSid }
                     : new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath,
-                        "-Max3Lab", "-LabBootstrapSha256", expectedBootstrapSha256 };
+                        "-Max3Lab", "-Run", "-LabRunOnce", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid };
                 var child = StartCore(powershell, arguments, expectedPowerShellSha256, true);
                 engineValidationOnly = validateOnly;
                 engineLease = lease;
@@ -4853,6 +4855,40 @@ class Program
                 Environment.ExitCode = 0;
             } catch (Exception ex) {
                 Console.Error.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
+        // A distinct, one-shot laboratory entry, never regular startup.
+        // The worker still requires an independently signed exact mission
+        // approval. A live child or pipe alone cannot authorize a command.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 10 || !String.Equals(args[0], "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2])) {
+                    job.AssertAdmissionPeer(args[9]);
+                    if (args[8].Length != 64 || !args[8].All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) ||
+                        args[8].All(c => c == '0')) throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_SCOPE_INVALID");
+                    using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7]))
+                    using (var supervisor = new CompanionLabNativeSupervisor(job, args[8], args[9], 180000)) {
+                        supervisor.Start();
+                        if (!engine.WaitForExit(185000)) {
+                            supervisor.StopAndConfirm();
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_TIMEOUT");
+                        }
+                        uint result = engine.ExitCode();
+                        supervisor.StopAndConfirm();
+                        if (result != 0 || !supervisor.StopConfirmed || job.IsExactEngineAdmissionLive())
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_REFUSED");
+                    }
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_MISSION_EXIT_CONFIRMED");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_MISSION_REFUSED " + ex.GetType().Name);
             }
             return;
         }

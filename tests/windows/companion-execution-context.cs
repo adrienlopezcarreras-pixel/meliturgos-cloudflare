@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 
 public static class CompanionExecutionContextSmoke
 {
@@ -402,7 +403,7 @@ public static class CompanionExecutionContextSmoke
                 Reject(() => job.Start(ps, new[] {"-NoProfile","-NonInteractive","-Command","exit 0"}, psHash),
                     "MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
                 Console.WriteLine("MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED");
-                string command = "param([switch]$Max3Lab,[string]$LabBootstrapSha256);if(-not $Max3Lab -or $LabBootstrapSha256 -cne '" + bootstrapHash + "'){exit 15};$ErrorActionPreference='Stop';" +
+                string command = "param([switch]$Max3Lab,[switch]$Run,[switch]$LabRunOnce,[string]$LabAuthModuleSha256,[string]$LabHttpModuleSha256,[string]$LabProductionSid,[string]$LabBootstrapSha256);if(-not $Max3Lab -or -not $Run -or -not $LabRunOnce -or $LabAuthModuleSha256 -cne '"+authHash+"' -or $LabHttpModuleSha256 -cne '"+httpHash+"' -or $LabProductionSid -cne '"+other.Value+"' -or $LabBootstrapSha256 -cne '" + bootstrapHash + "'){exit 15};$ErrorActionPreference='Stop';" +
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
                     "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
@@ -653,6 +654,60 @@ public static class CompanionExecutionContextSmoke
             Check(File.ReadAllText(context.ConfigPath)==haltedConfig && File.ReadAllText(bootstrapPath)==envelope,
                 "preflight left consent and encrypted bootstrap unchanged");
             Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK");
+            // The actual run-once entry must refuse HALT before opening a
+            // journal or contacting a listener. Then exercise the full
+            // function import/CPU sampler/journal gate against an unsigned
+            // local responder. This is a refusal fixture, not inference.
+            string labJournal=Path.Combine(context.DataDirectory,"max3-lab-mimo-result.bin");
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)) {
+                Check(shell.WaitForExit(45000) && shell.ExitCode()!=0,"actual run-once refused HALTED");
+                job.StopAndConfirm();
+            }
+            Check(!File.Exists(labJournal+".lane-lock") && !File.Exists(labJournal+".lab-intent"),
+                "HALTED run did not open journal");
+            string enabledConfig=haltedConfig.Replace("\"remote_access_enabled\":false","\"remote_access_enabled\":true")
+                .Replace("\"local_compute_enabled\":false","\"local_compute_enabled\":true");
+            File.WriteAllText(context.ConfigPath,enabledConfig,new System.Text.UTF8Encoding(false));
+            var unsignedListener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,17693);
+            unsignedListener.Start();
+            int receivedReady=0;
+            Exception listenerError=null;
+            var rejectReady=new Thread(delegate() {
+                try {
+                    using(var probe=unsignedListener.AcceptTcpClient()) { } // TCP-only readiness precheck
+                    using(var request=unsignedListener.AcceptTcpClient())
+                    using(var stream=request.GetStream()) {
+                        stream.ReadTimeout=5000;
+                        var reader=new System.IO.StreamReader(stream,System.Text.Encoding.ASCII,false,1024,true);
+                        string line=reader.ReadLine();
+                        if(line!="GET /api/computer/v1/lab-ready HTTP/1.1") throw new IOException("unexpected lab route");
+                        string header; int headers=0;
+                        do {
+                            header=reader.ReadLine();
+                            if(header==null || ++headers>64)throw new IOException("invalid fixture headers");
+                        } while(header.Length!=0);
+                        byte[] denial=System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        stream.Write(denial,0,denial.Length);stream.Flush();
+                        Interlocked.Increment(ref receivedReady);
+                    }
+                } catch(Exception error) { listenerError=error; }
+            }) {IsBackground=true};
+            rejectReady.Start();
+            try {
+                using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+                using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)) {
+                    Check(shell.WaitForExit(60000) && shell.ExitCode()!=0,"actual run-once refused unsigned authority");
+                    job.StopAndConfirm();
+                }
+            } finally { unsignedListener.Stop(); rejectReady.Join(6000); }
+            Check(listenerError==null && receivedReady==1,"actual engine loaded isolated runtime and attempted exactly one readiness");
+            Check(File.Exists(labJournal+".lane-lock") && !File.Exists(labJournal+".lab-intent") && !File.Exists(labJournal),
+                "unsigned authority could not create durable intent");
+            Check(File.ReadAllText(bootstrapPath)==envelope,"run-once left bootstrap unchanged");
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK");
+
 
             Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
                 File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
