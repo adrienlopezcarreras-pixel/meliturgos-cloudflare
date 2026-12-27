@@ -269,3 +269,16 @@ test('Pipedream free environment requires an exact single Development option and
   {traffic:[{method:'POST',path:'/api/connections/pipedream',operation_class:'COMMAND_OR_UNKNOWN'}]}])
   assert.equal(pipedreamFreeSelectorReceipt({...valid,...delta}).passed,false);
 });
+
+import {roadmapFilterReceipt} from '../scripts/ui-browser-checks.mjs';
+test('roadmap filter evidence requires the exact status or priority selector and exact observed subset',()=>{
+ for(const id of ['rmStatus','rmPriority']){
+  const control={id,tag:'SELECT',type:'select-one',panel:'roadmap',disabled:false,accessibleName:true};
+  const valid={id,controls:[control],readSucceeded:true,initialMatches:true,selected:true,filteredMatches:true,properSubset:true,restored:true,traffic:[]};
+  assert.deepEqual(roadmapFilterReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{id:'other'},{controls:[control,control]},{readSucceeded:false},{initialMatches:false},{selected:false},
+   {filteredMatches:false},{properSubset:false},{restored:false},{traffic:null},
+   {traffic:[{method:'POST',path:'/api/gen2/roadmap',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(roadmapFilterReceipt({...valid,...delta}).passed,false);
+ }
+});

@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -644,6 +644,51 @@ try{
     // traffic leaves the inventory row BLOCKED; visibility alone is not
     // proof of a read-only local interaction or a durable service result.
     linkLocalReceipt(receipt.control,receipt.passed,'Local direct navigation only; no command-risk request observed',JSON.stringify(evidence));
+   }
+   // Filter actual locally authenticated roadmap data, not injected rows.
+   let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
+   if(!roadmapOpened){const opened=await pointerClick('#mobileMoreNav');roadmapOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="roadmap"]');}
+   for(let i=0;i<60;i++){
+    if(await evaluate("document.querySelector('.view.active')?.dataset.panel==='roadmap'&&Array.isArray(roadmapCache?.phases)&&document.querySelector('#roadmapList .road-item')"))break;
+    await pause(50);
+   }
+   const roadmapState=()=>evaluate(`(()=>{const status=document.querySelector('#rmStatus'),priority=document.querySelector('#rmPriority');
+    const items=(roadmapCache?.phases||[]).flatMap(p=>p.items||[]);
+    const rows=[...document.querySelectorAll('#roadmapList .road-item .road-id')].map(e=>e.textContent);
+    const expected=items.filter(i=>(!status.value||i.status===status.value)&&(!priority.value||i.priority===priority.value)).map(i=>i.id+' · '+i.priority);
+    const choice=(select,key)=>[...select.options].map((o,index)=>({value:o.value,index,count:items.filter(i=>i[key]===o.value).length}))
+      .find(o=>o.value&&o.count>0&&o.count<items.length);
+    return {active:document.querySelector('.view.active')?.dataset.panel==='roadmap',status:status.value,priority:priority.value,
+     count:rows.length,total:items.length,exact:JSON.stringify(rows)===JSON.stringify(expected),
+     choices:{rmStatus:choice(status,'status')||null,rmPriority:choice(priority,'priority')||null}};
+   })()`);
+   const selectRoadmap=async(id,index)=>{
+    const clicked=await pointerClick('#'+id);
+    const focused=clicked&&await evaluate(`document.activeElement?.id===${JSON.stringify(id)}`);
+    if(!focused)return false;
+    const keys=[['Home','Home',36],...Array.from({length:index},()=>['ArrowDown','ArrowDown',40]),['Enter','Enter',13],['Tab','Tab',9]];
+    for(const [key,code,vk] of keys){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});}
+    return true;
+   };
+   for(const id of ['rmStatus','rmPriority']){
+    const initial=await roadmapState(),choice=initial.choices[id],start=navigationTraffic.length;
+    const readSucceeded=roadmapOpened&&requests.some(r=>r.method==='GET'&&r.path==='/api/gen2/roadmap'&&r.status===200);
+    const initialMatches=initial.active&&initial.status===''&&initial.priority===''&&initial.exact&&initial.count===initial.total&&initial.total>0;
+    const selected=initialMatches&&choice!==null&&await selectRoadmap(id,choice.index);
+    const filtered=await roadmapState();
+    const filteredMatches=selected&&filtered.exact&&filtered.count===choice.count&&
+     (id==='rmStatus'?filtered.status===choice.value&&filtered.priority==='':filtered.priority===choice.value&&filtered.status==='');
+    const properSubset=filtered.count>0&&filtered.count<initial.count;
+    const reset=selected&&await selectRoadmap(id,0);
+    const final=await roadmapState();
+    const restored=reset&&final.status===initial.status&&final.priority===initial.priority&&final.exact&&final.count===initial.count;
+    const receipt=roadmapFilterReceipt({id,controls:snapshot.controls,readSucceeded,initialMatches,selected,filteredMatches,properSubset,restored,
+     traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({readSucceeded,initialMatches,selected,filteredMatches,properSubset,restored,choice,initialCount:initial.count,
+     filteredCount:filtered.count,finalCount:final.count,commandRisk:receipt.commandRisk});
+    record(path,'roadmap:filter:'+id,'real pointer and keyboard on authenticated local roadmap','Exact IDs filtered and restored without command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local roadmap response filtering only; no durable status qualification',evidence);
    }
    // Pairing endpoint drafts only. RFC 5737 documentation addresses never
    // leave this local browser: no Android command or connection is attempted.

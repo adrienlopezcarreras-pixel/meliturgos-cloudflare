@@ -456,3 +456,15 @@ export function pipedreamFreeSelectorReceipt({controls,focused,initial,after,blu
  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
  return {control,commandRisk,passed:Boolean(control&&focused===true&&free(initial)&&free(after)&&blurred===true&&commandRisk===0)};
 }
+
+// Validate exact local roadmap filtering of the authenticated read response.
+// This is not a proof of the truth or durability of the underlying statuses.
+export function roadmapFilterReceipt({id,controls,readSucceeded,initialMatches,selected,filteredMatches,properSubset,restored,traffic}={}){
+ const allowed=['rmStatus','rmPriority'].includes(id);
+ const matches=allowed&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+ const control=matches.length===1&&matches[0].tag==='SELECT'&&matches[0].type==='select-one'&&
+   matches[0].panel==='roadmap'&&matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&readSucceeded===true&&initialMatches===true&&selected===true&&
+   filteredMatches===true&&properSubset===true&&restored===true&&commandRisk===0)};
+}
