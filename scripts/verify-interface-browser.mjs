@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -143,7 +143,7 @@ try{
 
   // Use only empty, isolated inputs; never retrieve or log an actual value.
   // Synthetic endpoint/secret drafts must be erased without ANY request.
-  const checkSetupField=async(key,selector,fixture)=>{
+  const trySetupField=async(key,selector,fixture)=>{
    const initialEmpty=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return Boolean(e&&e.tagName==='INPUT'&&!e.disabled&&!e.readOnly&&e.value==='')})()`);
    const start=navigationTraffic.length;
    const clicked=initialEmpty&&await pointerClick(selector);
@@ -163,10 +163,23 @@ try{
     }
    }
    await pause(120);
-   const receipt=setupFieldReceipt({path,key,controls:snapshot.controls,initialEmpty,focused,edited,restored,traffic:navigationTraffic.slice(start)});
-   const evidence=JSON.stringify({initialEmpty,focused,edited,restored,requestCount:receipt.requestCount});
-   record(path,'setup-draft:'+key,'real pointer and keyboard, erase fixture and blur','Empty isolated input changed and restored, no request or submission',evidence,receipt.passed?'PASS':initialEmpty?'FAIL':'BLOCKED','browser-results.json');
-   linkLocalReceipt(receipt.control,receipt.passed,'Local draft only, no credential stored, connection or pairing attempted',evidence);
+   const attempt={initialEmpty,focused,edited,restored,traffic:navigationTraffic.slice(start)};
+   const receipt=setupFieldReceipt({path,key,controls:snapshot.controls,...attempt});
+   return {attempt,receipt};
+  };
+  const checkSetupField=async(key,selector,fixture)=>{
+   const first=await trySetupField(key,selector,fixture);
+   let last=first;
+   if(!first.receipt.passed&&setupFieldRetryAllowed(first.attempt)){
+    // Periodic GET was recorded; this attempt never counts as PASS.
+    // Retry once from the verified empty field and demand zero traffic.
+    await pause(200);
+    last=await trySetupField(key,selector,fixture);
+   }
+   const describe=({attempt,receipt})=>({...attempt,traffic:attempt.traffic.map(r=>({method:r.method,path:r.path,operation_class:r.operation_class})),requestCount:receipt.requestCount});
+   const evidence=JSON.stringify({first:describe(first),...(last!==first?{retry:describe(last)}:{})});
+   record(path,'setup-draft:'+key,'real pointer and keyboard, erase fixture and blur','Empty isolated input changed and restored, one complete attempt with zero requests; interrupted attempt recorded',evidence,last.receipt.passed?'PASS':last.attempt.initialEmpty?'FAIL':'BLOCKED','browser-results.json');
+   linkLocalReceipt(last.receipt.control,last.receipt.passed,'Local draft only, no credential stored, connection or pairing attempted',evidence);
   };
   if(path==='/revenus'){
    await checkSetupField('api_key','#devtoForm input[name="api_key"]','local-audit-fixture');

@@ -373,3 +373,15 @@ export function setupFieldReceipt({path,key,controls,initialEmpty,focused,edited
  const requestCount=Array.isArray(traffic)?traffic.length:null;
  return {control,requestCount,passed:Boolean(control&&initialEmpty===true&&focused===true&&edited===true&&restored===true&&requestCount===0)};
 }
+
+// A periodic read can overlap the narrow input window. Allow ONE completely
+// new attempt only after empty restoration and known existing GET polling.
+// Never accept the interrupted attempt, unknown GET, POST or other traffic.
+export function setupFieldRetryAllowed({initialEmpty,focused,edited,restored,traffic}={}) {
+ const polling=new Set(['/api/gen2/autonomy/activity','/api/gen2/autonomy/state',
+  '/api/gen2/autonomy/control','/api/gen2/dashboard-summary','/api/mel/owner-requests',
+  '/api/mel/conversations/by-id','/api/computer/v1/status']);
+ return initialEmpty===true&&focused===true&&edited===true&&restored===true&&
+  Array.isArray(traffic)&&traffic.length>0&&traffic.every(r=>r?.method==='GET'&&
+   r.operation_class==='HTTP_READ'&&polling.has(r.path));
+}

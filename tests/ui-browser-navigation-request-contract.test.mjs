@@ -176,3 +176,19 @@ test('setup draft proof is exact, empty-only, masked when required and request-f
    assert.equal(setupFieldReceipt({...valid,...delta}).passed,false);
  }
 });
+
+import {setupFieldRetryAllowed} from '../scripts/ui-browser-checks.mjs';
+test('one setup retry may follow only exact read polling, never pass that attempt or retry a command',()=>{
+ const attempt={initialEmpty:true,focused:true,edited:true,restored:true,
+  traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'HTTP_READ'}]};
+ assert.equal(setupFieldRetryAllowed(attempt),true);
+ assert.equal(setupFieldReceipt({...attempt,path:'/professor',key:'androidConnectHost',controls:[
+  {id:'androidConnectHost',tag:'INPUT',type:'text',panel:'terminal',disabled:false,accessibleName:true}
+ ]}).passed,false);
+ for(const delta of [{initialEmpty:false},{restored:false},{traffic:[]},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/gen2/autonomy/activity',operation_class:'HTTP_READ'}]},
+  {traffic:[{method:'GET',path:'/api/android/pair',operation_class:'HTTP_READ'}]},
+  {traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {traffic:[...attempt.traffic,{method:'POST',path:'/api/secret',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(setupFieldRetryAllowed({...attempt,...delta}),false);
+});
