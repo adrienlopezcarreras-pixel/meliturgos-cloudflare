@@ -35,3 +35,18 @@ test('local control receipt requires exact unique enabled button, effect and non
     {traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},{traffic:[{}]},{traffic:[null]}
   ]) assert.equal(localControlReceipt({...params,...delta}).passed,false,JSON.stringify(delta));
 });
+
+import {fidesLocalReceipt} from '../scripts/ui-browser-checks.mjs';
+
+test('FIDES local receipts require a clicked tab or example, changed state and zero requests',()=>{
+  const tab={tag:'BUTTON',disabled:false,visible:true,view:'method'};
+  const example={tag:'BUTTON',disabled:false,visible:false,panel:'chat',type:'button',label:'example'};
+  for(const control of [tab,example]){
+    const ok={control,clicked:true,observed:true,traffic:[]};
+    assert.equal(fidesLocalReceipt(ok),true);
+    for(const patch of [{control:null},{clicked:false},{observed:false},{traffic:null},
+      {traffic:[{operation_class:'HTTP_READ'}]},{traffic:[{method:'POST'}]},
+      {control:{...control,id:'send'}},{control:{...control,disabled:true}}])
+      assert.equal(fidesLocalReceipt({...ok,...patch}),false);
+  }
+});

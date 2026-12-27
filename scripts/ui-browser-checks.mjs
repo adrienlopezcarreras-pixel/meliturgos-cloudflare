@@ -230,3 +230,10 @@ export function localControlReceipt({controls,id,clicked,observed,traffic}={}) {
   const commandRisk=Array.isArray(traffic)?traffic.filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r?.operation_class)).length:null;
   return {control,commandRisk,passed:Boolean(typeof id==='string'&&id&&control&&clicked===true&&observed===true&&commandRisk===0)};
 }
+
+export function fidesLocalReceipt({control,clicked,observed,traffic}={}){
+  return control?.tag==='BUTTON' && control.disabled===false && !control.id &&
+    ((control.visible===true && ['presentation','method','chat'].includes(control.view)) ||
+     (control.panel==='chat' && !control.view && control.type==='button' && !!control.label)) &&
+    clicked===true && observed===true && Array.isArray(traffic) && traffic.length===0;
+}
