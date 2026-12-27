@@ -1,6 +1,6 @@
 import { max2OneClickIntentMatches } from '../../src/evolution/max2-one-click-policy.js';
 import { normalizeMax2OwnerCutover } from '../../src/evolution/max2-owner-cutover.js';
-import { continuousLocalPolicy, isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
+import { continuousLocalPolicy, isLegacyOwnerMaxStop, isOwnerAutonomyStop, isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
 const SHA40=/^[a-f0-9]{40}$/i;
 const SHA64=/^[a-f0-9]{64}$/i;
 const SYSTEM_BACKUP_PREFIX='backups/system/';
@@ -289,13 +289,19 @@ async function pauseAutonomyForRelease(db){
   const revision=Math.max(now,Number(current?.last_seen||0)+1,
     Number(metadata.updated_at||0)+1,Number(metadata.owner_control_version||0)+1);
   const previous={...metadata,paused:String(current?.status||'').toUpperCase()==='PAUSED'||metadata.paused===true};
-  const protectedPause=previous.paused&&!isReleaseAutonomyPause(previous);
+  // Legacy owner OFF records can still say RUNNING. An explicit veto (even
+  // with stale MAX flags or technical release labels) always wins.
+  const ownerStop=isLegacyOwnerMaxStop(previous)
+    || isOwnerAutonomyStop({...previous,source:null})
+    || (previous.paused&&isOwnerAutonomyStop(previous));
+  const protectedPause=ownerStop||(previous.paused&&!isReleaseAutonomyPause(previous));
   const maxAutonomy=!protectedPause&&(rememberedReleaseMax(previous)||metadata?.max_autonomy===true||metadata?.owner_override===true||String(current?.status||'').toUpperCase()==='MAX_AUTONOMY');
-  const carry=current?.status==='MAX_AUTONOMY'&&await canCarryLocalDecision(previous,now);
+  const carry=!ownerStop&&current?.status==='MAX_AUTONOMY'&&await canCarryLocalDecision(previous,now);
   const max2Reauth=metadata.max2_release_reauthorization_required===true||(!carry&&metadata.max2_cutover!=null);
   const next={
     ...metadata,
     ...(max2Reauth?{max2_release_reauthorization_required:true,owner_stopped:true}:{}),
+    ...(ownerStop?{owner_stopped:true}:{}),
     paused:true,
     max_autonomy:false,
     max_remembered:!max2Reauth&&maxAutonomy,
