@@ -6,7 +6,9 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt } from './ui-browser-checks.mjs';
+import {sqliteD1} from '../tests/helpers/sqlite-d1.mjs';
+import {migrate} from '../src/persistence/migrations.js';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt, localMemoryArchiveFixture, localMemoryArchiveOperation, memoryArchiveImportReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -23,6 +25,11 @@ const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 let refuseAutonomyReads=false;
 let holdArchivePreview=false;
+let memoryAuditDB=null;
+let memoryAuditActive=false;
+let memoryAuditVerified=false;
+let memoryAuditImportCount=0;
+let memoryAuditBackfillCount=0;
 const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
@@ -42,10 +49,17 @@ try{
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
+   const scopedMemoryOperation=memoryAuditActive?localMemoryArchiveOperation(req.method,req.url,body):null;
+   if(scopedMemoryOperation){
+    const exceeds=scopedMemoryOperation==='ARCHIVE_LOCAL_FIXTURE_WRITE'?++memoryAuditImportCount>1:
+     scopedMemoryOperation==='ARCHIVE_LOCAL_BACKFILL_WRITE'?++memoryAuditBackfillCount>2:false;
+    if(exceeds){requests.push({...traffic,status:409});res.writeHead(409);res.end('LOCAL_AUDIT_WRITE_LIMIT');return;}
+    traffic.operation_class=scopedMemoryOperation;
+   }
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
    requests.push({...traffic,status:result.status});
    res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
   }catch(error){requests.push({...traffic,status:500,error:String(error.code||error.name)});res.writeHead(500);res.end('LOCAL_AUDIT_REQUEST_FAILED');}
@@ -712,6 +726,53 @@ try{
    const previewEvidence=JSON.stringify({positiveClick,locked,positive,invalidated,negativeClick,negative,lockedState,accepted,changed,rejected,risk:previewReceipt.risk,reads:previewReceipt.reads,statuses:previewReceipt.statuses});
    record(path,'memory:real-archive-preview','real pointer clicks and real local API, synthetic inputs','Positive and negative preview, file change invalidates prior receipt, locked while pending, no import',previewEvidence,previewReceipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(previewReceipt.control,previewReceipt.passed,'Real local preview only; no durable archive import or corpus coverage certified',previewEvidence);
+   // Actual SQL import/backfill on a fresh isolated database, not production
+   // D1. Only the exact fixture and bounded backfill may access this binding.
+   const importFile=join(directory,'local-audit-import.json');
+   await writeFile(importFile,JSON.stringify(localMemoryArchiveFixture));
+   await send('DOM.setFileInputFiles',{backendNodeId:archiveBackend,files:[importFile]});
+   const importPreviewClicked=await pointerClick('#chatgptPreaudit');
+   for(let i=0;i<100;i++){if(!(await previewState()).busy)break;await pause(50);}
+   const importPreview=await previewState();
+   const previewQualified=importPreviewClicked&&importPreview.exact&&importPreview.conversations==='1'&&importPreview.messages==='2'&&
+    await evaluate("document.querySelector('#chatgptPreAttachments').textContent==='1'&&document.querySelector('#chatgptPreBinary').textContent==='1'&&!document.querySelector('#chatgptImport').disabled");
+   memoryAuditDB=sqliteD1();await migrate(memoryAuditDB);
+   const count=async(table)=>Number((await memoryAuditDB.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n);
+   const initiallyEmpty=(await count('conversations'))===0&&(await count('archive_messages'))===0&&(await count('memory_candidates'))===0;
+   const importStart=navigationTraffic.length,importCompleted=requests.length;
+   let importClicked=false,finished=false,stored=null,importFinishedState=null,refreshClicked=false,refreshObserved=false,refreshReceipt=null;
+   memoryAuditActive=true;
+   try{
+    importClicked=initiallyEmpty&&previewQualified&&await pointerClick('#chatgptImport');
+    for(let i=0;i<160;i++){if(!(await previewState()).busy)break;await pause(50);}
+    importFinishedState=await evaluate("(()=>{let result=null;try{result=JSON.parse(document.querySelector('#chatgptOut').textContent)}catch{}return {tag:document.querySelector('#chatgptJourneyState').textContent,complete:result?.verdict?.complete===true,coverage:result?.archive?.full_archive_confirmed===true,remaining:result?.memory?.remaining_eligible_messages,attachments:result?.archive?.attachment_index?.indexed_descriptors,imported:result?.import?.ok===true}})()");
+    finished=importFinishedState.tag==='MEL-MEM-05 COMPLET'&&importFinishedState.complete&&importFinishedState.coverage&&importFinishedState.remaining===0&&importFinishedState.attachments===1&&importFinishedState.imported;
+    const rows=(await memoryAuditDB.prepare('SELECT id,conversation_id,content FROM archive_messages ORDER BY id').all()).results;
+    const candidates=(await memoryAuditDB.prepare('SELECT message_id,content FROM memory_candidates ORDER BY message_id').all()).results;
+    const exact=rows.length===2&&rows.every(r=>r.conversation_id==='chatgpt:local-browser-memory-fixture')&&
+     rows.map(r=>r.content).join('|')==='LOCAL AUDIT USER|LOCAL AUDIT ASSISTANT'&&JSON.stringify(rows.map(r=>[r.id,r.content]))===JSON.stringify(candidates.map(r=>[r.message_id,r.content]));
+    stored={conversations:await count('conversations'),messages:await count('archive_messages'),candidates:await count('memory_candidates'),exact};
+    const importReceipt=memoryArchiveImportReceipt({controls:snapshot.controls,previewQualified,clicked:importClicked,finished,stored,
+     traffic:navigationTraffic.slice(importStart),completed:requests.slice(importCompleted)});
+    const importEvidence=JSON.stringify({initiallyEmpty,previewQualified,importClicked,finished,importFinishedState,stored,risk:importReceipt.risk,writes:importReceipt.writes,reads:importReceipt.reads,statuses:importReceipt.statuses});
+    record(path,'memory:isolated-sql-import','real browser command, scoped SQLite, actual worker routes','Exact fixture stored and memory synchronized; no other command',importEvidence,importReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(importReceipt.control,importReceipt.passed,'Real isolated SQL archive import and backfill; production D1 not certified',importEvidence);
+    memoryAuditVerified=importReceipt.passed;
+    const refreshStart=navigationTraffic.length,refreshCompleted=requests.length;
+    refreshClicked=await pointerClick('#chatgptStatusRefresh');
+    for(let i=0;i<100;i++){if(requests.slice(refreshCompleted).some(r=>r.path==='/api/gen2/import/chatgpt-status'&&r.status===200))break;await pause(50);}
+    await pause(100);
+    refreshObserved=await evaluate("document.querySelector('#chatgptServerState').textContent==='ACTIF'&&document.querySelector('#chatgptServerConversations').textContent==='1'&&document.querySelector('#chatgptServerMessages').textContent==='2'&&document.querySelector('#chatgptServerAttachments').textContent==='1'&&document.querySelector('#chatgptServerFull').textContent==='CONFIRMÉE'");
+    const refreshTraffic=navigationTraffic.slice(refreshStart);
+    const refreshRead=requests.slice(refreshCompleted).filter(r=>r.method==='GET'&&r.path==='/api/gen2/import/chatgpt-status'&&r.operation_class==='ARCHIVE_LOCAL_READ'&&r.status===200).length===1;
+    // The local read is scoped separately from navigation; no write allowed.
+    refreshReceipt=localControlReceipt({controls:snapshot.controls,id:'chatgptStatusRefresh',clicked:refreshClicked,observed:memoryAuditVerified&&refreshObserved&&refreshRead,
+     traffic:refreshTraffic.map(r=>r.operation_class==='ARCHIVE_LOCAL_READ'&&r.method==='GET'?{...r,operation_class:'HTTP_READ'}:r)});
+    const refreshEvidence=JSON.stringify({refreshClicked,refreshObserved,refreshRead,risk:refreshReceipt.commandRisk});
+    record(path,'memory:isolated-status-refresh','real pointer and isolated SQL-backed GET','Exact persisted counts and coverage shown; no command',refreshEvidence,refreshReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(refreshReceipt.control,refreshReceipt.passed,'Actual isolated archive status only; production identity not certified',refreshEvidence);
+   }finally{memoryAuditActive=false;memoryAuditDB.close();memoryAuditDB=null;}
+   await evaluate("(()=>{const e=document.querySelector('#chatgptFile');e.value='';e.dispatchEvent(new Event('change'))})()");
    // Filter actual locally authenticated roadmap data, not injected rows.
    let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
    if(!roadmapOpened){const opened=await pointerClick('#mobileMoreNav');roadmapOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="roadmap"]');}
@@ -1045,7 +1106,7 @@ try{
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
  for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
  await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));await writeFile(join(output,'navigation-traffic.json'),JSON.stringify(navigationTraffic,null,2));
- const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,external_network_blocked:true,matrix};
+ const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,isolated_memory_sqlite_verified:memoryAuditVerified,external_network_blocked:true,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
  await writeFile(join(output,'matrix.md'),'# Local Chromium interface audit\n\nLocal UI only; blocked integrations are never certified.\n\nPage | Élément | Action | Résultat attendu | Résultat obtenu | PASS/FAIL/BLOCKED | Preuve\n--- | --- | --- | --- | --- | --- | ---\n'+matrix.map(r=>[r.page,r.element,r.action,r.expected,r.obtained,r.status,r.proof].map(cell).join(' | ')).join('\n')+'\n');
@@ -1054,7 +1115,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ memoryAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);

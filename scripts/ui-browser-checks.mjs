@@ -499,3 +499,42 @@ export function memoryArchivePreviewReceipt({controls,positiveClick,locked,posit
  return {control,risk,reads,statuses,passed:Boolean(control&&positiveClick===true&&locked===true&&positive===true&&invalidated===true&&
   negativeClick===true&&negative===true&&risk===0&&reads===2&&statuses.length===2&&statuses.every(s=>s===200))};
 }
+
+
+// Synthetic archive only: known local text, no owner data, no external assets.
+export const localMemoryArchiveFixture=Object.freeze({
+ conversations:[{id:'local-browser-memory-fixture',title:'LOCAL BROWSER AUDIT',mapping:{
+  a:{id:'a',parent:null,message:{id:'local-browser-m1',author:{role:'user'},create_time:1700001000,content:{parts:['LOCAL AUDIT USER']},metadata:{attachments:[{id:'local-browser-asset',name:'local-audit.txt',mime_type:'text/plain'}]}}},
+  b:{id:'b',parent:'a',message:{id:'local-browser-m2',author:{role:'assistant'},create_time:1700001001,content:{parts:['LOCAL AUDIT ASSISTANT']}}}
+ }}],
+ files:[{id:'local-browser-asset',name:'local-audit.txt',mime_type:'text/plain',data_base64:'TE9DQUwgQVVESVQ='}]
+});
+
+// The database is bound only to these exact routes during the local audit.
+// Never interpret this classification as general authorization.
+export function localMemoryArchiveOperation(method,path,body){
+ if(method==='GET'&&['/api/gen2/import/chatgpt-status','/api/gen2/migration/chatgpt-memory-status'].includes(path))return 'ARCHIVE_LOCAL_READ';
+ if(method!=='POST')return null;
+ try{
+  const payload=JSON.parse(String(body));
+  if(path==='/api/gen2/import/chatgpt-archive'&&Object.keys(payload).length===3&&payload.preview===false&&payload.confirm_full_export===true&&
+    JSON.stringify(payload.archive)===JSON.stringify(localMemoryArchiveFixture))return 'ARCHIVE_LOCAL_FIXTURE_WRITE';
+  if(path==='/api/gen2/migration/chatgpt-memory-backfill'&&Object.keys(payload).length===1&&payload.conversation_limit===50)return 'ARCHIVE_LOCAL_BACKFILL_WRITE';
+ }catch{}
+ return null;
+}
+
+export function memoryArchiveImportReceipt({controls,previewQualified,clicked,finished,stored,traffic,completed}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='chatgptImport'):[];
+ const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].panel==='memory'&&matches[0].disabled===true&&matches[0].accessibleName===true?matches[0]:null;
+ const classes=['ARCHIVE_LOCAL_READ','ARCHIVE_LOCAL_FIXTURE_WRITE','ARCHIVE_LOCAL_BACKFILL_WRITE'];
+ const writes=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class==='ARCHIVE_LOCAL_FIXTURE_WRITE'&&r.method==='POST'&&r.path==='/api/gen2/import/chatgpt-archive').length:null;
+ const reads=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class==='ARCHIVE_LOCAL_READ'&&r.method==='GET').map(r=>r.path):[];
+ const risk=Array.isArray(traffic)?traffic.filter(r=>!(r?.method==='GET'&&r.operation_class==='HTTP_READ')&&!classes.includes(r?.operation_class)).length:null;
+ const observed=Array.isArray(completed)?completed.filter(r=>classes.includes(r?.operation_class)):[];
+ const stores=observed.filter(r=>r.operation_class==='ARCHIVE_LOCAL_FIXTURE_WRITE');
+ const statuses=observed.map(r=>r.status);
+ const success=stored?.conversations===1&&stored?.messages===2&&stored?.candidates===2&&stored?.exact===true;
+ return {control,risk,writes,reads,statuses,passed:Boolean(control&&previewQualified===true&&clicked===true&&finished===true&&success&&risk===0&&writes===1&&
+  stores.length===1&&reads.includes('/api/gen2/import/chatgpt-status')&&reads.includes('/api/gen2/migration/chatgpt-memory-status')&&statuses.length>=3&&statuses.every(s=>s===200))};
+}

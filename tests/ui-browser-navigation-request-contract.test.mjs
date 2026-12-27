@@ -313,3 +313,24 @@ test('archive preview is exact, isolated from navigation and cannot credit a wri
   {completed:[{...read,status:200},{...read,status:503}]}])
   assert.equal(memoryArchivePreviewReceipt({...valid,...delta}).passed,false);
 });
+
+import {localMemoryArchiveFixture,localMemoryArchiveOperation,memoryArchiveImportReceipt} from '../scripts/ui-browser-checks.mjs';
+test('isolated memory database only binds exact fixture and bounded backfill routes',()=>{
+ const path='/api/gen2/import/chatgpt-archive';
+ const payload={archive:localMemoryArchiveFixture,preview:false,confirm_full_export:true};
+ assert.equal(localMemoryArchiveOperation('POST',path,JSON.stringify(payload)),'ARCHIVE_LOCAL_FIXTURE_WRITE');
+ for(const change of [{archive:[]},{preview:true},{confirm_full_export:false},{other:true}])
+  assert.equal(localMemoryArchiveOperation('POST',path,JSON.stringify({...payload,...change})),null);
+ assert.equal(localMemoryArchiveOperation('POST',path+'?other=1',JSON.stringify(payload)),null);
+ assert.equal(localMemoryArchiveOperation('POST','/api/gen2/migration/chatgpt-memory-backfill','{"conversation_limit":50}'),'ARCHIVE_LOCAL_BACKFILL_WRITE');
+ assert.equal(localMemoryArchiveOperation('POST','/api/gen2/migration/chatgpt-memory-backfill','{"conversation_limit":51}'),null);
+ assert.equal(localMemoryArchiveOperation('GET','/api/memory/status',''),null);
+ const control={id:'chatgptImport',tag:'BUTTON',panel:'memory',disabled:true,accessibleName:true};
+ const write={method:'POST',path,operation_class:'ARCHIVE_LOCAL_FIXTURE_WRITE'};
+ const reads=['/api/gen2/import/chatgpt-status','/api/gen2/migration/chatgpt-memory-status'].map(path=>({method:'GET',path,operation_class:'ARCHIVE_LOCAL_READ'}));
+ const traffic=[write,...reads],completed=traffic.map(r=>({...r,status:200}));
+ const valid={controls:[control],previewQualified:true,clicked:true,finished:true,stored:{conversations:1,messages:2,candidates:2,exact:true},traffic,completed};
+ assert.equal(memoryArchiveImportReceipt(valid).passed,true);
+ for(const delta of [{finished:false},{stored:{...valid.stored,exact:false}},{traffic:[...traffic,write]},{traffic:[...traffic,{method:'POST',operation_class:'COMMAND_OR_UNKNOWN'}]},{completed:completed.slice(1)},{controls:[{...control,disabled:false}]}])
+  assert.equal(memoryArchiveImportReceipt({...valid,...delta}).passed,false);
+});
