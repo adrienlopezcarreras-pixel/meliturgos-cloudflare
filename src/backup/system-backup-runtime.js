@@ -208,25 +208,35 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
 
     async get(id) {
       const requestedId = String(id || '');
-      const indexedRows = rows(await db.prepare('SELECT id, object_key, metadata_json FROM backup_objects WHERE id=?').bind(requestedId).all());
+      const readIndex = async () => rows(await db.prepare('SELECT id, object_key, metadata_json FROM backup_objects WHERE id=?').bind(requestedId).all());
+      const indexedRows = await readIndex();
       if (indexedRows.length === 0) return null;
       requireValue(indexedRows.length === 1 && indexedRows[0]?.id === requestedId,
         'BACKUP_STORAGE_OBJECT_KEY_MISMATCH', 409);
       const row = indexedRows[0];
       if (!row?.object_key) return null;
-      if (readOnly === true && !String(row.object_key).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
+      const objectKey = row.object_key;
+      const metadataRaw = row.metadata_json;
+      if (readOnly === true && !String(objectKey).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
       // The index cannot redirect a recovery request to another authentic object.
       requireValue(/^[A-Za-z0-9._-]{1,160}$/.test(requestedId) &&
-        [`${SYSTEM_BACKUP_PREFIX}${requestedId}.json`, `${SYSTEM_BACKUP_PREFIX}${requestedId}.enc.json`].includes(row.object_key),
+        [`${SYSTEM_BACKUP_PREFIX}${requestedId}.json`, `${SYSTEM_BACKUP_PREFIX}${requestedId}.enc.json`].includes(objectKey),
         'BACKUP_STORAGE_OBJECT_KEY_MISMATCH', 409);
       // A valid envelope with the same ID is not necessarily the indexed
       // snapshot. Bind the decrypted (or legacy) payload to its D1 digest.
-      const expectedIntegrity = parseMetadata(row.metadata_json)?.integritySha256;
+      const expectedIntegrity = parseMetadata(metadataRaw)?.integritySha256;
       requireValue(typeof expectedIntegrity === 'string' && /^[a-f0-9]{64}$/.test(expectedIntegrity),
         'BACKUP_STORAGE_INTEGRITY_MISMATCH', 409);
       const requireIntegrity = snapshot => requireValue(snapshot?.integritySha256 === expectedIntegrity,
         'BACKUP_STORAGE_INTEGRITY_MISMATCH', 409);
-      const object = await bucket.get(row.object_key);
+      // Reject a revoked or rebound index observed across the asynchronous read.
+      const requireCurrentIndex = async () => {
+        const current = await readIndex();
+        requireValue(current.length === 1 && current[0]?.id === requestedId &&
+          current[0].object_key === objectKey && current[0].metadata_json === metadataRaw,
+        'BACKUP_STORAGE_INDEX_CHANGED', 409);
+      };
+      const object = await bucket.get(objectKey);
       if (!object) return null;
       let parsed;
       try { parsed = JSON.parse(await object.text()); }
@@ -236,13 +246,15 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
         const snapshot = await encryptionCodec.open(parsed);
         requireValue(snapshot?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
         requireIntegrity(snapshot);
+        await requireCurrentIndex();
         return snapshot;
       }
-      if (encryptionCodec || String(row.object_key).endsWith('.enc.json')) {
+      if (encryptionCodec || String(objectKey).endsWith('.enc.json')) {
         throw Object.assign(new Error('BACKUP_ENCRYPTION_EXPECTED'), { code: 'BACKUP_ENCRYPTION_EXPECTED', status: 409 });
       }
       requireValue(parsed?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
       requireIntegrity(parsed);
+      await requireCurrentIndex();
       return parsed;
     },
 

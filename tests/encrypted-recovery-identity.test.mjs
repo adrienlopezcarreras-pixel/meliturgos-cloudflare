@@ -189,3 +189,59 @@ test('missing or malformed integrity index cannot authorize restoration',async t
     await assert.rejects(storage.get('first'),{code:'BACKUP_STORAGE_INTEGRITY_MISMATCH'});
   }
 });
+
+test('recovery index race: deletion during object GET invalidates encrypted restore plan',async t=>{
+  const f=await fixture(t),bucket=f.env.MEDIA_BUCKET,original=bucket.get;
+  bucket.get=async key=>{
+    const object=await original(key);
+    f.src.prepare('DELETE FROM backup_objects WHERE id=?').run('first');
+    return object;
+  };
+  await assert.rejects(createRestoreService({storage:backupStorageForEnv(f.env)}).plan({id:'first'}),{code:'BACKUP_STORAGE_INDEX_CHANGED'});
+  assert.equal(f.dst.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get().n,0);
+});
+test('recovery index race: same ID rebound to another authentic object during body read',async t=>{
+  const f=await fixture(t),bucket=f.env.MEDIA_BUCKET,original=bucket.get;
+  bucket.get=async key=>{
+    const object=await original(key);
+    return {async text(){const value=await object.text();
+      f.src.prepare('UPDATE backup_objects SET object_key=? WHERE id=?').run(f.key('second'),'first');
+      return value;}};
+  };
+  await assert.rejects(f.service.verify({id:'first'}),{code:'BACKUP_STORAGE_INDEX_CHANGED'});
+});
+test('recovery index race: raw metadata changes during body read even if digest stays equal',async t=>{
+  const f=await fixture(t),bucket=f.env.MEDIA_BUCKET,original=bucket.get;
+  bucket.get=async key=>{
+    const object=await original(key);
+    return {async text(){const value=await object.text();
+      const raw=f.src.prepare('SELECT metadata_json FROM backup_objects WHERE id=?').get('first').metadata_json;
+      const metadata=JSON.parse(raw);metadata.verified=false;
+      f.src.prepare('UPDATE backup_objects SET metadata_json=? WHERE id=?').run(JSON.stringify(metadata),'first');
+      return value;}};
+  };
+  await assert.rejects(backupStorageForEnv(f.env,{readOnly:true}).get('first'),{code:'BACKUP_STORAGE_INDEX_CHANGED'});
+});
+test('recovery index race: index mutation after actual authenticated decryption invalidates snapshot',async t=>{
+  const f=await fixture(t);
+  const {createR2D1BackupStorage}=await import('../src/backup/system-backup-runtime.js');
+  const codec=createEnvBackupEncryptionCodec(f.env);
+  const storage=createR2D1BackupStorage({db:f.env.DB,bucket:f.env.MEDIA_BUCKET,readOnly:true,encryptionCodec:{
+    async open(envelope){const snapshot=await codec.open(envelope);
+      f.src.prepare('UPDATE backup_objects SET metadata_json=? WHERE id=?').run('{}','first');return snapshot;}
+  }});
+  await assert.rejects(storage.get('first'),{code:'BACKUP_STORAGE_INDEX_CHANGED'});
+});
+test('recovery index race: legacy plaintext is equally fenced before return',async t=>{
+  const f=await fixture(t),env={...f.env};
+  delete env.MEL_BACKUP_ENCRYPTION_KEY_B64;delete env.MEL_BACKUP_ENCRYPTION_KEY_ID;
+  const service=createSystemBackupService(env);
+  await service.create({id:'legacy-race'});
+  const bucket=env.MEDIA_BUCKET,original=bucket.get;
+  bucket.get=async key=>{
+    const object=await original(key);
+    f.src.prepare('DELETE FROM backup_objects WHERE id=?').run('legacy-race');
+    return object;
+  };
+  await assert.rejects(service.verify({id:'legacy-race'}),{code:'BACKUP_STORAGE_INDEX_CHANGED'});
+});
