@@ -21,6 +21,8 @@ const env={MELITURGOS_USER:'local-audit',MELITURGOS_PASSWORD:'local-audit-fixtur
 const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\/mel-[a-z0-9-]+\.webp$/.test(new URL(request.url).pathname);
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
+let refuseAutonomyReads=false;
+const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
  server=createServer(async(req,res)=>{
@@ -65,7 +67,7 @@ try{
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
  let serial=0;const pending=new Map();
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(refuseAutonomyReads&&u.hostname==='127.0.0.1'&&m.params.request.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(u.pathname)){refusedAutonomyReads.add(u.pathname);send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -203,6 +205,30 @@ try{
   }
 
   if(path==='/professor'){
+   // Exercise real transport failure, not a successful synthetic provider.
+   // Observe controls without clicking any operational command.
+   refuseAutonomyReads=true;
+   const guardStart=navigationTraffic.length;
+   let guard=null;
+   try{
+    await navigateAuditDocument({send,evaluate,pause});
+    for(let n=0;n<100;n++){
+     guard=await evaluate(`(()=>({unknown:document.querySelector('#autonomyBadge')?.textContent==='NON CONFIRMÉ',
+       note:document.querySelector('#autonomyNote')?.textContent?.startsWith('État autonomie indisponible'),
+       starts:['melFullCycle','mobileStartCycle'].every(id=>document.getElementById(id)?.disabled===true),
+       stops:['melFullStop','mobilePauseAutonomy'].every(id=>document.getElementById(id)?.textContent==='Mettre MEL en pause'&&document.getElementById(id)?.disabled===false)
+     }))()`);
+     if(guard.unknown&&guard.note&&refusedAutonomyReads.size===2)break;
+     await pause(50);
+    }
+    const commands=navigationTraffic.slice(guardStart).filter(r=>r.method==='POST'&&r.path.startsWith('/api/gen2/autonomy/')).length;
+    const passed=guard?.unknown&&guard.note&&guard.starts&&guard.stops&&refusedAutonomyReads.size===2&&commands===0;
+    record(path,'autonomy:unknown-read-guard','real browser transport failure, inspect only','Both reads refused, starts disabled, explicit stop retained, no operational request',JSON.stringify({guard,refused:[...refusedAutonomyReads],commands}),passed?'PASS':'FAIL','browser-results.json');
+   }finally{
+    refuseAutonomyReads=false;
+    await navigateAuditDocument({send,evaluate,pause});
+    await pause(350);
+   }
    const modeStart=navigationTraffic.length;
    const modeOpened=await pointerClick('#melModeSwitcher');
    const menuOpen=await evaluate("document.querySelector('.mel-mode-switch').open");
