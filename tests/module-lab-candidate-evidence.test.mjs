@@ -682,3 +682,45 @@ test('activation expiration at database time and lost commit acknowledgement are
   assert.equal((await restoreD1SkillRegistry(base)).list({activeOnly:true}).length,1);
   assert.equal(r.calls.length,0);
 });
+test('candidate proof withdrawn while reading candidate is rejected instead of certifying stale evidence',async t=>{
+  const f=fixture(t),before=f.snapshot(),record='module-lab/qualification/v1/'+id+'.json';
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.storeMap.delete(record);
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_RECORD_INVALID'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate proof replaced while reading candidate is rejected even with a valid new signature',async t=>{
+  const f=fixture(t),before=f.snapshot();
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.put(f.qualificationKey,{expires_at:f.proof.expires_at+1000});
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_EVIDENCE_CHANGED'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate qualification refuses zero-length stream chunks even before otherwise valid proof bytes',async t=>{
+  const f=fixture(t),before=f.snapshot(),record='module-lab/qualification/v1/'+id+'.json';
+  const store=f.env.MODULE_LAB_QUALIFICATION_STORE;
+  const get=store.get;
+  store.get=async k=>{
+    if(k!==record)return get(k);
+    const bytes=new TextEncoder().encode(f.storeMap.get(k));
+    return {size:bytes.length,body:new ReadableStream({start(c){c.enqueue(new Uint8Array(0));c.enqueue(bytes);c.close();}})};
+  };
+  await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_RECORD_INVALID'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate qualification refuses a trust key rotation during candidate reading',async t=>{
+  const f=fixture(t),before=f.snapshot(),replacement=keypair();
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.env.MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI=replacement.spki;
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_EVIDENCE_CHANGED'});
+  assert.equal(f.snapshot(),before);
+});
