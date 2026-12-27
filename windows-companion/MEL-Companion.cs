@@ -419,7 +419,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
     readonly Mutex supervisorLease;
     readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
-    CompanionExecutionContext.LabImageLease engineLease;
+    CompanionExecutionContext.LabImageLease engineLease, authModuleLease, httpModuleLease;
     Child engineChild;
     readonly object gate = new object();
     bool stopConfirmed;
@@ -670,21 +670,40 @@ internal sealed class CompanionLabChildJob : IDisposable
     // The expected hashes must be obtained from independent provenance.
     // Keep the exact script and its ancestors pinned for the entire job,
     // not just until powershell.exe has been resumed. No policy override.
-    internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256)
+    internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256,
+        string expectedAuthModuleSha256, string expectedHttpModuleSha256)
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
             if (engineLease != null) throw new InvalidOperationException("MAX3_LAB_ENGINE_ALREADY_STARTED");
             AssertLaunchIdentity(labSid, productionSid);
             var lease = new CompanionExecutionContext.LabImageLease(context.EnginePath, expectedEngineSha256, true);
+            CompanionExecutionContext.LabImageLease auth = null, http = null;
             try {
+                // Both independently pinned transport inputs must be immutable
+                // for the entire job, before any PowerShell starts. Never
+                // search PATH, load a module from the production profile or
+                // use an independently unapproved digest.
+                auth = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "max3-lab-command-auth.ps1"), expectedAuthModuleSha256, true);
+                http = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "max3-lab-command-http.ps1"), expectedHttpModuleSha256, true);
                 string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
                 var child = StartCore(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
                     "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256, true);
                 engineLease = lease;
+                authModuleLease = auth;
+                httpModuleLease = http;
                 engineChild = child;
                 return child;
-            } catch { lease.Dispose(); throw; }
+            } catch {
+                try { if (http != null) http.Dispose(); }
+                finally {
+                    try { if (auth != null) auth.Dispose(); }
+                    finally { lease.Dispose(); }
+                }
+                throw;
+            }
         }
     }
 
@@ -787,7 +806,7 @@ internal sealed class CompanionLabChildJob : IDisposable
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid || stopConfirmed ||
-                engineLease == null || engineChild == null) return false;
+                engineLease == null || authModuleLease == null || httpModuleLease == null || engineChild == null) return false;
             try {
                 AssertLaunchIdentity(labSid, productionSid);
                 return engineChild.IsLiveMember(job, labSid);
@@ -840,8 +859,13 @@ internal sealed class CompanionLabChildJob : IDisposable
             // stop is still not evidence of termination or permission to restart.
             try { job.Dispose(); }
             finally {
-                try { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
-                finally {
+                try {
+                    try { if (httpModuleLease != null) { httpModuleLease.Dispose(); httpModuleLease = null; } }
+                    finally {
+                        try { if (authModuleLease != null) { authModuleLease.Dispose(); authModuleLease = null; } }
+                        finally { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
+                    }
+                } finally {
                     try { directoryLease.Dispose(); }
                     finally { supervisorLease.Dispose(); }
                 }

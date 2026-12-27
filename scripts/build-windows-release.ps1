@@ -151,6 +151,20 @@ foreach ($name in $files) {
   Copy-Item -LiteralPath $src -Destination (Join-Path $stage $name)
 }
 
+# Distribute the inert laboratory HTTP functions as ordinary PS1 signing
+# targets. Never dot-source these in the builder or production installer.
+foreach ($name in @('max3-lab-command-auth.ps1','max3-lab-command-http.ps1')) {
+  $srcPath = "scripts/$name"
+  $src = Join-Path $repoRoot $srcPath
+  if (!(Test-Path -LiteralPath $src -PathType Leaf)) { throw "MAX3_LAB_MODULE_SOURCE_MISSING:$name" }
+  $dest = Join-Path $stage $name
+  Copy-Item -LiteralPath $src -Destination $dest
+  $expectedBlob = (& git -C $repoRoot rev-parse --verify "${SourceSha}:$srcPath")
+  if ($LASTEXITCODE -ne 0 -or $expectedBlob -cnotmatch '^[0-9a-f]{40}$') { throw "MAX3_LAB_MODULE_SOURCE_UNRESOLVED:$name" }
+  $stagedBlob = (& git -C $repoRoot hash-object --no-filters -- $dest)
+  if ($LASTEXITCODE -ne 0 -or $stagedBlob -cne $expectedBlob) { throw "MAX3_LAB_MODULE_SOURCE_MISMATCH:$name" }
+}
+
 # Package the bounded, local-only PowerShell diagnostic engine.
 # It is copied by the desktop installer only when the complete pair is present.
 $powerShellEngineFiles = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')

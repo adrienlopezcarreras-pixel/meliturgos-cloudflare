@@ -561,3 +561,28 @@ test('Defender scan event polling tolerates an empty first poll but fails closed
   assert.match(scan, /WINDOWS_DEFENDER_SCAN_CANCELLED/);
   assert.match(scan, /WINDOWS_DEFENDER_THREAT_EVENT/);
 });
+
+test('laboratory transport scripts are inert exact-source signed package inputs', async () => {
+  const build=await read('scripts/build-windows-release.ps1');
+  const sign=await read('scripts/sign-windows-release.ps1');
+  const verify=await read('scripts/verify-windows-release.ps1');
+  const attrs=await read('.gitattributes');
+  const start=build.indexOf("foreach ($name in @('max3-lab-command-auth.ps1','max3-lab-command-http.ps1'))");
+  const end=build.indexOf('# Package the bounded, local-only PowerShell diagnostic engine.',start);
+  assert.ok(start>0 && end>start);
+  const block=build.slice(start,end);
+  assert.match(block,/\$srcPath = "scripts\/\$name"/);
+  assert.ok(block.includes('Copy-Item -LiteralPath $src -Destination $dest'));
+  assert.ok(block.includes('rev-parse --verify "${SourceSha}:$srcPath"'));
+  assert.ok(block.includes('hash-object --no-filters -- $dest'));
+  assert.ok(block.includes('$stagedBlob -cne $expectedBlob'));
+  assert.doesNotMatch(block,/Invoke-Expression|Start-Process|\. [\s]*\$dest|& \$dest/);
+  assert.ok(start<build.indexOf('-PreserveSignedEngine'));
+  assert.ok(start<build.indexOf('WINDOWS_EXTERNAL_SIGN_STAGE_READY'));
+  assert.match(sign,/Get-ChildItem -LiteralPath \$stage.FullName -Filter \*\.ps1 -File/);
+  assert.ok(verify.includes("$_.Extension -in @('.ps1','.exe')"));
+  for (const name of ['max3-lab-command-auth.ps1','max3-lab-command-http.ps1']) {
+    assert.ok(attrs.includes('/scripts/'+name+' -text'));
+    assert.match(await read('scripts/'+name),/^#.*\n/m);
+  }
+});

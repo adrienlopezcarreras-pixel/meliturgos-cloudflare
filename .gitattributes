@@ -1,3 +1,5 @@
 # Preserve exact engine bytes for Authenticode and native embedded/sidecar binding.
 /assets/MEL-Computer-Companion.ps1 -text
 /dist/MEL-Computer-Companion.ps1 -text
+/scripts/max3-lab-command-auth.ps1 -text
+/scripts/max3-lab-command-http.ps1 -text
