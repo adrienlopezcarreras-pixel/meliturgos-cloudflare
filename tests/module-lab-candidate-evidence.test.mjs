@@ -724,3 +724,35 @@ test('candidate qualification refuses a trust key rotation during candidate read
   await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_EVIDENCE_CHANGED'});
   assert.equal(f.snapshot(),before);
 });
+
+test('release rejects revoked or rotated trust during remote evidence reads before returning authority',async t=>{
+  for(const field of ['MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI','MODULE_LAB_RELEASE_STORE',
+    'MODULE_LAB_RELEASE_REPOSITORY','MODULE_LAB_RELEASE_GITHUB_TOKEN']){
+    const r=await releaseFixture(t),before=r.f.snapshot();
+    const existing=r.env[field],replacement={
+      MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI:keypair().spki,
+      MODULE_LAB_RELEASE_STORE:{get:(...args)=>existing.get(...args)},
+      MODULE_LAB_RELEASE_REPOSITORY:'other/repo',
+      MODULE_LAB_RELEASE_GITHUB_TOKEN:'replacement-read-token'
+    }[field];
+    try{
+      await assert.rejects(r.verify({fetchImpl:async(url,init)=>{
+        const response=await r.fetchImpl(url,init);
+        if(url.includes('/jobs?'))r.env[field]=replacement;
+        return response;
+      }}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'},field);
+      assert.equal(r.f.snapshot(),before);
+    }finally{r.env[field]=existing;}
+  }
+});
+test('release does not use a replacement credential between the two independent GitHub reads',async t=>{
+  const r=await releaseFixture(t);
+  let calls=0;
+  await assert.rejects(r.verify({fetchImpl:async(url,init)=>{
+    ++calls;
+    const response=await r.fetchImpl(url,init);
+    r.env.MODULE_LAB_RELEASE_GITHUB_TOKEN='revoked-during-run';
+    return response;
+  }}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'});
+  assert.equal(calls,1);
+});
