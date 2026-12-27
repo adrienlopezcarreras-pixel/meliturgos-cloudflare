@@ -19,15 +19,35 @@ const byteKey=bytes=>bytes.toString('hex');
 const pathKey=p=>byteKey(Buffer.from(p));
 const MODES=new Map([['040000','tree'],['100644','blob'],['100755','blob'],['120000','blob'],['160000','commit']]);
 
+// A binding may not expose native cancellation. Stop waiting on it immediately,
+// consume late failures, and discard any late stream instead of adopting evidence.
+function abortableRead(signal,start,discard){
+  signal.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const onAbort=()=>reject(signal.reason);
+    const cleanup=()=>signal.removeEventListener('abort',onAbort);
+    signal.addEventListener('abort',onAbort,{once:true});
+    Promise.resolve().then(()=>{signal.throwIfAborted();return start();}).then(value=>{
+      cleanup();
+      if(signal.aborted){
+        if(discard)void Promise.resolve().then(()=>discard(value)).catch(()=>{});
+        reject(signal.reason);
+      }else resolve(value);
+    },error=>{cleanup();reject(signal.aborted?signal.reason:error);});
+  });
+}
+
 async function readRecord(store,key,signal){
   signal.throwIfAborted();
-  const o=await store.get(key);signal.throwIfAborted();
+  const discard=late=>late?.body?.cancel?.();
+  const o=await abortableRead(signal,()=>store.get(key),discard);
+  if(signal.aborted){void Promise.resolve().then(()=>discard(o)).catch(()=>{});signal.throwIfAborted();}
   if(!o?.body?.getReader||!Number.isSafeInteger(o.size)||o.size<1||o.size>16384)fail('PLAN_INVALID');
   const chunks=[];let total=0;const reader=o.body.getReader();
   try{
     while(true){
       signal.throwIfAborted();
-      const {done,value}=await reader.read();if(done)break;
+      const {done,value}=await abortableRead(signal,()=>reader.read());if(done)break;
       if(!(value instanceof Uint8Array)||!value.length||(total+=value.length)>o.size)fail('PLAN_INVALID');
       chunks.push(Buffer.from(value));
     }
@@ -135,14 +155,14 @@ export async function collectModuleLabCandidateProvenance({env={},actor,grantId,
     if(env.MODULE_LAB_ADMISSION_DB!==db||env.MODULE_LAB_AUTHORIZATION_STORE!==store||env.DB!==ownerDb||
        env.MELITURGOS_USER!==actor)fail('TRUST_CHANGED');
   };
-  const rowRead=()=>db.prepare(`SELECT r.grant_id,r.owner,r.module_id,r.source_sha,r.plan_sha256,r.proof_sha256,
+  const rowRead=()=>abortableRead(signal,()=>db.prepare(`SELECT r.grant_id,r.owner,r.module_id,r.source_sha,r.plan_sha256,r.proof_sha256,
     r.key_sha256,r.owner_control_sha256,g.candidate_digest,g.state
     FROM module_lab_admission_reservations r JOIN module_lab_generation_claims g ON g.grant_id=r.grant_id
     AND g.proof_sha256=r.proof_sha256 AND g.plan_sha256=r.plan_sha256 AND g.owner_control_sha256=r.owner_control_sha256
     WHERE r.grant_id=? AND r.owner=? AND r.status='RESERVED_PENDING_EXECUTION_GATE'
     AND g.state='GENERATED_UNVERIFIED'
     AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)`)
-    .bind(grantId,actor).first();
+    .bind(grantId,actor).first());
   guard();const row=await rowRead();guard();
   if(!row||row.grant_id!==grantId||row.owner!==actor||!ID.test(row.module_id)||!SHA.test(row.source_sha)||
     candidateSha===row.source_sha||![row.plan_sha256,row.proof_sha256,row.key_sha256,row.owner_control_sha256,row.candidate_digest].every(x=>typeof x==='string'&&HEX.test(x)))
