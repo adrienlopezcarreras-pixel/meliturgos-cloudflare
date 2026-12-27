@@ -76,3 +76,52 @@ test('watch distinguishes a background start, a deferred decision, and a real Te
   assert.match(message({ handoff: { job_id: 'active', teacher_request_id: 'receipt' } }), /transmise/);
   assert.doesNotMatch(html, /découvertes (?:sont )?transmises au mentor/);
 });
+
+test('watch refresh accepts only verified status, clears stale proposals and coalesces pending reads', async t=>{
+  const {JSDOM}=await import('jsdom');
+  const html=await (await watchPage()).text();
+  const dom=new JSDOM(html,{url:'https://mel.invalid/veille',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const w=dom.window,q=id=>w.document.getElementById(id);
+  const runtime=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  // No boot request; invoke the actual page runtime explicitly.
+  w.eval(runtime.slice(0,runtime.indexOf("q('#approveAll').onclick="))+ '\nwindow.readWatch=load;');
+  const data={ok:true,catalog:{targets:[{id:'one',metadata:{label:'Local target'}}]},state:{run_count:7},discoveries:{items:[{fingerprint:'test',capability_hint:'Local discovery',evidence_status:'SOURCED_OBSERVATION'}]}};
+  let calls=0,resolve;
+  w.fetch=()=>{calls++;return new Promise(r=>{resolve=r})};
+  const a=w.readWatch(),b=w.readWatch();
+  assert.equal(a,b);assert.equal(calls,1);assert.equal(q('refresh').disabled,true);assert.equal(q('approveAll').disabled,true);
+  resolve(Response.json(data));await a;
+  assert.equal(q('runCount').textContent,'7');assert.equal(q('discoveryCount').textContent,'1');assert.equal(q('targets').querySelector('.target strong').textContent,'Local target');assert.equal(q('proposals').querySelectorAll('[data-act]').length,4);
+  const p=w.readWatch();assert.equal(q('runCount').textContent,'—');assert.equal(q('proposals').querySelectorAll('[data-act]').length,0);
+  resolve(Response.json({ok:false,code:'DB_UNAVAILABLE'},{status:503}));await assert.rejects(p);
+  assert.equal(q('approveAll').disabled,true);assert.equal(q('refresh').disabled,false);assert.match(q('actionState').textContent,/Erreur/);
+  w.fetch=async()=>Response.json({ok:true,catalog:{targets:[]},state:{run_count:0}});
+  await assert.rejects(w.readWatch(),/non vérifié/);assert.equal(q('runCount').textContent,'—');
+  w.fetch=async()=>Response.json({...data,discoveries:null});
+  await w.readWatch();assert.equal(q('discoveryCount').textContent,'0');assert.equal(q('approveAll').disabled,false);
+  w.fetch=async()=>Response.json({...data,discoveries:{}});await w.readWatch();assert.equal(q('discoveryCount').textContent,'0');
+});
+
+test('bulk approval reports only exact owner and Teacher receipts, not an unconditional transmission to MAX',async t=>{
+  const {JSDOM}=await import('jsdom');
+  const html=await (await watchPage()).text(),dom=new JSDOM(html,{url:'https://mel.invalid/veille',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const w=dom.window,q=id=>w.document.getElementById(id);
+  const runtime=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  w.eval(runtime.slice(0,runtime.indexOf("q('#approveAll').onclick="))+'\nwindow.readWatch=load;window.bulk=approveAll;');
+  const items=['deferred','confirmed','wrong'].map(fingerprint=>({fingerprint}));
+  const state={ok:true,catalog:{targets:[]},state:{run_count:0},discoveries:{items}};
+  let posts=0;
+  w.fetch=async(url,opts)=>{
+    if(opts?.method!=='POST')return Response.json(state);
+    posts++;
+    const {fingerprint}=JSON.parse(opts.body);
+    const base={ok:true,fingerprint,action:'APPROVE',owner_decision:{status:'APPROVED'}};
+    return Response.json(fingerprint==='deferred'?{...base,handoff_deferred:'AUTONOMY_PAUSED'}:fingerprint==='confirmed'?{...base,handoff:{job_id:'audit',teacher_request_id:'audit-receipt'}}:{...base,fingerprint:'other'});
+  };
+  await w.bulk();assert.equal(posts,0);
+  await w.readWatch();await w.bulk();assert.equal(posts,3);
+  assert.match(q('actionState').textContent,/2 approbation\(s\) confirmée\(s\) · 1 transmission\(s\) Teacher confirmée\(s\) · 1 en échec/);
+  assert.equal(q('approveAll').disabled,false);
+});

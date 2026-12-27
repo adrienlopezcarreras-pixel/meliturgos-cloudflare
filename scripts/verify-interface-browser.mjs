@@ -36,6 +36,8 @@ let refuseAutonomyReads=false;
 let holdArchivePreview=false;
 let memoryAuditDB=null;
 let terminalAuditDB=null;
+let watchAuditDB=null;
+const watchAuditReads=[];
 let computerAuditDB=null;
 const computerAuditReads=[];
 let computerAuditAuthorityArm=null;const computerAuditAuthorityReplies=[];
@@ -76,6 +78,8 @@ try{
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
+   const scopedWatchOperation=watchAuditDB&&req.method==='GET'&&req.url==='/api/mel/capability-watch'?'WATCH_LOCAL_READ':null;
+   if(scopedWatchOperation)traffic.operation_class=scopedWatchOperation;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -110,7 +114,8 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedWatchOperation&&result.status===200)watchAuditReads.push(await result.clone().json());
    if(scopedShardOperation&&result.status===200)shardAuditReads.push(await result.clone().json());
    if(authorityOperation)computerAuditAuthorityReplies.push({path,status:result.status,data:await result.clone().json()});
    if(scopedComputerOperation&&result.status===200)computerAuditReads.push(await result.clone().json());
@@ -174,7 +179,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':e.matches('[data-panel=memory] a[href="/shardvault"]')?'memory-shardvault':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -403,6 +408,43 @@ try{
    linkLocalReceipt(receipt.control,receipt.passed,'Actual local status reads; no snapshot or external storage certified',evidence);
   };
   if(path==='/shardvault')await checkShardVaultRefresh('refresh');
+  if(path==='/veille'){
+   // Only the exact authenticated GET receives disposable SQL. No discovery,
+   // approval, research, Teacher handoff or external service is executed.
+   let success=null;
+   watchAuditDB=sqliteD1();
+   try{
+    await migrate(watchAuditDB);const now=Date.now();
+    const item={fingerprint:'capability:local-audit-watch',action:'REUSE_EXISTING',evidence_status:'SOURCED_OBSERVATION',
+      best_match:{id:'web.research'},capability_hint:'local-audit-observation',observed_on:['local-fixture'],citations_count:1,sources:[{title:'Synthetic audit source',url:'https://example.invalid/audit'}]};
+    for(const [id,value] of [['ecosystem-canonical',{run_count:7,last_run_at:now}],['ecosystem-discoveries-canonical',{items:[item]}]])
+     await watchAuditDB.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind(id,JSON.stringify(value),now).run();
+    const rows=async()=>JSON.stringify({watch:(await watchAuditDB.prepare('SELECT * FROM capability_watch_state ORDER BY id').all()).results,jobs:(await watchAuditDB.prepare('SELECT * FROM dev_jobs').all()).results});
+    const before=await rows(),start=navigationTraffic.length,completed=requests.length,readStart=watchAuditReads.length;
+    const clicked=await pointerClick('#refresh');
+    for(let i=0;i<100;i++){if(requests.slice(completed).some(r=>r.operation_class==='WATCH_LOCAL_READ')&&await evaluate("!document.querySelector('#refresh').disabled"))break;await pause(50)}
+    const data=watchAuditReads.slice(readStart);
+    const view=await evaluate("(()=>({targets:document.querySelector('#targetCount').textContent,runs:document.querySelector('#runCount').textContent,discoveries:document.querySelector('#discoveryCount').textContent,labels:[...document.querySelectorAll('#targets .target strong')].map(e=>e.textContent),proposal:document.querySelector('#proposals .proposal strong')?.textContent,buttons:document.querySelectorAll('#proposals [data-act]').length,ready:document.querySelector('#actionState').textContent==='Veille actualisée.'}))()");
+    const exact=data.length===1&&data[0]?.ok===true&&data[0].state.run_count===7&&data[0].discoveries.items.length===1&&
+     view.targets===String(data[0].catalog.targets.length)&&JSON.stringify(view.labels)===JSON.stringify(data[0].catalog.targets.map(t=>t.metadata?.label||t.id))&&view.runs==='7'&&view.discoveries==='1'&&view.proposal===item.capability_hint&&view.buttons===4&&view.ready;
+    const unchanged=before===await rows();
+    const traffic=navigationTraffic.slice(start),statuses=requests.slice(completed).filter(r=>r.operation_class==='WATCH_LOCAL_READ').map(r=>r.status);
+    const risk=traffic.filter(r=>r.method!=='GET'||!['HTTP_READ','WATCH_LOCAL_READ'].includes(r.operation_class)).length;
+    success={clicked,exact,unchanged,statuses,risk,passed:clicked&&exact&&unchanged&&risk===0&&statuses.length===1&&statuses[0]===200};
+   }finally{watchAuditDB.close();watchAuditDB=null;}
+   const start=navigationTraffic.length,completed=requests.length;
+   const clicked=await pointerClick('#refresh');
+   for(let i=0;i<100;i++){if(requests.slice(completed).some(r=>r.path==='/api/mel/capability-watch')&&await evaluate("!document.querySelector('#refresh').disabled"))break;await pause(50)}
+   const cleared=await evaluate("['targetCount','runCount','discoveryCount'].every(id=>document.getElementById(id).textContent==='—')&&!document.querySelector('#targets .target,#proposals .proposal,#proposals [data-act]')&&document.querySelector('#approveAll').disabled&&document.querySelector('#actionState').textContent.startsWith('Erreur :')");
+   const statuses=requests.slice(completed).filter(r=>r.path==='/api/mel/capability-watch').map(r=>r.status);
+   const risk=navigationTraffic.slice(start).filter(r=>r.method!=='GET'||r.operation_class!=='HTTP_READ').length;
+   const control=snapshot.controls.filter(c=>c.id==='refresh'&&c.tag==='BUTTON');
+   const passed=control.length===1&&success?.passed&&clicked&&cleared&&risk===0&&statuses.length===1&&statuses[0]===503;
+   const evidence=JSON.stringify({success,failure:{clicked,cleared,statuses,risk}});
+   record(path,'watch:verified-refresh','real pointer, scoped authenticated SQLite GET then unavailable DB','Exact catalog and persisted synthetic observation; unchanged rows; stale proposals cleared on failure',evidence,passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(control[0],passed,'Real isolated read only; research and proposals not executed',evidence);
+  }
+
 
   const checkComputePreference=async()=>{
    const adapter=path==='/'?'#uncensored':'#chatLoraMode';
@@ -619,6 +661,7 @@ try{
     ['home','/','a.home[href="/"]',1440,"document.querySelector('#promptInput')"],
     ['desktop-watch','/veille','a.canonical-watch-link[href="/veille"]',1440,"document.querySelector('h1')?.textContent==='Veille MEL'"],
     ['mobile-watch','/veille','a.mobile-watch-link[href="/veille"]',390,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+    ['memory-shardvault','/shardvault','[data-panel=memory] a[href="/shardvault"]',1440,"document.querySelector('h1')?.textContent==='ShardVault · statut'&&document.querySelector('#summary')"],
    ];
    for(const [scope,href,selector,width,marker] of linkCases){
     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
@@ -628,6 +671,7 @@ try{
     let exposed=true;
     if(scope==='desktop-mode')exposed=await pointerClick('#melModeSwitcher');
     if(scope==='mobile-mode'||scope==='mobile-watch')exposed=await pointerClick('#mobileMoreNav');
+    if(scope==='memory-shardvault')exposed=await pointerClick('#nav button[data-view="memory"]');
     if(scope==='mobile-watch')exposed=exposed&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
     const exact=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?.tagName==='A'&&e.getAttribute('href')===${JSON.stringify(href)}&&(!e.target||e.target==='_self')})()`);
     const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
@@ -1657,7 +1701,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);
