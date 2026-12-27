@@ -27,7 +27,9 @@ jobs:
 
   scan-unsigned-review-package:
     needs: correlation
-    runs-on: windows-2022
+    # Windows 11 ARM64 hosted image retains Defender Tamper Protection.
+    # This job scans bytes only; the canonical x64 build and native tests stay x64.
+    runs-on: windows-11-arm
     timeout-minutes: 85
     permissions:
       contents: read
