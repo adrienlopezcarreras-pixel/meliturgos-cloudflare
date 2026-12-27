@@ -16,11 +16,12 @@ const files=[{path:'src/modules/example.js',content:'export const answer=2;\n'}]
 const reply=(over={})=>({model,done:true,done_reason:'stop',prompt_eval_count:100,eval_count:20,
   message:{role:'assistant',content:JSON.stringify({files})},...over});
 const json=(res,value,status=200)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
-async function setup(t,{tags,chat}={}){
-  const events=[];let tagsReads=0;let env;
+async function setup(t,{tags,chat,status}={}){
+  const events=[];let tagsReads=0,statusReads=0;let env;
   const server=http.createServer(async(req,res)=>{
     const chunks=[];for await(const c of req)chunks.push(c);
     events.push({path:req.url,method:req.method,body:chunks.length?JSON.parse(Buffer.concat(chunks)):null});
+    if(req.url==='/api/status'){statusReads++;if(status)return status(res,statusReads,env);return json(res,{cloud:{disabled:true}});}
     if(req.url==='/api/tags'){tagsReads++;if(tags)return tags(res,tagsReads,env);return json(res,{models:[{name:model,model,digest}]});}
     if(req.url==='/api/chat'){if(chat)return chat(req,res,env);return json(res,reply());}
     json(res,{},404);
@@ -34,8 +35,8 @@ async function setup(t,{tags,chat}={}){
 test('real loopback HTTP, pinned tag before and after, complete exact file only',async t=>{
   const f=await setup(t);const result=await f.generate(fixture());
   assert.deepEqual(result,{status:'GENERATED',files});
-  assert.deepEqual(f.events.map(e=>e.method+' '+e.path),['GET /api/tags','POST /api/chat','GET /api/tags']);
-  const request=f.events[1].body;
+  assert.deepEqual(f.events.map(e=>e.method+' '+e.path),['GET /api/tags','GET /api/status','POST /api/chat','GET /api/tags','GET /api/status']);
+  const request=f.events[2].body;
   assert.equal(request.model,model);assert.equal(request.stream,false);assert.equal(request.format,'json');
   assert.equal(request.tools,undefined);assert.equal(request.options.num_ctx,16384);
   const input=JSON.parse(request.messages[1].content);assert.equal(input.sources.length,2);assert.equal(input.sources[1].path,'tests/example.test.mjs');
@@ -65,7 +66,7 @@ test('wrong digest does not start inference',async t=>{
 test('tag change after inference rejects late output, no retry',async t=>{
   const f=await setup(t,{tags:(res,n)=>json(res,{models:[{name:model,digest:n===1?digest:'c'.repeat(64)}]})});
   await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_TAG_UNVERIFIED'});
-  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat','/api/tags']);
+  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat','/api/tags']);
 });
 test('redirect is refused before inference; no redirected request',async t=>{
   const f=await setup(t,{tags:res=>{res.writeHead(307,{location:'/api/chat'});res.end();}});
@@ -83,30 +84,30 @@ for(const [label,response,code] of [
 ]){
   test(label+' must not return candidate or retry',async t=>{
     const f=await setup(t,{chat:(_req,res)=>json(res,response)});
-    await assert.rejects(f.generate(fixture()),{code});assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat']);
+    await assert.rejects(f.generate(fixture()),{code});assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat']);
   });
 }
 test('configuration rotation during inference refuses result',async t=>{
   const f=await setup(t,{chat:(_req,res,env)=>{env.MODULE_LAB_MIMO_MODEL_SHA256='c'.repeat(64);json(res,reply());}});
   await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_TRUST_CHANGED'});
-  assert.equal(f.events.length,2);
+  assert.equal(f.events.length,3);
 });
 test('STOP closes HTTP socket while inference pending, no post-check or replay',async t=>{
   let started,closed;const start=new Promise(r=>started=r),close=new Promise(r=>closed=r);
   const f=await setup(t,{chat:(_req,res)=>{res.on('close',closed);started();}});
   const stop=new AbortController();const pending=f.generate({...fixture(),signal:stop.signal});
   await start;stop.abort();await assert.rejects(pending,{name:'AbortError'});await close;
-  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat']);
+  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat']);
 });
 test('deadline closes pending HTTP socket; no fallback or replay',async t=>{
   let closed;const close=new Promise(r=>closed=r);
   const f=await setup(t,{chat:(_req,res)=>{res.on('close',closed);}});
   await assert.rejects(f.generate({...fixture(),expires_at:Date.now()+1500}));
-  await close;assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat']);
+  await close;assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat']);
 });
 test('oversized response is bounded and refused',async t=>{
   const f=await setup(t,{chat:(_req,res)=>json(res,reply({message:{role:'assistant',content:'x'.repeat(140*1024)}}))});
-  await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_RESPONSE_BUDGET'});assert.equal(f.events.length,2);
+  await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_RESPONSE_BUDGET'});assert.equal(f.events.length,3);
 });
 test('duplicate matching tags cannot attest a unique model',async t=>{
   const f=await setup(t,{tags:res=>json(res,{models:[{name:model,digest},{model,digest}]})});
@@ -115,9 +116,9 @@ test('duplicate matching tags cannot attest a unique model',async t=>{
 test('lost response after chat dispatch is unconfirmed and never retried',async t=>{
   const f=await setup(t,{chat:(_req,res)=>{res.writeHead(200,{'content-type':'application/json','content-length':1000});
     res.write('{"model":');res.destroy();}});
-  await assert.rejects(f.generate(fixture()));assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat']);
+  await assert.rejects(f.generate(fixture()));assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat']);
 });
-test('signed plan -> reservation -> private service -> actual local HTTP -> durable unverified candidate',async t=>{
+for(const cloudMode of ['local','enabled-before','enabled-after'])test('signed plan -> reservation -> private service -> actual local HTTP -> '+cloudMode,async t=>{
   const {inspectModuleLabSourcePreflight}=await import('../src/modules/module-lab-source-inspection.js');
   const {moduleLabAdmissionRequestIdentity,moduleLabAdmissionSigningBytes}=await import('../src/modules/module-lab-authorization-proof.js');
   const {reserveModuleLabAdmission}=await import('../src/modules/module-lab-admission-reservation.js');
@@ -139,7 +140,7 @@ test('signed plan -> reservation -> private service -> actual local HTTP -> dura
   await ledgerDb.prepare('INSERT INTO module_lab_admission_control VALUES(1,?,?,?,?,?,?,?)')
     .bind(owner,sha,42,controlHash,1,0,0).run();
   let dispatchState;
-  const f=await setup(t,{chat:async(_req,res)=>{
+  const f=await setup(t,{status:(res,n)=>json(res,{cloud:{disabled:cloudMode==='local'||(cloudMode==='enabled-after'&&n===1)}}),chat:async(_req,res)=>{
     dispatchState=(await ledgerDb.prepare('SELECT state FROM module_lab_generation_claims WHERE grant_id=?').bind(grantId).first())?.state;
     json(res,reply());
   }});
@@ -166,6 +167,20 @@ test('signed plan -> reservation -> private service -> actual local HTTP -> dura
   const endpoint=createModuleLabPrivateEndpoint({generator,authorize:()=>true}); // fixture authority only
   const callerEnv={...env,MODULE_LAB_ISOLATED_GENERATION_ENABLED:'true',MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',
     MODULE_LAB_ISOLATED_GENERATOR:{fetch:(url,options)=>endpoint.fetch(new Request(url,options))}};
+  if(cloudMode!=='local'){
+    await assert.rejects(generateReservedModuleLabCandidate({...args,env:callerEnv,authorizationId:grantId}),
+      {code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+    const blocked=await ledgerDb.prepare('SELECT * FROM module_lab_generation_claims WHERE grant_id=?').bind(grantId).first();
+    assert.equal(blocked.state,'DISPATCHED_NON_REPLAYABLE');
+    assert.equal(blocked.candidate_digest,null);
+    const revocation=await ledgerDb.prepare('SELECT * FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first();
+    assert.equal(revocation.proof_sha256,blocked.proof_sha256);
+    const before=f.events.length;
+    assert.equal(f.events.filter(e=>e.path==='/api/chat').length,cloudMode==='enabled-after'?1:0);
+    await assert.rejects(generateReservedModuleLabCandidate({...args,env:callerEnv,authorizationId:grantId}));
+    assert.equal(f.events.length,before,'revoked one-shot grant must never dispatch again');
+    return;
+  }
   const result=await generateReservedModuleLabCandidate({...args,env:callerEnv,authorizationId:grantId});
   assert.equal(dispatchState,'DISPATCHED_NON_REPLAYABLE');
   assert.equal(result.status,'GENERATED_UNVERIFIED');assert.equal(result.files[0].content,files[0].content);
@@ -173,5 +188,26 @@ test('signed plan -> reservation -> private service -> actual local HTTP -> dura
   const recorded=await ledgerDb.prepare('SELECT * FROM module_lab_generation_claims WHERE grant_id=?').bind(grantId).first();
   assert.equal(recorded.state,'GENERATED_UNVERIFIED');assert.equal(recorded.candidate_digest,result.candidate_digest);
   await assert.rejects(generateReservedModuleLabCandidate({...args,env:callerEnv,authorizationId:grantId}),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
-  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/chat','/api/tags']);
+  assert.deepEqual(f.events.map(e=>e.path),['/api/tags','/api/status','/api/chat','/api/tags','/api/status']);
+});
+
+for(const [label,value] of [
+  ['missing proof',{}],['enabled',{cloud:{disabled:false}}],['string',{cloud:{disabled:'true'}}],
+  ['number',{cloud:{disabled:1}}]
+])test('cloud-only preflight rejects '+label+' before inference',async t=>{
+  const f=await setup(t,{status:res=>json(res,value)});
+  await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_CLOUD_DISABLED_UNCONFIRMED'});
+  assert.equal(f.events.filter(e=>e.path==='/api/status').length,1);
+  assert.equal(f.events.filter(e=>e.path==='/api/chat').length,0);
+});
+test('cloud-only missing status route refuses before inference',async t=>{
+  const f=await setup(t,{status:res=>json(res,{},404)});
+  await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_HTTP_REFUSED'});
+  assert.equal(f.events.filter(e=>e.path==='/api/chat').length,0);
+});
+test('cloud-only postflight rejects a daemon changing state during inference',async t=>{
+  const f=await setup(t,{status:(res,n)=>json(res,{cloud:{disabled:n===1}})});
+  await assert.rejects(f.generate(fixture()),{code:'MODULE_LAB_MIMO_CLOUD_DISABLED_UNCONFIRMED'});
+  assert.equal(f.events.filter(e=>e.path==='/api/status').length,2);
+  assert.equal(f.events.filter(e=>e.path==='/api/chat').length,1);
 });

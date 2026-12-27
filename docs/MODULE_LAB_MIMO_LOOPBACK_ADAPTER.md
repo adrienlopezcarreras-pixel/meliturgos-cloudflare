@@ -32,7 +32,11 @@ this code):
 Direct Node HTTP to IPv4 127.0.0.1 only, no redirect, proxy, shell, fallback,
 arbitrary model or URL, download or installation. GET /api/tags is performed
 before and after the single POST /api/chat; exactly one matching tag and digest
-are required. The model must report the same tag, completed stop reason and
+are required. GET /api/status must explicitly report the boolean
+`cloud.disabled === true` immediately before inference and after the final tag
+check. Missing, malformed, false or changed status refuses the candidate;
+there is no alternate route or retry. This observation is not an independent
+network or billing attestation. The model must report the same tag, completed stop reason and
 positive prompt/evaluation counts. This verifies consistency of the local
 daemon's responses, not a cryptographic proof of the weights loaded.
 

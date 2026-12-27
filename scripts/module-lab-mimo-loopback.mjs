@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 
 const MODEL='mimo-v2.6:9b-q4_K_M';
 const SHA=/^[a-f0-9]{40}$/, DIGEST=/^[a-f0-9]{64}$/;
-const MAX_PROMPT=8192, MAX_RESULT=128*1024, MAX_TAGS=1024*1024;
+const MAX_PROMPT=8192, MAX_RESULT=128*1024, MAX_TAGS=1024*1024, MAX_STATUS=16*1024;
 const MAX_WAIT=300_000;
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&
@@ -130,7 +130,16 @@ export function createModuleLabMiMoLoopbackAdapter({env={}}={}){
          (matches[0].model!==undefined&&matches[0].model!==MODEL))
         fail('MODULE_LAB_MIMO_TAG_UNVERIFIED');
     };
+    // A loopback daemon can still relay to cloud. Require the exact explicit
+    // status contract before and after the single inference, without fallback.
+    const checkLocalOnly=async()=>{
+      guard();
+      const status=await requestJson({port,path:'/api/status',method:'GET',signal,limit:MAX_STATUS});
+      guard();
+      if(status?.cloud?.disabled!==true)fail('MODULE_LAB_MIMO_CLOUD_DISABLED_UNCONFIRMED');
+    };
     await checkTag();
+    await checkLocalOnly();
     guard();
     const response=await requestJson({port,path:'/api/chat',method:'POST',signal,limit:MAX_RESULT,
       payload:{model:MODEL,messages,stream:false,format:'json',options:{num_ctx:16384,num_predict:4096,temperature:0}}});
@@ -139,6 +148,7 @@ export function createModuleLabMiMoLoopbackAdapter({env={}}={}){
     // Detect ordinary tag changes around inference. This is not a cryptographic
     // attestation of what an untrusted daemon loaded or a proof of remote STOP.
     await checkTag();
+    await checkLocalOnly();
     guard();
     return output;
   };
