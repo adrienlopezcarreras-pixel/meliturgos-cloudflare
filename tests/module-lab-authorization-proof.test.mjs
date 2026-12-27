@@ -584,3 +584,72 @@ test('generation trust rotation in coordinator or isolated service during infere
     assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
   }
 });
+
+test('private fetch binding connects the real coordinator and isolated dispatch gate exactly once',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  let requests=0,authorizations=0;
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:async request=>{
+    authorizations++;assert.equal(request.method,'POST');return true;
+  }});
+  const binding={fetch:async(url,options)=>{
+    requests++;assert.equal(url,'https://module-lab.internal/v1/generate');
+    assert.equal(options.redirect,'manual');
+    return endpoint.fetch(new Request(url,options));
+  }};
+  const env={...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',MODULE_LAB_ISOLATED_GENERATOR:binding};
+  const candidate=await f.generate({env});
+  assert.equal(candidate.status,'GENERATED_UNVERIFIED');
+  assert.equal(candidate.activation_allowed,false);assert.equal(candidate.release_allowed,false);
+  assert.equal(requests,1);assert.equal(authorizations,1);assert.equal(f.providerCalls.length,1);
+  assert.equal((await f.claims())[0].state,'GENERATED_UNVERIFIED');
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(requests,1);
+});
+test('private fetch binding refuses unauthorized service and does not fall back or replay',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  let requests=0;
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:async()=>false});
+  const env={...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',
+    MODULE_LAB_ISOLATED_GENERATOR:{fetch:async(url,options)=>{requests++;return endpoint.fetch(new Request(url,options));},
+      generateCandidate(){assert.fail('mode must not fall back');}}};
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(requests,1);assert.equal(f.providerCalls.length,0);
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(requests,1);
+});
+
+test('private fetch binding rejects tampering before dispatch and refuses an unrecognized mode',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  assert.throws(()=>createModuleLabPrivateEndpoint({generator:f.service}),{code:'MODULE_LAB_PRIVATE_TRANSPORT_NOT_CONFIGURED'});
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:()=>true});
+  assert.equal((await endpoint.fetch(new Request('https://module-lab.internal/other'))).status,404);
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'unknown'}}),
+    {code:'MODULE_LAB_ISOLATED_GENERATOR_NOT_CONFIGURED'});
+  assert.equal((await f.claims()).length,0);
+  const binding={fetch:async(url,options)=>{
+    const req=JSON.parse(new TextDecoder().decode(options.body));
+    req.goal='tampered';
+    return endpoint.fetch(new Request(url,{...options,body:JSON.stringify(req)}));
+  }};
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',MODULE_LAB_ISOLATED_GENERATOR:binding}}),
+    {code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(f.providerCalls.length,0);
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+});
+test('private fetch binding discards wrong response correlation and honors abort even when transport ignores signal',async t=>{
+  const {createModuleLabPrivateTransport}=await import('../src/modules/module-lab-private-transport.js');
+  const request={schema:'mel.module-lab.isolated-generation/v1',expires_at:Date.now()+60_000,cloud_fallback_allowed:false};
+  const bad=createModuleLabPrivateTransport({fetch:()=>Response.json({status:'GENERATED',files:[]})});
+  await assert.rejects(bad.generateCandidate(request),{code:'MODULE_LAB_PRIVATE_TRANSPORT_RESPONSE_INVALID'});
+  const controller=new AbortController();let started;
+  const running=new Promise(resolve=>{started=resolve;});
+  let calls=0;
+  const hung=createModuleLabPrivateTransport({fetch:()=>{calls++;started();return new Promise(()=>{});}});
+  const pending=hung.generateCandidate(request,{signal:controller.signal});
+  const rejected=assert.rejects(pending,{name:'AbortError'});
+  await running;controller.abort();await rejected;assert.equal(calls,1);
+});

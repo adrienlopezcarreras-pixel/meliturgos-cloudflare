@@ -1,5 +1,6 @@
 import { inspectModuleLabSourcePreflight } from './module-lab-source-inspection.js';
 import { ownerControlIdentity } from './module-lab-admission-reservation.js';
+import { createModuleLabPrivateTransport } from './module-lab-private-transport.js';
 
 const encoder=new TextEncoder();
 const fail=code=>{throw Object.assign(new Error(code),{code,status:409});};
@@ -133,7 +134,12 @@ async function revokeUnconfirmedAttempt(db,proof){
 // replay after cancellation, an uncertain response, or STOP during inference.
 export async function generateReservedModuleLabCandidate({env,goal,paths,reader,deployedSha,actor,authorizationId,signal}={}){
   const db=env?.MODULE_LAB_ADMISSION_DB,ownerDb=env?.DB;
-  const generator=env?.MODULE_LAB_ISOLATED_GENERATOR;
+  const binding=env?.MODULE_LAB_ISOLATED_GENERATOR;
+  const mode=env?.MODULE_LAB_ISOLATED_TRANSPORT_MODE;
+  // Explicit mode selection, not a fallback. Legacy trusted object composition
+  // is unchanged; private fetch can only be selected by operator configuration.
+  const generator=mode==='private-fetch-v1'&&typeof binding?.fetch==='function'
+    ?createModuleLabPrivateTransport(binding):mode===undefined?binding:null;
   if(env?.MODULE_LAB_ADMISSION_RESERVATION_ENABLED!=='true'||
     env?.MODULE_LAB_ISOLATED_GENERATION_ENABLED!=='true'||
     typeof db?.prepare!=='function'||typeof ownerDb?.prepare!=='function'||db===ownerDb||
@@ -144,7 +150,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
     fail('MODULE_LAB_ADMISSION_PIN_REQUIRED');
   if(!actor||actor!==env.MELITURGOS_USER)fail('MODULE_LAB_INSPECTION_OWNER_REQUIRED');
 
-  const requireTrust=generationTrustGuard(env,'MODULE_LAB_ISOLATED_GENERATION_ENABLED','MODULE_LAB_ISOLATED_GENERATOR');
+  const requireTrust=generationTrustGuard(env,'MODULE_LAB_ISOLATED_GENERATION_ENABLED','MODULE_LAB_ISOLATED_GENERATOR','MODULE_LAB_ISOLATED_TRANSPORT_MODE');
   signal?.throwIfAborted();
   const before=await ownerControlIdentity(ownerDb);
   requireTrust();
