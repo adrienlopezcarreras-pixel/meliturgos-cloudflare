@@ -34,4 +34,9 @@ if(first!==expected||second!==expected){
 }
 assert.equal(first,expected);
 assert.equal(second,expected);
+if(expected){
+  const {exerciseNativeCommands}=await import('../max3-command-fixture.mjs');
+  await exerciseNativeCommands(record.binding,publicKeyPem,publicKeySha256);
+  console.log('MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK');
+}
 console.log(expected?'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK':'MAX3_NATIVE_ADMISSION_PEER_REFUSED');
