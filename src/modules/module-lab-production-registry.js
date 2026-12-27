@@ -14,6 +14,7 @@ export async function exactInertReceipt(db,proof,control){
       AND a.plan_sha256=g.plan_sha256 AND a.owner_control_sha256=g.owner_control_sha256
     WHERE r.grant_id=? AND r.status='REGISTERED_INERT' AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0
       AND g.state='GENERATED_UNVERIFIED' AND a.status='RESERVED_PENDING_EXECUTION_GATE'
+      AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)
       AND a.owner=r.owner AND a.module_id=r.module_id AND a.source_sha=r.source_sha
       AND a.key_sha256=? AND a.owner_control_sha256=?
       AND r.expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`)

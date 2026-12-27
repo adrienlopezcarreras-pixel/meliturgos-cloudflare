@@ -175,7 +175,8 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
     AND g.proof_sha256=r.proof_sha256 AND g.plan_sha256=r.plan_sha256
     AND g.owner_control_sha256=r.owner_control_sha256
     WHERE r.grant_id=? AND r.owner=? AND r.status='RESERVED_PENDING_EXECUTION_GATE'
-    AND g.state='GENERATED_UNVERIFIED'`).bind(grantId,actor).first();
+    AND g.state='GENERATED_UNVERIFIED'
+    AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)`).bind(grantId,actor).first();
   const row=await readRow();
   if(!row||row.grant_id!==grantId||row.owner!==actor||!ID.test(row.module_id)||!SHA.test(row.source_sha)||
     ![row.plan_sha256,row.proof_sha256,row.key_sha256,row.owner_control_sha256,row.candidate_digest].every(x=>typeof x==='string'&&HEX.test(x)))

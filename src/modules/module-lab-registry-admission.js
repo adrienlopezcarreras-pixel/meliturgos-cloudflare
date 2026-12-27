@@ -45,6 +45,7 @@ export async function registerModuleLabInertReceipt({env,actor,grantId,reader,si
         AND r.proof_sha256=? AND r.key_sha256=? AND r.owner_control_sha256=?
         AND r.status='RESERVED_PENDING_EXECUTION_GATE' AND g.state='GENERATED_UNVERIFIED'
         AND g.candidate_digest=?
+        AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)
         AND ?>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
       ON CONFLICT DO NOTHING`).bind(grantId,proof.module_id,actor,proof.repository,proof.source_sha,
         proof.candidate_sha,proof.candidate_digest,proof.plan_sha256,proof.admission_proof_sha256,
