@@ -102,21 +102,23 @@ test('the Activité panel reads the detailed feed and the top buttons report the
   assert.match(page, /fetchJsonWithTimeout\('\/api\/gen2\/autonomy\/activity',\{cache:'no-store'\},12000\)/);
   assert.match(page,/const d=await readPcActivitySnapshot\(\)/);
   assert.match(page, /id="melFullFeedback"/);
-  assert.ok(page.includes("'Cycle MEL',qs('#melFullFeedback'))"), 'Cycle MEL');
+  assert.match(page, /topCycle\.onclick=\(\)=>requestOwnerAutonomy\(topCycle,'cycle',qs\('#melFullFeedback'\)\)/);
   assert.doesNotMatch(page, /max2LaunchFeedback|max2MandateDialog/);
   assert.match(page, /topMax\.onclick=\(\)=>requestMaxLaunch\(topMax,qs\('#melFullFeedback'\)\)/);
   assert.match(page, /expected_engine:'MAX3_ONLY'/);
-  assert.match(page, /autonomyAction\(topCycle,[\s\S]*?'Cycle MEL'/);
+  assert.match(page, /autonomyAction\(button,intent==='resume'\?'\/api\/gen2\/autonomy\/resume':'\/api\/gen2\/autonomy\/tick',\{\},intent==='resume'\?'Reprise de MEL':'Cycle MEL',feedback\)/);
   const api = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
   assert.match(api, /'\/api\/gen2\/autonomy\/activity'/);
 });
 
 test('header buttons follow the real control state and never act during a release pause', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /pause\.disabled=releasePause/);
+  assert.match(page, /for\(const id of \['#melFullStop','#mobilePauseAutonomy'\]\)\{[\s\S]*?b\.disabled=releasePause/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
   assert.match(page, /!awaitingOwnerLaunch&&/);
-  assert.match(page, /b\.disabled=autonomyControl\.paused===true/);
+  assert.match(page, /b\.disabled=!observed\|\|autonomyLaunchControl\.paused!==false/);
+  assert.match(page, /const snapshot=await reloadAutonomyAfterAction\(\)/);
+  assert.match(page, /control\.paused!==\(intent==='resume'\)/);
   assert.match(page, /setInterval\(\(\)=>\{if\(!document\.hidden\)loadAutonomy\(\)/);
 });
 

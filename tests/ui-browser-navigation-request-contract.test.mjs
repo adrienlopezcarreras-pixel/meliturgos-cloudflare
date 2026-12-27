@@ -53,14 +53,246 @@ test('FIDES local receipts require a clicked tab or example, changed state and z
 
 import {draftEditReceipt} from '../scripts/ui-browser-checks.mjs';
 
-test('draft edit receipt binds only the three known chat fields to reversible real input and no command',()=>{
- for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','INPUT'],['/fides','message','TEXTAREA']]){
+test('draft edit receipt binds only the six known draft fields to reversible real input and no command',()=>{
+ for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','INPUT'],['/fides','message','TEXTAREA'],['/professor','multiInput','TEXTAREA'],['/professor','workGoal','TEXTAREA'],['/public/wordpress-chat','q','TEXTAREA']]){
   const control={id,tag,disabled:false};
-  const params={path,controls:[control],clicked:true,edited:true,restored:true,unchangedLog:true,traffic:[]};
+  const params={path,id,controls:[control],clicked:true,edited:true,restored:true,unchangedLog:true,traffic:[]};
   assert.deepEqual(draftEditReceipt(params),{control,commandRisk:0,passed:true});
   assert.equal(draftEditReceipt({...params,traffic:[{operation_class:'HTTP_READ'}]}).passed,true);
-  for(const delta of [{path:'/unknown'},{path:'__proto__'},{controls:[control,control]},{controls:[{...control,disabled:true}]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,id:'send'}]}, {clicked:false},{edited:false},{restored:false},{unchangedLog:false},{traffic:null},{traffic:[{}]},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
+  for(const delta of [{path:'/unknown'},{path:'__proto__'},{id:'__proto__'},{id:'send'},{id:undefined},{controls:[control,control]},{controls:[{...control,disabled:true}]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,id:'send'}]}, {clicked:false},{edited:false},{restored:false},{unchangedLog:false},{traffic:null},{traffic:[{}]},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
    assert.equal(draftEditReceipt({...params,...delta}).passed,false,JSON.stringify(delta));
   }
  }
+});
+
+import {learningDisclosureReceipt} from '../scripts/ui-browser-checks.mjs';
+test('exact learning disclosure needs real pointer and keyboard effect and no command',()=>{
+ const control={id:'learningChip',tag:'SPAN',accessibleName:true,disabled:false};
+ const valid={controls:[control],clicked:true,opened:true,keyboardClosed:true,traffic:[]};
+ assert.deepEqual(learningDisclosureReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const change of [{controls:[{...control,id:'melLocalChat'}]},{controls:[{...control,tag:'BUTTON'}]},
+  {controls:[control,control]},{controls:[{...control,accessibleName:false}]},{clicked:false},
+  {opened:false},{keyboardClosed:false},{traffic:null},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {traffic:[{operation_class:'SKILL_LIST_READ'}]}]){
+  assert.equal(learningDisclosureReceipt({...valid,...change}).passed,false);
+ }
+});
+
+import {observePointerDocument,professorDocumentLinkReceipt} from '../scripts/ui-browser-checks.mjs';
+
+test('Professor document link proof is bound to the exact allowed scope and destination',()=>{
+ const control={tag:'A',linkScope:'desktop-mode',href:'/professor?mode=workshop',disabled:false};
+ const valid={controls:[control],scope:control.linkScope,href:control.href,clicked:true,destination:true,traffic:[{operation_class:'HTTP_READ'}]};
+ assert.deepEqual(professorDocumentLinkReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const patch of [{scope:'mobile-mode'},{href:'/professor'},{href:'/api/export'},{scope:'__proto__'},
+  {controls:[control,control]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,disabled:true}]},
+  {controls:[{...control,href:'/api/export'}],href:'/api/export'},{clicked:false},{destination:false},{traffic:null},
+  {traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]},{traffic:[{}]}])
+  assert.equal(professorDocumentLinkReceipt({...valid,...patch}).passed,false,JSON.stringify(patch));
+});
+
+test('pointer document proof requires changed stable loader, exact search and destination marker',async()=>{
+ const marker="document.querySelector('h1')?.textContent==='Mode Workshop'";
+ const previous='old';
+ const href='/professor?mode=workshop';
+ const context=(loaders,accepted)=>({send:async()=>({frameTree:{frame:{loaderId:loaders.shift()||'old'}}}),
+   evaluate:async expression=>{assert.match(expression,/location\.pathname\+location\.search==="\/professor\?mode=workshop"/);assert.match(expression,/Mode Workshop/);return accepted;},pause:async()=>{}});
+ assert.equal(await observePointerDocument(context(['new','new'],true),previous,href,marker),true);
+ assert.equal(await observePointerDocument(context(['old'],true),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context(['new','other'],true),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context(['new','new'],false),previous,href,marker),false);
+ assert.equal(await observePointerDocument(context([],true),'',href,marker),false);
+});
+
+import {delegatedSelectionReceipt} from '../scripts/ui-browser-checks.mjs';
+test('delegated selection binds exact mode and scope to pointer effect and rejects unknown traffic',()=>{
+ for(const control of [
+  {tag:'BUTTON',disabled:false,chatChannel:'mel',panel:'chat'},
+  {tag:'BUTTON',disabled:false,secondaryMode:'development',secondaryNav:true,view:'multi'}
+ ]){
+  const family=control.chatChannel?'chatChannel':'secondaryMode';
+  const value=control[family];
+  const valid={controls:[control],family,value,clicked:true,observed:true,traffic:[{operation_class:'HTTP_READ'}]};
+  assert.deepEqual(delegatedSelectionReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{family:'__proto__'},{value:'evil'},{controls:[control,control]},{controls:[{...control,disabled:true}]},
+   {controls:[{...control,panel:'other',secondaryNav:false}]},{clicked:false},{observed:false},{traffic:null},
+   {traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
+    assert.equal(delegatedSelectionReceipt({...valid,...delta}).passed,false);
+  }
+ }
+});
+
+import {overviewJumpReceipt,consultationOptionReceipt} from '../scripts/ui-browser-checks.mjs';
+test('overview shortcut receipt binds the three actual home buttons and only their local navigation',()=>{
+ for(const view of ['chat','roadmap','diagnostics']){
+  const control={overviewJump:view,panel:'overview',tag:'BUTTON',disabled:false};
+  const valid={controls:[control],view,before:'overview',clicked:true,active:view,visible:true,traffic:[{operation_class:'HTTP_READ'},{operation_class:'SKILL_LIST_READ'}]};
+  assert.deepEqual(overviewJumpReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{view:'lora'},{before:'chat'},{active:'other'},{visible:false},{clicked:false},{controls:[control,control]},{controls:[{...control,panel:'chat'}]},{controls:[{...control,disabled:true}]},{traffic:null},{traffic:[{}]}])assert.equal(overviewJumpReceipt({...valid,...delta}).passed,false);
+ }
+});
+test('consultation selects require actual changed and restored values with output and commands untouched',()=>{
+ for(const [id,before,changed] of [['multiN','4','6'],['multiTeacher','true','false']]){
+  const control={id,panel:'multi',tag:'SELECT',disabled:false};
+  const valid={controls:[control],id,focused:true,before,changed,restored:before,unchangedOutput:true,traffic:[]};
+  assert.deepEqual(consultationOptionReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{id:'rmStatus'},{focused:false},{changed:before},{changed:'invalid'},{restored:changed},{unchangedOutput:false},{controls:[control,control]},{controls:[{...control,tag:'INPUT'}]},{controls:[{...control,disabled:true}]},{traffic:null},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{}]}])assert.equal(consultationOptionReceipt({...valid,...delta}).passed,false);
+ }
+});
+
+import {pointerHitPoint} from '../scripts/ui-browser-checks.mjs';
+
+test('pointer proof uses visible inline fragments rather than empty bounding-union centre',()=>{
+ const part={};const element={contains:hit=>hit===part,getClientRects:()=>[
+  {left:300,right:400,top:20,bottom:40},{left:10,right:100,top:40,bottom:60},
+ ]};
+ const doc={elementFromPoint:(x,y)=>x>=300&&x<400&&y>=20&&y<40?part:null};
+ assert.deepEqual(pointerHitPoint(element,doc,500,100),{x:350,y:30});
+ const wrapped={...element,getClientRects:()=>[{left:600,right:700,top:20,bottom:40},{left:10,right:100,top:40,bottom:60}]};
+ const second={elementFromPoint:(x,y)=>y===50?part:null};
+ assert.deepEqual(pointerHitPoint(wrapped,second,500,100),{x:55,y:50});
+ assert.equal(pointerHitPoint(element,{elementFromPoint:()=>({})},500,100),null);
+ assert.equal(pointerHitPoint(wrapped,second,0,100),null);
+ assert.equal(pointerHitPoint(null,second,500,100),null);
+});
+
+import {setupFieldReceipt} from '../scripts/ui-browser-checks.mjs';
+test('setup draft proof is exact, empty-only, masked when required and request-free',()=>{
+ for(const [path,key,fields] of [
+  ['/revenus','api_key',{name:'api_key',formId:'devtoForm',type:'password'}],
+  ['/revenus','handle',{name:'handle',formId:'blueskyForm',type:'text'}],
+  ['/revenus','app_password',{name:'app_password',formId:'blueskyForm',type:'password'}],
+  ['/professor','androidPairHost',{id:'androidPairHost',panel:'terminal',type:'text'}],
+  ['/professor','pipedreamClientSecret',{id:'pipedreamClientSecret',panel:'connections',type:'password'}],
+  ['/professor','googleClientSecret',{id:'googleClientSecret',panel:'connections',type:'password'}],
+ ]){
+  const control={...fields,tag:'INPUT',disabled:false,accessibleName:true};
+  const valid={path,key,controls:[control],initialEmpty:true,focused:true,edited:true,restored:true,traffic:[]};
+  assert.deepEqual(setupFieldReceipt(valid),{control,requestCount:0,passed:true});
+  for(const delta of [{path:'/unknown'},{key:'__proto__'},{controls:[control,control]},
+   {controls:[{...control,type:'file'}]},{controls:[{...control,accessibleName:false}]},
+   {controls:[{...control,disabled:true}]},{initialEmpty:false},{focused:false},{edited:false},
+   {restored:false},{traffic:null},{traffic:[{operation_class:'HTTP_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(setupFieldReceipt({...valid,...delta}).passed,false);
+ }
+});
+
+import {setupFieldRetryAllowed} from '../scripts/ui-browser-checks.mjs';
+test('one setup retry may follow only exact read polling, never pass that attempt or retry a command',()=>{
+ const attempt={initialEmpty:true,focused:true,edited:true,restored:true,
+  traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'HTTP_READ'}]};
+ assert.equal(setupFieldRetryAllowed(attempt),true);
+ assert.equal(setupFieldRetryAllowed({...attempt,traffic:[{method:'GET',path:'/sw.js',operation_class:'HTTP_READ'}]}),true);
+ assert.equal(setupFieldRetryAllowed({...attempt,traffic:[{method:'POST',path:'/sw.js',operation_class:'COMMAND_OR_UNKNOWN'}]}),false);
+ assert.equal(setupFieldReceipt({...attempt,path:'/professor',key:'androidConnectHost',controls:[
+  {id:'androidConnectHost',tag:'INPUT',type:'text',panel:'terminal',disabled:false,accessibleName:true}
+ ]}).passed,false);
+ for(const delta of [{initialEmpty:false},{restored:false},{traffic:[]},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/gen2/autonomy/activity',operation_class:'HTTP_READ'}]},
+  {traffic:[{method:'GET',path:'/api/android/pair',operation_class:'HTTP_READ'}]},
+  {traffic:[{method:'GET',path:'/api/gen2/autonomy/activity',operation_class:'COMMAND_OR_UNKNOWN'}]},
+  {traffic:[...attempt.traffic,{method:'POST',path:'/api/secret',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(setupFieldRetryAllowed({...attempt,...delta}),false);
+});
+
+import {attachmentPickerReceipt} from '../scripts/ui-browser-checks.mjs';
+test('file picker inventory requires exact two completed isolated uploads, both removals and no other command',()=>{
+ for(const [path,id] of [['/','fileInput'],['/professor','chatFileInput']]){
+  const control={id,tag:'INPUT',type:'file',disabled:false,accessibleName:true};
+  const upload={method:'POST',path:'/api/files/upload',operation_class:'COMMAND_OR_UNKNOWN'};
+  const valid={path,controls:[control],initialEmpty:true,staged:true,removed:true,reselected:true,restored:true,
+   traffic:[upload,upload],completed:[{...upload,status:200},{...upload,status:200}]};
+  assert.deepEqual(attachmentPickerReceipt(valid),{control,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control,control]},{controls:[{...control,type:'text'}]},
+   {initialEmpty:false},{staged:false},{removed:false},{reselected:false},{restored:false},
+   {traffic:[upload]},{traffic:[upload,upload,{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]},
+   {completed:[{...upload,status:200},{...upload,status:503}]},{completed:[{...upload,status:200}]}])
+   assert.equal(attachmentPickerReceipt({...valid,...delta}).passed,false);
+ }
+});
+
+import {computePreferenceReceipt} from '../scripts/ui-browser-checks.mjs';
+test('local compute preference credits only exact checkbox and conflicting adapter, with restoration and no command',()=>{
+ for(const [path,id] of [['/','uncensored'],['/professor','chatLoraMode']]){
+  const control={id:'melLocalChat',tag:'INPUT',type:'checkbox',disabled:false,accessibleName:true};
+  const adapter={id,tag:'BUTTON',type:'button',disabled:false,accessibleName:true};
+  const valid={path,controls:[control,adapter],initial:true,adapterSelected:true,localSelected:true,restored:true,traffic:[]};
+  assert.deepEqual(computePreferenceReceipt(valid),{control,adapter,commandRisk:0,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control]},{controls:[control,control,adapter]},
+   {controls:[{...control,type:'text'},adapter]},{controls:[control,{...adapter,disabled:true}]},
+   {initial:false},{adapterSelected:false},{localSelected:false},{restored:false},{traffic:null},
+   {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(computePreferenceReceipt({...valid,...delta}).passed,false);
+ }
+});
+
+import {attachmentOpenerReceipt,normalFullNavigationReceipt} from '../scripts/ui-browser-checks.mjs';
+test('exact visible attachment opener must open matching chooser and produce successful attachment receipt',()=>{
+ for(const [path,id,tag] of [['/','drop','DIV'],['/professor','chatAttach','BUTTON']]){
+  const control={id,tag,disabled:false,accessibleName:true};
+  const valid={path,controls:[control],clicked:true,chooserCount:1,matchedInput:true,attached:true};
+  assert.deepEqual(attachmentOpenerReceipt(valid),{control,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control,control]},{clicked:false},{chooserCount:0},{chooserCount:2},{matchedInput:false},{attached:false}])
+    assert.equal(attachmentOpenerReceipt({...valid,...delta}).passed,false);
+ }
+});
+test('Normal full mode requires exact control and committed destination with read-only traffic',()=>{
+ const control={id:'full',tag:'BUTTON',type:'button',disabled:false,accessibleName:true};
+ const valid={controls:[control],clicked:true,destination:true,traffic:[]};
+ assert.deepEqual(normalFullNavigationReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{clicked:false},{destination:false},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(normalFullNavigationReceipt({...valid,...delta}).passed,false);
+});
+
+import {coreJumpReceipt} from '../scripts/ui-browser-checks.mjs';
+test('CORE jump qualifies only exact local anchor, rendered fixture, real focus and unchanged read state',()=>{
+ const control={id:'coreJump',tag:'A',href:'#chatlog',disabled:false,accessibleName:true};
+ const valid={controls:[control],fixtureRendered:true,visibleBefore:true,clicked:true,targetFocused:true,targetVisible:true,
+  scrollChanged:true,readUnchanged:true,restored:true,traffic:[]};
+ assert.deepEqual(coreJumpReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{controls:[{...control,href:'/api/chat'}]},
+  {fixtureRendered:false},{visibleBefore:false},{clicked:false},{targetFocused:false},{targetVisible:false},
+  {scrollChanged:false},{readUnchanged:false},{restored:false},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(coreJumpReceipt({...valid,...delta}).passed,false);
+});
+
+import {pipedreamFreeSelectorReceipt} from '../scripts/ui-browser-checks.mjs';
+test('Pipedream free environment requires an exact single Development option and no command',()=>{
+ const control={id:'pipedreamEnvironment',tag:'SELECT',type:'select-one',panel:'connections',disabled:false,accessibleName:true};
+ const state={value:'development',options:[{value:'development',disabled:false,selected:true,label:'Development · gratuit uniquement'}]};
+ const valid={controls:[control],focused:true,initial:state,after:state,blurred:true,traffic:[]};
+ assert.deepEqual(pipedreamFreeSelectorReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{focused:false},{blurred:false},{initial:{...state,value:''}},
+  {after:{...state,options:[...state.options,{value:'production',disabled:false}]}},{after:{...state,value:'production'}},
+  {traffic:[{method:'POST',path:'/api/connections/pipedream',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(pipedreamFreeSelectorReceipt({...valid,...delta}).passed,false);
+});
+
+import {roadmapFilterReceipt} from '../scripts/ui-browser-checks.mjs';
+test('roadmap filter evidence requires the exact status or priority selector and exact observed subset',()=>{
+ for(const id of ['rmStatus','rmPriority']){
+  const control={id,tag:'SELECT',type:'select-one',panel:'roadmap',disabled:false,accessibleName:true};
+  const valid={id,controls:[control],readSucceeded:true,initialMatches:true,selected:true,filteredMatches:true,properSubset:true,restored:true,traffic:[]};
+  assert.deepEqual(roadmapFilterReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{id:'other'},{controls:[control,control]},{readSucceeded:false},{initialMatches:false},{selected:false},
+   {filteredMatches:false},{properSubset:false},{restored:false},{traffic:null},
+   {traffic:[{method:'POST',path:'/api/gen2/roadmap',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+   assert.equal(roadmapFilterReceipt({...valid,...delta}).passed,false);
+ }
+});
+
+import {memoryArchivePickerReceipt} from '../scripts/ui-browser-checks.mjs';
+test('archive picker qualifies only exact inert local selection, locked import and no writes',()=>{
+ const control={id:'chatgptFile',tag:'INPUT',type:'file',panel:'memory',disabled:false,accessibleName:true};
+ const state={active:true,importDisabled:true,files:[]};
+ const selected={...state,files:[{name:'local-audit-inert.json',size:2}],verdict:'Nouveau fichier sélectionné : lance le pré-audit.'};
+ const valid={controls:[control],clicked:true,matched:true,initial:state,selected,cleared:state,traffic:[]};
+ assert.deepEqual(memoryArchivePickerReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{matched:false},{clicked:false},{initial:{...state,importDisabled:false}},
+  {selected:{...selected,importDisabled:false}},{selected:{...selected,files:[{name:'other.json',size:2}]}},
+  {selected:{...selected,verdict:''}},{cleared:selected},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/memory/import',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(memoryArchivePickerReceipt({...valid,...delta}).passed,false);
 });

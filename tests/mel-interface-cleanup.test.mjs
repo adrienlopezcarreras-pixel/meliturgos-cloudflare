@@ -108,7 +108,7 @@ test('Work prepares a job with only screen references and never shares the scree
   const end=source.indexOf('function setLoraTag(',begin);
   assert.ok(begin>=0&&end>begin);
   const elements={
-    '#workCreate':{disabled:false},'#workGoal':{value:'Analyser le document'},
+    '#workCreate':{disabled:false},'#workGoal':{value:'Analyser le document'},'#workGoalFeedback':{},
     '#workComputerInterpretConsent':{checked:true},'#workComputerAnalysis':{style:{}},
     '#workOut':{}
   };
@@ -124,7 +124,12 @@ test('Work prepares a job with only screen references and never shares the scree
       return {ok:true,id:'job-id'};
     }};
   runInNewContext(source.slice(begin,end),ctx);
+  elements['#workGoal'].value=' ';let focused=false;elements['#workGoal'].focus=()=>{focused=true};
   await elements['#workCreate'].onclick();
+  assert.equal(calls.length,0);assert.equal(focused,true);assert.match(elements['#workGoalFeedback'].textContent,/objectif/);assert.equal(elements['#workCreate'].disabled,false);
+  elements['#workGoal'].value='Analyser le document';
+  await elements['#workCreate'].onclick();
+  assert.equal(elements['#workGoalFeedback'].textContent,'');
   assert.equal(calls.length,2);
   assert.deepEqual(calls[0],{url:'/api/work/screen-interpretation',body:{computer_id:'lab-fixture',command_id:'capture-id',consent:'INTERPRET_SCREEN_WITH_WORKERS_AI',question:'Analyser le document'}});
   assert.deepEqual(calls[1],{url:'/api/work/jobs',body:{goal:'Analyser le document',mode:'prepare',context:{origin:'work-ui',computer:{computer_id:'lab-fixture'},screen_capture:{computer_id:'lab-fixture',command_id:'capture-id'},screen_interpretation:'interpretation-id'}}});
@@ -325,4 +330,44 @@ test('LoRA historical summary never infers success, activation, automatic restar
  render();assert.match(plain.textContent,/indisponible/);assert.doesNotMatch(plain.textContent,/Le runtime signale/);
  assert.match(source,/renderLoraPlainSummary\(\{trainStatus,trainConclusion,verifiedTraining,traceRunning,benchmarkVerified,loraState\}\)/);
  assert.match(source,/catch\(e\)\{\s*renderLoraPlainSummary\(\)/);
+});
+
+test('mobile Activity exposes its disclosure state and never refreshes on close',async()=>{
+ const tag=source.match(/<button id="mobileActivityAutonomy"[^>]+>/)?.[0];
+ assert.match(tag,/aria-controls="mobileActivityPanel"/);
+ assert.match(tag,/aria-expanded="false"/);
+ const begin=source.indexOf('if(mobileActivity)mobileActivity.onclick=');
+ const end=source.indexOf('if(topCycle)',begin);
+ assert.ok(begin>=0&&end>begin);
+ const panel={hidden:true},states=[],button={setAttribute:(key,value)=>states.push([key,value])};
+ let reads=0;
+ new Function('mobileActivity','qs','showActivity',source.slice(begin,end))(button,id=>id==='#mobileActivityPanel'?panel:null,async target=>{assert.equal(target,panel);reads++});
+ await button.onclick();
+ assert.equal(panel.hidden,false);assert.equal(reads,1);
+ await button.onclick();
+ assert.equal(panel.hidden,true);assert.equal(reads,1);
+ assert.deepEqual(states,[['aria-expanded','true'],['aria-expanded','false']]);
+ assert.match(source,/<span id="learningChip" role="button" tabindex="0" aria-controls="learningDetails" aria-expanded="false"/);
+});
+
+test('desktop mode disclosure dismisses on Escape with focus and outside click without focus theft',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const start=source.indexOf('function bindModeDisclosure(doc)');
+ const end=source.indexOf('bindModeDisclosure(document);',start);
+ assert.ok(start>=0&&end>start);
+ let restored=0,prevented=0;
+ const handlers={},docHandlers={};
+ const inside={};
+ const details={open:true,contains:n=>n===inside,addEventListener:(k,fn)=>handlers[k]=fn};
+ const summary={closest:()=>details,focus:()=>restored++};
+ const doc={getElementById:()=>summary,addEventListener:(k,fn)=>docHandlers[k]=fn};
+ runInNewContext(source.slice(start,end)+';bindModeDisclosure(doc)',{doc});
+ handlers.keydown({key:'Enter',preventDefault:()=>prevented++});
+ assert.equal(details.open,true);
+ handlers.keydown({key:'Escape',preventDefault:()=>prevented++});
+ assert.equal(details.open,false);assert.equal(restored,1);assert.equal(prevented,1);
+ handlers.keydown({key:'Escape',preventDefault:()=>prevented++});
+ assert.equal(restored,1);
+ details.open=true;docHandlers.click({target:inside});assert.equal(details.open,true);
+ docHandlers.click({target:{}});assert.equal(details.open,false);assert.equal(restored,1);
 });

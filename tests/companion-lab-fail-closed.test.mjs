@@ -40,11 +40,11 @@ test('PowerShell laboratory opt-in refuses before reading production credentials
   const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
   const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
   assert.equal(assets, dist);
-  const gate = assets.indexOf('if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1")');
+  const gate = assets.indexOf('if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly');
   const refusal = assets.indexOf('throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"', gate);
   assert.ok(gate >= 0 && refusal > gate);
   for (const action of ['Add-Type -AssemblyName', '$MelDir =', '$config =', '$Token =']) {
-    assert.ok(assets.indexOf(action) > refusal, action);
+    assert.ok(assets.indexOf(action, refusal) > refusal, action);
   }
   assert.match(assets, /\$MelDir = \$script:CompanionContext\.DataDirectory/);
   assert.match(assets, /\$script:ResultJournal = Join-Path \$MelDir /);
@@ -129,10 +129,14 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
   assert.doesNotMatch(env,/GetEnvironmentVariable|GetEnvironmentVariables|EnvironmentVariables\[/);
   for (const key of ['TEMP','TMP','HOME','USERPROFILE','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT','MEL_LAB_MODE','MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY'])
     assert.ok(env.includes('env["'+key+'"]'), key);
-  // A tested primitive is not a launch authorization. No production caller
-  // or alternate CLI path may instantiate it before the lab gate is qualified.
+  // Only the two reserved lab CLIs may instantiate a native job.
+  // The actual one-shot CLI is still gated by independent mission approval.
   const desktop = source.slice(source.indexOf('static class MelApp'));
-  assert.doesNotMatch(desktop,/new CompanionLabChildJob\(/);
+  const cliStart=desktop.indexOf('// Read-only actual engine preflight under the dedicated non-admin SID.');
+  const cliEnd=desktop.indexOf('// Reserved read-only storage check.',cliStart);
+  assert.ok(cliStart>=0 && cliEnd>cliStart);
+  assert.equal((desktop.slice(cliStart,cliEnd).match(/new CompanionLabChildJob\(/g)||[]).length,2);
+  assert.doesNotMatch(desktop.slice(0,cliStart)+desktop.slice(cliEnd),/new CompanionLabChildJob\(/);
   const fixture = await readFile(new URL('./windows/companion-execution-context.cs', import.meta.url), 'utf8');
   assert.match(fixture,/job\.Contains\(direct\) && job\.Contains\(grandchild\)/);
   assert.match(fixture,/job\.Dispose\(\);\s*Check\(child\.WaitForExit\(10000\) && grandchild\.WaitForExit\(10000\)/);
@@ -298,7 +302,9 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(entry, /lock \(gate\)/);
   assert.match(entry, /if \(engineLease != null\) throw new InvalidOperationException\("MAX3_LAB_ENGINE_ALREADY_STARTED"\)/);
   assert.match(entry, /new CompanionExecutionContext\.LabImageLease\(context\.EnginePath, expectedEngineSha256, true\)/);
-  assert.match(entry, /"-File", context\.EnginePath, "-Max3Lab" \}, expectedPowerShellSha256, true/);
+  assert.match(entry, /"-Max3Lab", "-Run", "-LabRunOnce", "-LabBootstrapSha256", expectedBootstrapSha256/);
+  assert.match(entry, /StartCore\(powershell, arguments, expectedPowerShellSha256, true\)/);
+  assert.match(entry, /"-LabValidateOnly"[\s\S]*"-LabProductionSid", productionSid/);
   assert.doesNotMatch(entry, /-ExecutionPolicy|-EncodedCommand|-Command/);
   assert.match(entry, /engineLease = lease;[\s\S]*finally \{ lease\.Dispose\(\); \}/);
   assert.match(entry, /"max3-lab-command-auth\.ps1"\), expectedAuthModuleSha256, true\)/);
@@ -307,8 +313,11 @@ test('dedicated PowerShell entry pins its exact script and permits only one laun
   assert.match(job,/authModuleLease == null \|\| httpModuleLease == null/);
   assert.match(fixture,/transport module remained pinned after child exit/);
   assert.match(harness,/'MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK'/);
+  assert.match(entry, /"lab-command-bootstrap-v1\.json"\), expectedBootstrapSha256, true\)/);
+  assert.ok(entry.indexOf('expectedBootstrapSha256, true)') < entry.indexOf('StartCore(powershell'));
+  assert.match(harness,/'MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK'/);
   assert.match(job, /try \{ job\.Dispose\(\); \}[\s\S]*engineLease\.Dispose\(\)[\s\S]*supervisorLease\.Dispose\(\)/);
-  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\), authHash, httpHash\)/);
+  assert.match(fixture, /job\.StartPowerShellEngine\(psHash, new string\('0',64\), authHash, httpHash, bootstrapHash\)/);
   assert.match(fixture, /script remained pinned after child exit/);
   assert.match(fixture, /MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK/);
   assert.match(harness, /'MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK'/);
@@ -378,9 +387,9 @@ test('native transport liveness requires the exact pinned engine handle and curr
   const harness = await readFile(new URL('./windows/companion-native-storage-accounts.ps1', import.meta.url), 'utf8');
   const job = source.slice(source.indexOf('internal sealed class CompanionLabChildJob'), source.indexOf('static class MelApp'));
   const check = job.slice(job.indexOf('internal bool IsExactEngineAdmissionLive()'), job.indexOf('internal bool Contains('));
-  assert.match(job,/engineLease = lease;\s*authModuleLease = auth;\s*httpModuleLease = http;\s*engineChild = child;/);
-  assert.match(check,/job\.IsClosed \|\| job\.IsInvalid \|\| stopConfirmed/);
-  assert.match(check,/engineLease == null \|\| authModuleLease == null \|\| httpModuleLease == null \|\| engineChild == null/);
+  assert.match(job,/engineLease = lease;\s*authModuleLease = auth;\s*httpModuleLease = http;\s*bootstrapLease = bootstrap;\s*engineChild = child;/);
+  assert.match(check,/job\.IsClosed \|\| job\.IsInvalid \|\| stopConfirmed \|\| engineValidationOnly/);
+  assert.match(check,/engineLease == null \|\| authModuleLease == null \|\| httpModuleLease == null \|\| bootstrapLease == null \|\| engineChild == null/);
   assert.match(check,/AssertLaunchIdentity\(labSid, productionSid\)/);
   assert.match(check,/engineChild\.IsLiveMember\(job, labSid\)/);
   assert.doesNotMatch(check,/GetProcessById|Environment\.GetEnvironmentVariable|StartCore/);
@@ -411,4 +420,152 @@ test('native admission pipe has a dedicated key, protected local peer ACL and ex
  assert.match(pipe,/running\.Join\(5000\)/);
  const main=code.slice(code.indexOf('static void Main(string[] args)'));
  assert.doesNotMatch(main,/new CompanionLabNativeAdmissionPipe/);
+});
+
+test('actual engine preflight remains read-only, scoped, and excluded from command admission',async()=>{
+  const assets=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+  const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  const preflight=assets.slice(assets.indexOf('function Invoke-CompanionLabStartupPreflight'),assets.indexOf('if ($Max3Lab -or'));
+  for(const marker of ['MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY','S-1-5-32-544',
+    'MAX3_LAB_STARTUP_PIN_REQUIRED','Get-FileHash -InputStream','Read-Max3LabCommandBootstrap',
+    'ProductionSid -cne $ProductionSid','Read-CompanionLabConsent $Root $context $opened.CommandBinding.device_id',
+    '[Array]::Clear($opened.CommandKey',
+    'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK']) assert.ok(preflight.includes(marker),marker);
+  assert.doesNotMatch(preflight,/Invoke-RestMethod|Invoke-WebRequest|Invoke-Max3LabMimoCycle|Start-Process|WriteAllText|CreateDirectory|Unprotect-Text/);
+  const gate=assets.slice(assets.indexOf('if ($Max3Lab -or'),assets.indexOf('$ErrorActionPreference = "Stop"'));
+  assert.ok(gate.includes('$Max3Lab -and $LabValidateOnly -and -not $Run -and -not $LabRunOnce'));
+  assert.ok(gate.includes('exit 0'));
+  assert.ok(gate.includes('MAX3_LAB_ISOLATION_NOT_IMPLEMENTED'));
+  assert.match(native,/engineValidationOnly = validateOnly/);
+  assert.match(native,/stopConfirmed \|\| engineValidationOnly/);
+  const main=native.slice(native.indexOf('static void Main(string[] args)'));
+  const cli=main.slice(main.indexOf('"--max3-lab-engine-preflight"'),main.indexOf('// A distinct, one-shot laboratory entry'));
+  assert.ok(cli.includes('args.Length != 8'));
+  assert.ok(cli.includes('Environment.ExitCode = 2'));
+  assert.ok(cli.includes('new CompanionLabChildJob(context, args[1], args[2])'));
+  assert.ok(cli.includes('job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7], true)'));
+  assert.ok(cli.includes('job.StopAndConfirm()'));
+  assert.ok(cli.includes('MAX3_LAB_ENGINE_PREFLIGHT_OK'));
+  assert.ok(cli.includes('return;'));
+  assert.doesNotMatch(cli,/MelApp\.|CompanionLabNativeSupervisor|Process\.Start|Directory\.CreateDirectory/);
+  assert.ok(fixture.includes('actual engine refused production URL'));
+  assert.ok(fixture.includes('preflight left consent and encrypted bootstrap unchanged'));
+  assert.ok(harness.includes('MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK'));
+});
+
+test('authenticated lab readiness precedes the only approved claim and cannot be retried after HTTP',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  const js=await readFile(new URL('../src/max3/lab-command-dispatch.js',import.meta.url),'utf8');
+  const wait=ps.slice(ps.indexOf('function Wait-Max3LabAuthenticatedReady'),ps.indexOf('function Assert-Max3LabMimoJournalClear'));
+  assert.equal((wait.match(/Send-CompanionLabHttp/g)||[]).length,1);
+  assert.ok(wait.includes("Send-CompanionLabHttp '/api/computer/v1/lab-ready'"));
+  assert.ok(wait.includes('[Net.Sockets.SocketError]::ConnectionRefused'));
+  assert.doesNotMatch(wait,/\/api\/computer\/v1\/commands/);
+  const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabMimoCycle'),ps.indexOf('function Wait-Max3LabAuthenticatedReady'));
+  assert.ok(cycle.indexOf('MAX3_LAB_READY_EXPIRED')<cycle.indexOf('Assert-OllamaCloudDisabled'));
+  assert.ok(cycle.indexOf('MAX3_LAB_JOURNAL_INTENT_REQUIRED')<cycle.indexOf('Assert-OllamaCloudDisabled'));
+  assert.equal((cycle.match(/Send-CompanionLabHttp '\/api\/computer\/v1\/commands'/g)||[]).length,1);
+  const admitted=ps.slice(ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  assert.ok(admitted.indexOf('Wait-Max3LabAuthenticatedReady')<admitted.indexOf('Invoke-Max3LabMimoCycle -ExpectedCommandId'));
+  const ready=js.slice(js.indexOf('async function readiness()'),js.indexOf('async function claim('));
+  assert.ok(ready.includes('readyForClaim=false'));
+  assert.ok(ready.includes('readyForClaim=true'));
+  assert.doesNotMatch(ready,/UPDATE|\.run\(/);
+  assert.match(js,/if\(!readyForClaim\|\|!approvedCommand\.isLive\?\.\(\)\)return deny\(\);[\s\S]*?readyForClaim=false/);
+});
+
+test('lab journal locks and persists the approved intent before claim, with no automatic recovery after ambiguity',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  const engine=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-lab-command-http-smoke.mjs',import.meta.url),'utf8');
+  const clear=ps.slice(ps.indexOf('function Assert-Max3LabMimoJournalClear'),ps.indexOf('function Get-Max3LabJournalPin'));
+  assert.match(clear,/max3-lab-mimo-result\.bin/);
+  assert.match(clear,/ReparsePoint/);
+  assert.match(clear,/MAX3_LAB_JOURNAL_UNRESOLVED/);
+  assert.match(clear,/\[IO\.Path\]::GetFileName\(\$entry\) -ine \(\$leaf\+'\.lane-lock'\)/);
+  const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  const order=['Enter-ViaExecutionCycle','Wait-Max3LabAuthenticatedReady','Save-CommandResult $intent','Invoke-Max3LabMimoCycle -ExpectedCommandId','MAX3_LAB_RESULT_ACK_UNCONFIRMED'];
+  for(let i=1;i<order.length;i++)assert.ok(cycle.indexOf(order[i-1])<cycle.indexOf(order[i]),order[i]);
+  assert.match(cycle,/finally \{[\s\S]*?\$lease\.Dispose\(\)/);
+  assert.doesNotMatch(cycle,/Remove-Item|Flush-CommandResult|Start-Sleep/);
+  const submit=ps.slice(ps.indexOf('function Submit-Max3LabMimoResult'),ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  const stages=['Max3LabMimoSubmissionAttempted=$true','Save-CommandResult $body','Send-CompanionLabHttp','MAX3_LAB_RESULT_ACK_UNCONFIRMED','MAX3_LAB_JOURNAL_RECORD_CHANGED','[IO.File]::Delete($script:ResultJournal)','Max3LabMimoReceiptConfirmed=$true'];
+  for(let i=1;i<stages.length;i++)assert.ok(submit.indexOf(stages[i-1])<submit.indexOf(stages[i]),stages[i]);
+  assert.equal((submit.match(/Send-CompanionLabHttp/g)||[]).length,1);
+  assert.match(engine,/function Submit-CommandResult\(\$body\) \{\s+if \(\$script:CompanionContext.IsLaboratory\) \{ return \(Submit-Max3LabMimoResult \$body\) \}/);
+  for(const marker of ['FIXTURE_LOST_RESULT','JOURNAL_EVIDENCE_INVALID','UNSAFE_REPLAY','MAX3_LAB_JOURNAL_UNRESOLVED'])assert.ok(fixture.includes(marker),marker);
+});
+
+test('actual one-shot laboratory engine imports only pinned runtime functions and never reaches production startup',async()=>{
+  const ps=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+  const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  const consent=ps.slice(ps.indexOf('function Read-CompanionLabConsent'),ps.indexOf('function Invoke-CompanionLabRuntime'));
+  for(const marker of ['ReparsePoint','$cfg.computer_id -cne $DeviceId','remote_access_enabled -isnot [bool]','local_compute_enabled -isnot [bool]','local_compute_gpu_enabled -isnot [bool]'])assert.ok(consent.includes(marker),marker);
+  const runtime=ps.slice(ps.indexOf('function Invoke-CompanionLabRuntime'),ps.indexOf('function Invoke-CompanionLabStartupPreflight'));
+  assert.ok(runtime.indexOf('MAX3_LAB_STARTUP_CONSENT_REFUSED')<runtime.indexOf('Add-Type'));
+  assert.match(runtime,/\$ast\.EndBlock\.Statements/);
+  assert.match(runtime,/\$definitions\.Count -ne 1/);
+  assert.match(runtime,/GetSystemTimes/);
+  assert.doesNotMatch(runtime,/user32\.dll|Start-Process|Windows\.Forms|Unprotect-Text|Start-SovereigntyAiBootstrap|while \(/);
+  assert.match(runtime,/Invoke-Max3LabJournaledMimoCycle\s+Write-Output 'MAX3_LAB_ENGINE_MISSION_RECEIPT_OK'/);
+  assert.match(ps,/\$Max3Lab -and \$LabRunOnce -and \$Run -and -not \$LabValidateOnly/);
+  for(const name of ['Get-LocalComputeProfile','Get-LocalGpuConsent','Assert-LocalRemoteAccess']){
+    const fn=ps.slice(ps.indexOf('function '+name+' {'));
+    assert.match(fn.slice(0,600),/Read-CompanionLabConsent/);
+  }
+  const main=native.slice(native.indexOf('static void Main(string[] args)'));
+  const cli=main.slice(main.indexOf('// A distinct, one-shot laboratory entry'),main.indexOf('// Reserved read-only storage check.'));
+  for(const marker of ['args.Length != 10','job.AssertAdmissionPeer(args[9])','new CompanionLabNativeSupervisor(job, args[8], args[9], 180000)','supervisor.Start()','engine.WaitForExit(185000)','supervisor.StopAndConfirm()','!supervisor.StopConfirmed','MAX3_LAB_ENGINE_MISSION_EXIT_CONFIRMED','return;'])assert.ok(cli.includes(marker),marker);
+  assert.doesNotMatch(cli,/MelApp\.|Process\.Start|CngKey\.Create|File\.Write/);
+  assert.ok(fixture.includes('actual engine loaded isolated runtime and attempted exactly one readiness'));
+  assert.ok(fixture.includes('unsigned authority could not create durable intent'));
+  assert.ok(harness.includes('MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK'));
+});
+
+test('hosted positive fixture requires the distributed engine, native stop, journal reconciliation and independent worker receipt',async()=>{
+  const cs=await readFile(new URL('./windows/companion-execution-context.cs',import.meta.url),'utf8');
+  const ps=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  const runner=await readFile(new URL('./windows/companion-native-admission-worker.mjs',import.meta.url),'utf8');
+  const js=await readFile(new URL('./max3-command-fixture.mjs',import.meta.url),'utf8');
+  const engine=cs.slice(cs.indexOf('static void CheckActualEngineCompletion'),cs.indexOf('static void InspectChildJobFixture'));
+  for(const marker of ['job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)','CompanionLabNativeSupervisor(job,hex,worker,100000)','shell.ExitCode()==0','listener.StopConfirmed && !job.IsExactEngineAdmissionLive()','!File.Exists(journal+".lab-intent")','MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK'])assert.ok(engine.includes(marker),marker);
+  const fixture=js.slice(js.indexOf('export async function exerciseActualEngine'),js.indexOf('// Hosted/local fixture only: reserve'));
+  for(const marker of ['createPinnedLabCommandWorker','await worker.whenStopped()','timedOut,false','assert.equal(chatCalls,1)','await worker.receipt()','await assertRevokedPortClosed()','MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK'])assert.ok(fixture.includes(marker),marker);
+  assert.doesNotMatch(fixture,/exerciseCommandHttp\(|makeLabCommandRequest\(|UPDATE computer_commands|dispatchAuthorized/);
+  assert.match(runner,/await exerciseActualEngine\(record.binding,publicKeyPem,publicKeySha256\)/);
+  assert.match(ps,/Invoke-AdmissionProbe \$worker \$workerPassword 'engine'/);
+  assert.match(ps,/MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK/);
+  assert.match(ps,/MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK/);
+  assert.match(ps,/RUNNER_ENVIRONMENT -cne 'github-hosted'/);
+});
+
+test('offline transport enrollment binds both identities and model, seals separate user stores, and refuses replacement',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-enrollment.ps1',import.meta.url),'utf8');
+  const native=await readFile(new URL('../scripts/max3-lab-credential-store.cs',import.meta.url),'utf8');
+  const fixture=await readFile(new URL('./windows/companion-command-enrollment-fixture.ps1',import.meta.url),'utf8');
+  const harness=await readFile(new URL('./windows/companion-native-storage-accounts.ps1',import.meta.url),'utf8');
+  for(const marker of ['GetCurrent($true)','S-1-5-32-544','CngExportPolicies]::None','MEL-MAX3-LAB-TRANSFER-','MEL-MAX3-LAB-ADMISSION-','CngKeyUsages]::Decryption','CngKeyUsages]::Signing','OaepSHA256','mel.max3.lab-enrollment-oaep/v1','DataProtectionScope]::CurrentUser','New-Max3LabCommandBootstrap','Read-Max3LabCommandBootstrap','CreateCommandBootstrap','CreateWorkerTransport','MAX3_LAB_ENROLLMENT_CONTEXT_REFUSED','[Array]::Clear'])assert.ok(ps.includes(marker),marker);
+  assert.doesNotMatch(ps,/Start-Process|Invoke-WebRequest|Invoke-RestMethod|New-LocalUser|Set-Acl|Remove-Item|WriteAllBytes/);
+  for(const marker of ['FileMode.CreateNew','FileOptions.WriteThrough','lab-command-bootstrap-v1.json','worker-transport-key.dpapi','Environment.SpecialFolder.LocalApplicationData','WindowsIdentity.GetCurrent(true)','parent.Verify()'])assert.ok(native.includes(marker),marker);
+  for(const marker of ['BAD_INVITE_PIN','BAD_ENVELOPE_PIN','BAD_MODEL','BAD_TRANSPORT_PIN','OVERWRITE_CNG','OVERWRITE_SUPERVISOR','OVERWRITE_BOOTSTRAP','OVERWRITE_WORKER','CROSS_ACCOUNT_DPAPI','CryptographicException'])assert.ok(fixture.includes(marker),marker);
+  for(const marker of ['MAX3_NATIVE_ENROLLMENT_INVITE_OK','MAX3_NATIVE_ENROLLMENT_LAB_OK','MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'])assert.ok(harness.includes(marker),marker);
+  assert.match(harness,/Invoke-CommandEnrollmentPhase 'Invite' \$worker[\s\S]*?Invoke-CommandEnrollmentPhase 'Lab' \$lab[\s\S]*?Invoke-CommandEnrollmentPhase 'Worker' \$worker/);
+});
+
+test('worker enrollment, launcher and real admission fixture changes independently trigger native Windows qualification',async()=>{
+  const workflow=await readFile(new URL('../.github/workflows/companion-windows-runtime-ci.yml',import.meta.url),'utf8');
+  const triggers=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
+  for(const path of ['scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-command-worker.mjs','scripts/max3-lab-start-worker.ps1','scripts/max3-lab-mission-provision.mjs',
+    'tests/max3-lab-command-worker.test.mjs','tests/max3-command-fixture.mjs','tests/windows/companion-command-enrollment-fixture.ps1',
+    'tests/windows/companion-admission-files.mjs','tests/companion-lab-fail-closed.test.mjs']){
+    assert.ok(triggers.includes("      - '"+path+"'"),path);
+  }
+  const authority=workflow.slice(workflow.indexOf('      - name: Qualify canonical MAX3 lab authority'),workflow.indexOf('      - name: Qualify fresh native admission challenge'));
+  assert.ok(authority.includes("MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'"));
+  assert.match(authority,/run: node --test[^\n]*tests\/max3-lab-command-worker\.test\.mjs[^\n]*tests\/companion-lab-fail-closed\.test\.mjs/);
+  assert.doesNotMatch(authority,/continue-on-error|\n\s+if:/);
 });

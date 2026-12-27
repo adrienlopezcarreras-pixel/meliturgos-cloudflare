@@ -12,19 +12,23 @@ export function independentTeacherSigningTuple(r) {
 }
 async function boundedResponse(response,signal) {
   if(response.status!==200||response.redirected||!response.body?.getReader)fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
-  const reader=response.body.getReader(), chunks=[];let total=0;
+  const reader=response.body.getReader(), bytes=new Uint8Array(MAX_RESPONSE);let total=0;
+  // Abort must settle a pending read even if the underlying transport ignores
+  // its signal. Do not await cancellation: its own cleanup may be stalled.
+  const cancel=()=>{void reader.cancel(signal.reason).catch(()=>{});};
+  signal.addEventListener('abort',cancel,{once:true});
   try{
     while(true){
       signal.throwIfAborted();
       const {done,value}=await reader.read();
+      signal.throwIfAborted();
       if(done)break;
-      total+=value.byteLength;if(total>MAX_RESPONSE)fail('TEACHER_EXCHANGE_RESPONSE_TOO_LARGE');
-      chunks.push(value);
+      if(!(value instanceof Uint8Array)||!value.byteLength)fail('TEACHER_EXCHANGE_RESPONSE_INVALID');
+      if(value.byteLength>MAX_RESPONSE-total)fail('TEACHER_EXCHANGE_RESPONSE_TOO_LARGE');
+      bytes.set(value,total);total+=value.byteLength;
     }
-  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
-  const bytes=new Uint8Array(total);let offset=0;
-  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
+  }finally{signal.removeEventListener('abort',cancel);void reader.cancel().catch(()=>{});reader.releaseLock();}
+  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,total)));}
   catch{fail('TEACHER_EXCHANGE_RESPONSE_INVALID');}
 }
 
@@ -35,9 +39,17 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
   const service=env.MEL_INDEPENDENT_TEACHER_SERVICE;
   if(env.MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED!=='true'||typeof service?.fetch!=='function'||
     !HEX.test(env.MEL_INDEPENDENT_TEACHER_KEY_SHA256||''))fail('TEACHER_EXCHANGE_NOT_CONFIGURED');
-  let jwk;
-  try{jwk=JSON.parse(env.MEL_INDEPENDENT_TEACHER_PUBLIC_JWK);}catch{fail('TEACHER_EXCHANGE_NOT_CONFIGURED');}
+  const keyConfig=env.MEL_INDEPENDENT_TEACHER_PUBLIC_JWK;
   const keySha256=env.MEL_INDEPENDENT_TEACHER_KEY_SHA256;
+  let jwk;
+  try{jwk=JSON.parse(keyConfig);}catch{fail('TEACHER_EXCHANGE_NOT_CONFIGURED');}
+  const requireCurrentTrust=()=>{
+    if(env.MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED!=='true'||
+      env.MEL_INDEPENDENT_TEACHER_SERVICE!==service||
+      env.MEL_INDEPENDENT_TEACHER_PUBLIC_JWK!==keyConfig||
+      env.MEL_INDEPENDENT_TEACHER_KEY_SHA256!==keySha256)
+      fail('TEACHER_EXCHANGE_TRUST_CHANGED');
+  };
   if(await independentKeyIdentity(jwk)!==keySha256)fail('INDEPENDENT_RECEIPT_KEY_MISMATCH');
   await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:jwk.x,y:jwk.y},{name:'ECDSA',namedCurve:'P-256'},false,['verify']).catch(()=>fail('INDEPENDENT_RECEIPT_KEY_INVALID'));
   const body=JSON.stringify(request);
@@ -64,6 +76,7 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
     });
     const read=async()=>{
       controller.signal.throwIfAborted();
+      requireCurrentTrust();
       const response=await service.fetch('https://teacher.internal/v1/review',{
         method:'POST',headers:{'content-type':'application/json','x-mel-request-sha256':digest},body,
         signal:controller.signal,redirect:'manual'
@@ -76,11 +89,13 @@ export async function requestIndependentTeacherReview({env={},request,signal,now
       checkReceiptLifetime(r.issued_at,r.expires_at,now(),5*60_000);
       if(r.issued_at<started)fail('TEACHER_EXCHANGE_RECEIPT_STALE');
       await verifyIndependentSignature({jwk,expectedKeySha256:r.key_sha256,tuple:independentTeacherSigningTuple(r),signature:r.signature});
+      const receiptDigest=await receiptSha256(receiptBytes([...independentTeacherSigningTuple(r),r.signature]));
       controller.signal.throwIfAborted();
       if(now()-started>=timeoutMs)fail('TEACHER_EXCHANGE_DEADLINE');
+      requireCurrentTrust();
       return {status:'SIGNED_REVIEW_VERIFIED',request_id:r.request_id,target_sha:r.target_sha,
         request_sha256:digest,review_verdict:r.verdict,evidence_sha256:r.evidence_sha256,
-        receipt_sha256:await receiptSha256(receiptBytes([...independentTeacherSigningTuple(r),r.signature])),
+        receipt_sha256:receiptDigest,
         development_allowed:false,activation_allowed:false,release_allowed:false};
     };
     return await Promise.race([read(),veto]);

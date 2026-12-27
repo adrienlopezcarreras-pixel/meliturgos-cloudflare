@@ -35,14 +35,16 @@ const AFFIRMATIVE_AFTER = new RegExp(`(?:\\bmais\\b|\\bpuis\\b|\\bensuite\\b|\\b
 export function ownerForbidsExecution(text) {
   const value = fold(text);
   if (!value) return false;
-  let match = null;
+  // Each new explicit prohibition supersedes any earlier positive order.
+  // Search all occurrences, including repeated uses of the same expression.
+  let lastVetoEnd = -1;
   for (const re of FORBIDS) {
-    const m = re.exec(value);
-    if (m && (!match || m.index < match.index)) match = m;
+    for (const m of value.matchAll(new RegExp(re.source, re.flags + 'g'))) {
+      lastVetoEnd = Math.max(lastVetoEnd, m.index + m[0].length);
+    }
   }
-  if (!match) return false;
-  const tail = value.slice(match.index + match[0].length);
-  return !AFFIRMATIVE_AFTER.test(tail);
+  if (lastVetoEnd < 0) return false;
+  return !AFFIRMATIVE_AFTER.test(value.slice(lastVetoEnd));
 }
 
 const GREETING = /\b(?:bonjour|bonsoir|bonne\s+(?:journee|soiree|nuit)|salut|coucou|hello|hey|hi|yo|slt)\b/g;
@@ -69,7 +71,7 @@ export function isDiscussionOnlyRequest(text) {
   if (!value) return false;
   const discussion = /\b(?:ton\s+avis|ton\s+opinion|qu'en\s+penses[- ]tu|que\s+penses[- ]tu|qu'est[- ]ce\s+que\s+tu\s+penses|donne[- ]moi\s+(?:ton|un)\s+avis|ce\s+que\s+tu\s+en\s+penses|discutons|parlons|reflechissons|dis[- ]moi\s+ce\s+que\s+tu)\b/.test(value);
   if (!discussion) return false;
-  return !/(?:\bpuis\b|\bensuite\b|\bet\s+(?:ensuite\s+)?)(?:lance|execute|cree|ajoute|corrige|repare|modifie|supprime|deploie|demarre|developpe|implemente)\b/.test(value);
+  return !/(?:\bpuis\b|\bensuite\b|\bet\s+(?:ensuite\s+)?)\s*(?:lance|execute|cree|ajoute|corrige|repare|modifie|supprime|deploie|demarre|developpe|implemente)\b/.test(value);
 }
 
 /** Pleasantry or opinion request: conversation only, no tool at all. */
@@ -87,10 +89,22 @@ const ASK_CHATGPT = new RegExp(String.raw`\b(?:demande|demandes|demander|consult
 const ASK_VERB = String.raw`(?:demande[rs]?|consulte[rs]?|interroge[rs]?|sollicite[rs]?)`;
 const NO_ASK_CHATGPT = new RegExp(String.raw`\b(?:ne|n['’])\s*${ASK_VERB}\s+(?:plus\s+|jamais\s+|pas\s+)[^.!?\n]{0,30}\b${CHATGPT}\b|\b(?:ne|n['’])\s*(?:\w+\s+){0,2}pas\s+${ASK_VERB}\b[^.!?\n]{0,30}\b${CHATGPT}\b|\bsans\b[^.!?\n]{0,15}\b${ASK_VERB}\b[^.!?\n]{0,30}\b${CHATGPT}\b`, 'i');
 
+// An explicit veto may contain an adverb, a subordinate prohibition, or
+// a negative quantifier after the named provider. Keep each veto in its
+// own bounded clause; a missed veto must never cause an external dispatch.
+const CONSULT_CLAUSE = String.raw`[^.!?;\n]`;
+const CONSULT_NEGATION = String.raw`(?:pas|plus|jamais|aucune?)`;
+const NO_ASK_CHATGPT_EXTENDED = new RegExp(
+  String.raw`\b(?:ne|n['’])\s*${ASK_VERB}\b${CONSULT_CLAUSE}{0,20}\b${CONSULT_NEGATION}\b${CONSULT_CLAUSE}{0,30}\b${CHATGPT}\b` +
+  String.raw`|\b(?:ne|n['’])\s*(?:veux|souhaite|permets|autorise)\b${CONSULT_CLAUSE}{0,20}\b${CONSULT_NEGATION}\s+que\s+tu\s+${ASK_VERB}\b${CONSULT_CLAUSE}{0,30}\b${CHATGPT}\b` +
+  String.raw`|\b(?:ne|n['’])\s*${ASK_VERB}\b${CONSULT_CLAUSE}{0,30}\b${CHATGPT}\b${CONSULT_CLAUSE}{0,20}\b${CONSULT_NEGATION}\b`,
+  'i'
+);
+
 /** The owner explicitly asks MEL to consult ChatGPT (and did not forbid it). */
 export function isExplicitChatGPTConsultRequest(text) {
   const value = String(text ?? '');
-  return ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT.test(value);
+  return ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT.test(value) && !NO_ASK_CHATGPT_EXTENDED.test(value);
 }
 
 const READ_ACTIONS = new Set(['read', 'list', 'search', 'get', 'status', 'state', 'inspect', 'audit', 'describe', 'recent', 'history', 'integrity', 'open']);

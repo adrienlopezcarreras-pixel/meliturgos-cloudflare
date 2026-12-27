@@ -11,7 +11,7 @@ const HEX32 = /^[a-f0-9]{32}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const enc = new TextEncoder();
 const fields = ['lab_id','pairing_id','device_id','source_sha','key_id'];
-const readRoutes = new Set(['/api/computer/v1/commands']);
+const readRoutes = new Set(['/api/computer/v1/commands','/api/computer/v1/lab-ready']);
 const writeRoutes = new Set(['/api/computer/v1/heartbeat','/api/computer/v1/result']);
 const controlRoute = /^\/api\/computer\/v1\/control-state\?command_id=[A-Za-z0-9._~-]{1,128}$/;
 const LIMIT = 2_097_152;

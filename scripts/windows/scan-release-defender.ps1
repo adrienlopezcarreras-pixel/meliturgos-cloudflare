@@ -143,7 +143,44 @@ function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
     return $false
 }
 
+# Defender event 1000 includes Scan Resources (Microsoft Defender Antivirus
+# event documentation). A different scan may start in the same time window.
+# Accept only one explicit file/folder resource matching this exact target.
+# Unknown forms and ambiguous/multi-resource records remain unproved.
+function Test-DefenderScanResource([string]$Resource, [string]$TargetPath, [bool]$IsDirectory) {
+    $match = [regex]::Match($Resource, '^(folder|file):(_| )?([A-Za-z]:\\[^\r\n;*?]+)\z', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $match.Success) { return $false }
+    $kind = $match.Groups[1].Value
+    if (($IsDirectory -and $kind -ine 'folder') -or (-not $IsDirectory -and $kind -ine 'file')) { return $false }
+    try {
+        $resourcePath = [IO.Path]::GetFullPath($match.Groups[3].Value)
+        $expectedPath = [IO.Path]::GetFullPath($TargetPath)
+        if ($IsDirectory) {
+            $resourcePath = $resourcePath.TrimEnd('\')
+            $expectedPath = $expectedPath.TrimEnd('\')
+        }
+        return $resourcePath.Equals($expectedPath, [StringComparison]::OrdinalIgnoreCase)
+    } catch { return $false }
+}
+
+function Find-DefenderScanStart($Events, [datetime]$StartedAt, [string]$TargetPath, [bool]$IsDirectory) {
+    $targetStarts = @()
+    foreach ($event in @($Events | Where-Object { $_.Id -eq 1000 -and $_.TimeCreated -ge $StartedAt })) {
+        $eventData = Get-EventDataMap $event
+        if (-not (Test-DefenderScanResource ([string]$eventData['Scan Resources']) $TargetPath $IsDirectory)) { continue }
+        $id = [guid]::Empty
+        if (-not [guid]::TryParse([string]$eventData['Scan ID'], [ref]$id) -or $id -eq [guid]::Empty) {
+            throw 'WINDOWS_DEFENDER_TARGET_SCAN_ID_INVALID'
+        }
+        $targetStarts += [pscustomobject]@{ event = $event; scan_id = [string]$eventData['Scan ID'] }
+    }
+    if ($targetStarts.Count -gt 1) { throw 'WINDOWS_DEFENDER_TARGET_SCAN_AMBIGUOUS' }
+    if ($targetStarts.Count -eq 1) { return $targetStarts[0] }
+    return $null
+}
+
 function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
+    $isDirectory = Test-Path -LiteralPath $TargetPath -PathType Container
     $scanStartedAt = [DateTime]::Now
     Start-MpScan -ScanType CustomScan -ScanPath $TargetPath -ErrorAction Stop | Out-Null
 
@@ -156,29 +193,28 @@ function Invoke-VerifiedDefenderScan([string]$TargetPath, [string]$Label) {
     while ([DateTime]::Now -lt $deadline) {
         $events = @(Get-DefenderScanEvents -StartTime ($scanStartedAt.AddSeconds(-2)))
 
-        if ($null -eq $scanStartRecord) {
-            $starts = @($events | Where-Object { $_.Id -eq 1000 -and $_.TimeCreated -ge $scanStartedAt } | Sort-Object TimeCreated)
-            foreach ($candidate in $starts) {
-                $candidateData = Get-EventDataMap $candidate
-                if (-not [string]::IsNullOrWhiteSpace([string]$candidateData['Scan ID'])) {
-                    $scanStartRecord = $candidate
-                    $scanId = [string]$candidateData['Scan ID']
-                    break
-                }
+        $match = Find-DefenderScanStart $events $scanStartedAt $TargetPath $isDirectory
+        if ($null -ne $match) {
+            if ($null -ne $scanStartRecord -and $scanStartRecord.RecordId -ne $match.event.RecordId) {
+                throw "WINDOWS_DEFENDER_TARGET_SCAN_CHANGED:$Label"
             }
+            $scanStartRecord = $match.event
+            $scanId = $match.scan_id
         }
 
         if ($scanId) {
             $related = @()
             foreach ($event in $events) {
-                if ($event.Id -notin @(1001,1002)) { continue }
+                if ($event.Id -notin @(1001,1002) -or $event.RecordId -le $scanStartRecord.RecordId -or
+                    $event.TimeCreated -lt $scanStartRecord.TimeCreated) { continue }
                 $eventData = Get-EventDataMap $event
                 if ([string]$eventData['Scan ID'] -eq $scanId) { $related += $event }
             }
             $related = @($related | Sort-Object TimeCreated)
             $cancelled = @($related | Where-Object { $_.Id -eq 1002 } | Select-Object -First 1)
             if ($cancelled.Count -gt 0) { throw "WINDOWS_DEFENDER_SCAN_CANCELLED:$Label" }
-            $completed = @($related | Where-Object { $_.Id -eq 1001 } | Select-Object -First 1)
+            $completed = @($related | Where-Object { $_.Id -eq 1001 })
+            if ($completed.Count -gt 1) { throw "WINDOWS_DEFENDER_TARGET_SCAN_COMPLETION_AMBIGUOUS:$Label" }
             if ($completed.Count -gt 0) {
                 $scanEndRecord = $completed[0]
                 $scanResult = 'COMPLETED'

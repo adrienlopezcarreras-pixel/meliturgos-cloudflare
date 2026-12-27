@@ -118,3 +118,99 @@ test('the verified post-action readback XP remains deduplicated and valid',async
   assert.equal(validateAgentExperience(lesson[0]).ok,true);
   assert.equal(lesson[0].validated,true);
 });
+
+test('failed or partial observation disarms desktop and mobile start without relabelling a stop as resume', async()=>{
+  const html=await(await onRequestGet()).text();
+  const start=html.indexOf('function isReleaseAutonomyPause(');
+  const end=html.indexOf('function runtimeConfigurationText(',start);
+  const {runInNewContext}=await import('node:vm');
+  const nodes=new Map();
+  const qs=id=>{
+    if(!nodes.has(id))nodes.set(id,{textContent:'',disabled:false,className:'',
+      previousElementSibling:{textContent:''},classList:{toggle(){}}});
+    return nodes.get(id);
+  };
+  const render=runInNewContext(html.slice(start,end)+'\nrenderAutonomy',{
+    qs,document:{querySelector:()=>null},
+  });
+  const starts=['#melFullCycle','#mobileStartCycle'],stops=['#melFullStop','#mobilePauseAutonomy'];
+  render({control:{paused:false}});
+  for(const id of starts)assert.equal(qs(id).disabled,false);
+  for(const snapshot of [{ok:false},{control:{paused:false},ok:false},{control:{}}]){
+    render(snapshot);
+    for(const id of starts)assert.equal(qs(id).disabled,true);
+    for(const id of stops){
+      assert.equal(qs(id).disabled,false);
+      assert.equal(qs(id).textContent,'Mettre MEL en pause');
+    }
+    assert.equal(qs('#autonomyBadge').textContent,'NON CONFIRMÉ');
+  }
+  render({control:{paused:true,source:'release-predeploy-binder',reason:'predeploy-release-safety'}});
+  render({ok:false});
+  for(const id of stops)assert.equal(qs(id).disabled,true);
+  for(const id of starts)assert.equal(qs(id).disabled,true);
+});
+
+test('owner intent rechecks the full snapshot, never reverses intent, and a stop supersedes a pending start read',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const a=source.indexOf('let ownerAutonomyIntentEpoch='),b=source.indexOf('if(mobilePause)mobilePause.onclick=',a);
+  let snapshot=null,read=async()=>snapshot;
+  const calls=[],feedback={};
+  const request=runInNewContext(source.slice(a,b)+'\nrequestOwnerAutonomy',{
+    autonomyControl:{paused:false},pendingAutonomyActions:new Set(),isReleaseAutonomyPause:c=>c.reason==='predeploy-release-safety',
+    reloadAutonomyAfterAction:()=>read(),autonomyAction:async(...args)=>{calls.push(args)},
+  });
+  for(const invalid of [null,{paused:false},{control:{paused:false},ok:false},{control:{paused:true}}]){
+    snapshot=invalid;
+    await request({},'cycle',feedback);
+  }
+  assert.equal(calls.length,0);
+  snapshot={control:{paused:false}};
+  await request({},'cycle',feedback);
+  assert.equal(calls[0][1],'/api/gen2/autonomy/tick');
+  await request({},'resume',feedback);
+  snapshot={control:{paused:true,reason:'predeploy-release-safety'}};
+  await request({},'resume',feedback);
+  assert.equal(calls.length,1);
+  snapshot={control:{paused:true}};
+  await request({},'resume',feedback);
+  assert.equal(calls[1][1],'/api/gen2/autonomy/resume');
+  let finish;
+  read=()=>new Promise(resolve=>{finish=resolve});
+  const pending=request({},'cycle',feedback);
+  await request({},'pause',feedback,'owner-control-center-pause');
+  finish({control:{paused:false}});
+  await pending;
+  assert.equal(calls.length,3);
+  assert.equal(calls[2][1],'/api/gen2/autonomy/pause');
+});
+
+test('full-state reader never authorizes a fallback and displays the loss of both reads explicitly',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const a=source.indexOf('let autonomyRefreshFlight=null;'),b=source.indexOf('function autonomyCycleFeedback(',a);
+  assert.ok(a>=0&&b>a);
+  const note={textContent:'',dataset:{}},rendered=[],read=[];
+  let response=async()=>{throw Error('network unavailable')};
+  const load=runInNewContext(source.slice(a,b)+'\n({loadAutonomy,reloadAutonomyAfterAction})',{
+    qs:()=>note,refreshPcMode:()=>{},jfetch:async(url)=>{read.push(url);return response(url)},
+    renderAutonomy:data=>rendered.push(data),autonomyReasonText:x=>x,
+    runtimeConfigurationText:()=> 'configuration',showCoreMessages:()=>{},melSyncMaxActivity:()=>{},
+    autonomyRuntimeConfiguration:null,
+  });
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.deepEqual(read,['/api/gen2/autonomy/state','/api/gen2/autonomy/control']);
+  assert.equal(note.dataset.observation,'unavailable');
+  assert.equal(note.textContent,'État autonomie indisponible : aucune lecture confirmée.');
+  response=async url=>url.endsWith('/state')?{ok:false,control:{paused:false,max_autonomy:true}}:{ok:true,paused:false,max_autonomy:true};
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.equal(note.dataset.observation,'partial');
+  assert.equal(rendered.at(-1).ok,false);
+  assert.match(note.textContent,/démarrage non autorisé/);
+  response=async url=>url.endsWith('/state')?{ok:true,control:{paused:false}}:{ok:true,control:{paused:false,max_autonomy:true}};
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.equal(note.dataset.observation,'unavailable');
+  const full={ok:true,control:{paused:false,max_autonomy:false},runtime_configuration:{}};
+  response=async()=>full;
+  assert.equal(await load.reloadAutonomyAfterAction(),full);
+  assert.equal(note.dataset.observation,'confirmed');
+});

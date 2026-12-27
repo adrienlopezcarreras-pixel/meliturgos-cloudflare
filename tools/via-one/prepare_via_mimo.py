@@ -5,8 +5,8 @@ Never signs, compiles, installs, runs or changes the live application.
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
-import shutil
 
 MODEL = 'mimo-v2.6:9b-q4_K_M'
 SOURCE = 'VIA.6012.signed-engine.review.cs'
@@ -99,23 +99,44 @@ def transform(cs_bytes, html_bytes):
     cs = replace(cs, OLD_ID, component_id, 2)
     return cs.encode('utf-8'), html.encode('utf-8'), component_id
 
-def prepare(inputs, output):
+def prepare(inputs, output, *, expected_input_proof_sha256):
     if output.exists(): raise ValueError('Output already exists')
-    proof = json.loads((inputs/'input-proof.json').read_text())
+    if not isinstance(expected_input_proof_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_input_proof_sha256):
+        raise ValueError('Independent input proof SHA-256 required')
+    proof_path = inputs/'input-proof.json'
+    if proof_path.is_symlink() or not proof_path.is_file():
+        raise ValueError('Input proof is not a regular file')
+    # The caller must receive the pin independently of the input directory.
+    # Check and parse the same bytes; never re-read a mutable manifest.
+    proof_bytes = proof_path.read_bytes()
+    if sha(proof_bytes) != expected_input_proof_sha256:
+        raise ValueError('Independent input proof SHA-256 mismatch')
+    proof = json.loads(proof_bytes)
     resources = inputs/'resources'
-    actual = { 'via.'+p.name: sha(p.read_bytes()) for p in resources.iterdir() if p.is_file() and not p.is_symlink() }
-    if len(actual)!=33 or actual!=proof['resources'] or actual['via.MEL-Computer-Companion.ps1']!=ENGINE_SHA or proof['source_sha256']!=SOURCE_SHA:
+    if resources.is_symlink() or not resources.is_dir():
         raise ValueError('Resource inventory mismatch')
-    cs, html, build = transform((inputs/SOURCE).read_bytes(), (resources/'VIA-ONE.html').read_bytes())
+    entries = list(resources.iterdir())
+    if len(entries)!=33 or any(p.is_symlink() or not p.is_file() for p in entries):
+        raise ValueError('Resource inventory mismatch')
+    # Publish only the same bytes whose hashes were checked. Never copy a
+    # mutable directory tree again after verification.
+    snapshot = {p.name: p.read_bytes() for p in entries}
+    actual = {'via.'+name: sha(data) for name,data in snapshot.items()}
+    if actual!=proof['resources'] or actual.get('via.MEL-Computer-Companion.ps1')!=ENGINE_SHA or proof['source_sha256']!=SOURCE_SHA:
+        raise ValueError('Resource inventory mismatch')
+    cs, html, build = transform((inputs/SOURCE).read_bytes(), snapshot['VIA-ONE.html'])
     output.mkdir(parents=True)
-    shutil.copytree(resources,output/'resources')
+    (output/'resources').mkdir()
+    for name,data in snapshot.items():
+        (output/'resources'/name).write_bytes(data)
     (output/'resources'/'VIA-ONE.html').write_bytes(html)
     (output/'VIA.6013.mimo.review.cs').write_bytes(cs)
-    manifest={'baseline_source_sha256':SOURCE_SHA,'source_sha256':sha(cs),'engine_sha256':ENGINE_SHA,'component_id':build,'resources':dict(actual, **{'via.VIA-ONE.html':sha(html)}),'host_compiled':False,'host_signed':False,'release_approved':False,'installed':False,'model':MODEL}
+    manifest={'baseline_input_proof_sha256':expected_input_proof_sha256,'baseline_source_sha256':SOURCE_SHA,'source_sha256':sha(cs),'engine_sha256':ENGINE_SHA,'component_id':build,'resources':dict(actual, **{'via.VIA-ONE.html':sha(html)}),'host_compiled':False,'host_signed':False,'release_approved':False,'installed':False,'model':MODEL}
     (output/'input-proof.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return manifest
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inputs',type=Path);parser.add_argument('output',type=Path)
-    args=parser.parse_args();print(json.dumps(prepare(args.inputs,args.output),indent=2))
+    parser.add_argument('--expected-input-proof-sha256', required=True, help='Independent SHA-256 of exact baseline input-proof.json bytes')
+    args=parser.parse_args();print(json.dumps(prepare(args.inputs,args.output,expected_input_proof_sha256=args.expected_input_proof_sha256),indent=2))

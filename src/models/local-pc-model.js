@@ -89,10 +89,15 @@ function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
     const outputs = JSON.parse(receipt)?.outputs;
     if (!Array.isArray(outputs) || outputs.length !== 1) return invalid;
     const [output] = outputs;
+    if (output?.ok === false || output?.timed_out === true)
+      return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
+    if (output?.action !== undefined && output.action !== 'system.exec') return invalid;
+    if (pinCoder && output?.exit_code === undefined) return invalid;
     if (output.exit_code !== undefined && output.exit_code !== 0)
       return { ok:false, code:'LOCAL_MODEL_PROCESS_FAILED' };
     if (output.stdout_truncated === true) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
     const out = JSON.parse(output.stdout.trim());
+    if (pinCoder && out?.action !== 'local.model.chat') return invalid;
     if(pinCoder && out?.model!==LOCAL_PC_CODER_MODEL)return {ok:false,code:'LOCAL_CODE_MODEL_MISMATCH'};
     if (typeof out?.text_b64 !== 'string'
         || (out.action !== undefined && out.action !== 'local.model.chat')
@@ -102,13 +107,14 @@ function decodeLocalAnswer(receipt, model, interactive, pinCoder) {
         || (out.done_reason != null && typeof out.done_reason !== 'string')
         || out.error) return invalid;
     const reason = String(out.done_reason || '').trim().toLowerCase();
+    if (pinCoder && (out.done !== true || !reason)) return invalid;
     // Older background receipts supply only eval_count. A hit on num_predict
     // without an explicit stop must not certify an unfinished patch.
     const truncated = isTruncationFinishReason(reason) || (!reason && out.eval_count >= LOCAL_PREDICT);
     if (reason && reason !== 'stop' && !truncated) return invalid;
     const text = visibleLocalAnswer(fromBase64Utf8(out.text_b64));
     if (!text) return { ok:false, code:'LOCAL_MODEL_EMPTY' };
-    if (truncated && !interactive) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
+    if (truncated && (!interactive || pinCoder)) return { ok:false, code:'LOCAL_MODEL_OUTPUT_TRUNCATED' };
     return { ok:true, text, model:'pc:' + (out.model || model), ...(truncated ? {truncated:true} : {}) };
   } catch { return invalid; }
 }
@@ -144,6 +150,13 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
   if(pinCoder&&model!==LOCAL_PC_CODER_MODEL)throw new Error('LOCAL_CODE_MODEL_MISMATCH');
   const timeoutMs = !interactive ? TIMEOUT_MS : localOnly ? LOCAL_ONLY_CHAT_MS : CHAT_TIMEOUT_MS;
   if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error('LOCAL_MODEL_INVALID');
+  // A loopback Ollama daemon may itself relay to cloud. The pinned Code
+  // path requires the same explicit boolean status as the isolated Lab.
+  // Reserve two bounded status checks inside the existing command window.
+  const localOnlyCodeProbe = [
+    "$localStatus=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/status' -Method Get -TimeoutSec 3 -MaximumRedirection 0",
+    "if(($localStatus.cloud.disabled -isnot [bool]) -or (-not $localStatus.cloud.disabled)){throw 'LOCAL_CODE_CLOUD_DISABLED_UNCONFIRMED'}",
+  ];
   const encode = compact => {
     const payload = toBase64Utf8(JSON.stringify({
       model,
@@ -162,9 +175,11 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
       "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\" + ('local-model.txt') + "'",
       "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
       ]),
-      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10),
+      ...(pinCoder ? localOnlyCodeProbe : []),
+      "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec " + (timeoutMs / 1000 - 10) + (pinCoder ? " -MaximumRedirection 0" : ""),
+      ...(pinCoder ? localOnlyCodeProbe : []),
       "$t=[string]$r.message.content",
-      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
+      "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count" + (pinCoder ? ";done=$r.done;done_reason=[string]$r.done_reason" : interactive ? ";done_reason=[string]$r.done_reason" : "") + "}|ConvertTo-Json -Compress",
     ].join('\n');
   };
   let command = '';
@@ -236,7 +251,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
   if (interactive && deadline > deadlineAt) return { ok:false, code:'LOCAL_WINDOW_TOO_SHORT' };
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
     permission_owner_id: owner, permission_grant_id: grant.grant_id,
-    steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
+    steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true, ...(pinCoder ? {require_success_exit:true} : {}) } }] };
   // Atomic creation fence: revoke, STOP, opt-out or stale heartbeat between
   // the grant lookup and enqueue must leave no orphan command.
   try {
@@ -272,6 +287,30 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
     }
     if (!row || row.status === 'PENDING' || row.status === 'RUNNING') continue;
     if (row.status !== 'SUCCEEDED') return { ok: false, code: row.error_code || 'LOCAL_MODEL_FAILED' };
+    if (pinCoder) {
+      // A completed device receipt is historical evidence, not ongoing consent.
+      // Re-read the exact grant and local controls before consuming a Code result.
+      // Do not change the terminal receipt: STOP/revocation fences consumption only.
+      let consent;
+      try {
+        consent = await db.prepare(`SELECT 1 AS terminal_consent, pg.expires_at AS terminal_consent_expires_at
+          FROM computer_devices d JOIN permission_grants pg ON pg.device_id=d.id AND pg.resource=d.id
+          WHERE d.id=? AND d.platform='windows' AND d.halted=0
+          AND json_type(d.metadata,'$.remote_access_enabled')='true'
+          AND json_type(d.metadata,'$.local_compute_enabled')='true'
+          AND EXISTS (SELECT 1 FROM json_each(d.allowed_apps) WHERE value='powershell' AND type='text')
+          AND pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell'
+          AND pg.status='ACTIVE' AND pg.expires_at>?`)
+          .bind(device.id, grant.grant_id, owner, now()).first();
+      } catch {
+        if (now() >= deadline) break;
+        return { ok:false, code:'LOCAL_CODE_TERMINAL_CONSENT_UNAVAILABLE' };
+      }
+      if (now() >= deadline) break;
+      if (consent?.terminal_consent !== 1 || !Number.isSafeInteger(consent.terminal_consent_expires_at) ||
+          consent.terminal_consent_expires_at <= now())
+        return { ok:false, code:'LOCAL_CODE_TERMINAL_CONSENT_CHANGED' };
+    }
     return decodeLocalAnswer(row.result_json, model, interactive, pinCoder);
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')").bind(now(), 'LOCAL_MODEL_TIMEOUT', id).run().catch(() => {});

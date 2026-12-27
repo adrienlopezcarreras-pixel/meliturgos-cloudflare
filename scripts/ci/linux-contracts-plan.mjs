@@ -1362,6 +1362,8 @@ export function pathMatches(pattern,path) {
  return new RegExp('^'+re+'$').test(path);
 }
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
+export const labMissionDraftExactPaths=['scripts/max3-lab-mission-draft.mjs','tests/max3-lab-mission-draft.test.mjs','scripts/max3-lab-mission-provision.mjs'];
+export const labWorkerInventoryExactPaths=['scripts/max3-lab-worker-inventory.mjs','tests/max3-lab-worker-inventory.test.mjs'];
 export const max2InventoryExactPaths=['scripts/read-max2-ollama-inventory.mjs','tests/max2-ollama-inventory.test.mjs'];
 export const ownerReviewExactPaths = ['scripts/companion-historical-owner-review.mjs','tests/companion-historical-owner-review.test.mjs'];
 export const bridgeExactPaths = ["src/dev/dev-bridge.js","src/dev/exact-candidate-snapshot.js","tests/exact-candidate-snapshot.test.mjs","tests/integration/dev-bridge.test.mjs"];
@@ -1370,6 +1372,10 @@ const bridgeExactSyntax = ['src/dev/dev-bridge.js','src/dev/exact-candidate-snap
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const labDraftExact=changed.some(p=>labMissionDraftExactPaths.includes(p));
+ if(!manual&&labDraftExact&&changed.every(p=>labMissionDraftExactPaths.includes(p)))return {families:['exact-max3-lab-mission-draft'],tests:[labMissionDraftExactPaths[1]],zeroCostTests:[],syntax:[labMissionDraftExactPaths[0],labMissionDraftExactPaths[2]],routingTests:[],install:true,ignoreScripts:true,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const labInventoryExact=changed.some(p=>labWorkerInventoryExactPaths.includes(p));
+ if(!manual&&labInventoryExact&&changed.every(p=>labWorkerInventoryExactPaths.includes(p)))return {families:['exact-max3-lab-worker-inventory'],tests:[labWorkerInventoryExactPaths[1]],zeroCostTests:[],syntax:[labWorkerInventoryExactPaths[0]],routingTests:[],install:true,ignoreScripts:true,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const inventoryExact=changed.some(p=>max2InventoryExactPaths.includes(p));
  if(!manual&&inventoryExact&&changed.every(p=>max2InventoryExactPaths.includes(p)))return {families:['exact-max2-local-inventory'],tests:[max2InventoryExactPaths[1]],zeroCostTests:[],syntax:[max2InventoryExactPaths[0]],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const ownerReviewExact=changed.some(p=>ownerReviewExactPaths.includes(p));
@@ -1437,6 +1443,8 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  if(bridgeExact){for(const file of bridgeExactTests)tests.add(file);for(const file of bridgeExactSyntax)syntax.add(file);install=security=true;}
  if(ownerReviewExact||(all&&ownerReviewExactPaths.every(p=>files.includes(p)))){syntax.add(ownerReviewExactPaths[0]);tests.add(ownerReviewExactPaths[1]);}
+ if(labDraftExact||(all&&labMissionDraftExactPaths.every(p=>files.includes(p)))){syntax.add(labMissionDraftExactPaths[0]);syntax.add(labMissionDraftExactPaths[2]);tests.add(labMissionDraftExactPaths[1]);install=true;}
+ if(labInventoryExact||(all&&labWorkerInventoryExactPaths.every(p=>files.includes(p)))){syntax.add(labWorkerInventoryExactPaths[0]);tests.add(labWorkerInventoryExactPaths[1]);install=true;}
  if(inventoryExact||(all&&max2InventoryExactPaths.every(p=>files.includes(p)))){syntax.add(max2InventoryExactPaths[0]);tests.add(max2InventoryExactPaths[1]);}
  const historicalReleasePaths=['scripts/companion-historical-fence-release-policy.mjs','tests/companion-historical-fence-release-policy.test.mjs'];
  if(changed.some(p=>historicalReleasePaths.includes(p))||(all&&historicalReleasePaths.every(p=>files.includes(p)))){
@@ -1481,7 +1489,7 @@ export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
- const linux=changed.some(p=>max2InventoryExactPaths.includes(p)||bridgeExactPaths.includes(p)||ownerReviewExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const linux=changed.some(p=>labMissionDraftExactPaths.includes(p)||labWorkerInventoryExactPaths.includes(p)||max2InventoryExactPaths.includes(p)||bridgeExactPaths.includes(p)||ownerReviewExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));

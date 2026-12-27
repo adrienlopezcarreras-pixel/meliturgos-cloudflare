@@ -1,6 +1,12 @@
 ﻿param(
   [switch]$Run,
-  [switch]$Max3Lab
+  [switch]$Max3Lab,
+  [switch]$LabValidateOnly,
+  [switch]$LabRunOnce,
+  [string]$LabBootstrapSha256,
+  [string]$LabAuthModuleSha256,
+  [string]$LabHttpModuleSha256,
+  [string]$LabProductionSid
 )
 
 function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData) {
@@ -22,7 +28,179 @@ function Test-CompanionContextConfiguration($Context, [string]$Server, [string]$
     $ComputerId.Length -le 80 -and $ComputerId -cmatch '^max3-lab-[a-z0-9-]+$')
 }
 
-if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1") {
+# Exact live consent read for both initial validation and each inference guard.
+# This file may revoke permission but cannot introduce a new device or endpoint.
+function Read-CompanionLabConsent([string]$Root,$context,[string]$DeviceId) {
+  $ErrorActionPreference='Stop'
+  # Local consent is deliberately mutable; it is NOT a source of keys,
+  # endpoints or authority. Require a small, unlinked-looking snapshot.
+  $configPath=Join-Path $Root 'computer.json'
+  $info=[IO.FileInfo]::new($configPath)
+  if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  $configLease=[IO.File]::Open($configPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($configLease.Length -lt 1 -or $configLease.Length -gt 8192) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+    $reader=[IO.StreamReader]::new($configLease,[Text.UTF8Encoding]::new($false,$true),$false,1024,$true)
+    try { $cfg=ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -ErrorAction Stop } finally { $reader.Dispose() }
+  } finally { $configLease.Dispose() }
+  $names=@('server_url','computer_id','remote_access_enabled','local_compute_enabled','local_compute_profile','local_compute_gpu_enabled')
+  if ($cfg -isnot [PSCustomObject] -or @($cfg.PSObject.Properties).Count -ne $names.Count) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+  foreach ($name in $names) { if (@($cfg.PSObject.Properties.Name) -cnotcontains $name) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' } }
+  if ($cfg.server_url -isnot [string] -or $cfg.computer_id -isnot [string] -or
+      -not (Test-CompanionContextConfiguration $context $cfg.server_url $cfg.computer_id) -or
+      $cfg.computer_id -cne $DeviceId -or
+      $cfg.remote_access_enabled -isnot [bool] -or $cfg.local_compute_enabled -isnot [bool] -or
+      $cfg.local_compute_gpu_enabled -isnot [bool] -or $cfg.local_compute_profile -isnot [string] -or
+      $cfg.local_compute_profile -cnotin @('light','balanced','performance')) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  return $cfg
+}
+
+# Deliberately load only the reviewed functions of the pinned engine script.
+# No production top-level statements, native UI bindings or background loops.
+function Invoke-CompanionLabRuntime([string]$Root,$context,$opened) {
+  $ErrorActionPreference='Stop'
+  $script:CompanionContext=$context
+  $context | Add-Member -NotePropertyName CommandBinding -NotePropertyValue $opened.CommandBinding
+  $context | Add-Member -NotePropertyName CommandKey -NotePropertyValue $opened.CommandKey
+  $context | Add-Member -NotePropertyName MimoDigest -NotePropertyValue $opened.MimoDigest
+  $Server=$context.RequiredServer
+  $ComputerId=$opened.CommandBinding.device_id
+  $ConfigPath=Join-Path $Root 'computer.json'
+  $script:ResultJournal=Join-Path $Root 'max3-lab-mimo-result.bin'
+  $script:MelExitRequested=$false
+  $script:CommandAppCleanup=$null
+  # Consent refuses before compiler, listener connection or durable intent.
+  $cfg=Read-CompanionLabConsent $Root $context $ComputerId
+  if (!$cfg.remote_access_enabled -or !$cfg.local_compute_enabled) { throw 'MAX3_LAB_STARTUP_CONSENT_REFUSED' }
+  Add-Type -AssemblyName System.Security
+  Add-Type -AssemblyName System.Net.Http
+  # Only the read-only CPU sampler is required in this process, not the
+  # production MelNative class with desktop input and control APIs.
+  Add-Type -Language CSharp -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class MelNative {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    public static long[] ReadMax2CpuCounters() {
+        long idle, kernel, user;
+        return GetSystemTimes(out idle, out kernel, out user) ? new long[] { idle, kernel, user } : null;
+    }
+}
+'@
+  $tokens=$null; $errors=$null
+  $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'MEL-Computer-Companion.ps1'),[ref]$tokens,[ref]$errors)
+  if ($errors.Count -ne 0) { throw 'MAX3_LAB_ENGINE_PARSE_REFUSED' }
+  $functions=@('Assert-CompanionLabRequest','Convert-CompanionLabResponse','Send-CompanionLabHttp','Invoke-MelJson',
+    'Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Get-LocalComputeProfile','Get-LocalGpuConsent',
+    'Assert-OllamaCloudDisabled','Get-StrictLocalOllamaJson','Get-SovereigntyLocalAiState','Invoke-OllamaWithCooperativeCancel',
+    'Read-Max2CpuCounters','Assert-Max2LightCpuSample','Assert-SovereigntyAiPreflight','Perform-SovereigntyAi',
+    'Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup','Perform-Step',
+    'Save-CommandResult','Enter-ViaExecutionCycle','Submit-CommandResult')
+  foreach ($name in $functions) {
+    $definitions=@($ast.EndBlock.Statements | Where-Object {
+      $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+    })
+    if ($definitions.Count -ne 1) { throw 'MAX3_LAB_ENGINE_FUNCTION_REFUSED' }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+  }
+  # The journaled cycle obtains an independently authenticated, exact approval
+  # before its single claim. No automatic retry or ordinary startup is possible.
+  Invoke-Max3LabJournaledMimoCycle
+  Write-Output 'MAX3_LAB_ENGINE_MISSION_RECEIPT_OK'
+}
+
+# Read-only actual-engine entry. The native job independently pins all three
+# files and provides the isolated environment. Preflight never claims work;
+# run-once is separate and cannot load a production token or tray.
+function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin,[string]$AuthPin,[string]$HttpPin,[string]$ProductionSid,[switch]$RunOnce) {
+  $ErrorActionPreference='Stop'
+  if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
+      $env:MEL_LAB_MODE -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '1' -or
+      $env:MEL_COMPANION_NO_TRAY -cne '1' -or
+      [IO.Path]::GetFileName($Root) -cne 'MEL-Max3-Lab' -or
+      $PWD.Path -ine $Root -or $env:LOCALAPPDATA -ine (Join-Path $Root 'profile\Local') -or
+      $env:APPDATA -ine (Join-Path $Root 'profile\Roaming') -or
+      $env:USERPROFILE -ine (Join-Path $Root 'profile') -or
+      $env:TEMP -ine (Join-Path $Root 'tmp') -or $env:TMP -ine $env:TEMP) {
+    throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED'
+  }
+  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    if ($identity.User.Value -ceq $ProductionSid -or
+        @($identity.Groups | ForEach-Object {$_.Value}) -contains 'S-1-5-32-544') {
+      throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED'
+    }
+  } finally { $identity.Dispose() }
+  foreach ($pin in @($BootstrapPin,$AuthPin,$HttpPin)) {
+    if ($pin -inotmatch '\A[a-f0-9]{64}\z' -or $pin -match '\A0+\z') {
+      throw 'MAX3_LAB_STARTUP_PIN_REQUIRED'
+    }
+  }
+  $leases=@();$opened=$null
+  try {
+    foreach ($inputFile in @(
+        @{Name='max3-lab-command-auth.ps1';Pin=$AuthPin;Limit=1048576},
+        @{Name='max3-lab-command-http.ps1';Pin=$HttpPin;Limit=1048576},
+        @{Name='lab-command-bootstrap-v1.json';Pin=$BootstrapPin;Limit=8192})) {
+      $path=Join-Path $Root $inputFile.Name
+      $info=[IO.FileInfo]::new($path)
+      if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+        throw 'MAX3_LAB_STARTUP_INPUT_REFUSED'
+      }
+      $lease=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      $leases+=,$lease
+      if ($lease.Length -lt 1 -or $lease.Length -gt $inputFile.Limit -or
+          (Get-FileHash -InputStream $lease -Algorithm SHA256).Hash -ine $inputFile.Pin) {
+        throw 'MAX3_LAB_STARTUP_INPUT_SHA_MISMATCH'
+      }
+    }
+    # The handles remain open during module loading and bootstrap decoding.
+    . (Join-Path $Root 'max3-lab-command-auth.ps1')
+    . (Join-Path $Root 'max3-lab-command-http.ps1')
+    $opened=Read-Max3LabCommandBootstrap ([IO.File]::ReadAllBytes((Join-Path $Root 'lab-command-bootstrap-v1.json'))) $BootstrapPin
+    if ($opened.ProductionSid -cne $ProductionSid) { throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED' }
+    $context=New-CompanionExecutionContext $true ([IO.Path]::GetDirectoryName($Root))
+    if ($context.DataDirectory -ine $Root) { throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED' }
+    $null=Read-CompanionLabConsent $Root $context $opened.CommandBinding.device_id
+    if ($RunOnce) {
+      Invoke-CompanionLabRuntime $Root $context $opened
+    } else {
+      Write-Output 'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK'
+    }
+  } finally {
+    if ($null -ne $opened) { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) }
+    foreach ($lease in $leases) { $lease.Dispose() }
+  }
+}
+
+if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or $LabRunOnce -or
+    $LabBootstrapSha256 -or $LabAuthModuleSha256 -or $LabHttpModuleSha256 -or $LabProductionSid) {
+  if ($Max3Lab -and $LabValidateOnly -and -not $Run -and -not $LabRunOnce -and $env:MEL_LAB_MODE -ceq '1') {
+    Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid
+    exit 0
+  }
+  if ($Max3Lab -and $LabRunOnce -and $Run -and -not $LabValidateOnly -and $env:MEL_LAB_MODE -ceq '1') {
+    try {
+      Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid -RunOnce
+      exit 0
+    } catch {
+      # The native job has no inherited console handles. Expose a bounded
+      # diagnostic class without printing arbitrary messages or secrets.
+      $reason=[string]$_.Exception.Message
+      if ($reason -cmatch '^MAX3_LAB_STARTUP_') { exit 21 }
+      if ($reason -cmatch '^MAX3_LAB_JOURNAL_') { exit 22 }
+      if ($reason -cmatch '^MAX3_LAB_READY_') { exit 23 }
+      if ($reason -cmatch '^MAX3_LAB_WORKER_') { exit 24 }
+      if ($reason -cmatch '^MAX3_LAB_(COMMAND|MIMO|CYCLE)_') { exit 25 }
+      if ($reason -cmatch '^MAX3_LAB_(RESULT|MISSION|RECEIPT)_') { exit 26 }
+      if ($reason -cmatch '^(SOVEREIGNTY_AI_|LOCAL_COMPUTE_|REMOTE_ACCESS_)') { exit 27 }
+      exit 29
+    }
+  }
   throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
 }
 
@@ -580,7 +758,7 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
   if (-not $script:CompanionContext.IsLaboratory -or
       $script:CompanionContext.RequiredServer -cne 'http://127.0.0.1:17693' -or
       $Server -cne 'http://127.0.0.1:17693' -or
-      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result)\z' -and
+      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result|lab-ready)\z' -and
        $Path -cnotmatch '\A/api/computer/v1/control-state\?command_id=[A-Za-z0-9._~-]{1,128}\z')) {
     throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
   }
@@ -608,7 +786,7 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
 function Convert-CompanionLabResponse([string]$Path, [string]$Content) {
   # PowerShell function output can enumerate a one-element JSON array into
   # its sole object. Check the authority envelope before parsing or returning it.
-  if ($Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
+  if ($Path -ceq '/api/computer/v1/lab-ready' -or $Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
     if ([string]::IsNullOrWhiteSpace($Content) -or
         -not $Content.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) {
       throw "MAX3_LAB_WORKER_JSON_INVALID"
@@ -4489,6 +4667,11 @@ function Get-SovereigntyLocalAiState {
 
 
 function Get-LocalComputeProfile {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_profile
+  }
   # Re-read the atomic owner config before each local inference. An outdated
   # process snapshot or remote-control permission cannot enable CPU/GPU work.
   try {
@@ -4502,6 +4685,11 @@ function Get-LocalComputeProfile {
 }
 
 function Get-LocalGpuConsent {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_gpu_enabled
+  }
   try {
     $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     return ($saved.local_compute_enabled -eq $true -and $saved.local_compute_gpu_enabled -eq $true)
@@ -5373,6 +5561,11 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
 }
 
 function Assert-LocalRemoteAccess {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
+    return
+  }
   # Never rely on a process-start snapshot: the owner may revoke access at any time.
   try {
     if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
@@ -7863,6 +8056,7 @@ function Flush-CommandResult {
   }
 }
 function Submit-CommandResult($body) {
+  if ($script:CompanionContext.IsLaboratory) { return (Submit-Max3LabMimoResult $body) }
   Save-CommandResult $body
   return Flush-CommandResult
 }

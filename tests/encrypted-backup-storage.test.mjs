@@ -45,6 +45,10 @@ function storageMocks() {
               return {success:true};
             },
             async all() {
+              if (sql === 'SELECT id, object_key, metadata_json FROM backup_objects WHERE id=?') {
+                const row = index.get(args[0]);
+                return { results: row ? [row] : [] };
+              }
               if (sql.includes('FROM backup_objects')) {
                 const limit=args[0];
                 return {results:[...index.values()].sort((a,b)=>b.created_at-a.created_at).slice(0,limit)};

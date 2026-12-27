@@ -419,8 +419,9 @@ internal sealed class CompanionLabChildJob : IDisposable
     readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
     readonly Mutex supervisorLease;
     readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
-    CompanionExecutionContext.LabImageLease engineLease, authModuleLease, httpModuleLease;
+    CompanionExecutionContext.LabImageLease engineLease, authModuleLease, httpModuleLease, bootstrapLease;
     Child engineChild;
+    bool engineValidationOnly;
     readonly object gate = new object();
     bool stopConfirmed;
 
@@ -671,14 +672,14 @@ internal sealed class CompanionLabChildJob : IDisposable
     // Keep the exact script and its ancestors pinned for the entire job,
     // not just until powershell.exe has been resumed. No policy override.
     internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256,
-        string expectedAuthModuleSha256, string expectedHttpModuleSha256)
+        string expectedAuthModuleSha256, string expectedHttpModuleSha256, string expectedBootstrapSha256, bool validateOnly = false)
     {
         lock (gate) {
             if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
             if (engineLease != null) throw new InvalidOperationException("MAX3_LAB_ENGINE_ALREADY_STARTED");
             AssertLaunchIdentity(labSid, productionSid);
             var lease = new CompanionExecutionContext.LabImageLease(context.EnginePath, expectedEngineSha256, true);
-            CompanionExecutionContext.LabImageLease auth = null, http = null;
+            CompanionExecutionContext.LabImageLease auth = null, http = null, bootstrap = null;
             try {
                 // Both independently pinned transport inputs must be immutable
                 // for the entire job, before any PowerShell starts. Never
@@ -688,19 +689,36 @@ internal sealed class CompanionLabChildJob : IDisposable
                     Path.Combine(context.DataDirectory, "max3-lab-command-auth.ps1"), expectedAuthModuleSha256, true);
                 http = new CompanionExecutionContext.LabImageLease(
                     Path.Combine(context.DataDirectory, "max3-lab-command-http.ps1"), expectedHttpModuleSha256, true);
+                // Separate immutable bootstrap, not the mutable local owner consent
+                // configuration. The digest is public; no secret in argv/env.
+                bootstrap = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "lab-command-bootstrap-v1.json"), expectedBootstrapSha256, true);
                 string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                var child = StartCore(powershell, new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
-                    "-File", context.EnginePath, "-Max3Lab" }, expectedPowerShellSha256, true);
+                var arguments = validateOnly
+                    ? new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath, "-Max3Lab",
+                        "-LabValidateOnly", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid }
+                    : new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath,
+                        "-Max3Lab", "-Run", "-LabRunOnce", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid };
+                var child = StartCore(powershell, arguments, expectedPowerShellSha256, true);
+                engineValidationOnly = validateOnly;
                 engineLease = lease;
                 authModuleLease = auth;
                 httpModuleLease = http;
+                bootstrapLease = bootstrap;
                 engineChild = child;
                 return child;
             } catch {
-                try { if (http != null) http.Dispose(); }
+                try { if (bootstrap != null) bootstrap.Dispose(); }
                 finally {
-                    try { if (auth != null) auth.Dispose(); }
-                    finally { lease.Dispose(); }
+                    try { if (http != null) http.Dispose(); }
+                    finally {
+                        try { if (auth != null) auth.Dispose(); }
+                        finally { lease.Dispose(); }
+                    }
                 }
                 throw;
             }
@@ -805,8 +823,8 @@ internal sealed class CompanionLabChildJob : IDisposable
     internal bool IsExactEngineAdmissionLive()
     {
         lock (gate) {
-            if (job.IsClosed || job.IsInvalid || stopConfirmed ||
-                engineLease == null || authModuleLease == null || httpModuleLease == null || engineChild == null) return false;
+            if (job.IsClosed || job.IsInvalid || stopConfirmed || engineValidationOnly ||
+                engineLease == null || authModuleLease == null || httpModuleLease == null || bootstrapLease == null || engineChild == null) return false;
             try {
                 AssertLaunchIdentity(labSid, productionSid);
                 return engineChild.IsLiveMember(job, labSid);
@@ -860,10 +878,13 @@ internal sealed class CompanionLabChildJob : IDisposable
             try { job.Dispose(); }
             finally {
                 try {
-                    try { if (httpModuleLease != null) { httpModuleLease.Dispose(); httpModuleLease = null; } }
+                    try { if (bootstrapLease != null) { bootstrapLease.Dispose(); bootstrapLease = null; } }
                     finally {
-                        try { if (authModuleLease != null) { authModuleLease.Dispose(); authModuleLease = null; } }
-                        finally { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
+                        try { if (httpModuleLease != null) { httpModuleLease.Dispose(); httpModuleLease = null; } }
+                        finally {
+                            try { if (authModuleLease != null) { authModuleLease.Dispose(); authModuleLease = null; } }
+                            finally { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
+                        }
                     }
                 } finally {
                     try { directoryLease.Dispose(); }
@@ -1007,6 +1028,38 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
     bool started, disposed;
     static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
     static readonly byte[] ConfirmDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0");
+    static readonly byte[] TelemetryDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-TELEMETRY-V1\0");
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeMemory { internal uint length,load; internal ulong totalPhys,availablePhys,totalPage,availablePage,totalVirtual,availableVirtual,availableExtended; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativePower { internal byte acLine,batteryFlag,batteryLifePercent,systemStatus; internal uint batteryLifeTime,batteryFullLifeTime; }
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GlobalMemoryStatusEx(ref NativeMemory status);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemPowerStatus(out NativePower status);
+    // Exact 24-byte little-endian sample, independently measured by the
+    // supervisor, not supplied by the worker or the engine's HMAC request.
+    byte[] ReadTelemetry()
+    {
+        long i1,k1,u1,i2,k2,u2;
+        if(!GetSystemTimes(out i1,out k1,out u1))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        Thread.Sleep(150);
+        if(!GetSystemTimes(out i2,out k2,out u2))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        long total=(k2-k1)+(u2-u1), idle=i2-i1;
+        if(total<=0||idle<0||idle>total||!job.IsExactEngineAdmissionLive())throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var memory=new NativeMemory{length=(uint)Marshal.SizeOf(typeof(NativeMemory))};
+        NativePower power;
+        if(!GlobalMemoryStatusEx(ref memory)||!GetSystemPowerStatus(out power)||power.acLine>1)
+            throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var sample=new byte[24];
+        Buffer.BlockCopy(BitConverter.GetBytes(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),0,sample,0,8);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)Math.Ceiling(1000d*(total-idle)/total)),0,sample,8,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(memory.availablePhys/(1024UL*1024UL)),0,sample,12,8);
+        sample[20]=power.acLine;
+        // Last 3 bytes reserved, always zero. GPU and active jobs are
+        // never attested through this frame.
+        return sample;
+    }
+
 
     [StructLayout(LayoutKind.Sequential)]
     struct SecurityAttributes { internal int length; internal IntPtr descriptor; internal int inherit; }
@@ -1105,14 +1158,20 @@ internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
         // the client receives an explicit server confirmation, and recheck
         // the exact engine before emitting it. Never rely on EPIPE as proof.
         var ack=new byte[1];
-        if(!ReadExact(ack,clock)||ack[0]!=6)throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
+        if(!ReadExact(ack,clock)||(ack[0]!=6&&ack[0]!=7))throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
         if(stopped||!job.IsExactEngineAdmissionLive())return;
-        var finalTranscript=new byte[ConfirmDomain.Length+request.Length];
-        Buffer.BlockCopy(ConfirmDomain,0,finalTranscript,0,ConfirmDomain.Length);
-        Buffer.BlockCopy(request,0,finalTranscript,ConfirmDomain.Length,request.Length);
+        byte[] sample=ack[0]==7?ReadTelemetry():new byte[0];
+        byte[] finalDomain=ack[0]==7?TelemetryDomain:ConfirmDomain;
+        var finalTranscript=new byte[finalDomain.Length+request.Length+sample.Length];
+        Buffer.BlockCopy(finalDomain,0,finalTranscript,0,finalDomain.Length);
+        Buffer.BlockCopy(request,0,finalTranscript,finalDomain.Length,request.Length);
+        Buffer.BlockCopy(sample,0,finalTranscript,finalDomain.Length+request.Length,sample.Length);
         byte[] confirmation=signer.SignData(finalTranscript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         if(confirmation.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
-        var confirmed=pipe.BeginWrite(confirmation,0,confirmation.Length,null,null);
+        byte[] frame=new byte[sample.Length+confirmation.Length];
+        Buffer.BlockCopy(sample,0,frame,0,sample.Length);
+        Buffer.BlockCopy(confirmation,0,frame,sample.Length,confirmation.Length);
+        var confirmed=pipe.BeginWrite(frame,0,frame.Length,null,null);
         if(!WaitBound(confirmed,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CONFIRM_TIMEOUT");
         pipe.EndWrite(confirmed);
         // Wait for the peer to consume the final frame and close. A normal
@@ -4809,6 +4868,68 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // Read-only actual engine preflight under the dedicated non-admin SID.
+        // Every digest must be supplied by the operator's independent release
+        // inventory. This entry cannot advertise native command admission,
+        // start a listener, or fall through to ordinary Companion startup.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 8 || !String.Equals(args[0], "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2]))
+                using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7], true)) {
+                    if (!engine.WaitForExit(45000)) {
+                        job.StopAndConfirm();
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_TIMEOUT");
+                    }
+                    if (engine.ExitCode() != 0 || job.IsExactEngineAdmissionLive())
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED");
+                    job.StopAndConfirm();
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_OK");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
+        // A distinct, one-shot laboratory entry, never regular startup.
+        // The worker still requires an independently signed exact mission
+        // approval. A live child or pipe alone cannot authorize a command.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 10 || !String.Equals(args[0], "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2])) {
+                    job.AssertAdmissionPeer(args[9]);
+                    if (args[8].Length != 64 || !args[8].All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) ||
+                        args[8].All(c => c == '0')) throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_SCOPE_INVALID");
+                    using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7]))
+                    using (var supervisor = new CompanionLabNativeSupervisor(job, args[8], args[9], 180000)) {
+                        supervisor.Start();
+                        if (!engine.WaitForExit(185000)) {
+                            supervisor.StopAndConfirm();
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_TIMEOUT");
+                        }
+                        uint result = engine.ExitCode();
+                        supervisor.StopAndConfirm();
+                        if (result != 0 || !supervisor.StopConfirmed || job.IsExactEngineAdmissionLive())
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_REFUSED");
+                    }
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_MISSION_EXIT_CONFIRMED");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_MISSION_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
         // Reserved read-only storage check. Even invalid arguments exit here;
         // never fall through to startup, configuration loading or provisioning.
         if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)))

@@ -32,7 +32,8 @@ function New-StorageFixtureAcl([bool]$isWork) {
 function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string]$decision) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
   $psi.FileName=(Join-Path $base 'node.exe')
-  $psi.Arguments=('"'+(Join-Path $base 'tests/windows/companion-native-admission-worker.mjs')+'" "'+(Join-Path $work 'native-admission-public.json')+'" '+$decision)
+  $publicRecord=if($decision -ceq 'engine') {'native-actual-engine-public.json'} else {'native-admission-public.json'}
+  $psi.Arguments=('"'+(Join-Path $base 'tests/windows/companion-native-admission-worker.mjs')+'" "'+(Join-Path $work $publicRecord)+'" '+$decision)
   $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
   $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
   $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
@@ -42,18 +43,67 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
     $probe=[Diagnostics.Process]::Start($psi)
     Write-Output ('MAX3_NATIVE_ADMISSION_PROFILE_START_MS '+$decision+' '+$profileClock.ElapsedMilliseconds)
     $outTask=$probe.StandardOutput.ReadToEndAsync();$errTask=$probe.StandardError.ReadToEndAsync()
-    if (-not $probe.WaitForExit(8000)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
+    $peerTimeout=if($decision -ceq 'engine'){220000}else{12000}
+    if (-not $probe.WaitForExit($peerTimeout)) { $probe.Kill();$probe.WaitForExit();throw 'MAX3_NATIVE_ADMISSION_PEER_TIMEOUT' }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
-    $marker=if ($decision -ceq 'admitted') {'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK'} else {'MAX3_NATIVE_ADMISSION_PEER_REFUSED'}
+    $marker=if ($decision -ceq 'admitted') {'MAX3_NATIVE_ADMISSION_REAL_WORKER_OK'} elseif($decision -ceq 'engine'){'MAX3_NATIVE_ACTUAL_ENGINE_WORKER_RECEIPT_OK'} else {'MAX3_NATIVE_ADMISSION_PEER_REFUSED'}
     if ($probe.ExitCode -ne 0 -or $stdout -notmatch ('(?m)^'+$marker+'\s*$')) {
       throw ('MAX3_NATIVE_ADMISSION_PEER_FAILED '+$decision+' '+$stderr.Substring(0,[Math]::Min(1200,$stderr.Length)))
     }
     if ($decision -ceq 'admitted') {
       if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK\s*$') {throw 'MAX3_NATIVE_COMMAND_RECEIPT_MISSING'}
       Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_PERSISTENT_COMMAND_DB_OK\s*$') {throw 'MAX3_NATIVE_COMMAND_DB_RESTART_MISSING'}
+      Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_PERSISTENT_COMMAND_DB_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK\s*$') {throw 'MAX3_NATIVE_OWNER_APPROVAL_MISSING'}
+      Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK\s*$') {throw 'MAX3_NATIVE_WORKER_DATABASE_RECEIPT_MISSING'}
+      Write-Output 'MAX3_NATIVE_WORKER_DATABASE_RECEIPT_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_OK\s*$') {throw 'MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_MISSING'}
+      Write-Output 'MAX3_NATIVE_SIGNED_TELEMETRY_REFRESH_OK'
     }
     Write-Output $marker
   } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }
+}
+# Three separate standard-account processes perform an actual RSA-OAEP /
+# DPAPI enrollment. Only public records/ciphertexts pass through the runner.
+function Invoke-CommandEnrollmentPhase([string]$phase,$account,[Security.SecureString]$password,[string]$runId,[string]$marker) {
+  $psi=[Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+  $psi.Arguments=('-NoLogo -NoProfile -NonInteractive -File "{0}" -Phase {1} -LabSid {2} -WorkerSid {3} -ProductionSid {4} -RunId {5}' -f
+    (Join-Path $base 'companion-command-enrollment-fixture.ps1'),$phase,$lab.SID.Value,$worker.SID.Value,$foreign.SID.Value,$runId)
+  $psi.UserName=$account.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$password;$psi.LoadUserProfile=$true
+  $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+  $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+  $child=$null
+  try{
+    $child=[Diagnostics.Process]::Start($psi)
+    $outTask=$child.StandardOutput.ReadToEndAsync();$errTask=$child.StandardError.ReadToEndAsync()
+    if(!$child.WaitForExit(60000)){$child.Kill();$child.WaitForExit();throw 'MAX3_NATIVE_ENROLLMENT_PHASE_TIMEOUT'}
+    $output=$outTask.GetAwaiter().GetResult();$errorText=$errTask.GetAwaiter().GetResult()
+    if($child.ExitCode -ne 0){throw ('MAX3_NATIVE_ENROLLMENT_PHASE_FAILED '+$phase+' '+$errorText.Substring(0,[Math]::Min(1500,$errorText.Length)))}
+    $record=ConvertFrom-Json -InputObject $output -ErrorAction Stop
+    if($record.marker -cne $marker){throw 'MAX3_NATIVE_ENROLLMENT_PHASE_MARKER_MISSING'}
+    return $record
+  }finally{if($null -ne $child){if(!$child.HasExited){$child.Kill();$child.WaitForExit()};$child.Dispose()}}
+}
+function Invoke-CommandEnrollmentFixture {
+  foreach($relative in @('scripts/max3-lab-command-auth.ps1','scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-credential-store.cs',
+      'tests/windows/companion-command-enrollment-fixture.ps1')){
+    [IO.File]::Copy((Resolve-Path -LiteralPath $relative).ProviderPath,(Join-Path $base ([IO.Path]::GetFileName($relative))),$false)
+  }
+  $runId=[Guid]::NewGuid().ToString('N')
+  $invite=Invoke-CommandEnrollmentPhase 'Invite' $worker $workerPassword $runId 'MAX3_NATIVE_ENROLLMENT_INVITE_OK'
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_INVITE_OK'
+  $handoff=Join-Path $base 'enrollment-record.json'
+  [IO.File]::WriteAllText($handoff,(ConvertTo-Json -InputObject $invite -Compress),[Text.UTF8Encoding]::new($false))
+  $envelope=Invoke-CommandEnrollmentPhase 'Lab' $lab $labPassword $runId 'MAX3_NATIVE_ENROLLMENT_LAB_OK'
+  if($envelope.invite_pin -cne $invite.invite_pin){throw 'MAX3_NATIVE_ENROLLMENT_INVITE_CHANGED'}
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_LAB_OK'
+  [IO.File]::WriteAllText($handoff,(ConvertTo-Json -InputObject $envelope -Compress),[Text.UTF8Encoding]::new($false))
+  $receipt=Invoke-CommandEnrollmentPhase 'Worker' $worker $workerPassword $runId 'MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'
+  if($receipt.transport_pin -cne $envelope.transport_pin){throw 'MAX3_NATIVE_ENROLLMENT_PIN_MISMATCH'}
+  Write-Output 'MAX3_NATIVE_ENROLLMENT_CROSS_ACCOUNT_OK'
 }
 function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$password,[string]$marker) {
   $psi=[Diagnostics.ProcessStartInfo]::new()
@@ -73,7 +123,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
     # retain their original bounds.
     $timeout=30000
     if ($phase -ceq 'child-job') {
-      $timeout=150000
+      $timeout=210000
       $clock=[Diagnostics.Stopwatch]::StartNew()
       while (-not [IO.File]::Exists((Join-Path $work 'native-admission-public.json')) -and -not $process.HasExited -and $clock.ElapsedMilliseconds -lt 100000) {
         Start-Sleep -Milliseconds 100
@@ -104,6 +154,17 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       Write-Output ('MAX3_NATIVE_ADMISSION_PEERS_ELAPSED_MS '+$peerClock.ElapsedMilliseconds)
       if ($process.HasExited) { throw 'MAX3_NATIVE_ADMISSION_FIXTURE_EXITED_BEFORE_RECEIPT' }
       [IO.File]::WriteAllText((Join-Path $work 'native-admission-worker-done.txt'),'worker-verified-by-hosted-runner')
+      # Warm the already qualified worker identity before the native engine
+      # starts its fixed readiness window; worker waits for the public CNG record.
+      try { Invoke-AdmissionProbe $worker $workerPassword 'engine' } catch {
+        if ($process.WaitForExit(5000)) {
+          $nativeError=$errTask.GetAwaiter().GetResult()
+          $nativeOut=$outTask.GetAwaiter().GetResult()
+          foreach($m in [Regex]::Matches($nativeOut,'(?m)^(?:MAX3_NATIVE_[A-Z0-9_]+|COMPANION_LAB_[A-Z0-9_]+)\s*$')){Write-Output $m.Value.Trim()}
+          Write-Output ('MAX3_NATIVE_ACTUAL_ENGINE_SUPERVISOR_ERROR '+$nativeError.Substring(0,[Math]::Min(1500,$nativeError.Length)))
+        }
+        throw
+      }
     }
     if (-not $process.WaitForExit($timeout)) { $process.Kill();$process.WaitForExit();throw ('MAX3_NATIVE_STORAGE_PROCESS_TIMEOUT '+$phase) }
     $stdout=$outTask.GetAwaiter().GetResult();$stderr=$errTask.GetAwaiter().GetResult()
@@ -115,7 +176,7 @@ function Invoke-StorageFixture([string]$phase,$account,[Security.SecureString]$p
       throw ('MAX3_NATIVE_STORAGE_CHILD_FAILED '+$phase+' '+$stderr.Substring(0,[Math]::Min(1500,$stderr.Length)))
     }
     if ($phase -ceq 'child-job') {
-      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK','MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK','MAX3_NATIVE_SUPERVISOR_EXIT_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_DEADLINE_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK','MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK','MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK','MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK','MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
+      foreach ($required in @('COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK','MAX3_NATIVE_CHILD_IMPERSONATION_REFUSED','MAX3_NATIVE_STORAGE_IMPERSONATED_ADMISSION_REFUSED','MAX3_NATIVE_CHILD_PROFILE_ENVIRONMENT_OK','MAX3_NATIVE_CHILD_WORKING_DIRECTORY_LEASE_OK','MAX3_NATIVE_POWERSHELL51_CONTEXT_OK','MAX3_NATIVE_ENGINE_ADMISSION_LIFETIME_OK','MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK','MAX3_NATIVE_SUPERVISOR_EXIT_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_DEADLINE_OK','MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK','MAX3_NATIVE_SUPERVISOR_EXCLUSIVE_LEASE_OK','MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK','MAX3_NATIVE_POWERSHELL_TRANSPORT_LEASE_OK','MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK','MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK','MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK','MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK','MAX3_NATIVE_JOB_DIRECTORY_LIFETIME_OK','MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED','COMPANION_LAB_CHILD_JOB_FIXTURE_OK')) {
         if ($stdout -notmatch ('(?m)^'+[Regex]::Escape($required)+'\s*$')) { throw ('MAX3_NATIVE_CHILD_MARKER_MISSING '+$required) }
         Write-Output $required
       }
@@ -162,6 +223,13 @@ try {
   }
   [IO.File]::WriteAllText((Join-Path $base 'package.json'),'{"type":"module"}')
   Write-Output 'MAX3_NATIVE_ADMISSION_JS_STAGED'
+  $actualEngine=Join-Path $base 'engine-preflight'
+  $null=[IO.Directory]::CreateDirectory($actualEngine)
+  foreach ($relative in @('assets/MEL-Computer-Companion.ps1','scripts/max3-lab-command-auth.ps1','scripts/max3-lab-command-http.ps1')) {
+    $source=(Resolve-Path -LiteralPath $relative).ProviderPath
+    [IO.File]::Copy($source,(Join-Path $actualEngine ([IO.Path]::GetFileName($relative))),$false)
+  }
+
   $privilegedOutput=& $exe --native-storage-privileged-check $runner.Value $lab.SID.Value $work
   if ($LASTEXITCODE -ne 0 -or ($privilegedOutput -join "`n") -notmatch '(?m)^MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_REFUSED\s*$') {
     throw 'MAX3_NATIVE_CHILD_PRIVILEGED_TOKEN_NOT_REFUSED'
@@ -171,6 +239,7 @@ try {
     throw 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_MISSING'
   }
   Write-Output 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED'
+  Invoke-CommandEnrollmentFixture
   Invoke-StorageFixture 'child-job' $lab $labPassword 'MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK'
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
   Invoke-StorageFixture 'foreign' $foreign $foreignPassword 'MAX3_NATIVE_STORAGE_FOREIGN_ACCOUNT_REFUSED'

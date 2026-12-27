@@ -1,0 +1,55 @@
+name: Defender scan correlation contract CI
+on:
+  pull_request:
+    paths:
+      - 'scripts/windows/scan-release-defender.ps1'
+      - 'tests/defender-scan-correlation.ps1'
+      - 'scripts/windows/qualify-defender-review-package.ps1'
+      - '.github/workflows/defender-scan-correlation-ci.yml'
+permissions:
+  contents: read
+jobs:
+  correlation:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native Windows PowerShell event correlation (no Defender scan)
+        shell: powershell
+        run: |
+          Write-Host "DEFENDER_CORRELATION_CHECKOUT=$(git rev-parse HEAD)"
+          ./tests/defender-scan-correlation.ps1
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './scripts/windows/qualify-defender-review-package.ps1').Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'DEFENDER_REVIEW_SCRIPT_PARSE_FAILED' }
+
+  scan-unsigned-review-package:
+    needs: correlation
+    # Windows 11 ARM64 hosted image retains Defender Tamper Protection.
+    # This job scans bytes only; the canonical x64 build and native tests stay x64.
+    runs-on: windows-11-arm
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Scan actual unsigned build (no install or executable launch)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ./scripts/windows/qualify-defender-review-package.ps1 -HeadSha $env:PR_HEAD_SHA -EvidencePath (Join-Path $env:RUNNER_TEMP 'defender-unsigned-review.json')
+      - name: Preserve exact unsigned review scan receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: MEL-Defender-unsigned-review-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/defender-unsigned-review.json
+            ${{ runner.temp }}/defender-unsigned-review.json.review.json
+          if-no-files-found: error

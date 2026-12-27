@@ -287,8 +287,8 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
     async search({query,limit=12}) {
       requireValue(typeof query === 'string' && Number.isInteger(limit) && limit>0 && limit<=100);
       const { active, values } = await activeMemoryWindow(db);
-      return (await db.prepare(`SELECT * FROM memories WHERE content LIKE ? AND ${active}
-        ORDER BY importance DESC, created_at DESC, id DESC LIMIT ?`).bind('%'+query+'%',...values,limit).all()).results;
+      return (await db.prepare(`SELECT * FROM memories WHERE instr(lower(COALESCE(content,'')),lower(?)) > 0 AND ${active}
+        ORDER BY importance DESC, created_at DESC, id DESC LIMIT ?`).bind(query,...values,limit).all()).results;
     },
 
     async retrieve({

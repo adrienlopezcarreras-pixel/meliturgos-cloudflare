@@ -221,3 +221,40 @@ test('PowerShell OAuth requires an independent scope, production resource and ex
   const no=await verifyCompanionCloudflareOAuthOwner(new Request(preview,{headers:{authorization:'Bearer cf-valid-token'}}),{...bindingEnv(token),...config,MCP_RESOURCE_URL:preview,AUTH_SERVER:{validateToken:async()=>({...token,audience:preview})}});
   assert.deepEqual(no,{authenticated:true,owner:true,scopes:['companion:status']});
 });
+
+test('OAuth introspection rejects malformed optional temporal claims rather than treating them as absent', async () => {
+  const original=globalThis.fetch,now=Math.floor(Date.now()/1000);
+  try {
+    for(const override of [{nbf:String(now+300)},{iat:String(now+300)},{iat:null},{nbf:[]},{iat:1.5}]){
+      globalThis.fetch=async()=>Response.json({active:true,scope:'companion:status companion:control',
+        sub:'owner-123',aud:'mel-companion',iss:'https://issuer.test/',exp:now+120,...override});
+      assert.equal((await verifyCompanionOAuthOwner(request(),env)).authenticated,false);
+    }
+  } finally {globalThis.fetch=original;}
+});
+
+test('OAuth introspection rejects an oversized UTF-8 response within the character limit', async () => {
+  const original=globalThis.fetch,now=Math.floor(Date.now()/1000);
+  try {
+    const data={active:true,scope:'companion:status',sub:'owner-123',aud:'mel-companion',
+      iss:'https://issuer.test/',exp:now+120,extra:'é'.repeat(10000)};
+    assert.ok(JSON.stringify(data).length<16384);
+    assert.ok(new TextEncoder().encode(JSON.stringify(data)).length>16384);
+    globalThis.fetch=async()=>Response.json(data);
+    assert.equal((await verifyCompanionOAuthOwner(request(),env)).authenticated,false);
+  } finally {globalThis.fetch=original;}
+});
+
+test('OAuth introspection aborts an oversized streaming response without reading the full body', async () => {
+  const original=globalThis.fetch;
+  let pulls=0,cancelled=false;
+  try {
+    globalThis.fetch=async()=>new Response(new ReadableStream({
+      pull(c){pulls++;c.enqueue(new Uint8Array(8192));if(pulls===10)c.close();},
+      cancel(){cancelled=true;}
+    }),{headers:{'content-type':'application/json'}});
+    assert.equal((await verifyCompanionOAuthOwner(request(),env)).authenticated,false);
+    assert.ok(pulls<10);
+    assert.equal(cancelled,true);
+  } finally {globalThis.fetch=original;}
+});

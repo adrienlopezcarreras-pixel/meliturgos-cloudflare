@@ -526,3 +526,130 @@ test('unavailable cancellation ledger is reported as unconfirmed, never as durab
     await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
   }finally{pending.release();await pending.settled;}
 });
+
+test('generation trust rotation during source or proof inspection forbids a durable claim',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let reads=0;
+  const rotating={...reader,read:async p=>{
+    const row=await reader.read(p);
+    if(++reads===3)f.env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';
+    return row;
+  }};
+  await assert.rejects(f.generate({reader:rotating}),{code:'MODULE_LAB_GENERATION_TRUST_CHANGED'});
+  assert.equal((await f.claims()).length,0);assert.equal(f.receipts.length,0);
+});
+test('generation trust rotation after coordinator claim consumes and revokes without service dispatch',async t=>{
+  for(const [field,value] of [
+    ['MODULE_LAB_ISOLATED_GENERATION_ENABLED','false'],
+    ['MODULE_LAB_AUTHORIZATION_STORE',{}],
+    ['MEL_DEPLOYED_GIT_SHA','b'.repeat(40)],
+    ['MODULE_LAB_ISOLATED_GENERATOR',{generateCandidate(){assert.fail('replacement invoked');}}],
+  ]){
+    const f=await generationFixture(t);await f.reserve();
+    const env={...f.env};
+    env.MODULE_LAB_ADMISSION_DB=wrappedDb(f.ledgerDb,/INSERT INTO module_lab_generation_claims/,()=>{env[field]=value;});
+    await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_TRUST_CHANGED'});
+    assert.equal(f.receipts.length,0);assert.equal(f.providerCalls.length,0);
+    assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+    assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  }
+});
+test('isolated service trust rotation after dispatch CAS blocks the actual local adapter',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let calls=0;
+  const serviceEnv={...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'};
+  serviceEnv.MODULE_LAB_ADMISSION_DB=wrappedDb(f.ledgerDb,/UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE'/,
+    ()=>{serviceEnv.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';});
+  const service=createModuleLabIsolatedGenerator({env:serviceEnv,reader,generateLocal:async()=>{
+    calls++;return {status:'GENERATED',files:[{path,content:'changed'}]};
+  }});
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:service}}),
+    {code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(calls,0);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+});
+test('generation trust rotation in coordinator or isolated service during inference refuses candidate output',async t=>{
+  for(const side of ['coordinator','service']){
+    const f=await generationFixture(t);await f.reserve();
+    const serviceEnv={...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'};
+    let calls=0;
+    const service=createModuleLabIsolatedGenerator({env:serviceEnv,reader,generateLocal:async()=>{
+      calls++;
+      (side==='coordinator'?f.env:serviceEnv).MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';
+      return {status:'GENERATED',files:[{path,content:'changed'}]};
+    }});
+    f.env.MODULE_LAB_ISOLATED_GENERATOR=service;
+    await assert.rejects(f.generate(),error=>['MODULE_LAB_GENERATION_TRUST_CHANGED','MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'].includes(error.code));
+    assert.equal(calls,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+    assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  }
+});
+
+test('private fetch binding connects the real coordinator and isolated dispatch gate exactly once',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  let requests=0,authorizations=0;
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:async request=>{
+    authorizations++;assert.equal(request.method,'POST');return true;
+  }});
+  const binding={fetch:async(url,options)=>{
+    requests++;assert.equal(url,'https://module-lab.internal/v1/generate');
+    assert.equal(options.redirect,'manual');
+    return endpoint.fetch(new Request(url,options));
+  }};
+  const env={...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',MODULE_LAB_ISOLATED_GENERATOR:binding};
+  const candidate=await f.generate({env});
+  assert.equal(candidate.status,'GENERATED_UNVERIFIED');
+  assert.equal(candidate.activation_allowed,false);assert.equal(candidate.release_allowed,false);
+  assert.equal(requests,1);assert.equal(authorizations,1);assert.equal(f.providerCalls.length,1);
+  assert.equal((await f.claims())[0].state,'GENERATED_UNVERIFIED');
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(requests,1);
+});
+test('private fetch binding refuses unauthorized service and does not fall back or replay',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  let requests=0;
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:async()=>false});
+  const env={...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',
+    MODULE_LAB_ISOLATED_GENERATOR:{fetch:async(url,options)=>{requests++;return endpoint.fetch(new Request(url,options));},
+      generateCandidate(){assert.fail('mode must not fall back');}}};
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(requests,1);assert.equal(f.providerCalls.length,0);
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
+  assert.equal(requests,1);
+});
+
+test('private fetch binding rejects tampering before dispatch and refuses an unrecognized mode',async t=>{
+  const {createModuleLabPrivateEndpoint}=await import('../src/modules/module-lab-private-transport.js');
+  const f=await generationFixture(t);await f.reserve();
+  assert.throws(()=>createModuleLabPrivateEndpoint({generator:f.service}),{code:'MODULE_LAB_PRIVATE_TRANSPORT_NOT_CONFIGURED'});
+  const endpoint=createModuleLabPrivateEndpoint({generator:f.service,authorize:()=>true});
+  assert.equal((await endpoint.fetch(new Request('https://module-lab.internal/other'))).status,404);
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'unknown'}}),
+    {code:'MODULE_LAB_ISOLATED_GENERATOR_NOT_CONFIGURED'});
+  assert.equal((await f.claims()).length,0);
+  const binding={fetch:async(url,options)=>{
+    const req=JSON.parse(new TextDecoder().decode(options.body));
+    req.goal='tampered';
+    return endpoint.fetch(new Request(url,{...options,body:JSON.stringify(req)}));
+  }};
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_TRANSPORT_MODE:'private-fetch-v1',MODULE_LAB_ISOLATED_GENERATOR:binding}}),
+    {code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(f.providerCalls.length,0);
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+});
+test('private fetch binding discards wrong response correlation and honors abort even when transport ignores signal',async t=>{
+  const {createModuleLabPrivateTransport}=await import('../src/modules/module-lab-private-transport.js');
+  const request={schema:'mel.module-lab.isolated-generation/v1',expires_at:Date.now()+60_000,cloud_fallback_allowed:false};
+  const bad=createModuleLabPrivateTransport({fetch:()=>Response.json({status:'GENERATED',files:[]})});
+  await assert.rejects(bad.generateCandidate(request),{code:'MODULE_LAB_PRIVATE_TRANSPORT_RESPONSE_INVALID'});
+  const controller=new AbortController();let started;
+  const running=new Promise(resolve=>{started=resolve;});
+  let calls=0;
+  const hung=createModuleLabPrivateTransport({fetch:()=>{calls++;started();return new Promise(()=>{});}});
+  const pending=hung.generateCandidate(request,{signal:controller.signal});
+  const rejected=assert.rejects(pending,{name:'AbortError'});
+  await running;controller.abort();await rejected;assert.equal(calls,1);
+});

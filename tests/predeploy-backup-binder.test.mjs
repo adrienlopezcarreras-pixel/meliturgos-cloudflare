@@ -120,7 +120,7 @@ test('predeploy prepare pauses autonomy and proves a real restore backup without
         bind(...args){this._args=args;return this;},
         async run(){
           if(sql.includes('INSERT INTO dev_bridge_state')){
-            state.set('control',{status:'PAUSED',metadata_json:this._args[3]});
+            state.set('control',{status:'PAUSED',last_seen:this._args[1],metadata_json:this._args[3]});
           }
           return {success:true};
         },

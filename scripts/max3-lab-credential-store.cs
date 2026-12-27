@@ -143,10 +143,10 @@ namespace Mel.Max3
             readonly List<SafeFileHandle> handles = new List<SafeFileHandle>();
             readonly SecurityIdentifier lab;
             public readonly string FilePath;
-            public DirectoryLease(string root, SecurityIdentifier lab)
+            public DirectoryLease(string root, SecurityIdentifier lab, string leaf = Leaf)
             {
                 this.lab = lab;
-                FilePath = Path.Combine(root, Leaf);
+                FilePath = Path.Combine(root, leaf);
                 try
                 {
                     var ancestry = new Stack<string>();
@@ -212,19 +212,64 @@ namespace Mel.Max3
             var lab = Account(labSid, productionSid);
             CheckDigest(bytes, expected);
             using (var lease = new DirectoryLease(Root(localAppData), lab))
+                CreateFixed(lease, lab, bytes);
+        }
+
+        static void CreateFixed(DirectoryLease lease, SecurityIdentifier lab, byte[] bytes)
+        {
+            lease.Verify();
+            using (var stream = new FileStream(lease.FilePath, FileMode.CreateNew, FileSystemRights.FullControl,
+                FileShare.None, 4096, FileOptions.WriteThrough, PrivateFileSecurity(lab)))
             {
+                if (RegularLength(stream.SafeFileHandle) != 0) throw Refuse("NOT_NEW");
+                CheckAcl(stream.SafeFileHandle, lab);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+                if (RegularLength(stream.SafeFileHandle) != bytes.Length) throw Refuse("SIZE_MISMATCH");
+                CheckAcl(stream.SafeFileHandle, lab);
                 lease.Verify();
-                using (var stream = new FileStream(lease.FilePath, FileMode.CreateNew, FileSystemRights.FullControl,
-                    FileShare.None, 4096, FileOptions.WriteThrough, PrivateFileSecurity(lab)))
-                {
-                    if (RegularLength(stream.SafeFileHandle) != 0) throw Refuse("NOT_NEW");
-                    CheckAcl(stream.SafeFileHandle, lab);
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(true);
-                    if (RegularLength(stream.SafeFileHandle) != bytes.Length) throw Refuse("SIZE_MISMATCH");
-                    CheckAcl(stream.SafeFileHandle, lab);
-                    lease.Verify();
-                }
+            }
+        }
+
+        // Separate explicit command enrollment. No caller path, filename,
+        // unattended provisioning, or access to the other account's files.
+        static SecurityIdentifier EnrollmentAccount(string ownSid, string otherSid, string productionSid)
+        {
+            var owner = Account(ownSid, productionSid);
+            var other = new SecurityIdentifier(otherSid);
+            if (!other.IsAccountSid() || !String.Equals(other.Value, otherSid, StringComparison.Ordinal) ||
+                other.Equals(owner) || other.Equals(new SecurityIdentifier(productionSid))) throw Refuse("IDENTITY_MISMATCH");
+            using (var impersonated = WindowsIdentity.GetCurrent(true))
+                if (impersonated != null) throw Refuse("IDENTITY_MISMATCH");
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            using (var identity = WindowsIdentity.GetCurrent())
+                foreach (var group in identity.Groups)
+                    if (group.Equals(administrators)) throw Refuse("IDENTITY_MISMATCH");
+            return owner;
+        }
+
+        public static void CreateCommandBootstrap(string labSid, string workerSid, string productionSid, byte[] bytes, string expected)
+        {
+            var lab = EnrollmentAccount(labSid, workerSid, productionSid);
+            CheckDigest(bytes, expected);
+            string root = Root(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            using (var lease = new DirectoryLease(root, lab, "lab-command-bootstrap-v1.json"))
+                CreateFixed(lease, lab, bytes);
+        }
+
+        public static void CreateWorkerTransport(string workerSid, string labSid, string productionSid, byte[] bytes, string expected)
+        {
+            var worker = EnrollmentAccount(workerSid, labSid, productionSid);
+            CheckDigest(bytes, expected);
+            string root = Root(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            // Both the lab-root and the worker subdirectory must be private;
+            // both ancestor chains remain leased while writing.
+            using (var parent = new DirectoryLease(root, worker))
+            using (var lease = new DirectoryLease(Path.Combine(root, "worker"), worker, "worker-transport-key.dpapi"))
+            {
+                parent.Verify();
+                CreateFixed(lease, worker, bytes);
+                parent.Verify();
             }
         }
 

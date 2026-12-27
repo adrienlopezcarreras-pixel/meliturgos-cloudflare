@@ -1,5 +1,89 @@
 import { POWERSHELL_SCOPE, powerShellOAuthPrincipal } from '../companion-auth/powershell-scope.js';
 
+const OAUTH_VERIFY_TIMEOUT_MS = 5000;
+
+// A private RPC need not implement AbortSignal. Bound the caller's wait and
+// ignore any result (or rejection) arriving after cancellation. This does not
+// claim that an already-started remote operation has been physically cancelled.
+async function boundedServiceTokenValidation(request, service, resource, token) {
+  const signal = request.signal;
+  if (signal?.aborted) return null;
+  let timer;
+  let onAbort;
+  const stopped = new Promise(resolve => {
+    onAbort = () => resolve(null);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(onAbort, OAUTH_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    if (signal?.aborted) return null;
+    const data = await Promise.race([
+      Promise.resolve().then(() => signal?.aborted ? null : service.validateToken(resource, token)),
+      stopped,
+    ]);
+    return signal?.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+// Bound the entire HTTP verification (headers AND body), including adapters
+// that do not honor cancellation. Propagate abort to fetch and never await
+// upstream cleanup before denying the caller.
+async function boundedHttpIntrospection(request, operation) {
+  const incoming = request.signal;
+  if (incoming?.aborted) return null;
+  const controller = new AbortController();
+  let timer, stop;
+  const stopped = new Promise(resolve => {
+    stop = () => { resolve(null); controller.abort(); };
+    incoming?.addEventListener('abort', stop, { once: true });
+    timer = setTimeout(stop, OAUTH_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    if (incoming?.aborted) return null;
+    const data = await Promise.race([
+      Promise.resolve().then(() => controller.signal.aborted ? null : operation(controller.signal)),
+      stopped,
+    ]);
+    return incoming?.aborted || controller.signal.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    incoming?.removeEventListener('abort', stop);
+  }
+}
+
+async function readIntrospectionJson(res, signal) {
+  const type = res.headers.get('content-type') || '';
+  if (signal.aborted || !res.ok || !/^application\/json(?:\s*;|\s*$)/i.test(type) || !res.body?.getReader) {
+    // The response can arrive after caller cancellation. Release it without
+    // trusting the upstream source to settle cancellation.
+    void res.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = res.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const bytes = new Uint8Array(16384);
+  let offset = 0;
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return null;
+      if (done) return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
+      if (!(value instanceof Uint8Array) || !value.length || value.length > bytes.length - offset) return null;
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+    return null;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
 /**
  * Verify a Cloudflare Workers OAuth Provider 1.x token through a private
  * authorization-Worker Service Binding. Never accept token claims from the
@@ -30,7 +114,7 @@ export async function verifyCompanionCloudflareOAuthOwner(request, env) {
   const match = /^Bearer ([A-Za-z0-9._~+/%:-]+=*)$/i.exec(authorization);
   if (!match || match[1].length > 4096) return deny;
   try {
-    const data = await env.AUTH_SERVER.validateToken(resource, match[1]);
+    const data = await boundedServiceTokenValidation(request, env.AUTH_SERVER, resource, match[1]);
     const now = Math.floor(Date.now() / 1000);
     if (!data || data.audience !== resource || data.userId !== expectedSubject ||
         !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= now ||
@@ -80,25 +164,21 @@ export async function verifyCompanionOAuthOwner(request, env) {
     formEncode(clientId) + ':' + formEncode(clientSecret)
   )));
   try {
-    const res = await fetch(url.toString(), {
-      method: 'POST',
-      headers: {
-        authorization: 'Basic ' + basic,
-        'content-type': 'application/x-www-form-urlencoded',
-        accept: 'application/json'
-      },
-      body: new URLSearchParams({ token: match[1], token_type_hint: 'access_token' }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(5000)
+    const data = await boundedHttpIntrospection(request, async signal => {
+      const res = await fetch(url.toString(), {
+        method: 'POST',
+        headers: {
+          authorization: 'Basic ' + basic,
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json'
+        },
+        body: new URLSearchParams({ token: match[1], token_type_hint: 'access_token' }),
+        redirect: 'error',
+        signal
+      });
+      return readIntrospectionJson(res, signal);
     });
-    if (!res.ok) return { authenticated: false, owner: false };
-    // Do not parse unbounded or non-JSON responses from the identity provider.
-    const type = res.headers.get('content-type') || '';
-    if (!/^application\/json(?:\s*;|\s*$)/i.test(type))
-      return { authenticated: false, owner: false };
-    const body = await res.text();
-    if (body.length > 16384) return { authenticated: false, owner: false };
-    const data = JSON.parse(body);
+    if (!data || request.signal?.aborted) return { authenticated: false, owner: false };
     const now = Math.floor(Date.now() / 1000);
     const audience = Array.isArray(data?.aud) ? data.aud : [data?.aud];
     const scopes = typeof data?.scope === 'string' ? data.scope.split(/\s+/) : [];
@@ -107,8 +187,8 @@ export async function verifyCompanionOAuthOwner(request, env) {
       data?.iss === expectedIssuer &&
       audience.includes(expectedAudience) &&
       Number.isSafeInteger(data?.exp) && data.exp > now &&
-      (!Number.isSafeInteger(data?.nbf) || data.nbf <= now) &&
-      (!Number.isSafeInteger(data?.iat) || data.iat <= now);
+      (!Object.hasOwn(data, 'nbf') || (Number.isSafeInteger(data.nbf) && data.nbf <= now)) &&
+      (!Object.hasOwn(data, 'iat') || (Number.isSafeInteger(data.iat) && data.iat <= now));
     return { authenticated: valid, owner: valid, scopes: valid ? scopes.filter(scope => scope === 'companion:status' || scope === 'companion:control' || scope === 'mel:capabilities') : [] };
   } catch {
     return { authenticated: false, owner: false };

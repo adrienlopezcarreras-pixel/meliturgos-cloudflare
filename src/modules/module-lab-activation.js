@@ -71,6 +71,21 @@ async function loadAuthorization(store,grantId,signal){
   return {p,signature:envelope.signature,sha256:await digest(data)};
 }
 
+// All upstream evidence and the final authorization depend on the same
+// configuration root. A change after any asynchronous proof read invalidates
+// the prepared context, even when the last activation signature is unchanged.
+const trustFields=['DB','MODULE_LAB_ADMISSION_DB','MELITURGOS_USER','MEL_DEPLOYED_GIT_SHA','MEL_SKILL_REGISTRY_KEY',
+  'MODULE_LAB_REGISTRY_ADMISSION_ENABLED','MODULE_LAB_PRODUCTION_REGISTRY_ENABLED','MODULE_LAB_ACTIVATION_ENABLED',
+  'MODULE_LAB_AUTHORIZATION_STORE','MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI',
+  'MODULE_LAB_QUALIFICATION_STORE','MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI',
+  'MODULE_LAB_RELEASE_STORE','MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI',
+  'MODULE_LAB_RELEASE_REPOSITORY','MODULE_LAB_RELEASE_GITHUB_TOKEN',
+  'MODULE_LAB_ACTIVATION_STORE','MODULE_LAB_ACTIVATION_PUBLIC_KEY_SPKI'];
+const captureTrust=env=>trustFields.map(k=>[k,env[k]]);
+function requireCurrentTrust(env,trust){
+  if(trust.some(([k,v])=>env[k]!==v))fail('PROOF_STALE');
+}
+
 /** Private candidate verification context. No caller-supplied receipt,
  * version, contracts or active pointer is accepted. No handler executes.
  */
@@ -82,6 +97,7 @@ async function prepare({env,actor,grantId,reader,bus,signal,fetchImpl=fetch}={})
     typeof store?.get!=='function'||[env.MODULE_LAB_AUTHORIZATION_STORE,env.MODULE_LAB_QUALIFICATION_STORE,
       env.MODULE_LAB_RELEASE_STORE].includes(store)||!env.MODULE_LAB_ACTIVATION_PUBLIC_KEY_SPKI)fail('NOT_CONFIGURED');
   if(!actor||actor!==env.MELITURGOS_USER)fail('OWNER_REQUIRED');
+  const trust=captureTrust(env);
   signal?.throwIfAborted();
   const before=await ownerControlIdentity(db,{includeExact:true});
   const proof=await verifyModuleLabRegistryManifest({env,actor,grantId,reader,signal,fetchImpl});
@@ -112,7 +128,8 @@ async function prepare({env,actor,grantId,reader,bus,signal,fetchImpl=fetch}={})
     candidate_record_sha256:await hashObject(candidate),runtime_contracts_sha256:runtime.sha256,
     verified_version:verifiedVersion,expected_active_version:active,owner_control_version:current.version,
     owner_control_sha256:current.sha256,intent:'VERIFY_AND_ACTIVATE'};
-  return {db,ledger,store,der,registry,proof,candidate,current,receipt,runtime,scope};
+  requireCurrentTrust(env,trust);
+  return {db,ledger,store,der,registry,proof,candidate,current,receipt,runtime,scope,trust};
 }
 
 /** Signing inspection only. The scope is not a grant. The caller must obtain
@@ -161,6 +178,9 @@ export async function activateModuleLabProductionCandidate(options={}){
     env.MODULE_LAB_REGISTRY_ADMISSION_ENABLED!=='true'||env.MODULE_LAB_ACTIVATION_STORE!==c.store||
     await digest(decode(env.MODULE_LAB_ACTIVATION_PUBLIC_KEY_SPKI,512))!==c.scope.key_sha256)fail('PROOF_STALE');
   signal?.throwIfAborted();
+  // No asynchronous gap between this full trust comparison and entry to the
+  // existing SQL owner-control/expiry fence. No cross-store atomicity asserted.
+  requireCurrentTrust(env,c.trust);
   await c.registry.store.save(c.registry.exportSnapshot(),{moduleLabFence:{exact:final.exact,expires_at:expires}});
   return {status:'MODULE_LAB_REGISTRY_VERSION_ACTIVATED',skill_id:m.skill_id,version:record.version,
     previous:activation.previous,activation_proof_sha256:authorization.sha256,registry_activation_confirmed:true,

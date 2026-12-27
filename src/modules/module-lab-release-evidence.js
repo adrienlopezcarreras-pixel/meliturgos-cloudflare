@@ -144,7 +144,15 @@ export async function verifyModuleLabReleaseEvidence({env,grantId,actor,reader,s
     !REPO.test(env.MODULE_LAB_RELEASE_REPOSITORY)||typeof env.MEL_DEPLOYED_GIT_SHA!=='string'||
     !SHA.test(env.MEL_DEPLOYED_GIT_SHA)||typeof fetchImpl!=='function')fail('TRUST_NOT_CONFIGURED');
   const deployed=env.MEL_DEPLOYED_GIT_SHA;
-  const der=base64(env.MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI,512),keySha=await hash(der);
+  const releaseSpki=env.MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI;
+  const repository=env.MODULE_LAB_RELEASE_REPOSITORY,token=env.MODULE_LAB_RELEASE_GITHUB_TOKEN;
+  const assertTrust=()=>{
+    if(env.MODULE_LAB_RELEASE_STORE!==store||env.MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI!==releaseSpki||
+      env.MODULE_LAB_RELEASE_REPOSITORY!==repository||env.MODULE_LAB_RELEASE_GITHUB_TOKEN!==token||
+      env.MEL_DEPLOYED_GIT_SHA!==deployed||env.MELITURGOS_USER!==actor||
+      store===env.MODULE_LAB_AUTHORIZATION_STORE||store===env.MODULE_LAB_QUALIFICATION_STORE)fail('EVIDENCE_CHANGED');
+  };
+  const der=base64(releaseSpki,512),keySha=await hash(der);
   const {bytes,value:envelope}=await loadGrant(store,grantId,signal);
   const p=envelope?.proof;
   if(!keys(envelope,['proof','signature'])||!keys(p,FIELDS)||
@@ -174,16 +182,27 @@ export async function verifyModuleLabReleaseEvidence({env,grantId,actor,reader,s
   // Also exclude the current admission key if it rotated after generation.
   if(keySha===await hash(base64(env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI,512)))fail('KEY_NOT_INDEPENDENT');
   checkTime(p);
-  const evidence=await verifyRun(env,p,signal,fetchImpl);
+  assertTrust();
+  // Pin the read credential and refuse a trust change between the two
+  // independent API reads. Never dispatch with a replacement credential.
+  const guardedFetch=async(...args)=>{
+    assertTrust();
+    const response=await fetchImpl(...args);
+    assertTrust();
+    return response;
+  };
+  const evidence=await verifyRun({MODULE_LAB_RELEASE_GITHUB_TOKEN:token},p,signal,guardedFetch);
   const q=await qualify();match(q);
   if(q.admission_proof_sha256!==first.admission_proof_sha256||q.generation_control_sha256!==first.generation_control_sha256||
     q.admission_key_sha256!==first.admission_key_sha256)fail('EVIDENCE_CHANGED');
   const latest=await loadGrant(store,grantId,signal);
-  if(!equalBytes(bytes,latest.bytes)||env.MEL_DEPLOYED_GIT_SHA!==deployed)fail('EVIDENCE_CHANGED');
+  if(!equalBytes(bytes,latest.bytes))fail('EVIDENCE_CHANGED');
+  const releaseProofSha256=await hash(bytes);
+  assertTrust();
   signal?.throwIfAborted();checkTime(p);
   return {status:'RELEASE_EVIDENCE_VERIFIED_AWAITING_ATOMIC_REGISTRY_GATE',grant_id:grantId,module_id:p.module_id,
     candidate_sha:p.candidate_sha,candidate_digest:p.candidate_digest,qualification_sha256:p.qualification_sha256,
-    release_proof_sha256:await hash(bytes),expires_at:Math.min(p.expires_at,q.expires_at),registry_intent:p.registry_intent,...evidence,
+    release_proof_sha256:releaseProofSha256,expires_at:Math.min(p.expires_at,q.expires_at),registry_intent:p.registry_intent,...evidence,
     owner:p.owner,source_sha:p.source_sha,repository:p.repository,plan_sha256:p.plan_sha256,
     admission_proof_sha256:q.admission_proof_sha256,admission_key_sha256:q.admission_key_sha256,
     qualification_key_sha256:q.qualification_key_sha256,release_key_sha256:keySha,

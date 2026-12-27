@@ -67,3 +67,31 @@ test('legacy profile preserves existing authenticated experimental dispatch and 
     const data=await response.json();assert.equal(response.status,200);assert.equal(data.status,'QWEN_KAGGLE_GPU_DISPATCH_ACCEPTED');assert.equal(data.dispatched,true);assert.deepEqual(calls,['GET','POST']);
   } finally {globalThis.fetch=originalFetch;DB.close();}
 });
+
+test('authenticated MiMo status and legacy preparation/benchmark refusal are local, without network or D1',async()=>{
+  const previousFetch=globalThis.fetch;let calls=0;
+  globalThis.fetch=async()=>{calls++;throw Error('network forbidden');};
+  try{
+    for(const profile of ['mimo','wrong']){
+      const code=profile==='mimo'?'MIMO_LOCAL_TRAINING_REQUIRED':'LORA_TRAINING_PROFILE_UNSUPPORTED';
+      const env={...routeEnv,MEL_LORA_TRAINING_PROFILE:profile,DB:{prepare(){calls++;throw Error('D1 forbidden');}},
+        AI:{run(){calls++;throw Error('AI forbidden');}}};
+      const auth={authorization:'Basic '+btoa('fixture:fixture-only'),'content-type':'application/json'};
+      const status=await professor.fetch(new Request('https://fixture.invalid/api/learning/lora/free-status',{headers:auth}),env,{});
+      assert.equal(status.status,200);const data=await status.json();
+      assert.equal(data.training_profile.status,code);assert.equal(data.training_profile.legacy_actions_allowed,false);
+      assert.equal(data.training_profile.qualification_status,'UNPROVEN');
+      for(const field of ['bundle','workflow','checkpoint','learning','verified_training_trace'])assert.equal(Object.hasOwn(data,field),false);
+      for(const route of ['prepare','benchmark']){
+        const path='https://fixture.invalid/api/learning/lora/'+route;
+        const denied=await professor.fetch(new Request(path,{method:'POST',headers:auth,body:JSON.stringify({activate:true})}),env,{});
+        assert.equal(denied.status,409);const response=await denied.json();
+        assert.equal(response.code,code);assert.equal(response.dispatched,false);assert.equal(response.ok,false);
+        const unauth=await professor.fetch(new Request(path,{method:'POST',body:'{}'}),env,{});
+        assert.equal(unauth.status,401);
+      }
+      assert.equal((await professor.fetch(new Request('https://fixture.invalid/api/learning/lora/free-status'),env,{})).status,401);
+      assert.equal(calls,0);
+    }
+  }finally{globalThis.fetch=previousFetch;}
+});

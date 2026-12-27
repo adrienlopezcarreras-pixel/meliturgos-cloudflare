@@ -5,12 +5,14 @@ on:
     branches:
       - 'candidate/mel-clean-autonomy'
       - 'fix/lora-*'
+      - 'feat/mel-lora-*'
     paths:
       - 'src/learning/**'
       - 'src/evaluation/**'
       - 'src/api/native-chat.js'
       - 'src/professor-live-learning-entry.js'
       - 'src/pages/dual-lora-training-plan.js'
+      - 'src/pages/lora-training-profile-ui.js'
       - 'tests/qwen-kaggle-setup-guidance.test.mjs'
       - 'scripts/*lora*'
       - 'requirements-qwen3-lora.txt'
@@ -36,6 +38,27 @@ on:
       - 'tests/abliteration-gpu-readiness-guidance.test.mjs'
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
+      - 'tests/test_mimo_local_artifacts.py'
+      - 'tests/test_mimo_local_benchmark.py'
+      - 'scripts/review-mimo-local-benchmark.py'
+      - 'tests/test_mimo_local_review.py'
+      - 'scripts/build-mimo-snapshot-inventory.py'
+      - 'tests/test_mimo_snapshot_inventory.py'
+      - 'scripts/merge-mimo-local-adapter.py'
+      - 'tests/test_mimo_local_merge.py'
+      - 'scripts/convert-mimo-local-gguf.py'
+      - 'tests/test_mimo_local_gguf.py'
+      - 'scripts/convert-mimo-baseline-gguf.py'
+      - 'tests/test_mimo_baseline_gguf.py'
+      - 'scripts/qualify-mimo-local-ollama.py'
+      - 'tests/test_mimo_local_ollama.py'
+      - 'scripts/benchmark-mimo-ollama-pair.py'
+      - 'scripts/review-mimo-gguf-pair.py'
+      - 'tests/test_mimo_ollama_pair_benchmark.py'
+      - 'scripts/reconcile-mimo-local-evidence.py'
+      - 'tests/test_mimo_local_reconciliation.py'
+      - 'scripts/mimo_local_benchmark.py'
+      - 'scripts/verify-mimo-local-artifacts.py'
       - 'tests/test_qwen_kaggle_output_layout.py'
       - '.github/workflows/professor-qwen-kaggle-result-verify.yml'
       - 'scripts/verify-qwen-gpu-artifacts.py'
@@ -55,6 +78,7 @@ on:
       - 'src/api/native-chat.js'
       - 'src/professor-live-learning-entry.js'
       - 'src/pages/dual-lora-training-plan.js'
+      - 'src/pages/lora-training-profile-ui.js'
       - 'tests/qwen-kaggle-setup-guidance.test.mjs'
       - 'scripts/*lora*'
       - 'requirements-qwen3-lora.txt'
@@ -80,6 +104,27 @@ on:
       - 'tests/abliteration-gpu-readiness-guidance.test.mjs'
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
+      - 'tests/test_mimo_local_artifacts.py'
+      - 'tests/test_mimo_local_benchmark.py'
+      - 'scripts/review-mimo-local-benchmark.py'
+      - 'tests/test_mimo_local_review.py'
+      - 'scripts/build-mimo-snapshot-inventory.py'
+      - 'tests/test_mimo_snapshot_inventory.py'
+      - 'scripts/merge-mimo-local-adapter.py'
+      - 'tests/test_mimo_local_merge.py'
+      - 'scripts/convert-mimo-local-gguf.py'
+      - 'tests/test_mimo_local_gguf.py'
+      - 'scripts/convert-mimo-baseline-gguf.py'
+      - 'tests/test_mimo_baseline_gguf.py'
+      - 'scripts/qualify-mimo-local-ollama.py'
+      - 'tests/test_mimo_local_ollama.py'
+      - 'scripts/benchmark-mimo-ollama-pair.py'
+      - 'scripts/review-mimo-gguf-pair.py'
+      - 'tests/test_mimo_ollama_pair_benchmark.py'
+      - 'scripts/reconcile-mimo-local-evidence.py'
+      - 'tests/test_mimo_local_reconciliation.py'
+      - 'scripts/mimo_local_benchmark.py'
+      - 'scripts/verify-mimo-local-artifacts.py'
       - 'tests/test_qwen_kaggle_output_layout.py'
       - '.github/workflows/professor-qwen-kaggle-result-verify.yml'
       - 'scripts/verify-qwen-gpu-artifacts.py'
@@ -125,7 +170,7 @@ jobs:
         run: npm run check
 
       - name: Python trainer syntax
-        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py
+        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py tests/test_mimo_local_artifacts.py scripts/verify-mimo-local-artifacts.py scripts/mimo_local_benchmark.py scripts/run-local-lora-impact.py tests/test_mimo_local_benchmark.py scripts/review-mimo-local-benchmark.py tests/test_mimo_local_review.py scripts/build-mimo-snapshot-inventory.py tests/test_mimo_snapshot_inventory.py scripts/merge-mimo-local-adapter.py tests/test_mimo_local_merge.py scripts/convert-mimo-local-gguf.py tests/test_mimo_local_gguf.py scripts/convert-mimo-baseline-gguf.py tests/test_mimo_baseline_gguf.py scripts/qualify-mimo-local-ollama.py tests/test_mimo_local_ollama.py scripts/benchmark-mimo-ollama-pair.py scripts/review-mimo-gguf-pair.py tests/test_mimo_ollama_pair_benchmark.py scripts/reconcile-mimo-local-evidence.py tests/test_mimo_local_reconciliation.py
 
       - name: Qwen3 offline evidence contract (no GPU, no model download)
         run: python -m unittest discover -s tests -p 'test_qwen3_training.py' -v
@@ -144,6 +189,40 @@ jobs:
 
       - name: Qwen3 GPU artifact evidence (offline)
         run: python -m unittest discover -s tests -p 'test_qwen_gpu_evidence.py' -v
+
+      - name: MiMo local artifact consistency (offline; no GPU or activation)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_artifacts.py' -v
+
+      - name: MiMo paired benchmark contracts (offline; no GPU or scoring)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_benchmark.py' -v
+
+      - name: MiMo blind scorecard byte binding (offline; no independent attestation)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_review.py' -v
+
+      - name: MiMo pinned source Git inventory (offline; no weights or GPU)
+        run: python -m unittest discover -s tests -p 'test_mimo_snapshot_inventory.py' -v
+
+      - name: MiMo CPU merge math dependency (CI only; pinned binary)
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.3.5
+
+      - name: MiMo local candidate merge (CPU synthetic weights; no activation)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_merge.py' -v
+
+      - name: MiMo GGUF conversion contract (CPU synthetic converter; no Ollama)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_gguf.py' -v
+
+      - name: MiMo unadapted GGUF control and distinct pair preflight (synthetic; no inference)
+        run: python -m unittest discover -s tests -p 'test_mimo_baseline_gguf.py' -v
+
+      - name: MiMo isolated Ollama protocol smoke (synthetic process; no model, no external HTTP)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_ollama.py' -v
+
+      - name: Qualify isolated GGUF paired benchmark contract
+        run: python -m unittest discover -s tests -p 'test_mimo_ollama_pair_benchmark.py' -v
+
+      - name: MiMo candidate reconciliation (synthetic artifacts; no admission)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_reconciliation.py' -v
 
       - name: Qwen3 Kaggle output layout (offline)
         run: python -m unittest discover -s tests -p 'test_qwen_kaggle_output_layout.py' -v
@@ -175,6 +254,9 @@ jobs:
           tests/lora-runtime-pipeline.test.mjs
           tests/lora-training-heartbeat.test.mjs
           tests/lora-daily-trace.test.mjs
+          tests/lora-mimo-receipt-projection.test.mjs
+          tests/lora-mimo-training-profile.test.mjs
+          tests/lora-training-profile-policy.test.mjs
           tests/learning-engine.test.mjs
 
       - name: Canonical plan digest parity

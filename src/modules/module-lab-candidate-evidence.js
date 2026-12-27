@@ -38,7 +38,7 @@ async function record(store,path,signal){
       signal?.throwIfAborted();
       const {done,value}=await reader.read();
       if(done)break;
-      if(!(value instanceof Uint8Array)||offset+value.length>bytes.length)fail('RECORD_INVALID');
+      if(!(value instanceof Uint8Array)||!value.length||offset+value.length>bytes.length)fail('RECORD_INVALID');
       bytes.set(value,offset);offset+=value.length;
     }
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
@@ -175,13 +175,16 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
     AND g.proof_sha256=r.proof_sha256 AND g.plan_sha256=r.plan_sha256
     AND g.owner_control_sha256=r.owner_control_sha256
     WHERE r.grant_id=? AND r.owner=? AND r.status='RESERVED_PENDING_EXECUTION_GATE'
-    AND g.state='GENERATED_UNVERIFIED'`).bind(grantId,actor).first();
+    AND g.state='GENERATED_UNVERIFIED'
+    AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)`).bind(grantId,actor).first();
   const row=await readRow();
   if(!row||row.grant_id!==grantId||row.owner!==actor||!ID.test(row.module_id)||!SHA.test(row.source_sha)||
     ![row.plan_sha256,row.proof_sha256,row.key_sha256,row.owner_control_sha256,row.candidate_digest].every(x=>typeof x==='string'&&HEX.test(x)))
     fail('GENERATION_RECEIPT_REQUIRED');
-  const der=base64(env.MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI,512),keySha=await hash(der);
-  if(keySha===row.key_sha256||keySha===await hash(base64(env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI,512)))fail('KEY_NOT_INDEPENDENT');
+  const qualificationSpki=env.MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI,
+    admissionSpki=env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI;
+  const der=base64(qualificationSpki,512),keySha=await hash(der);
+  if(keySha===row.key_sha256||keySha===await hash(base64(admissionSpki,512)))fail('KEY_NOT_INDEPENDENT');
   let key;try{key=await crypto.subtle.importKey('spki',der,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);}
   catch{fail('KEY_INVALID');}
   const {bytes,value:envelope}=await record(store,'module-lab/qualification/v1/'+grantId+'.json',signal);
@@ -215,8 +218,16 @@ export async function verifyModuleLabCandidateEvidence({env,grantId,actor,reader
   const {changedPaths,candidateFiles}=await readCandidate(reader,p,plan,signal);
   const reports=await verifyReports(store,p,plan,changedPaths,signal);
   signal?.throwIfAborted();
+  // The grant is mutable by its independent custodian; do not certify a
+  // withdrawn or replaced envelope using its previously read bytes.
+  const current=await record(store,'module-lab/qualification/v1/'+grantId+'.json',signal);
+  if(!sameBytes(bytes,current.bytes))fail('EVIDENCE_CHANGED');
   const latest=await readRow();
   if(!latest||Object.keys(row).some(k=>latest[k]!==row[k]))fail('GENERATION_RECEIPT_CHANGED');
+  if(env.MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI!==qualificationSpki||
+    env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI!==admissionSpki||
+    env.MODULE_LAB_QUALIFICATION_STORE!==store||env.MODULE_LAB_AUTHORIZATION_STORE!==admission||
+    env.MODULE_LAB_ADMISSION_DB!==db||env.DB===db||env.MELITURGOS_USER!==actor)fail('EVIDENCE_CHANGED');
   signal?.throwIfAborted();checkTime(p);
   return {status:'CANDIDATE_EVIDENCE_VERIFIED_RELEASE_UNPROVEN',grant_id:grantId,module_id:p.module_id,
     source_sha:p.source_sha,candidate_sha:p.candidate_sha,candidate_digest:p.candidate_digest,

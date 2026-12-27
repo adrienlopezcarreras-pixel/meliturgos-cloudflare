@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 
 public static class CompanionExecutionContextSmoke
 {
@@ -268,6 +269,56 @@ public static class CompanionExecutionContextSmoke
         Console.WriteLine("MAX3_NATIVE_ADMISSION_PIPE_CRYPTO_OK");
     }
 
+    // Genuine distributed engine plus genuine native supervisor. Only the
+    // hosted worker's model endpoint and fixture approval are synthetic.
+    static void CheckActualEngineCompletion(CompanionExecutionContext context, string parent,
+        System.Security.Principal.SecurityIdentifier current, System.Security.Principal.SecurityIdentifier other,
+        string worker, string labId, string pairingId, string deviceId, string sourceSha, string keyId,
+        string psHash, string scriptHash, string authHash, string httpHash, string bootstrapHash)
+    {
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        byte[] scope;
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            scope=sha.ComputeHash(System.Text.Encoding.ASCII.GetBytes(json.Serialize(new[]{
+                "mel.max3.native-admission/v1",labId,pairingId,deviceId,sourceSha,keyId})));
+        string hex=BitConverter.ToString(scope).Replace("-","").ToLowerInvariant();
+        var parameters=new System.Security.Cryptography.CngKeyCreationParameters{
+            Provider=System.Security.Cryptography.CngProvider.MicrosoftSoftwareKeyStorageProvider,
+            ExportPolicy=System.Security.Cryptography.CngExportPolicies.None,
+            KeyUsage=System.Security.Cryptography.CngKeyUsages.Signing};
+        parameters.Parameters.Add(new System.Security.Cryptography.CngProperty("Length",BitConverter.GetBytes(3072),
+            System.Security.Cryptography.CngPropertyOptions.None));
+        using(var key=System.Security.Cryptography.CngKey.Create(System.Security.Cryptography.CngAlgorithm.Rsa,
+            "MEL-MAX3-LAB-ADMISSION-"+hex,parameters)){
+            try{
+                using(var signer=new System.Security.Cryptography.RSACng(key))
+                using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+                using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash))
+                using(var listener=new CompanionLabNativeSupervisor(job,hex,worker,100000)){
+                    listener.Start();
+                    var pub=signer.ExportParameters(false);
+                    var record=new {
+                        binding=new {lab_id=labId,pairing_id=pairingId,device_id=deviceId,source_sha=sourceSha,key_id=keyId},
+                        modulus=Convert.ToBase64String(pub.Modulus), exponent=Convert.ToBase64String(pub.Exponent), scope=hex
+                    };
+                    string ready=Path.Combine(parent,"native-actual-engine-public.json");
+                    File.WriteAllText(ready+".tmp",json.Serialize(record));
+                    File.Move(ready+".tmp",ready);
+                    Check(shell.WaitForExit(90000),"actual engine positive run timed out");
+                    Check(shell.ExitCode()==0,"actual engine positive run exit "+shell.ExitCode());
+                    var stopClock=System.Diagnostics.Stopwatch.StartNew();
+                    while(!listener.StopConfirmed && stopClock.ElapsedMilliseconds<18000) Thread.Sleep(50);
+                    Check(listener.StopConfirmed && !job.IsExactEngineAdmissionLive(),"actual engine native stop unconfirmed");
+                    listener.StopAndConfirm();
+                    string journal=Path.Combine(context.DataDirectory,"max3-lab-mimo-result.bin");
+                    Check(File.Exists(journal+".lane-lock") && !File.Exists(journal) && !File.Exists(journal+".lab-intent"),
+                        "actual engine did not reconcile the result journal");
+                    Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_SYNTHETIC_MODEL_RECEIPT_OK");
+                }
+            }finally{key.Delete();}
+        }
+    }
+
     static void InspectChildJobFixture(string parent, System.Security.Principal.SecurityIdentifier other, string worker)
     {
         var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" }, parent);
@@ -359,16 +410,19 @@ public static class CompanionExecutionContextSmoke
             // The handles were released; the inert file is accessible again.
             using (var stream = new FileStream(image, FileMode.Open, FileAccess.Write, FileShare.None)) {}
             Console.WriteLine("COMPANION_LAB_IMAGE_LEASE_FIXTURE_OK");
-            string psHash, scriptHash, authHash, httpHash;
+            string psHash, scriptHash, authHash, httpHash, bootstrapHash;
             string authPath = Path.Combine(context.DataDirectory,"max3-lab-command-auth.ps1");
             string httpPath = Path.Combine(context.DataDirectory,"max3-lab-command-http.ps1");
+            string bootstrapPath = Path.Combine(context.DataDirectory,"lab-command-bootstrap-v1.json");
+            File.WriteAllText(bootstrapPath,"{\"fixture\":true}");
             File.WriteAllText(authPath,"# inert authentication fixture");
             File.WriteAllText(httpPath,"# inert HTTP fixture");
-            foreach(string path in new[]{authPath,httpPath})
+            foreach(string path in new[]{authPath,httpPath,bootstrapPath})
                 File.SetAccessControl(path, PrivateFileAcl(current));
             using (var digest = System.Security.Cryptography.SHA256.Create()) {
                 authHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(authPath))).Replace("-", "").ToLowerInvariant();
                 httpHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(httpPath))).Replace("-", "").ToLowerInvariant();
+                bootstrapHash = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(bootstrapPath))).Replace("-", "").ToLowerInvariant();
             }
             using (var job = new CompanionLabChildJob(context, current.Value, other.Value)) {
                 Reject(() => {
@@ -399,7 +453,7 @@ public static class CompanionExecutionContextSmoke
                 Reject(() => job.Start(ps, new[] {"-NoProfile","-NonInteractive","-Command","exit 0"}, psHash),
                     "MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
                 Console.WriteLine("MAX3_NATIVE_POWERSHELL_GENERIC_ENTRY_REFUSED");
-                string command = "param([switch]$Max3Lab);if(-not $Max3Lab){exit 15};$ErrorActionPreference='Stop';" +
+                string command = "param([switch]$Max3Lab,[switch]$Run,[switch]$LabRunOnce,[string]$LabAuthModuleSha256,[string]$LabHttpModuleSha256,[string]$LabProductionSid,[string]$LabBootstrapSha256);if(-not $Max3Lab -or -not $Run -or -not $LabRunOnce -or $LabAuthModuleSha256 -cne '"+authHash+"' -or $LabHttpModuleSha256 -cne '"+httpHash+"' -or $LabProductionSid -cne '"+other.Value+"' -or $LabBootstrapSha256 -cne '" + bootstrapHash + "'){exit 15};$ErrorActionPreference='Stop';" +
                     "if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){exit 11};" +
                     "$i=[Security.Principal.WindowsIdentity]::GetCurrent();try{" +
                     "if($i.User.Value -cne '" + current.Value + "'){exit 12};" +
@@ -423,15 +477,16 @@ public static class CompanionExecutionContextSmoke
                 using (var stream = File.OpenRead(context.EnginePath))
                 using (var digest = System.Security.Cryptography.SHA256.Create())
                     scriptHash = BitConverter.ToString(digest.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-                Reject(() => job.StartPowerShellEngine(psHash, new string('0',64), authHash, httpHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, new string('0',64), httpHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
-                // A failed second-module pin must unwind all earlier leases.
-                foreach(string path in new[]{context.EnginePath,authPath,httpPath})
+                Reject(() => job.StartPowerShellEngine(psHash, new string('0',64), authHash, httpHash, bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, new string('0',64), httpHash, bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, new string('0',64), bootstrapHash), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, new string('0',64)), "MAX3_LAB_IMAGE_SHA_MISMATCH");
+                // A failed bootstrap pin must unwind all earlier leases.
+                foreach(string path in new[]{context.EnginePath,authPath,httpPath,bootstrapPath})
                     using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.None)) {}
                 Check(!File.Exists(Path.Combine(temp,"ps51.temp")), "invalid script digest launched no engine");
                 Check(!job.IsExactEngineAdmissionLive(), "no engine must not admit transport");
-                using (var shell = job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash)) {
+                using (var shell = job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, bootstrapHash)) {
                     Console.WriteLine("MAX3_NATIVE_POWERSHELL51_PROBE_STARTED");
                     var readyClock = System.Diagnostics.Stopwatch.StartNew();
                     while (!File.Exists(Path.Combine(temp,"ps51.temp")) && readyClock.ElapsedMilliseconds < 45000) {
@@ -440,7 +495,7 @@ public static class CompanionExecutionContextSmoke
                     }
                     Check(File.Exists(Path.Combine(temp,"ps51.temp")), "engine readiness timeout");
                     Check(job.IsExactEngineAdmissionLive(), "exact engine live membership and token");
-                    Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
+                    Reject(() => job.StartPowerShellEngine(psHash, scriptHash, authHash, httpHash, bootstrapHash), "MAX3_LAB_ENGINE_ALREADY_STARTED");
                     CheckNativeAdmissionPipe(job,shell,temp,current,parent,worker);
                 }
                 Check(!job.IsExactEngineAdmissionLive(), "disposed engine handle must not admit transport");
@@ -462,7 +517,7 @@ public static class CompanionExecutionContextSmoke
                 catch (IOException) { scriptRenameBlocked = true; }
                 finally { if (File.Exists(movedScript)) File.Move(movedScript, context.EnginePath); }
                 Check(scriptRenameBlocked, "script rename refused for job lifetime");
-                foreach(string path in new[]{authPath,httpPath}) {
+                foreach(string path in new[]{authPath,httpPath,bootstrapPath}) {
                     bool writeBlocked=false, renameBlocked=false;
                     try { using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.ReadWrite)) {} }
                     catch(IOException) { writeBlocked=true; }
@@ -473,6 +528,8 @@ public static class CompanionExecutionContextSmoke
                     Check(renameBlocked,"transport module rename refused");
                 }
             }
+            using (var reopened = new FileStream(bootstrapPath,FileMode.Open,FileAccess.Write,FileShare.None)) {}
+            Console.WriteLine("MAX3_NATIVE_POWERSHELL_BOOTSTRAP_LEASE_OK");
             // No worker and no graceful release on this second launch. The
             // supervisor must stop its exact engine without any caller polling it.
             File.Delete(Path.Combine(temp,"ps51.release"));
@@ -487,7 +544,7 @@ public static class CompanionExecutionContextSmoke
                 "MEL-MAX3-LAB-ADMISSION-"+timeoutScope,creation)){
                 try{
                     using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
-                    using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash))
+                    using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash))
                     using(var supervisor=new CompanionLabNativeSupervisor(job,timeoutScope,worker,1000)){
                         supervisor.Start();
                         Check(shell.WaitForExit(15000),"supervisor deadline did not stop the child");
@@ -547,7 +604,7 @@ public static class CompanionExecutionContextSmoke
             File.Move(context.EnginePath, context.EnginePath + ".moved");
             File.Move(context.EnginePath + ".moved", context.EnginePath);
             Console.WriteLine("MAX3_NATIVE_POWERSHELL_ENGINE_LEASE_OK");
-            foreach (string path in new[]{authPath,httpPath}) {
+            foreach (string path in new[]{authPath,httpPath,bootstrapPath}) {
                 using (var writer = new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.None)) {}
                 File.Move(path,path+".released"); File.Move(path+".released",path);
             }
@@ -594,6 +651,122 @@ public static class CompanionExecutionContextSmoke
                 }
             }
             Console.WriteLine("MAX3_NATIVE_CHILD_STOP_CONFIRMED_OK");
+            // Use the actual packaged source in a native job, never the
+            // installed engine. The preflight is non-admitting and read-only.
+            string staged = Path.Combine(Path.GetDirectoryName(parent),"engine-preflight");
+            foreach(string path in new[]{context.EnginePath,authPath,httpPath}) {
+                File.Copy(Path.Combine(staged,Path.GetFileName(path)),path,true);
+                File.SetAccessControl(path,PrivateFileAcl(current));
+            }
+            string labId=new string('a',64), pairingId=new string('b',32), deviceId="max3-lab-fixture",
+                sourceSha=new string('c',40), keyId=new string('d',32), mimoDigest=new string('a',64);
+            byte[] transportKey=new byte[32], encrypted;
+            string keySha;
+            // Public synthetic test key, shared only with the disposable hosted worker.
+            for(int i=0;i<transportKey.Length;i++) transportKey[i]=0xe5;
+            using(var hash=System.Security.Cryptography.SHA256.Create()) {
+                keySha=BitConverter.ToString(hash.ComputeHash(transportKey)).Replace("-","").ToLowerInvariant();
+                byte[] entropy=hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(String.Join("|",new[]{
+                    "mel.max3.lab-command-bootstrap/v1",current.Value,other.Value,mimoDigest,keySha,
+                    labId,pairingId,deviceId,sourceSha,keyId})));
+                try { encrypted=System.Security.Cryptography.ProtectedData.Protect(transportKey,entropy,
+                    System.Security.Cryptography.DataProtectionScope.CurrentUser); }
+                finally { Array.Clear(transportKey,0,transportKey.Length); }
+            }
+            string envelope="{\"schema\":\"mel.max3.lab-command-bootstrap.v1\",\"lab_sid\":\""+current.Value+
+                "\",\"production_sid\":\""+other.Value+"\",\"binding\":{\"lab_id\":\""+labId+"\",\"pairing_id\":\""+pairingId+
+                "\",\"device_id\":\""+deviceId+"\",\"source_sha\":\""+sourceSha+"\",\"key_id\":\""+keyId+
+                "\"},\"mimo_digest\":\""+mimoDigest+"\",\"transport_key_sha256\":\""+keySha+
+                "\",\"key_protected\":\""+Convert.ToBase64String(encrypted)+"\"}";
+            File.WriteAllText(bootstrapPath,envelope,new System.Text.UTF8Encoding(false));
+            string haltedConfig="{\"server_url\":\"http://127.0.0.1:17693\",\"computer_id\":\""+deviceId+
+                "\",\"remote_access_enabled\":false,\"local_compute_enabled\":false,\"local_compute_profile\":\"light\",\"local_compute_gpu_enabled\":false}";
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            using(var hash=System.Security.Cryptography.SHA256.Create()) {
+                scriptHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(context.EnginePath))).Replace("-","").ToLowerInvariant();
+                authHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(authPath))).Replace("-","").ToLowerInvariant();
+                httpHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(httpPath))).Replace("-","").ToLowerInvariant();
+                bootstrapHash=BitConverter.ToString(hash.ComputeHash(File.ReadAllBytes(bootstrapPath))).Replace("-","").ToLowerInvariant();
+            }
+            // A production URL is refused even when the bootstrap is valid.
+            File.WriteAllText(context.ConfigPath,haltedConfig.Replace("http://127.0.0.1:17693","https://production.invalid"));
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash,true)) {
+                Check(!job.IsExactEngineAdmissionLive(),"preflight must never open command authority");
+                Check(shell.WaitForExit(45000) && shell.ExitCode()!=0,"actual engine refused production URL");
+            }
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash,true)) {
+                Check(!job.IsExactEngineAdmissionLive(),"preflight must never open command authority");
+                Check(shell.WaitForExit(45000) && shell.ExitCode()==0,"actual engine preflight");
+                Check(!job.IsExactEngineAdmissionLive(),"exited preflight cannot admit commands");
+            }
+            Check(File.ReadAllText(context.ConfigPath)==haltedConfig && File.ReadAllText(bootstrapPath)==envelope,
+                "preflight left consent and encrypted bootstrap unchanged");
+            Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK");
+            // The actual run-once entry must refuse HALT before opening a
+            // journal or contacting a listener. Then exercise the full
+            // function import/CPU sampler/journal gate against an unsigned
+            // local responder. This is a refusal fixture, not inference.
+            string labJournal=Path.Combine(context.DataDirectory,"max3-lab-mimo-result.bin");
+            using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+            using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)) {
+                Check(shell.WaitForExit(45000) && shell.ExitCode()!=0,"actual run-once refused HALTED");
+                job.StopAndConfirm();
+            }
+            Check(!File.Exists(labJournal+".lane-lock") && !File.Exists(labJournal+".lab-intent"),
+                "HALTED run did not open journal");
+            string enabledConfig=haltedConfig.Replace("\"remote_access_enabled\":false","\"remote_access_enabled\":true")
+                .Replace("\"local_compute_enabled\":false","\"local_compute_enabled\":true");
+            File.WriteAllText(context.ConfigPath,enabledConfig,new System.Text.UTF8Encoding(false));
+            var unsignedListener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,17693);
+            unsignedListener.Start();
+            int receivedReady=0;
+            Exception listenerError=null;
+            var rejectReady=new Thread(delegate() {
+                try {
+                    using(var probe=unsignedListener.AcceptTcpClient()) { } // TCP-only readiness precheck
+                    using(var request=unsignedListener.AcceptTcpClient())
+                    using(var stream=request.GetStream()) {
+                        stream.ReadTimeout=5000;
+                        var reader=new System.IO.StreamReader(stream,System.Text.Encoding.ASCII,false,1024,true);
+                        string line=reader.ReadLine();
+                        if(line!="GET /api/computer/v1/lab-ready HTTP/1.1") throw new IOException("unexpected lab route");
+                        string header; int headers=0;
+                        do {
+                            header=reader.ReadLine();
+                            if(header==null || ++headers>64)throw new IOException("invalid fixture headers");
+                        } while(header.Length!=0);
+                        byte[] denial=System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        stream.Write(denial,0,denial.Length);stream.Flush();
+                        Interlocked.Increment(ref receivedReady);
+                    }
+                } catch(Exception error) { listenerError=error; }
+            }) {IsBackground=true};
+            rejectReady.Start();
+            try {
+                using(var job=new CompanionLabChildJob(context,current.Value,other.Value))
+                using(var shell=job.StartPowerShellEngine(psHash,scriptHash,authHash,httpHash,bootstrapHash)) {
+                    Check(shell.WaitForExit(60000) && shell.ExitCode()!=0,"actual run-once refused unsigned authority");
+                    job.StopAndConfirm();
+                }
+            } finally { unsignedListener.Stop(); rejectReady.Join(6000); }
+            Check(listenerError==null && receivedReady==1,"actual engine loaded isolated runtime and attempted exactly one readiness");
+            Check(File.Exists(labJournal+".lane-lock") && !File.Exists(labJournal+".lab-intent") && !File.Exists(labJournal),
+                "unsigned authority could not create durable intent");
+            Check(File.ReadAllText(bootstrapPath)==envelope,"run-once left bootstrap unchanged");
+            File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false));
+            Console.WriteLine("MAX3_NATIVE_ACTUAL_ENGINE_RUN_ONCE_REFUSALS_OK");
+            File.WriteAllText(context.ConfigPath,enabledConfig,new System.Text.UTF8Encoding(false));
+            try {
+                CheckActualEngineCompletion(context,parent,current,other,worker,labId,pairingId,deviceId,
+                    sourceSha,keyId,psHash,scriptHash,authHash,httpHash,bootstrapHash);
+                Check(File.ReadAllText(bootstrapPath)==envelope,"positive run left bootstrap unchanged");
+            } finally { File.WriteAllText(context.ConfigPath,haltedConfig,new System.Text.UTF8Encoding(false)); }
+
+
+
             Check(File.ReadAllText(Path.Combine(local, "child.profile")) == "child" &&
                 File.ReadAllText(Path.Combine(local, "grandchild.profile")) == "grandchild", "both profile writes confined");
             Check(!File.Exists(Path.Combine(parent, "child.profile")) && !File.Exists(Path.Combine(parent, "grandchild.profile")) &&
@@ -607,8 +780,8 @@ public static class CompanionExecutionContextSmoke
     }
 
     // Called only by the hosted-runner harness. Both SIDs are real disposable
-    // local users, not the administrator running CI. The fixture never launches
-    // the supervisor, PowerShell engine or an installed Companion.
+    // local users, not the administrator running CI. The child-job phase
+    // exercises the native supervisor and staged engine only, never an installed Companion.
     static void NativeStorageAccountFixture(string[] args)
     {
         Check((args.Length == 5 || args.Length == 6 && args[1]=="child-job") && Environment.OSVersion.Platform == PlatformID.Win32NT, "native storage fixture arguments");

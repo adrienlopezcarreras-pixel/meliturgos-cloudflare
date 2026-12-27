@@ -4,7 +4,7 @@
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
 
 export function looksLikeHtml(value) {
-  return /<!doctype\s+html|<html[\s>]|<(?:head|body|div|span|script|style|table|p|a|ul|ol|li|h[1-6])(?:\s[^>]*)?>/i.test(String(value || ''));
+  return /<!--|<!doctype\s+html|<\/?(?:html|head|body|div|span|script|style|table|p|a|ul|ol|li|h[1-6]|br|hr|img|section|article|header|footer|nav|main|aside|form|input|label|button|iframe|object|embed|svg|template|noscript|meta|link|title|pre|code|strong|em|b|i|u|blockquote|dl|dt|dd|tbody|thead|tfoot|tr|th|td|figure|figcaption|audio|video|source)(?:\s[^>]*)?\/?>/i.test(String(value || ''));
 }
 
 export function htmlToText(value) {
@@ -29,8 +29,22 @@ export function plainTextIfHtml(value) {
   return looksLikeHtml(text) ? htmlToText(text) : text;
 }
 
-// Keeps fenced code blocks: code shown on request is not a leaked page.
+// Preserve intentional Markdown code spans, not backticks inside HTML tags,
+// comments or excluded script/style blocks. Keep boundaries around code so
+// reducing a nearby fragment cannot join otherwise separate words.
 export function stripRawHtmlFromReply(text) {
-  const parts = String(text || '').split(/(```[\s\S]*?```)/g);
-  return parts.map((part, i) => (i % 2 === 1 ? part : (/<!doctype\s+html|<html[\s>]|<(?:script|style|head|body)\b/i.test(part) ? htmlToText(part) : part))).join('');
+  const value = String(text || '');
+  const tokens = /<!--[\s\S]*?-->|<(script|style|noscript|svg|template|head)\b[\s\S]*?<\/\1\s*>|<[^<>]*>|```[\s\S]*?```|``[^\r\n]*?``|`[^`\r\n]+`/gi;
+  const reduce = part => {
+    if (!looksLikeHtml(part)) return part;
+    const clean = htmlToText(part);
+    return part.match(/^\s*/)[0] + clean + part.match(/\s*$/)[0];
+  };
+  let result = '', start = 0;
+  for (const token of value.matchAll(tokens)) {
+    if (!token[0].startsWith('`')) continue;
+    result += reduce(value.slice(start, token.index)) + token[0];
+    start = token.index + token[0].length;
+  }
+  return result + reduce(value.slice(start));
 }

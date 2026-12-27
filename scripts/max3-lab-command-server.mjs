@@ -5,9 +5,12 @@
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createLabCommandHttpServer} from './max3-lab-command-http.mjs';
 import {createNativeSupervisorAdmission} from './max3-native-supervisor-admission.mjs';
+import {openLabCommandDatabase} from './max3-lab-command-database.mjs';
+import {verifyLabLaunchApproval,reserveLabLaunchApproval} from './max3-lab-owner-approval.mjs';
+import {createHash} from 'node:crypto';
 
-function compose({binding,secret,db,configuration,supervisorAdmitted}={}){
-  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted});
+function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry}={}){
+  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry});
   // No caller-supplied dispatch override; the canonical authority is wired to
   // the exact private database used by the nonce reservation.
   return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized})};
@@ -17,10 +20,12 @@ function compose({binding,secret,db,configuration,supervisorAdmitted}={}){
 // startup, no owner grant. Admission is independently checked before binding,
 // for each request and after each await in the underlying authority adapter.
 // A native admission loss or explicit STOP is irreversible for this instance.
-export function createAuthorizedLabCommandListener(options={}){
+function createListener(options={},onClose=()=>{}){
   const nativeAdmission=options.supervisorAdmitted;
   if(typeof nativeAdmission!=='function')throw new Error('MAX3_LAB_SUPERVISOR_REQUIRED');
   let state='NEW', binding=null, closing=null, watchdog=null;
+  let notifyStopped;
+  const stopped=new Promise(resolve=>{notifyStopped=resolve;});
   const live=()=>state==='STARTING'||state==='LISTENING';
   // A non-responsive cross-account admission channel cannot indefinitely
   // authorize the listener or prevent fail-closed startup. Late results
@@ -37,7 +42,16 @@ export function createAuthorizedLabCommandListener(options={}){
     if(!admitted){void stop().catch(()=>{});return false;}
     return live();
   }
-  const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative});
+  async function checkTelemetry(){
+    if(!live()||typeof options.supervisorTelemetry!=='function')return null;
+    let timer,sample;
+    try{sample=await Promise.race([options.supervisorTelemetry(),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);}
+    catch{}finally{clearTimeout(timer);}
+    if(!sample){void stop().catch(()=>{});return null;}
+    return live()?sample:null;
+  }
+  const {server,isAdmitted}=compose({...options,supervisorAdmitted:checkNative,
+    supervisorTelemetry:options.supervisorTelemetry?checkTelemetry:undefined});
   // The job can stay alive after an owner STOP. Recheck the same SQL
   // gate as the command path, even while idle. Bound the full check so a
   // blocked database cannot leave a port open or extend startup forever.
@@ -85,27 +99,60 @@ export function createAuthorizedLabCommandListener(options={}){
     state='STOPPED'; // before any async close: no new admission or signatures
     if(watchdog!==null){clearTimeout(watchdog);watchdog=null;}
     closing=(async()=>{
-      if(binding){try{await binding;}catch{}}
-      if(!server.listening)return;
-      await new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>reject(new Error('MAX3_LAB_LISTENER_STOP_UNCONFIRMED')),5000);
-        server.close(error=>{
-          clearTimeout(timer);
-          if(error)reject(error);else resolve();
+      try{
+        if(binding){try{await binding;}catch{}}
+        if(!server.listening)return;
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(new Error('MAX3_LAB_LISTENER_STOP_UNCONFIRMED')),5000);
+          server.close(error=>{
+            clearTimeout(timer);
+            if(error)reject(error);else resolve();
+          });
+          server.closeAllConnections();
         });
-        server.closeAllConnections();
-      });
+      }finally{onClose();}
+
     })();
+    closing.then(()=>notifyStopped(true),()=>notifyStopped(false));
     return closing;
   }
-  return Object.freeze({start,stop});
+  return Object.freeze({start,stop,whenStopped:()=>stopped});
 }
 
-// Real Windows composition: the caller supplies the independently approved
-// public pin, not a boolean or arbitrary admission callback. Inert until
-// explicit start; the native pipe must already be qualified and live.
-export function createAuthenticatedNativeLabCommandListener({binding,secret,db,configuration,publicKeyPem,publicKeySha256,...unexpected}={}){
-  if(Object.keys(unexpected).length)throw new Error('MAX3_NATIVE_ADMISSION_ARGUMENT_INVALID');
-  return createAuthorizedLabCommandListener({binding,secret,db,configuration,
-    supervisorAdmitted:createNativeSupervisorAdmission({binding,publicKeyPem,publicKeySha256})});
+// The injected adapter remains available only as a composition primitive for
+// test/isolated callers. The native entry below never accepts an injected DB.
+export function createAuthorizedLabCommandListener(options={}){
+  return createListener(options);
+}
+
+// Real Windows composition owns the exact already-provisioned command file
+// and its lifetime. No caller-supplied DB, callback or production fallback.
+// The qualified supervisor still must verify ACLs, configure the separate
+// identity, supply the public pin and authorize the actual mission.
+export function createAuthenticatedNativeLabCommandListener({binding,secret,databasePath,configuration,publicKeyPem,publicKeySha256,approval,ownerPublicKeyPem,ownerPublicKeySha256,...unexpected}={}){
+  if(Object.keys(unexpected).length||typeof databasePath!=='string')throw new Error('MAX3_NATIVE_ADMISSION_ARGUMENT_INVALID');
+  const scope=Object.freeze({...binding}), config=Object.freeze({...configuration});
+  const nativeAdmitted=createNativeSupervisorAdmission({binding:scope,publicKeyPem,publicKeySha256});
+  return (async()=>{
+    const connection=await openLabCommandDatabase({databasePath,labId:scope.lab_id,sourceSha:scope.source_sha});
+    try{
+      const proof=verifyLabLaunchApproval({approval,binding:scope,configuration:config,
+        supervisorPin:publicKeySha256,ownerPublicKeyPem,ownerPublicKeySha256,
+        transportKeySha256:typeof secret==='string'&&/^[a-f0-9]{64}$/.test(secret)&&!/^0+$/.test(secret)?createHash('sha256').update(Buffer.from(secret,'hex')).digest('hex'):null});
+      const row=await connection.db.prepare("SELECT plan_json FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'")
+        .bind(proof.commandId,scope.device_id).first();
+      if(!row||createHash('sha256').update(row.plan_json).digest('hex')!==proof.planSha256)
+        throw new Error('MAX3_LAB_OWNER_APPROVAL_PLAN_REFUSED');
+      const approvedCommand=Object.freeze({...proof,planJson:row.plan_json});
+      let reservation;
+      const supervisorAdmitted=async()=>{
+        if(!proof.isLive()||!await nativeAdmitted())return false;
+        // A single promise per listener; SQLite UNIQUE constraints forbid
+        // another listener or restart from reusing this exact approval.
+        reservation??=reserveLabLaunchApproval({db:connection.db,proof,binding:scope,configuration:config,planJson:row.plan_json});
+        return await reservation===true&&proof.isLive();
+      };
+      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure},()=>connection.close());
+    }catch(error){connection.close();throw error;}
+  })();
 }

@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -21,6 +21,8 @@ const env={MELITURGOS_USER:'local-audit',MELITURGOS_PASSWORD:'local-audit-fixtur
 const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\/mel-[a-z0-9-]+\.webp$/.test(new URL(request.url).pathname);
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
+let refuseAutonomyReads=false;
+const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
  server=createServer(async(req,res)=>{
@@ -32,6 +34,12 @@ try{
    const bytes=[];for await(const chunk of req)bytes.push(chunk);
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
    traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
+   // In the local audit alone, exercise a real HTTP read failure at the
+   // isolated server boundary. Never simulate a successful provider/state.
+   if(refuseAutonomyReads&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(path)){
+    refusedAutonomyReads.add(path);requests.push({...traffic,status:503});
+    res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
+   }
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
@@ -63,14 +71,14 @@ try{
  await writeFile(join(output,'browser-startup.json'),JSON.stringify({status:'STARTED',debug_port_available:true}));
  const page=await(await fetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT'})).json();
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
- let serial=0;const pending=new Map();
+ let serial=0;const pending=new Map(),chooserEvents=[];
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  const pointerClick=async selector=>{
-  const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return r.width>0&&r.height>0&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&e.contains(document.elementFromPoint(x,y))?{x,y}:null})()`);
+  const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',inline:'nearest'});return (${pointerHitPoint.toString()})(e,document,innerWidth,innerHeight)})()`);
   if(!point)return false;
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
@@ -85,7 +93,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -103,11 +111,40 @@ try{
    Object.assign(row,{action:'local browser interaction only',expected,obtained,status:'PASS',proof:'browser-results.json'});
   };
 
+  const checkComputePreference=async()=>{
+   const adapter=path==='/'?'#uncensored':'#chatLoraMode';
+   const readState=()=>evaluate(`(()=>{const box=document.querySelector('#melLocalChat'),adapter=document.querySelector('${adapter}'),hint=document.querySelector('#melLocalChatHint');return {
+    checked:box.checked,disabled:box.disabled,visible:box.getClientRects().length>0,adapterPressed:adapter.getAttribute('aria-pressed'),
+    adapterDisabled:adapter.disabled,hintHidden:hint.hidden,saved:sessionStorage.getItem('mel.tab.localChat')};})()`);
+   const first=await readState(),start=navigationTraffic.length;
+   const initial=first.checked===false&&first.disabled===false&&first.visible===true&&first.adapterPressed==='false'&&
+    first.adapterDisabled===false&&first.hintHidden===true&&(first.saved===null||first.saved==='0');
+   const clicked=initial&&await pointerClick(adapter);
+   const armed=await readState();
+   const adapterSelected=clicked&&armed.adapterPressed==='true'&&!armed.checked&&!armed.adapterDisabled;
+   const localClicked=adapterSelected&&await pointerClick('#melLocalChat');
+   const selected=await readState();
+   const localSelected=localClicked&&selected.checked===true&&selected.saved==='1'&&selected.hintHidden===false&&
+    selected.adapterPressed==='false'&&selected.adapterDisabled===true;
+   // Restore by real pointer; no send, no change of server-side authority.
+   const offClicked=selected.checked&&await pointerClick('#melLocalChat');
+   const off=await readState();
+   if(first.saved===null&&off.saved==='0')await evaluate("sessionStorage.removeItem('mel.tab.localChat')");
+   const final=await readState();
+   const restored=offClicked&&off.saved==='0'&&JSON.stringify(final)===JSON.stringify(first);
+   const receipt=computePreferenceReceipt({path,controls:snapshot.controls,initial,adapterSelected,localSelected,restored,
+    traffic:navigationTraffic.slice(start)});
+   const evidence=JSON.stringify({initial,adapterSelected,localSelected,restored,first,armed,selected,off,final,commandRisk:receipt.commandRisk});
+   record(path,'chat:local-compute-preference','real pointer selection then restoration','PC-only hint and tab preference toggle, disables conflicting adapter, no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Local compute tab preference only; no Companion availability or execution certified',evidence);
+   if(path==='/')linkLocalReceipt(receipt.adapter,receipt.passed,'Local required-adapter button only, reset by PC preference; no inference or permissions certified',evidence);
+  };
+
   // Exercise an actual draft via Chromium input, not a synthetic assignment.
   // Immediately restore the isolated fixture and never press Enter/send.
-  const checkDraft=async(id,logSelector,countId=null)=>{
+  const checkDraft=async(id,logSelector,countId=null,observeText=false)=>{
    const selector='#'+id;
-   const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?{value:e.value,users:document.querySelectorAll(${JSON.stringify(logSelector)}).length}:null})()`);
+   const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?{value:e.value,users:document.querySelectorAll(${JSON.stringify(logSelector)}).length,output:${observeText?'Array.from(document.querySelectorAll('+JSON.stringify(logSelector)+'),n=>n.textContent)':'null'}}:null})()`);
    const fixture='Local audit draft 27';
    const start=navigationTraffic.length;
    const clicked=!!initial&&initial.value!==fixture&&await pointerClick(selector);
@@ -126,14 +163,61 @@ try{
     restored=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return document.activeElement===e&&e.value===${JSON.stringify(initial.value)}${countMatches(initial.value)}})()`);
    }
    await pause(100);
-   const unchangedLog=!!initial&&await evaluate(`document.querySelectorAll(${JSON.stringify(logSelector)}).length===${initial.users}`);
-   const receipt=draftEditReceipt({path,controls:snapshot.controls,clicked,edited,restored,unchangedLog,traffic:navigationTraffic.slice(start)});
+   const unchangedLog=!!initial&&(!observeText||initial.users>0)&&await evaluate(`document.querySelectorAll(${JSON.stringify(logSelector)}).length===${initial.users} ${observeText?'&&JSON.stringify(Array.from(document.querySelectorAll('+JSON.stringify(logSelector)+'),n=>n.textContent))==='+JSON.stringify(JSON.stringify(initial.output)):''}`);
+   const receipt=draftEditReceipt({path,id,controls:snapshot.controls,clicked,edited,restored,unchangedLog,traffic:navigationTraffic.slice(start)});
    const evidence=JSON.stringify({clicked,edited,restored,unchangedLog,commandRisk:receipt.commandRisk});
-   record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without sending or altering the chat log',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without submitting or altering the output',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(receipt.control,receipt.passed,'Local draft editing only; no message sent or service result certified',evidence);
   };
 
+  // Use only empty, isolated inputs; never retrieve or log an actual value.
+  // Synthetic endpoint/secret drafts must be erased without ANY request.
+  const trySetupField=async(key,selector,fixture)=>{
+   const initialEmpty=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return Boolean(e&&e.tagName==='INPUT'&&!e.disabled&&!e.readOnly&&e.value==='')})()`);
+   const start=navigationTraffic.length;
+   const clicked=initialEmpty&&await pointerClick(selector);
+   const focused=clicked&&await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e===document.activeElement&&e.value===''})()`);
+   let edited=false,restored=false;
+   if(focused){
+    await send('Input.insertText',{text:fixture});
+    edited=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e===document.activeElement&&e.value===${JSON.stringify(fixture)}})()`);
+    const selected=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(e!==document.activeElement)return false;e.select();return true})()`);
+    if(selected){
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+     // Real Tab key commits the local blur, never Enter or a submit button.
+     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+     restored=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e.value===''&&e!==document.activeElement})()`);
+    }
+   }
+   await pause(120);
+   const attempt={initialEmpty,focused,edited,restored,traffic:navigationTraffic.slice(start)};
+   const receipt=setupFieldReceipt({path,key,controls:snapshot.controls,...attempt});
+   return {attempt,receipt};
+  };
+  const checkSetupField=async(key,selector,fixture)=>{
+   const first=await trySetupField(key,selector,fixture);
+   let last=first;
+   if(!first.receipt.passed&&setupFieldRetryAllowed(first.attempt)){
+    // Periodic GET was recorded; this attempt never counts as PASS.
+    // Retry once from the verified empty field and demand zero traffic.
+    await pause(200);
+    last=await trySetupField(key,selector,fixture);
+   }
+   const describe=({attempt,receipt})=>({...attempt,traffic:attempt.traffic.map(r=>({method:r.method,path:r.path,operation_class:r.operation_class})),requestCount:receipt.requestCount});
+   const evidence=JSON.stringify({first:describe(first),...(last!==first?{retry:describe(last)}:{})});
+   record(path,'setup-draft:'+key,'real pointer and keyboard, erase fixture and blur','Empty isolated input changed and restored, one complete attempt with zero requests; interrupted attempt recorded',evidence,last.receipt.passed?'PASS':last.attempt.initialEmpty?'FAIL':'BLOCKED','browser-results.json');
+   linkLocalReceipt(last.receipt.control,last.receipt.passed,'Local draft only, no credential stored, connection or pairing attempted',evidence);
+  };
+  if(path==='/revenus'){
+   await checkSetupField('api_key','#devtoForm input[name="api_key"]','local-audit-fixture');
+   await checkSetupField('handle','#blueskyForm input[name="handle"]','fixture.invalid');
+   await checkSetupField('app_password','#blueskyForm input[name="app_password"]','local-audit-fixture');
+  }
+
   if(path==='/')await checkDraft('promptInput','#messages .user','charCount');
+  if(path==='/public/wordpress-chat')await checkDraft('q','#answer,#status,#sources',null,true);
   if(path==='/fides'){
    const check=async(control,selector,observation,expected)=>{
     const start=navigationTraffic.length;
@@ -184,13 +268,11 @@ try{
   if(allowedTarget){
    for(const c of snapshot.controls.filter(c=>c.tag==='A'&&c.visible&&!c.disabled&&c.href===allowedTarget)){
     const prepared=await evaluate(`(()=>{const e=[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')][${c.index}];if(!e||e.tagName!=='A'||e.getAttribute('href')!==${JSON.stringify(allowedTarget)}||e.getAttribute('target')&&e.getAttribute('target')!=='_self')return false;e.setAttribute('data-audit-public-link','true');return true;})()`);
+    const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
     const start=navigationTraffic.length;
     const clicked=prepared&&await pointerClick('[data-audit-public-link="true"]');
-    let destination=false;
-    if(clicked)for(let attempt=0;attempt<100;attempt++){
-     try{if(await evaluate(`location.pathname===${JSON.stringify(allowedTarget)}&&document.readyState==='complete'`)){destination=true;break;}}catch{}
-     await pause(50);
-    }
+    const destination=clicked&&await observePointerDocument({send,evaluate,pause},previous,allowedTarget,
+      "document.querySelector('h1,h2')?.textContent?.trim()");
     await pause(100);
     const commandRisk=navigationTraffic.slice(start).filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r.operation_class)).length;
     const passed=clicked&&destination&&commandRisk===0;
@@ -201,21 +283,119 @@ try{
    }
   }
 
+  if(path==='/professor'){
+   // Exercise two real local HTTP 503 responses, not a successful synthetic provider.
+   // Observe controls without clicking any operational command.
+   refuseAutonomyReads=true;
+   const guardStart=navigationTraffic.length;
+   let guard=null;
+   try{
+    await navigateAuditDocument({send,evaluate,pause});
+    for(let n=0;n<100;n++){
+     guard=await evaluate(`(()=>({unknown:document.querySelector('#autonomyBadge')?.textContent==='NON CONFIRMÉ',
+       note:document.querySelector('#autonomyNote')?.dataset.observation==='unavailable'&&document.querySelector('#autonomyNote')?.textContent==='État autonomie indisponible : aucune lecture confirmée.',
+       starts:['melFullCycle','mobileStartCycle'].every(id=>document.getElementById(id)?.disabled===true),
+       stops:['melFullStop','mobilePauseAutonomy'].every(id=>document.getElementById(id)?.textContent==='Mettre MEL en pause'&&document.getElementById(id)?.disabled===false)
+     }))()`);
+     if(guard.unknown&&guard.note&&refusedAutonomyReads.size===2)break;
+     await pause(50);
+    }
+    const commands=navigationTraffic.slice(guardStart).filter(r=>r.method==='POST'&&r.path.startsWith('/api/gen2/autonomy/')).length;
+    const passed=guard?.unknown&&guard.note&&guard.starts&&guard.stops&&refusedAutonomyReads.size===2&&commands===0;
+    record(path,'autonomy:unknown-read-guard','real browser local HTTP 503 failures, inspect only','Both reads refused, starts disabled, explicit stop retained, no operational request',JSON.stringify({guard,refused:[...refusedAutonomyReads],commands}),passed?'PASS':'FAIL','browser-results.json');
+   }finally{
+    refuseAutonomyReads=false;
+    await navigateAuditDocument({send,evaluate,pause});
+    await pause(350);
+   }
+   const modeStart=navigationTraffic.length;
+   const modeOpened=await pointerClick('#melModeSwitcher');
+   const menuOpen=await evaluate("document.querySelector('.mel-mode-switch').open");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   const modeClosed=await evaluate("!document.querySelector('.mel-mode-switch').open&&document.activeElement?.id==='melModeSwitcher'");
+   const modeRisk=navigationTraffic.slice(modeStart).filter(r=>r.operation_class!=='HTTP_READ').length;
+   record(path,'mode-switch:escape','open mode selector and press Escape','Local dismissal and focus return, no command',JSON.stringify({modeOpened,menuOpen,modeClosed,commandRisk:modeRisk}),modeOpened&&menuOpen&&modeClosed&&modeRisk===0?'PASS':'FAIL','browser-results.json');
+   const linkCases=[
+    ['desktop-mode','/','.mel-mode-menu a[href="/"]',1440,"document.querySelector('#promptInput')"],
+    ['desktop-mode','/professor?mode=workshop','.mel-mode-menu a[href="/professor?mode=workshop"]',1440,"document.querySelector('h1')?.textContent==='Mode Workshop'&&document.querySelector('.notice')?.textContent.includes('indisponibles')"],
+    ['mobile-mode','/','#mobileMoreMenu a[href="/"]',390,"document.querySelector('#promptInput')"],
+    ['mobile-mode','/professor?mode=workshop','#mobileMoreMenu a[href="/professor?mode=workshop"]',390,"document.querySelector('h1')?.textContent==='Mode Workshop'&&document.querySelector('.notice')?.textContent.includes('indisponibles')"],
+    ['primary-nav','/revenus','#nav a[href="/revenus"]',1440,"document.querySelector('h1')?.textContent==='MEL WORK'"],
+    ['primary-nav','/test/contingence','#nav a[href="/test/contingence"]',1440,"document.title==='Test de contingence MEL'"],
+    ['home','/','a.home[href="/"]',1440,"document.querySelector('#promptInput')"],
+    ['desktop-watch','/veille','a.canonical-watch-link[href="/veille"]',1440,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+    ['mobile-watch','/veille','a.mobile-watch-link[href="/veille"]',390,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+   ];
+   for(const [scope,href,selector,width,marker] of linkCases){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+    await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+    await pause(350);
+    const start=navigationTraffic.length;
+    let exposed=true;
+    if(scope==='desktop-mode')exposed=await pointerClick('#melModeSwitcher');
+    if(scope==='mobile-mode'||scope==='mobile-watch')exposed=await pointerClick('#mobileMoreNav');
+    if(scope==='mobile-watch')exposed=exposed&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+    const exact=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?.tagName==='A'&&e.getAttribute('href')===${JSON.stringify(href)}&&(!e.target||e.target==='_self')})()`);
+    const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
+    const clicked=Boolean(exposed&&exact&&await pointerClick(selector));
+    const destination=clicked&&await observePointerDocument({send,evaluate,pause},previous,href,marker);
+    await pause(100);
+    const receipt=professorDocumentLinkReceipt({controls:snapshot.controls,scope,href,clicked,destination,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({scope,href,exposed,clicked,destination,commandRisk:receipt.commandRisk});
+    record(path,'document-link:'+scope+':'+href,'real pointer navigation','Exact local document committed and rendered; no operational command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local document navigation only; no engine or service action certified',evidence);
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+   await pause(350);
+  }
+
   if(path==='/'||path==='/professor'){
    const attachmentSelector=path==='/'?'#attachments':'#chatAttachments';
+   const inputSelector=path==='/'?'#fileInput':'#chatFileInput';
+   const start=navigationTraffic.length, completedStart=requests.length;
+   const initialEmpty=await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
-   const dom=await send('DOM.getDocument');const inputNode=await send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:path==='/'?'#fileInput':'#chatFileInput'});
+   const dom=await send('DOM.getDocument');const inputNode=await send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:inputSelector});
    const uploads=()=>requests.filter(r=>r.path==='/api/files/upload'&&r.method==='POST').length;
-   await send('DOM.setFileInputFiles',{nodeId:inputNode.nodeId,files:[fixture]});
+   const expectedInput=(await send('DOM.describeNode',{nodeId:inputNode.nodeId})).node.backendNodeId;
+   const opener=path==='/'?'#drop':'#chatAttach';
+   const chooserStart=chooserEvents.length;
+   let clicked=false,matchedInput=false,chooserCount=0;
+   await send('Page.setInterceptFileChooserDialog',{enabled:true});
+   try{
+    clicked=await pointerClick(opener);
+    for(let i=0;i<40&&chooserEvents.length===chooserStart;i++)await pause(50);
+    const opened=chooserEvents.slice(chooserStart);
+    chooserCount=opened.length;
+    matchedInput=chooserCount===1&&opened[0].backendNodeId===expectedInput&&
+      (opened[0].mode==='selectMultiple'||opened[0].mode==='selectSingle');
+    if(matchedInput)await send('DOM.setFileInputFiles',{backendNodeId:expectedInput,files:[fixture]});
+   }finally{await send('Page.setInterceptFileChooserDialog',{enabled:false});}
    for(let i=0;i<100;i++){if(await evaluate(`!!document.querySelector('${attachmentSelector} button')`))break;await pause(50);}
    const staged=await evaluate(`document.querySelector('${attachmentSelector}')?.textContent.includes('attachment-reselect.txt')`);
    record(path,'attachment:first-selection','real Chromium file selection','Text file uploaded and staged',staged,staged?'PASS':'FAIL','browser-results.json');
-   await pointerClick(attachmentSelector+' button');const initial=uploads();
+   const removedClick=await pointerClick(attachmentSelector+' button');
+   const removed=removedClick&&await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
+   const initial=uploads();
    await send('DOM.setFileInputFiles',{nodeId:inputNode.nodeId,files:[fixture]});await pause(700);
    const reselected=await evaluate(`document.querySelector('${attachmentSelector}')?.textContent.includes('attachment-reselect.txt')`);
    record(path,'attachment:same-file-reselection','remove then select same local file again','Second upload and staged attachment',JSON.stringify({staged:reselected,requests:uploads()-initial}),reselected&&uploads()>initial?'PASS':'FAIL','browser-results.json');
+   const finalRemove=await pointerClick(attachmentSelector+' button');
+   const restored=finalRemove&&await evaluate(`!document.querySelector('${attachmentSelector} button')&&document.querySelector('${inputSelector}')?.files.length===0`);
+   const localTraffic=navigationTraffic.slice(start),completed=requests.slice(completedStart);
+   const receipt=attachmentPickerReceipt({path,controls:snapshot.controls,initialEmpty,staged,removed,reselected,restored,traffic:localTraffic,completed});
+   const evidence=JSON.stringify({initialEmpty,staged,removed,reselected,restored,uploads:completed.filter(r=>r.method==='POST'&&r.path==='/api/files/upload').map(r=>r.status),otherWrites:localTraffic.filter(r=>r.method!=='GET'&&r.path!=='/api/files/upload').length});
+   record(path,'attachment:picker-inventory','two actual Chromium selections and removals','Two successful isolated uploads, no other write, restored empty attachment area',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(receipt.control,receipt.passed,'Isolated local file upload and reversible staging only; no chat submission or durable production storage certified',evidence);
+   const openerReceipt=attachmentOpenerReceipt({path,controls:snapshot.controls,clicked,chooserCount,matchedInput,attached:receipt.passed});
+   const openerEvidence=JSON.stringify({clicked,chooserCount,matchedInput,attached:receipt.passed});
+   record(path,'attachment:visible-opener','real pointer then intercept Chromium chooser','One chooser for exact hidden input followed by successful uploads and restoration',openerEvidence,openerReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(openerReceipt.control,openerReceipt.passed,'Local chooser opening and attachment staging; no chat delivered',openerEvidence);
   }
   if(path==='/'){
+   await checkComputePreference();
    const noObjective=await evaluate("!document.querySelector('#objectivePanel')");
    record(path,'objective:normal-isolation','inspect Normal UI','Objective panel entirely absent',noObjective,noObjective?'PASS':'FAIL','browser-results.json');
    const originalTheme=await evaluate('document.documentElement.dataset.theme');
@@ -249,6 +429,17 @@ try{
    if(choices.some(c=>c.theme===originalTheme)){
     await pointerClick('#themeTrigger');await pointerClick('[data-mel-theme-choice="'+originalTheme+'"]');
    }
+   const navigationStart=navigationTraffic.length;
+   const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
+   const fullClicked=await pointerClick('#full');
+   const fullDestination=fullClicked&&await observePointerDocument({send,evaluate,pause},previous,'/professor',"document.querySelector('#nav')&&document.querySelector('#chatForm')");
+   await pause(100);
+   const fullReceipt=normalFullNavigationReceipt({controls:snapshot.controls,clicked:fullClicked,destination:fullDestination,traffic:navigationTraffic.slice(navigationStart)});
+   const fullEvidence=JSON.stringify({clicked:fullClicked,destination:fullDestination,commandRisk:fullReceipt.commandRisk});
+   record(path,'document-link:full-mode','real pointer navigation','Professor document newly committed, no command',fullEvidence,fullReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(fullReceipt.control,fullReceipt.passed,'Local Normal to Professor navigation only',fullEvidence);
+   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+   await pause(350);
   }
   if(path==='/professor'){
    // Removed controls are intentionally absent, not a browser exception.
@@ -304,6 +495,59 @@ try{
    }
    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
    await navigateAuditDocument({send,evaluate,pause});
+   // Verify the exact surviving local controls without executing a mission,
+   // clearing work or certifying the remote Activity payload.
+   const activityState=async(trigger,panel,expanded)=>evaluate(`(()=>{
+     const t=document.querySelector(${JSON.stringify(trigger)}),p=document.querySelector(${JSON.stringify(panel)});
+     return Boolean(t&&p&&t.getAttribute('aria-controls')===p.id&&t.getAttribute('aria-expanded')===${JSON.stringify(String(expanded))}
+       &&p.hidden===${!expanded}&&Boolean(p.getClientRects().length)===${expanded});
+   })()`);
+   const localButton=async(id,before,after,description)=>{
+     const start=navigationTraffic.length;
+     const clicked=await pointerClick('#'+id);await pause(120);
+     const observed=before===true&&await after();
+     const receipt=localControlReceipt({controls:snapshot.controls,id,clicked,observed,traffic:navigationTraffic.slice(start)});
+     const evidence=JSON.stringify({clicked,observed,commandRisk:receipt.commandRisk});
+     record(path,'activity:'+id,'real browser pointer click',description,evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(receipt.control,receipt.passed,description,evidence);
+     return receipt.passed;
+   };
+   await localButton('melFullActivity',await activityState('#melFullActivity','#desktopActivityPanel',false),
+     async()=>await activityState('#melFullActivity','#desktopActivityPanel',true)&&await evaluate("document.activeElement?.id==='desktopActivityClose'"),
+     'Open Activity panel and place focus on close; live contents not certified');
+   await localButton('desktopActivityClose',await activityState('#melFullActivity','#desktopActivityPanel',true),
+     async()=>await activityState('#melFullActivity','#desktopActivityPanel',false)&&await evaluate("document.activeElement?.id==='melFullActivity'"),
+     'Close Activity panel with focus restored, no operational effect');
+   await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+   await navigateAuditDocument({send,evaluate,pause});
+   const overviewOpened=await pointerClick('#mobileMoreNav')&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+   await pause(120);
+   const mobileStart=navigationTraffic.length;
+   const mobileBefore=overviewOpened&&await activityState('#mobileActivityAutonomy','#mobileActivityPanel',false);
+   const mobileOpened=await pointerClick('#mobileActivityAutonomy');await pause(120);
+   const mobileExpanded=await activityState('#mobileActivityAutonomy','#mobileActivityPanel',true);
+   const mobileClosed=await pointerClick('#mobileActivityAutonomy');await pause(120);
+   const mobileCollapsed=await activityState('#mobileActivityAutonomy','#mobileActivityPanel',false);
+   const mobileReceipt=localControlReceipt({controls:snapshot.controls,id:'mobileActivityAutonomy',
+     clicked:mobileOpened&&mobileClosed,observed:mobileBefore&&mobileExpanded&&mobileCollapsed,
+     traffic:navigationTraffic.slice(mobileStart)});
+   const mobileEvidence=JSON.stringify({mobileBefore,mobileOpened,mobileExpanded,mobileClosed,mobileCollapsed,commandRisk:mobileReceipt.commandRisk});
+   record(path,'activity:mobileActivityAutonomy','real browser pointer toggle','Expand and collapse mobile Activity with matching ARIA state, no operational effect',mobileEvidence,mobileReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(mobileReceipt.control,mobileReceipt.passed,'Local mobile Activity toggle only',mobileEvidence);
+   // Learning details are local disclosure only, not a claim about XP or a model.
+   const learningStart=navigationTraffic.length;
+   const learningBefore=await evaluate("document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#learningDetails')?.getClientRects().length");
+   const learningClicked=await pointerClick('#learningChip');await pause(80);
+   const learningOpened=await evaluate("document.querySelector('#learningChip')?.getAttribute('aria-controls')==='learningDetails'&&document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='true'&&!!document.querySelector('#learningDetails')?.getClientRects().length&&document.activeElement?.id==='learningChip'");
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   const learningClosed=await evaluate("document.querySelector('#learningChip')?.getAttribute('role')==='button'&&document.querySelector('#learningChip')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#learningDetails')?.getClientRects().length&&document.activeElement?.id==='learningChip'");
+   const learningReceipt=learningDisclosureReceipt({controls:snapshot.controls,clicked:learningClicked,opened:learningBefore&&learningOpened,keyboardClosed:learningClosed,traffic:navigationTraffic.slice(learningStart)});
+   const learningEvidence=JSON.stringify({learningBefore,learningClicked,learningOpened,learningClosed,commandRisk:learningReceipt.commandRisk});
+   record(path,'activity:learningDetails','real pointer and keyboard','Open learning details and close with Enter, state/focus consistent, no qualification of XP',learningEvidence,learningReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(learningReceipt.control,learningReceipt.passed,'Local disclosure only; XP and learning service not certified',learningEvidence);
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});
    const quotaHidden=await evaluate("document.querySelector('#neuronAddDay')?.hidden===true&&!document.querySelector('#neuronAddDay')?.getClientRects().length");
    record(path,'cleanup:unverified-cloud-quota','inspect initial unverified quota','Extra-day action is hidden until a valid low quota is proven',quotaHidden,quotaHidden?'PASS':'FAIL','browser-results.json');
    // Real keyboard navigation within Development/Manual consultation.
@@ -330,6 +574,58 @@ try{
    const mutations=requests.filter(r=>r.method==='POST'&&['/api/work/jobs','/api/gen2/augmentio/fanout'].includes(r.path)).length-beforeWork;
    record(path,'cleanup:development-keyboard','ArrowLeft and ArrowRight through tabs','Keyboard focus and selected panel agree, no job or consultation submitted',JSON.stringify({consultation,returned,mutations}),
      consultation&&returned&&mutations===0?'PASS':'FAIL','browser-results.json');
+   // Qualify each exact tab as a local selection, separately from any real
+   // model consultation or job execution. The keyboard test above leaves
+   // Development selected, so both pointer clicks must change state.
+   for(const [id,mode] of [['melUnifiedMeetingTab','meeting'],['melUnifiedDevelopmentTab','development']]){
+    const before=await evaluate("document.querySelector('#melUnifiedTabs [aria-selected=true]')?.dataset.mode");
+    const start=navigationTraffic.length;
+    const clicked=await pointerClick('#'+id);await pause(100);
+    const observed=await evaluate(`(()=>{const mode=${JSON.stringify(mode)};
+      const tabs=[...document.querySelectorAll('#melUnifiedTabs [data-mode]')];
+      const panels=[...document.querySelectorAll('[data-mode-panel]')];
+      return document.querySelector('.view.active')?.dataset.panel==='multi' &&
+        tabs.length===2 && tabs.every(t=>t.getAttribute('aria-selected')===String(t.dataset.mode===mode)&&t.tabIndex===(t.dataset.mode===mode?0:-1)) &&
+        panels.length===2 && panels.every(p=>p.hidden===(p.dataset.modePanel!==mode) && Boolean(p.getClientRects().length)===(p.dataset.modePanel===mode));
+    })()`);
+    const changed=before!==mode&&observed;
+    const receipt=localControlReceipt({controls:snapshot.controls,id,clicked,observed:changed,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({before,mode,clicked,observed,commandRisk:receipt.commandRisk});
+    record(path,'tab:'+id,'real browser pointer click','Exact active tab, visible matching panel, no command-risk request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local tab selection only; no consultation or job executed',evidence);
+    if(mode==='meeting'){
+     await checkDraft('multiInput','#multiOut',null,true);
+     // Closed select + actual key presses: change and restore local options.
+     // No click on the consultation action, no inferred provider capability.
+     for(const id of ['multiN','multiTeacher']){
+      const selector='#'+id;
+      const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return {value:e.value,index:e.selectedIndex,count:e.options.length,output:document.querySelector('#multiOut').textContent}})()`);
+      const start=navigationTraffic.length;
+      const focused=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e?.getClientRects().length||e.disabled)return false;e.focus();return document.activeElement===e})()`);
+      const forward=initial.index+1<initial.count;
+      const key=async(next)=>{const k=next?'ArrowDown':'ArrowUp',code=next?40:38;await send('Input.dispatchKeyEvent',{type:'keyDown',key:k,code:k,windowsVirtualKeyCode:code});await send('Input.dispatchKeyEvent',{type:'keyUp',key:k,code:k,windowsVirtualKeyCode:code});};
+      if(focused)await key(forward);
+      const changed=await evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
+      if(focused&&changed!==initial.value)await key(!forward);
+      await pause(100);
+      const final=await evaluate(`(()=>({value:document.querySelector(${JSON.stringify(selector)}).value,output:document.querySelector('#multiOut').textContent}))()`);
+      const receipt=consultationOptionReceipt({controls:snapshot.controls,id,focused,before:initial.value,changed,restored:final.value,unchangedOutput:final.output===initial.output,traffic:navigationTraffic.slice(start)});
+      const evidence=JSON.stringify({focused,before:initial.value,changed,restored:final.value,unchangedOutput:final.output===initial.output,commandRisk:receipt.commandRisk});
+      record(path,'consultation-option:'+id,'real keyboard selection and restore','Selection changed/restored with output untouched and no consultation',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+      linkLocalReceipt(receipt.control,receipt.passed,'Local option selection only; no model/Teacher invoked',evidence);
+     }
+    }
+    else{
+     await checkDraft('workGoal','#workOut',null,true);
+     const blank=await evaluate("document.querySelector('#workGoal').value.trim()===''");
+     const emptyStart=navigationTraffic.length;
+     const emptyClicked=blank&&await pointerClick('#workCreate');
+     const emptyRefused=await evaluate("document.activeElement?.id==='workGoal'&&document.querySelector('#workGoalFeedback').textContent.length>0&&document.querySelector('#workCreate').disabled===false");
+     await pause(100);
+     const emptyRisk=navigationTraffic.slice(emptyStart).filter(r=>r.operation_class!=='HTTP_READ').length;
+     record(path,'work:empty-goal','click prepare with empty goal','Local validation and focus; no job, not proof of preparation',JSON.stringify({blank,emptyClicked,emptyRefused,commandRisk:emptyRisk}),blank&&emptyClicked&&emptyRefused&&emptyRisk===0?'PASS':'FAIL','browser-results.json');
+    }
+   }
    await navigateAuditDocument({send,evaluate,pause});
    await pause(100);
   }
@@ -348,6 +644,131 @@ try{
     // traffic leaves the inventory row BLOCKED; visibility alone is not
     // proof of a read-only local interaction or a durable service result.
     linkLocalReceipt(receipt.control,receipt.passed,'Local direct navigation only; no command-risk request observed',JSON.stringify(evidence));
+   }
+   // Select an inert local file, not a ChatGPT archive; never pre-audit or import.
+   let memoryOpened=await pointerClick('#nav button[data-view="memory"]');
+   if(!memoryOpened){const opened=await pointerClick('#mobileMoreNav');memoryOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="memory"]');}
+   await pause(300);
+   const archiveStart=navigationTraffic.length;
+   const archiveState=()=>evaluate("(()=>{const e=document.querySelector('#chatgptFile');return {active:document.querySelector('.view.active')?.dataset.panel==='memory',files:[...e.files].map(f=>({name:f.name,size:f.size})),importDisabled:document.querySelector('#chatgptImport').disabled,verdict:document.querySelector('#chatgptJourneyVerdict').textContent}})()");
+   const archiveInitial=await archiveState();
+   const archiveFixture=join(directory,'local-audit-inert.json');await writeFile(archiveFixture,'{}');
+   const archiveDom=await send('DOM.getDocument');
+   const archiveInput=await send('DOM.querySelector',{nodeId:archiveDom.root.nodeId,selector:'#chatgptFile'});
+   const archiveBackend=(await send('DOM.describeNode',{nodeId:archiveInput.nodeId})).node.backendNodeId;
+   const archiveChooserStart=chooserEvents.length;
+   let archiveClicked=false,archiveMatched=false;
+   await send('Page.setInterceptFileChooserDialog',{enabled:true});
+   try{
+    archiveClicked=memoryOpened&&await pointerClick('#chatgptFile');
+    for(let i=0;i<40&&chooserEvents.length===archiveChooserStart;i++)await pause(50);
+    const opened=chooserEvents.slice(archiveChooserStart);
+    archiveMatched=opened.length===1&&opened[0].backendNodeId===archiveBackend&&opened[0].mode==='selectSingle';
+    if(archiveMatched)await send('DOM.setFileInputFiles',{backendNodeId:archiveBackend,files:[archiveFixture]});
+   }finally{await send('Page.setInterceptFileChooserDialog',{enabled:false});}
+   const archiveSelected=await archiveState();
+   // Cleanup the audit-only selection; this is not a user-facing erase control.
+   if(archiveMatched)await evaluate("document.querySelector('#chatgptFile').value=''");
+   const archiveCleared=await archiveState();
+   await pause(100);
+   const archiveReceipt=memoryArchivePickerReceipt({controls:snapshot.controls,clicked:archiveClicked,matched:archiveMatched,
+    initial:archiveInitial,selected:archiveSelected,cleared:archiveCleared,traffic:navigationTraffic.slice(archiveStart)});
+   const archiveEvidence=JSON.stringify({archiveClicked,archiveMatched,archiveInitial,archiveSelected,archiveCleared,commandRisk:archiveReceipt.commandRisk});
+   record(path,'memory:local-archive-picker','real pointer file chooser, select inert JSON then audit cleanup','Local selection requests pre-audit; import stays disabled; no upload',archiveEvidence,archiveReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(archiveReceipt.control,archiveReceipt.passed,'Local file selection only, not pre-audit or import',archiveEvidence);
+   // Filter actual locally authenticated roadmap data, not injected rows.
+   let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
+   if(!roadmapOpened){const opened=await pointerClick('#mobileMoreNav');roadmapOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="roadmap"]');}
+   for(let i=0;i<60;i++){
+    if(await evaluate("document.querySelector('.view.active')?.dataset.panel==='roadmap'&&Array.isArray(roadmapCache?.phases)&&document.querySelector('#roadmapList .road-item')"))break;
+    await pause(50);
+   }
+   const roadmapState=()=>evaluate(`(()=>{const status=document.querySelector('#rmStatus'),priority=document.querySelector('#rmPriority');
+    const items=(roadmapCache?.phases||[]).flatMap(p=>p.items||[]);
+    const rows=[...document.querySelectorAll('#roadmapList .road-item .road-id')].map(e=>e.textContent);
+    const expected=items.filter(i=>(!status.value||i.status===status.value)&&(!priority.value||i.priority===priority.value)).map(i=>i.id+' · '+i.priority);
+    const choice=(select,key)=>[...select.options].map((o,index)=>({value:o.value,index,count:items.filter(i=>i[key]===o.value).length}))
+      .find(o=>o.value&&o.count>0&&o.count<items.length);
+    return {active:document.querySelector('.view.active')?.dataset.panel==='roadmap',status:status.value,priority:priority.value,
+     count:rows.length,total:items.length,exact:JSON.stringify(rows)===JSON.stringify(expected),
+     choices:{rmStatus:choice(status,'status')||null,rmPriority:choice(priority,'priority')||null}};
+   })()`);
+   const selectRoadmap=async(id,index)=>{
+    const clicked=await pointerClick('#'+id);
+    const focused=clicked&&await evaluate(`document.activeElement?.id===${JSON.stringify(id)}`);
+    if(!focused)return false;
+    const keys=[['Home','Home',36],...Array.from({length:index},()=>['ArrowDown','ArrowDown',40]),['Enter','Enter',13],['Tab','Tab',9]];
+    for(const [key,code,vk] of keys){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});
+     await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});}
+    return true;
+   };
+   for(const id of ['rmStatus','rmPriority']){
+    const initial=await roadmapState(),choice=initial.choices[id],start=navigationTraffic.length;
+    const readSucceeded=roadmapOpened&&requests.some(r=>r.method==='GET'&&r.path==='/api/gen2/roadmap'&&r.status===200);
+    const initialMatches=initial.active&&initial.status===''&&initial.priority===''&&initial.exact&&initial.count===initial.total&&initial.total>0;
+    const selected=initialMatches&&choice!==null&&await selectRoadmap(id,choice.index);
+    const filtered=await roadmapState();
+    const filteredMatches=selected&&filtered.exact&&filtered.count===choice.count&&
+     (id==='rmStatus'?filtered.status===choice.value&&filtered.priority==='':filtered.priority===choice.value&&filtered.status==='');
+    const properSubset=filtered.count>0&&filtered.count<initial.count;
+    const reset=selected&&await selectRoadmap(id,0);
+    const final=await roadmapState();
+    const restored=reset&&final.status===initial.status&&final.priority===initial.priority&&final.exact&&final.count===initial.count;
+    const receipt=roadmapFilterReceipt({id,controls:snapshot.controls,readSucceeded,initialMatches,selected,filteredMatches,properSubset,restored,
+     traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({readSucceeded,initialMatches,selected,filteredMatches,properSubset,restored,choice,initialCount:initial.count,
+     filteredCount:filtered.count,finalCount:final.count,commandRisk:receipt.commandRisk});
+    record(path,'roadmap:filter:'+id,'real pointer and keyboard on authenticated local roadmap','Exact IDs filtered and restored without command',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local roadmap response filtering only; no durable status qualification',evidence);
+   }
+   // Pairing endpoint drafts only. RFC 5737 documentation addresses never
+   // leave this local browser: no Android command or connection is attempted.
+   await pointerClick('#nav button[data-view="terminal"]');await pause(300);
+   for(const [id,value] of [['androidPairHost','192.0.2.1:12345'],['androidPairCode','123456'],['androidConnectHost','192.0.2.2:12345']])
+    await checkSetupField(id,'#'+id,value);
+   const connectionMenu=await pointerClick('#mobileMoreNav');
+   if(connectionMenu)await pointerClick('#mobileMoreMenu [data-jump="connections"]');
+   await pause(300);
+   for(const id of ['pipedreamProjectId','pipedreamClientId','pipedreamClientSecret'])
+    await checkSetupField(id,'#'+id,'local-audit-fixture');
+   // The existing environment selector intentionally offers only free Development.
+   // Operate it with real pointer and keyboard; never click Save or Test.
+   const readEnvironment=()=>evaluate(`(()=>{const e=document.querySelector('#pipedreamEnvironment');return {value:e.value,
+    options:[...e.options].map(o=>({value:o.value,disabled:o.disabled,selected:o.selected,label:o.textContent.trim()}))};})()`);
+   const environmentInitial=await readEnvironment();
+   const environmentStart=navigationTraffic.length;
+   const environmentClicked=await pointerClick('#pipedreamEnvironment');
+   const environmentFocused=environmentClicked&&await evaluate("document.activeElement?.id==='pipedreamEnvironment'");
+   for(const [key,code,vk] of [['ArrowDown','ArrowDown',40],['End','End',35],['Escape','Escape',27],['Tab','Tab',9]]){
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+   }
+   const environmentAfter=await readEnvironment();
+   const environmentBlurred=await evaluate("document.activeElement?.id!=='pipedreamEnvironment'");
+   const environmentReceipt=pipedreamFreeSelectorReceipt({controls:snapshot.controls,focused:environmentFocused,initial:environmentInitial,
+    after:environmentAfter,blurred:environmentBlurred,traffic:navigationTraffic.slice(environmentStart)});
+   const environmentEvidence=JSON.stringify({focused:environmentFocused,initial:environmentInitial,after:environmentAfter,
+    blurred:environmentBlurred,commandRisk:environmentReceipt.commandRisk});
+   record(path,'setup:pipedream-free-environment','real pointer and keyboard','Only free Development selectable; no save/test or command',environmentEvidence,environmentReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(environmentReceipt.control,environmentReceipt.passed,'Local free-only environment selector; no OAuth or real provider status certified',environmentEvidence);
+   const googleWasOpen=await evaluate("document.querySelector('#googleAppConfig')?.open===true");
+   if(!googleWasOpen)await pointerClick('#googleAppConfig summary');
+   await checkSetupField('googleClientId','#googleClientId','local-audit-fixture');
+   await checkSetupField('googleClientSecret','#googleClientSecret','local-audit-fixture');
+   if(!googleWasOpen)await pointerClick('#googleAppConfig summary');
+   // Each overview shortcut is a distinct inventory control. Start from
+   // the actual overview, click the shortcut itself, and observe its panel.
+   for(const view of ['chat','roadmap','diagnostics']){
+    const home=await pointerClick('#nav button[data-view="overview"]');
+    const before=await evaluate("document.querySelector('.view.active')?.dataset.panel");
+    const start=navigationTraffic.length;
+    const clicked=home&&before==='overview'&&await pointerClick('[data-panel="overview"] button[data-jump="'+view+'"]');
+    await pause(150);
+    const result=await evaluate(`(()=>{const el=document.querySelector('.view.active');return {active:el?.dataset.panel,visible:!!el?.getClientRects().length}})()`);
+    const receipt=overviewJumpReceipt({controls:snapshot.controls,view,before,clicked,...result,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({before,clicked,...result,commandRisk:receipt.commandRisk});
+    record(path,'overview-jump:'+view,'real pointer click from overview','Requested visible panel; no diagnosis, consultation or command submitted',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local shortcut navigation only',evidence);
    }
    // Exercise actual secondary navigation controls rather than treating an
    // inventory entry as a failed or untested live operation.
@@ -379,7 +800,103 @@ try{
     record(path,'navigation:more:'+view,'real Plus menu pointer selection','Requested panel, menu closed, focus restored; no command-risk request (exact registry read allowed)',JSON.stringify(receipt),passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(snapshot.controls.find(c=>c.view===view&&c.label===label),passed,'Local secondary navigation only',JSON.stringify(receipt));
    }
+   for(const mode of ['meeting','development']){
+    const start=navigationTraffic.length;
+    const opened=await pointerClick('#mobileMoreNav');
+    const clicked=opened&&await pointerClick('#mobileMoreMenu [data-open-mode="'+mode+'"]');
+    await pause(100);
+    const observed=await evaluate(`(()=>{const mode=${JSON.stringify(mode)};
+      const item=document.querySelector('#mobileMoreMenu [data-open-mode="'+mode+'"]');
+      const tab=document.querySelector('#melUnifiedTabs [data-mode="'+mode+'"]');
+      return document.querySelector('.view.active')?.dataset.panel==='multi'&&document.querySelector('#mobileMoreMenu').hidden&&
+        item?.getAttribute('aria-current')==='page'&&tab?.getAttribute('aria-selected')==='true'&&
+        !document.querySelector('[data-mode-panel="'+mode+'"]').hidden&&Boolean(document.querySelector('[data-mode-panel="'+mode+'"]').getClientRects().length)&&document.activeElement?.id==='mobileMoreNav';
+    })()`);
+    const receipt=delegatedSelectionReceipt({controls:snapshot.controls,family:'secondaryMode',value:mode,clicked,observed,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({clicked,observed,commandRisk:receipt.commandRisk});
+    record(path,'secondary-mode:'+mode,'real pointer selection','Exact mode, active menu item, matching visible panel and restored focus; no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local navigation only; no model consultation/job submitted',evidence);
+   }
    await pointerClick('#nav [data-view="chat"]');await pause(100);
+   // Filter the actual log without sending, inserting fake messages or
+   // marking CORE notices read. Verify DOM node identity and restore mode.
+   const originalChannel=await evaluate(`(()=>{const log=document.querySelector('#chatlog');
+     window.__melAuditChatNodes=[...log.children];
+     window.__melAuditCoreRead=localStorage.getItem('mel.core.read.v1');
+     return {mode:log.dataset.channelView,saved:localStorage.getItem('mel.chat.channel.v1')};
+   })()`);
+   try{
+    const order=['mel','chat','all'].filter(m=>m!==originalChannel.mode).concat(originalChannel.mode);
+    for(const mode of order){
+     const before=await evaluate("document.querySelector('#chatlog').dataset.channelView");
+     const start=navigationTraffic.length;
+     const clicked=await pointerClick('#chatChannelFilter [data-chat-channel="'+mode+'"]');
+     await pause(100);
+     const state=await evaluate(`(()=>{const mode=${JSON.stringify(mode)},log=document.querySelector('#chatlog');
+       const buttons=[...document.querySelectorAll('#chatChannelFilter [data-chat-channel]')];
+       const nodes=window.__melAuditChatNodes;
+       return {mode:log.dataset.channelView,selected:buttons.length===3&&buttons.every(b=>b.getAttribute('aria-pressed')===String(b.dataset.chatChannel===mode)&&b.getAttribute('aria-controls')==='chatlog'),
+         saved:localStorage.getItem('mel.chat.channel.v1'),readStateUnchanged:localStorage.getItem('mel.core.read.v1')===window.__melAuditCoreRead,retained:nodes.every(n=>n.parentNode===log),
+         hiddenAsExpected:nodes.filter(n=>mode!=='all'&&(mode==='mel'?!n.dataset.coreKey:!!n.dataset.coreKey)).every(n=>getComputedStyle(n).display==='none'),
+         observedNodes:nodes.length};
+     })()`);
+     const observed=before!==mode&&state.mode===mode&&state.selected&&state.saved===mode&&state.retained&&state.hiddenAsExpected&&state.readStateUnchanged;
+     const receipt=delegatedSelectionReceipt({controls:snapshot.controls,family:'chatChannel',value:mode,clicked,observed,traffic:navigationTraffic.slice(start)});
+     const evidence=JSON.stringify({before,mode,clicked,...state,commandRisk:receipt.commandRisk});
+     record(path,'chat-channel:'+mode,'real pointer selection','Exact filter/ARIA/storage, original DOM retained, no operational request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(receipt.control,receipt.passed,'Local display filter only; no live feed or send certified',evidence);
+    }
+   }finally{
+    if(await evaluate("document.querySelector('#chatlog').dataset.channelView")!==originalChannel.mode)await pointerClick('#chatChannelFilter [data-chat-channel="'+originalChannel.mode+'"]');
+    await evaluate(`(()=>{delete window.__melAuditChatNodes;delete window.__melAuditCoreRead;
+      const saved=${JSON.stringify(originalChannel.saved)};
+      if(saved===null)localStorage.removeItem('mel.chat.channel.v1');else localStorage.setItem('mel.chat.channel.v1',saved);
+    })()`);
+   }
+   // Deliver explicitly synthetic notices through the real local UI renderer.
+   // Preserve the original feed and read-state; do not mark any message read.
+   const coreModeBefore=await evaluate("document.querySelector('#chatlog').dataset.channelView");
+   const coreModeSaved=await evaluate("localStorage.getItem('mel.chat.channel.v1')");
+   if(coreModeBefore!=='all')await pointerClick('#chatChannelFilter [data-chat-channel="all"]');
+   const coreStart=navigationTraffic.length;
+   let fixtureRendered=false,visibleBefore=false,clicked=false,targetFocused=false,targetVisible=false,scrollChanged=false,readUnchanged=false,restored=false;
+   const coreBefore=await evaluate(`(()=>{const log=document.querySelector('#chatlog');
+     if(log.querySelector('[data-core-key]')||log.dataset.channelView!=='all')return null;
+     window.__melAuditCorePrior={feed:coreFeed,scroll:log.scrollTop,read:localStorage.getItem('mel.core.read.v1'),nodes:[...log.children]};
+     const now=Date.now();
+     showCoreMessages(Array.from({length:6},(_,i)=>({key:'local-audit-core-'+i,title:'Fixture locale '+i,text:('Notice locale sans livraison réelle. '.repeat(16)),at:now-i})),now);
+     log.scrollTop=log.scrollHeight;syncCoreJump();
+     const jump=document.querySelector('#coreJump'),box=log.getBoundingClientRect();
+     const nodes=[...log.querySelectorAll('[data-core-key]')];
+     const target=nodes.find(node=>{const r=node.getBoundingClientRect();return r.top<box.top-3||r.top>=box.bottom-18;});
+     return {count:nodes.length,allFixture:nodes.every(n=>n.dataset.coreKey.startsWith('local-audit-core-')),
+       visible:!jump.hidden&&jump.getClientRects().length>0,target:target?.dataset.coreKey,scroll:log.scrollTop,
+       labelMatches:target&&jump.textContent.includes(target.dataset.coreTitle)};
+   })()`);
+   try{
+    fixtureRendered=coreBefore?.count===6&&coreBefore.allFixture===true;
+    visibleBefore=fixtureRendered&&coreBefore.visible===true&&coreBefore.labelMatches===true&&!!coreBefore.target;
+    clicked=visibleBefore&&await pointerClick('#coreJump');
+    const coreAfter=await evaluate(`(()=>{const log=document.querySelector('#chatlog'),target=[...log.querySelectorAll('[data-core-key]')].find(n=>n.dataset.coreKey===${JSON.stringify(coreBefore?.target||'')});
+     const box=log.getBoundingClientRect(),r=target?.getBoundingClientRect();
+     return {focused:document.activeElement===target,visible:!!r&&r.top>=box.top-3&&r.top<box.bottom-18,
+       scroll:log.scrollTop,readUnchanged:!!window.__melAuditCorePrior&&localStorage.getItem('mel.core.read.v1')===window.__melAuditCorePrior.read};})()`);
+    targetFocused=coreAfter.focused===true;targetVisible=coreAfter.visible===true;
+    scrollChanged=!!coreBefore&&coreAfter.scroll!==coreBefore.scroll;readUnchanged=coreAfter.readUnchanged===true;
+   }finally{
+    restored=await evaluate(`(()=>{const prior=window.__melAuditCorePrior,log=document.querySelector('#chatlog');if(!prior)return false;
+     const fixtures=[...log.querySelectorAll('[data-core-key]')].filter(n=>n.dataset.coreKey.startsWith('local-audit-core-'));
+     fixtures.forEach(n=>n.remove());coreFeed=prior.feed;log.scrollTop=prior.scroll;syncCoreJump();
+     const ok=prior.nodes.every(n=>n.parentNode===log)&&!log.querySelector('[data-core-key]')&&
+       document.querySelector('#coreJump').hidden&&localStorage.getItem('mel.core.read.v1')===prior.read;
+     delete window.__melAuditCorePrior;return ok;})()`);
+    if(coreModeBefore!=='all')await pointerClick('#chatChannelFilter [data-chat-channel="'+coreModeBefore+'"]');
+    if(coreModeSaved===null)await evaluate("localStorage.removeItem('mel.chat.channel.v1')");
+   }
+   const coreReceipt=coreJumpReceipt({controls:snapshot.controls,fixtureRendered,visibleBefore,clicked,targetFocused,targetVisible,scrollChanged,readUnchanged,restored,traffic:navigationTraffic.slice(coreStart)});
+   const coreEvidence=JSON.stringify({fixtureRendered,visibleBefore,clicked,targetFocused,targetVisible,scrollChanged,readUnchanged,restored,commandRisk:coreReceipt.commandRisk});
+   record(path,'chat:core-notice-jump','real local renderer and pointer','Synthetic offscreen notice becomes visible/focused, untouched read-state, fixture removed, no command',coreEvidence,coreReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(coreReceipt.control,coreReceipt.passed,'Local synthetic notice navigation only; no authenticated feed delivery certified',coreEvidence);
    await checkDraft('chatInput','#chatlog .user');
     await pointerClick('#melRoleAssistant');await pause(100);
     const codeWasInactive=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#melRoleCode').getAttribute('aria-pressed')==='false'");
@@ -394,6 +911,7 @@ try{
    const assistantSelected=await evaluate("document.querySelector('#melRoleAssistant').getAttribute('aria-pressed')==='true'&&document.querySelector('#chatLoraMode').getClientRects().length>0");
    const assistantReceipt=localControlReceipt({controls:snapshot.controls,id:'melRoleAssistant',clicked:assistantClicked,observed:assistantSelected,traffic:navigationTraffic.slice(assistantStart)});
    linkLocalReceipt(assistantReceipt.control,assistantReceipt.passed,'Local Assistant mode selection only',JSON.stringify({assistantSelected,commandRisk:assistantReceipt.commandRisk}));
+   await checkComputePreference();
    const loraWasAutomatic=await evaluate("document.querySelector('#chatLoraMode').value==='automatic'&&document.querySelector('#chatLoraMode').getAttribute('aria-pressed')==='false'");
    const loraStart=navigationTraffic.length;
    const loraClicked=await pointerClick('#chatLoraMode');
@@ -464,6 +982,17 @@ try{
      await pause(100);
      const collapseReceipt=localControlReceipt({controls:snapshot.controls,id:'melCodeLiveCollapse',clicked:true,observed:wasExpanded&&closed&&reopened,traffic:navigationTraffic.slice(collapseStart)});
      linkLocalReceipt(collapseReceipt.control,collapseReceipt.passed,'Local activity disclosure, pointer collapse and keyboard reopen',JSON.stringify({wasExpanded,closed,reopened,commandRisk:collapseReceipt.commandRisk}));
+    // The local clear button must remove the displayed fixtures only, without
+    // issuing a server command. The subsequent document reload resets the UI.
+    const clearStart=navigationTraffic.length;
+    const historyPresent=await evaluate("document.querySelector('#melCodeLiveEvents').children.length>=40&&document.querySelector('#melCodeLiveEvents').lastElementChild?.textContent.includes('Local fixture event 39')");
+    const clearClicked=await pointerClick('#melCodeLiveClear');
+    const historyCleared=await evaluate("document.querySelector('#melCodeLiveEvents').children.length===0&&document.querySelector('#melCodeLiveStatus').textContent==='Historique affiché effacé.'");
+    await pause(100);
+    const clearReceipt=localControlReceipt({controls:snapshot.controls,id:'melCodeLiveClear',clicked:clearClicked,observed:historyPresent&&historyCleared,traffic:navigationTraffic.slice(clearStart)});
+    const clearEvidence=JSON.stringify({historyPresent,clearClicked,historyCleared,commandRisk:clearReceipt.commandRisk});
+    record(path,'activity:clear-displayed-history','real pointer on clear button','Displayed local history removed; no command',clearEvidence,clearReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(clearReceipt.control,clearReceipt.passed,'Local visible history only; no durable history deletion certified',clearEvidence);
     await navigateAuditDocument({send,evaluate,pause});
     await pause(100);
     const restored=await evaluate("document.querySelector('#melCodeLivePanel').classList.contains('is-collapsed')&&document.querySelector('#melCodeLiveCollapse').getAttribute('aria-expanded')==='false'");

@@ -682,3 +682,139 @@ test('activation expiration at database time and lost commit acknowledgement are
   assert.equal((await restoreD1SkillRegistry(base)).list({activeOnly:true}).length,1);
   assert.equal(r.calls.length,0);
 });
+test('candidate proof withdrawn while reading candidate is rejected instead of certifying stale evidence',async t=>{
+  const f=fixture(t),before=f.snapshot(),record='module-lab/qualification/v1/'+id+'.json';
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.storeMap.delete(record);
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_RECORD_INVALID'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate proof replaced while reading candidate is rejected even with a valid new signature',async t=>{
+  const f=fixture(t),before=f.snapshot();
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.put(f.qualificationKey,{expires_at:f.proof.expires_at+1000});
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_EVIDENCE_CHANGED'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate qualification refuses zero-length stream chunks even before otherwise valid proof bytes',async t=>{
+  const f=fixture(t),before=f.snapshot(),record='module-lab/qualification/v1/'+id+'.json';
+  const store=f.env.MODULE_LAB_QUALIFICATION_STORE;
+  const get=store.get;
+  store.get=async k=>{
+    if(k!==record)return get(k);
+    const bytes=new TextEncoder().encode(f.storeMap.get(k));
+    return {size:bytes.length,body:new ReadableStream({start(c){c.enqueue(new Uint8Array(0));c.enqueue(bytes);c.close();}})};
+  };
+  await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_RECORD_INVALID'});
+  assert.equal(f.snapshot(),before);
+});
+test('candidate qualification refuses a trust key rotation during candidate reading',async t=>{
+  const f=fixture(t),before=f.snapshot(),replacement=keypair();
+  const reader={...f.reader,read:async p=>{
+    const file=await f.reader.read(p);
+    f.env.MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI=replacement.spki;
+    return file;
+  }};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_EVIDENCE_CHANGED'});
+  assert.equal(f.snapshot(),before);
+});
+
+test('release rejects revoked or rotated trust during remote evidence reads before returning authority',async t=>{
+  for(const field of ['MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI','MODULE_LAB_RELEASE_STORE',
+    'MODULE_LAB_RELEASE_REPOSITORY','MODULE_LAB_RELEASE_GITHUB_TOKEN']){
+    const r=await releaseFixture(t),before=r.f.snapshot();
+    const existing=r.env[field],replacement={
+      MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI:keypair().spki,
+      MODULE_LAB_RELEASE_STORE:{get:(...args)=>existing.get(...args)},
+      MODULE_LAB_RELEASE_REPOSITORY:'other/repo',
+      MODULE_LAB_RELEASE_GITHUB_TOKEN:'replacement-read-token'
+    }[field];
+    try{
+      await assert.rejects(r.verify({fetchImpl:async(url,init)=>{
+        const response=await r.fetchImpl(url,init);
+        if(url.includes('/jobs?'))r.env[field]=replacement;
+        return response;
+      }}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'},field);
+      assert.equal(r.f.snapshot(),before);
+    }finally{r.env[field]=existing;}
+  }
+});
+test('release does not use a replacement credential between the two independent GitHub reads',async t=>{
+  const r=await releaseFixture(t);
+  let calls=0;
+  await assert.rejects(r.verify({fetchImpl:async(url,init)=>{
+    ++calls;
+    const response=await r.fetchImpl(url,init);
+    r.env.MODULE_LAB_RELEASE_GITHUB_TOKEN='revoked-during-run';
+    return response;
+  }}),{code:'MODULE_LAB_RELEASE_EVIDENCE_CHANGED'});
+  assert.equal(calls,1);
+});
+
+for(const [field,changed] of [
+  ['MODULE_LAB_RELEASE_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MODULE_LAB_QUALIFICATION_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI',()=>keypair().spki],
+  ['MELITURGOS_USER',()=> 'other-owner'],
+  ['MODULE_LAB_RELEASE_STORE',()=>({get:async()=>null})],
+  ['MODULE_LAB_RELEASE_GITHUB_TOKEN',()=> 'revoked-token'],
+])test('activation refuses upstream context change during final evidence reread: '+field,async t=>{
+  const r=await activationFixture(t);r.put();
+  const original=r.store.get;let reads=0;
+  r.store.get=async k=>{const output=await original(k);if(++reads===2)r.env[field]=changed();return output};
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_ACTIVATION_PROOF_STALE'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+  assert.equal(r.calls.length,0);
+});
+
+function revokeGenerationFixture(f){
+  const row=f.sql.prepare('SELECT proof_sha256 FROM module_lab_generation_claims WHERE grant_id=?').get(id);
+  f.sql.prepare('INSERT INTO module_lab_generation_revocations VALUES(?,?,?)').run(id,row.proof_sha256,Date.now());
+}
+test('revocation veto: generated candidate with durable veto is never qualified',async t=>{
+  const f=fixture(t),before=f.snapshot();revokeGenerationFixture(f);
+  await assert.rejects(f.verify(),{code:'MODULE_LAB_QUALIFICATION_GENERATION_RECEIPT_REQUIRED'});
+  assert.equal(f.snapshot(),before);
+});
+test('revocation veto: veto during candidate read invalidates pending qualification',async t=>{
+  const f=fixture(t);let revoked=false;
+  const reader={...f.reader,read:async p=>{const result=await f.reader.read(p);
+    if(!revoked){revoked=true;revokeGenerationFixture(f);}return result;}};
+  await assert.rejects(f.verify({reader}),{code:'MODULE_LAB_QUALIFICATION_GENERATION_RECEIPT_CHANGED'});
+});
+test('revocation veto: veto at inert registry CAS defeats insertion after valid release verification',async t=>{
+  const r=await registryFixture(t),base=r.env.MODULE_LAB_ADMISSION_DB;
+  const db={prepare(q){
+    const statement=base.prepare(q);
+    if(!q.startsWith('INSERT INTO module_lab_registry_receipts'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);
+      return {run:async()=>{revokeGenerationFixture(r.f);return bound.run();}};}};
+  }};
+  await assert.rejects(r.register({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_REGISTRY_ALREADY_REGISTERED_OR_CONTROL_OR_RECEIPT_BLOCKED'});
+  assert.equal(r.rows().length,0);
+});
+test('revocation veto: veto at final isolated receipt read refuses production candidate write',async t=>{
+  const r=await productionFixture(t),base=r.env.MODULE_LAB_ADMISSION_DB;
+  let reads=0;
+  const db={prepare(q){
+    const statement=base.prepare(q);
+    if(!q.startsWith('SELECT r.* FROM module_lab_registry_receipts'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);
+      return {first:async()=>{if(++reads===2)revokeGenerationFixture(r.f);return bound.first();}};}};
+  }};
+  await assert.rejects(r.registerProduction({env:{...r.env,MODULE_LAB_ADMISSION_DB:db}}),{code:'MODULE_LAB_PRODUCTION_REGISTRY_INERT_RECEIPT_REQUIRED'});
+  assert.equal(reads,2);assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list().length,0);
+});
+test('revocation veto: signed activation cannot use vetoed inert receipt after authorization read',async t=>{
+  const r=await activationFixture(t);r.put();const original=r.store.get;let revoked=false;
+  r.store.get=async k=>{const output=await original(k);if(!revoked){revoked=true;revokeGenerationFixture(r.f);}return output;};
+  await assert.rejects(r.activate(),{code:'MODULE_LAB_PRODUCTION_REGISTRY_INERT_RECEIPT_REQUIRED'});
+  assert.equal((await restoreD1SkillRegistry(r.ownerDb)).list({activeOnly:true}).length,0);
+  assert.equal(r.calls.length,0);
+});

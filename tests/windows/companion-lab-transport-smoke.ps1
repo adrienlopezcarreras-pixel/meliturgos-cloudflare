@@ -79,38 +79,48 @@ $script:CompanionContext.IsLaboratory = $false
 Assert-Test ($script:LastCall.Production -and -not $script:LastCall.RedirectBound) 'production transport unchanged'
 
 # Test the real local consent parser and strict server authority on isolated fixtures.
-$function = $ast.Find({
-  param($node)
-  $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-LocalRemoteAccess'
-}, $true)
-if (-not $function) { throw 'LAB_AUTHORITY_FUNCTION_MISSING' }
-. ([scriptblock]::Create($function.Extent.Text))
+foreach ($name in @('Assert-LocalRemoteAccess','Read-CompanionLabConsent','Test-CompanionContextConfiguration')) {
+  $function = $ast.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+  }, $true)
+  if (-not $function) { throw ('LAB_AUTHORITY_FUNCTION_MISSING:'+ $name) }
+  . ([scriptblock]::Create($function.Extent.Text))
+}
 $script:CompanionContext.IsLaboratory = $true
+$script:CompanionContext.RequiredServer = 'http://127.0.0.1:17693'
+$Server = $script:CompanionContext.RequiredServer
 function Invoke-MelJson { param($Path, $Method, $TimeoutSec) return $script:AuthorityFixture }
 function Check-AuthorityCase([string]$Name,[string]$Authority,[string]$Consent,[string]$Expected,[bool]$Stop=$false) {
   $script:AuthorityFixture = ConvertFrom-Json -InputObject $Authority
-  Set-Content -LiteralPath $ConfigPath -Value $Consent -Encoding UTF8
+  [IO.File]::WriteAllText($ConfigPath,$Consent,[Text.UTF8Encoding]::new($false))
   $script:MelExitRequested = $Stop
   $actual = ''
   try { Assert-ActiveRemoteCommand 'test-command' } catch { $actual = $_.Exception.Message }
   Assert-Test ($actual -ceq $Expected) ('strict authority: ' + $Name + ' result=' + $actual)
 }
-$ConfigPath = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('mel-lab-auth-' + [guid]::NewGuid().ToString('N') + '.json'))
+$fixtureRoot = [IO.Path]::Combine([IO.Path]::GetTempPath(), ('mel-lab-auth-' + [guid]::NewGuid().ToString('N')))
+[void][IO.Directory]::CreateDirectory($fixtureRoot)
+$script:CompanionContext | Add-Member -NotePropertyName DataDirectory -NotePropertyValue $fixtureRoot
+$ConfigPath = Join-Path $fixtureRoot 'computer.json'
 try {
   $valid = '{"ok":true,"permitted":true}'
-  $consent = '{"remote_access_enabled":true}'
+  $consent = '{"server_url":"http://127.0.0.1:17693","computer_id":"max3-lab-fixture","remote_access_enabled":true,"local_compute_enabled":true,"local_compute_profile":"light","local_compute_gpu_enabled":false}'
   Check-AuthorityCase 'valid' $valid $consent ''
   Check-AuthorityCase 'string authority' '{"ok":"true","permitted":"true"}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
   Check-AuthorityCase 'numeric authority' '{"ok":1,"permitted":1}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
   Check-AuthorityCase 'missing authority' '{"ok":true}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
-  Check-AuthorityCase 'string consent' $valid '{"remote_access_enabled":"true"}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
-  Check-AuthorityCase 'numeric consent' $valid '{"remote_access_enabled":1}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'string consent' $valid ($consent.Replace('"remote_access_enabled":true','"remote_access_enabled":"true"')) 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'numeric consent' $valid ($consent.Replace('"remote_access_enabled":true','"remote_access_enabled":1')) 'REMOTE_ACCESS_DISABLED_LOCALLY'
   Check-AuthorityCase 'missing consent' $valid '{}' 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'compute disabled' $valid ($consent.Replace('"local_compute_enabled":true','"local_compute_enabled":false')) 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'foreign endpoint' $valid ($consent.Replace('http://127.0.0.1:17693','https://production.invalid')) 'REMOTE_ACCESS_DISABLED_LOCALLY'
+  Check-AuthorityCase 'foreign device' $valid ($consent.Replace('max3-lab-fixture','max3-lab-foreign')) 'REMOTE_ACCESS_DISABLED_LOCALLY'
   Check-AuthorityCase 'revoked' '{"ok":true,"permitted":false}' $consent 'COMPUTER_REMOTE_COMMAND_REVOKED'
   Check-AuthorityCase 'STOP' $valid $consent 'COMPUTER_LOCAL_STOP_ACTIVE' $true
 } finally {
   $script:MelExitRequested = $false
-  if (Test-Path -LiteralPath $ConfigPath) { Remove-Item -LiteralPath $ConfigPath -Force }
+  Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
 }
 # Reject non-object authority envelopes before PowerShell can enumerate them.
 $authorityPath = '/api/computer/v1/control-state?command_id=test-command'
@@ -122,5 +132,9 @@ foreach ($invalid in @('[{"ok":true,"permitted":true}]', '[]', 'null', 'true', '
 # Do not change the response behavior of other laboratory endpoints.
 $parsed = Convert-CompanionLabResponse '/api/computer/v1/commands' '{"commands":[]}'
 Assert-Test ($null -ne $parsed.PSObject.Properties['commands']) 'commands response unchanged'
+$workerTokens=$null;$workerErrors=$null
+$null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\..\scripts\max3-lab-start-worker.ps1'),[ref]$workerTokens,[ref]$workerErrors)
+Assert-Test ($workerErrors.Count -eq 0) ('worker launcher parse: '+($workerErrors|ForEach-Object {$_.Message}|Out-String))
+Write-Output 'MAX3_LAB_WORKER_LAUNCHER_PARSE_OK'
 Write-Output 'COMPANION_LAB_AUTHORITY_ENVELOPE_OK'
 Write-Output 'COMPANION_LAB_TRANSPORT_OK'
