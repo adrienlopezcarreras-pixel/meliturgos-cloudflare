@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Zero-cost local impact benchmark for a MEL LoRA adapter.
 
-Runs entirely on the same local GPU/model files as training. Raw model answers
-are intentionally never written to disk or printed. Only aggregate/case scores
-and non-sensitive booleans are persisted.
+Runs entirely on the same local GPU/model files as training. The legacy profile persists only scores. The explicit MiMo profile writes a
+private paired-answer packet for independent review, never a pass or activation.
 """
 from __future__ import annotations
 
@@ -197,7 +196,26 @@ def main():
     ap.add_argument("--base-model-path",required=True)
     ap.add_argument("--adapter-dir",required=True)
     ap.add_argument("--output",required=True)
+    ap.add_argument("--model-profile",choices=("legacy","mimo"),default="legacy")
+    ap.add_argument("--mimo-holdout")
+    ap.add_argument("--mimo-holdout-sha256")
+    ap.add_argument("--mimo-expected-plan")
+    ap.add_argument("--mimo-expected-plan-sha256")
+    ap.add_argument("--mimo-train-dataset")
+    ap.add_argument("--mimo-eval-dataset")
+    ap.add_argument("--mimo-snapshot-manifest")
+    ap.add_argument("--mimo-snapshot-manifest-sha256")
+    ap.add_argument("--mimo-gpu-consent")
+    ap.add_argument("--mimo-preflight-only",action="store_true")
     args=ap.parse_args()
+    if args.model_profile=="mimo":
+        from mimo_local_benchmark import run_mimo
+        try:
+            return run_mimo(args)
+        except (ValueError,OSError) as exc:
+            raise SystemExit(str(exc)) from exc
+    if any(v for k,v in vars(args).items() if k.startswith("mimo_")):
+        raise SystemExit("MIMO_BENCHMARK_PROFILE_REQUIRED")
 
     import torch
     from peft import PeftModel

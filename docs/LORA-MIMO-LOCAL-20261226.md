@@ -59,6 +59,28 @@ La commande ne charge aucun modèle, n'exécute pas de code PEFT, ne lance aucun
 
 Un succès indique seulement `MIMO_ARTIFACT_BYTES_MATCH_PLAN_UNATTESTED`. Même un paquet synthétique cohérent ne peut pas prouver l'entraînement physique, la garde de signature, la vérité GPU, un benchmark ou la compatibilité Ollama ; `registry_admitted`, `physical_training_verified`, `gpu_qualified`, `activated` et les autres gates restent false. La qualification des vrais octets PEFT du pilote (notamment noms de clés et config) et l'intégration au canal Companion authentifié et au registre restent requises. Ne pas utiliser le vérificateur Qwen historique pour des artefacts MiMo.
 
+## Benchmark comparatif MiMo — jeu externe figé
+
+Le point d'entrée historique `scripts/run-local-lora-impact.py` conserve le comportement legacy par défaut. Le profil explicite MiMo compare la même base quantifiée et le même tokenizer aux poids + adaptateur, sur les 48 cas du holdout cycle 3 du propriétaire (SHA-256 `3b0e49c08c7c6879abe09f25123662aba5da80d040c57783f2e51159d632e492`, 24 code, 8 logique, 8 arithmétique, 8 opérations). Les fichiers du propriétaire ne sont ni inclus dans Git, ni réécrits. L'inspection réelle observe 48 prompts exacts distincts mais seulement 14 gabarits si les chiffres sont normalisés ; séparation sémantique et revue indépendante restent ouvertes.
+
+Exécuter le prévol sur des fichiers déjà disponibles dans un environnement isolé :
+
+```text
+python scripts/run-local-lora-impact.py --model-profile mimo
+  --base-model-path local/1f09ddcc1a0ea45751ae0dfe2af20d533168c46f
+  --adapter-dir candidate-mimo --output independent-review/paired.json
+  --mimo-expected-plan independent/plan.json
+  --mimo-expected-plan-sha256 sha256:EMPREINTE_PLAN
+  --mimo-snapshot-manifest independent/snapshot-inventory.json
+  --mimo-snapshot-manifest-sha256 sha256:EMPREINTE_INVENTAIRE
+  --mimo-train-dataset train.jsonl --mimo-eval-dataset eval.jsonl
+  --mimo-holdout MEL-MiMo-holdout-cycle3-20261226.json
+  --mimo-holdout-sha256 sha256:3b0e49c08c7c6879abe09f25123662aba5da80d040c57783f2e51159d632e492
+  --mimo-preflight-only
+```
+
+La commande est présentée sur plusieurs lignes pour la lecture ; la saisir sur une seule ligne ou avec le caractère de continuation du shell. Le dossier privé de sortie doit déjà exister. Le prévol vérifie l'adaptateur réel, plan, snapshot local exhaustif, identités des corpus et absence de chevauchement normalisé des prompts. Il ne crée pas de fichier. Le vrai benchmark remplace `--mimo-preflight-only` par `--mimo-gpu-consent ISOLATED_LOCAL_GPU_BENCHMARK` uniquement après consentement et qualification du GPU. Pas de fallback CPU, de téléchargement, ni d'exécution ou d'interprétation automatique des réponses générées. Même modèle, même tokenizer, NF4 et profil du plan, 10 Gio libres minimum, GPU unique ; génération gloutonne et bornée, refus de troncature du prompt. Les références du holdout ne sont jamais transmises au modèle. Aucune note automatique : la sortie est un paquet local de 48 paires d'answers à relire, avec empreintes des réponses, du code et des inputs ; statut `MIMO_PAIRED_ANSWERS_UNREVIEWED`, aucun booléen de qualification/activation vrai. Conserver la sortie privée (réponses brutes, ne pas la publier ni la joindre à Git), faire relire indépendamment le résultat et les limites observées, puis tester séparément la conversion et le runtime Ollama. Le prévol n'est pas une preuve matérielle et les fixtures ne sont pas des réponses MiMo.
+
 ## Preuves du lot
 
 - Contrats CPU du trainer historique et MiMo : dry run, hash du holdout, chevauchement, périmètre des cibles et labels, refus de troncature.
