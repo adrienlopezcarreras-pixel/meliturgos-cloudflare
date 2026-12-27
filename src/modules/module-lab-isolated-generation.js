@@ -9,6 +9,19 @@ const same=(a,b)=>a.version===b.version&&a.sha256===b.sha256;
 const exactKeys=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&
   Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
 
+// Both sides pin their own operator configuration independently. Never log or
+// serialize these values: they identify the trusted bindings and signing root.
+const trustFields=['DB','MODULE_LAB_ADMISSION_DB','MELITURGOS_USER','MEL_DEPLOYED_GIT_SHA',
+  'MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI','MODULE_LAB_AUTHORIZATION_STORE',
+  'MODULE_LAB_ADMISSION_RESERVATION_ENABLED'];
+function generationTrustGuard(env,...sideFields){
+  const fields=[...trustFields,...sideFields], values=fields.map(field=>env[field]);
+  return ()=>{
+    if(!fields.every((field,i)=>env[field]===values[i]))fail('MODULE_LAB_GENERATION_TRUST_CHANGED');
+  };
+}
+
+
 async function loadReviewedSources(reader,plan,inspection,signal) {
   const sources=[];
   let total=0;
@@ -131,9 +144,12 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
     fail('MODULE_LAB_ADMISSION_PIN_REQUIRED');
   if(!actor||actor!==env.MELITURGOS_USER)fail('MODULE_LAB_INSPECTION_OWNER_REQUIRED');
 
+  const requireTrust=generationTrustGuard(env,'MODULE_LAB_ISOLATED_GENERATION_ENABLED','MODULE_LAB_ISOLATED_GENERATOR');
   signal?.throwIfAborted();
   const before=await ownerControlIdentity(ownerDb);
+  requireTrust();
   const preflight=await inspectModuleLabSourcePreflight({env,goal,paths,reader,deployedSha,actor,authorizationId,signal});
+  requireTrust();
   const proof=preflight.authorization_proof;
   if(proof?.status!=='VERIFIED_AWAITING_ATOMIC_ADMISSION'||proof.reviewed_plan_verified!==true||
     proof.grant_consumed!==false||proof.code_generation_allowed!==false||proof.activation_allowed!==false)
@@ -141,6 +157,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
   const plan=proof.reviewed_plan;
   const sources=await loadReviewedSources(reader,plan,preflight.inspection,signal);
   const current=await ownerControlIdentity(ownerDb);
+  requireTrust();
   if(!same(before,current))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
   checkTime(proof,signal);
   let result;
@@ -171,7 +188,9 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
   // controls after the claim and require the isolated service to recheck at
   // dispatch. No retry if STOP changes after claim, even before invocation.
   const requireCurrent=async(expectedState,alternateState=expectedState)=>{
+    requireTrust();
     const now=await ownerControlIdentity(ownerDb);
+    requireTrust();
     if(!same(current,now))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
     const ledger=await db.prepare(`SELECT grant_id FROM module_lab_generation_claims g
       JOIN module_lab_admission_control c ON c.id=1
@@ -182,6 +201,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
         AND c.owner_control_version=? AND c.owner_control_sha256=?
         AND c.enabled=1 AND c.paused=0 AND c.owner_stopped=0`)
       .bind(proof.grant_id,proof.proof_sha256,proof.test_plan_sha256,expectedState,alternateState,actor,deployedSha,current.version,current.sha256).first();
+    requireTrust();
     if(ledger?.grant_id!==proof.grant_id)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
     checkTime(proof,signal);
   };
@@ -192,8 +212,10 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
   try{
     // Bound the caller even when the private transport never responds. Only
     // CLAIMED/DISPATCHED are admissible while waiting; no replay on uncertainty.
-    output=await localGenerationWithDeadline(({signal:transportSignal,...request})=>
-      generator.generateCandidate(request,{signal:transportSignal}),{
+    output=await localGenerationWithDeadline(({signal:transportSignal,...request})=>{
+      requireTrust();
+      return generator.generateCandidate(request,{signal:transportSignal});
+    },{
       schema:'mel.module-lab.isolated-generation/v1',
       grant_id:proof.grant_id,proof_sha256:proof.proof_sha256,
       plan_sha256:proof.test_plan_sha256,source_sha:deployedSha,module_id:proof.module_id,
@@ -230,7 +252,8 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
     source_sha:deployedSha,plan_sha256:proof.test_plan_sha256,
     files:files.map(({path,base_blob_sha,sha256})=>({path,base_blob_sha,sha256}))
   })));
-  await requireCurrent('DISPATCHED_NON_REPLAYABLE');
+  try{await requireCurrent('DISPATCHED_NON_REPLAYABLE');}
+  catch(error){await revokeUnconfirmedAttempt(db,proof);throw error;}
   let saved;
   try{
     saved=await db.prepare(`UPDATE module_lab_generation_claims
@@ -245,6 +268,7 @@ export async function generateReservedModuleLabCandidate({env,goal,paths,reader,
   }catch{fail('MODULE_LAB_GENERATION_RECEIPT_UNCONFIRMED_DO_NOT_RETRY');}
   if(saved?.success!==true||saved?.meta?.changes!==1)fail('MODULE_LAB_GENERATION_RECEIPT_UNCONFIRMED_DO_NOT_RETRY');
   if(!same(current,await ownerControlIdentity(ownerDb)))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
+  requireTrust();
   checkTime(proof,signal);
   return {status:'GENERATED_UNVERIFIED',grant_id:proof.grant_id,source_sha:deployedSha,
     plan_sha256:proof.test_plan_sha256,candidate_digest:candidateDigest,files,
@@ -271,10 +295,13 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
       request.cloud_fallback_allowed!==false||request.owner!==env.MELITURGOS_USER||
       request.source_sha!==env.MEL_DEPLOYED_GIT_SHA?.toLowerCase())
       fail('MODULE_LAB_ISOLATED_SERVICE_REQUEST_INVALID');
+    const requireTrust=generationTrustGuard(env,'MODULE_LAB_ISOLATED_SERVICE_ENABLED');
     const before=await ownerControlIdentity(ownerDb);
+    requireTrust();
     const preflight=await inspectModuleLabSourcePreflight({env,goal:request.goal,
       paths:request.inspection_paths,reader,deployedSha:request.source_sha,
       actor:request.owner,authorizationId:request.grant_id,signal});
+    requireTrust();
     const proof=preflight.authorization_proof;
     if(proof?.status!=='VERIFIED_AWAITING_ATOMIC_ADMISSION'||proof.reviewed_plan_verified!==true||
       proof.proof_sha256!==request.proof_sha256||proof.test_plan_sha256!==request.plan_sha256||
@@ -285,6 +312,7 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
     const sources=await loadReviewedSources(reader,proof.reviewed_plan,preflight.inspection,signal);
     if(JSON.stringify(sources)!==JSON.stringify(request.sources))fail('MODULE_LAB_ISOLATED_SERVICE_SOURCE_MISMATCH');
     const current=await ownerControlIdentity(ownerDb);
+    requireTrust();
     if(!same(before,current)||current.version!==request.owner_control_version||current.sha256!==request.owner_control_sha256)
       fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
     checkTime(proof,signal);
@@ -309,7 +337,9 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
       fail('MODULE_LAB_ISOLATED_SERVICE_DISPATCH_UNCONFIRMED_DO_NOT_RETRY');
     if(result.meta.changes!==1)fail('MODULE_LAB_ISOLATED_SERVICE_DISPATCH_REFUSED');
     const requireDispatchCurrent=async()=>{
+      requireTrust();
       const final=await ownerControlIdentity(ownerDb);
+      requireTrust();
       if(!same(final,current))fail('MODULE_LAB_ADMISSION_OWNER_CONTROL_CHANGED');
       const control=await db.prepare(`SELECT c.id FROM module_lab_admission_control c
         JOIN module_lab_generation_claims g ON g.grant_id=?
@@ -320,14 +350,20 @@ export function createModuleLabIsolatedGenerator({env,reader,generateLocal}={}){
           AND NOT EXISTS(SELECT 1 FROM module_lab_generation_revocations v WHERE v.grant_id=g.grant_id)`)
         .bind(proof.grant_id,request.owner,request.source_sha,current.version,current.sha256,
           proof.proof_sha256,proof.test_plan_sha256,current.sha256).first();
+      requireTrust();
       if(control?.id!==1)fail('MODULE_LAB_GENERATION_CONTROL_BLOCKED');
       checkTime(proof,signal);
     };
     await requireDispatchCurrent();
     // Exact read content from this service, not caller-provided source bytes.
     // Adapter executes only generation; it must not apply code or run tests.
-    return localGenerationWithDeadline(generateLocal,{goal:preflight.goal,plan:proof.reviewed_plan,sources,
+    const output=await localGenerationWithDeadline(request=>{
+      requireTrust();
+      return generateLocal(request);
+    },{goal:preflight.goal,plan:proof.reviewed_plan,sources,
       source_sha:proof.source_sha,grant_id:proof.grant_id,expires_at:proof.expires_at,
       execution_policy:request.execution_policy,cloud_fallback_allowed:false},requireDispatchCurrent,signal);
+    requireTrust();
+    return output;
   }});
 }

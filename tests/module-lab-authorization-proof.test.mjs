@@ -526,3 +526,61 @@ test('unavailable cancellation ledger is reported as unconfirmed, never as durab
     await assert.rejects(f.generate(),{code:'MODULE_LAB_GENERATION_CLAIM_REFUSED'});
   }finally{pending.release();await pending.settled;}
 });
+
+test('generation trust rotation during source or proof inspection forbids a durable claim',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let reads=0;
+  const rotating={...reader,read:async p=>{
+    const row=await reader.read(p);
+    if(++reads===3)f.env.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';
+    return row;
+  }};
+  await assert.rejects(f.generate({reader:rotating}),{code:'MODULE_LAB_GENERATION_TRUST_CHANGED'});
+  assert.equal((await f.claims()).length,0);assert.equal(f.receipts.length,0);
+});
+test('generation trust rotation after coordinator claim consumes and revokes without service dispatch',async t=>{
+  for(const [field,value] of [
+    ['MODULE_LAB_ISOLATED_GENERATION_ENABLED','false'],
+    ['MODULE_LAB_AUTHORIZATION_STORE',{}],
+    ['MEL_DEPLOYED_GIT_SHA','b'.repeat(40)],
+    ['MODULE_LAB_ISOLATED_GENERATOR',{generateCandidate(){assert.fail('replacement invoked');}}],
+  ]){
+    const f=await generationFixture(t);await f.reserve();
+    const env={...f.env};
+    env.MODULE_LAB_ADMISSION_DB=wrappedDb(f.ledgerDb,/INSERT INTO module_lab_generation_claims/,()=>{env[field]=value;});
+    await assert.rejects(f.generate({env}),{code:'MODULE_LAB_GENERATION_TRUST_CHANGED'});
+    assert.equal(f.receipts.length,0);assert.equal(f.providerCalls.length,0);
+    assert.equal((await f.claims())[0].state,'CLAIMED_NON_REPLAYABLE');
+    assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  }
+});
+test('isolated service trust rotation after dispatch CAS blocks the actual local adapter',async t=>{
+  const f=await generationFixture(t);await f.reserve();
+  let calls=0;
+  const serviceEnv={...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'};
+  serviceEnv.MODULE_LAB_ADMISSION_DB=wrappedDb(f.ledgerDb,/UPDATE module_lab_generation_claims SET state='DISPATCHED_NON_REPLAYABLE'/,
+    ()=>{serviceEnv.MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';});
+  const service=createModuleLabIsolatedGenerator({env:serviceEnv,reader,generateLocal:async()=>{
+    calls++;return {status:'GENERATED',files:[{path,content:'changed'}]};
+  }});
+  await assert.rejects(f.generate({env:{...f.env,MODULE_LAB_ISOLATED_GENERATOR:service}}),
+    {code:'MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'});
+  assert.equal(calls,0);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+  assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+});
+test('generation trust rotation in coordinator or isolated service during inference refuses candidate output',async t=>{
+  for(const side of ['coordinator','service']){
+    const f=await generationFixture(t);await f.reserve();
+    const serviceEnv={...f.env,MODULE_LAB_ISOLATED_SERVICE_ENABLED:'true'};
+    let calls=0;
+    const service=createModuleLabIsolatedGenerator({env:serviceEnv,reader,generateLocal:async()=>{
+      calls++;
+      (side==='coordinator'?f.env:serviceEnv).MODULE_LAB_AUTHORIZATION_PUBLIC_KEY_SPKI='rotated';
+      return {status:'GENERATED',files:[{path,content:'changed'}]};
+    }});
+    f.env.MODULE_LAB_ISOLATED_GENERATOR=service;
+    await assert.rejects(f.generate(),error=>['MODULE_LAB_GENERATION_TRUST_CHANGED','MODULE_LAB_GENERATION_RESULT_UNCONFIRMED_DO_NOT_RETRY'].includes(error.code));
+    assert.equal(calls,1);assert.equal((await f.claims())[0].state,'DISPATCHED_NON_REPLAYABLE');
+    assert.ok(await f.ledgerDb.prepare('SELECT grant_id FROM module_lab_generation_revocations WHERE grant_id=?').bind(grantId).first());
+  }
+});
