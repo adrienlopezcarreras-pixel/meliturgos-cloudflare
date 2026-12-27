@@ -48,11 +48,12 @@ function reject(req,res){
  * transaction. Returning a response signifies the transaction already ended.
  * isAdmitted is a live independent supervisor admission check, not that fence.
  */
-export function createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized}={}){
+export function createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized,claimTransportNonce}={}){
   if(typeof isAdmitted!=='function'||typeof dispatchAuthorized!=='function'||
      typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||/^0+$/.test(secret))throw refused();
   const scope=Object.freeze({...binding});
-  const claimNonce=createLabCommandNonceClaim({db,binding:scope});
+  const claimDatabaseNonce=createLabCommandNonceClaim({db,binding:scope});
+  const claimNonce=async record=>(claimTransportNonce===undefined||await claimTransportNonce(record)===true)&&await claimDatabaseNonce(record);
   async function handle(req,res){
     try{
       const ctx=context(req);

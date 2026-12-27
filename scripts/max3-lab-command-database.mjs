@@ -1,8 +1,9 @@
 // Offline command database and guarded D1-compatible access. This module
 // never opens a listener, enrols a device, enables a grant or reads secrets.
 import {DatabaseSync} from 'node:sqlite';
-import {lstatSync,realpathSync,openSync,fstatSync,closeSync,readSync} from 'node:fs';
-import {basename,dirname,isAbsolute,resolve} from 'node:path';
+import {createHash} from 'node:crypto';
+import {lstatSync,realpathSync,openSync,fstatSync,closeSync,readSync,fsyncSync} from 'node:fs';
+import {basename,dirname,isAbsolute,resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {migrate} from '../src/persistence/migrations.js';
 import {D1EvolutionLedger} from '../src/evolution/evolution-ledger.js';
@@ -11,7 +12,16 @@ import {LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
 import {LAB_LAUNCH_APPROVAL_TABLE_SQL} from './max3-lab-owner-approval.mjs';
 
-const DB_NAME='max3-lab-command.sqlite';
+const DB_NAME=/^max3-lab-command-[a-f0-9]{64}\.sqlite$/;
+// The approval's command ID fixes its create-once evidence file. Case-fold
+// ASCII IDs so case aliases cannot allocate a second replay slot.
+export function labMissionDatabaseName(commandId){
+  if(typeof commandId!=='string'||! /^(?:[A-Za-z0-9._~-]){1,128}$/.test(commandId))fail('COMMAND_ID_INVALID');
+  return 'max3-lab-command-'+createHash('sha256').update(commandId.toLowerCase(),'ascii').digest('hex')+'.sqlite';
+}
+export function assertLabMissionDatabasePath(databasePath,commandId){
+  if(typeof databasePath!=='string'||basename(databasePath)!==labMissionDatabaseName(commandId))fail('COMMAND_PATH_MISMATCH');
+}
 const SCOPE='MAX3_LAB_COMMAND_ONLY';
 const fail=code=>{throw new Error('MAX3_LAB_COMMAND_DB_'+code);};
 const hex=(text,n)=>typeof text==='string'&&text.length===n&&!/[^0-9a-f]/.test(text)&&!/^0+$/.test(text);
@@ -89,7 +99,7 @@ async function makeSchema(sqlite){
 function validateInputs({databasePath,labId,sourceSha}){
   if(!hex(labId,64)||!hex(sourceSha,40))fail('IDENTITY_INVALID');
   if(typeof databasePath!=='string'||!isAbsolute(databasePath)||resolve(databasePath)!==databasePath||
-    basename(databasePath)!==DB_NAME||basename(dirname(databasePath))!=='worker'||
+    !DB_NAME.test(basename(databasePath))||basename(dirname(databasePath))!=='worker'||
     basename(dirname(dirname(databasePath)))!=='MEL-Max3-Lab'||
     (process.platform==='win32'&&!/^[A-Za-z]:\\/.test(databasePath)))fail('PATH_INVALID');
 }
@@ -131,6 +141,34 @@ function requireRollbackFormat(file){
     if(readSync(fd,b,0,b.length,0)!==b.length||!b.subarray(0,16).equals(Buffer.from('SQLite format 3\0'))||
       b[18]!==1||b[19]!==1)fail('JOURNAL_MODE_INVALID');
   }finally{closeSync(fd);}
+}
+
+// A transport key may serve several separately approved missions. Its nonce
+// history must therefore outlive every mission DB. A create-once marker in the
+// same ACL-qualified private worker directory is reserved BEFORE the DB claim.
+// A failed or interrupted claim is deliberately burned; no deletion/retry.
+export function createLabTransportNonceFence({databasePath,labId,sourceSha}={}){
+  validateInputs({databasePath,labId,sourceSha});
+  const guardDirectories=ancestors(databasePath);
+  return record=>{
+    if(!record||record.lab_id!==labId||record.source_sha!==sourceSha||
+       !hex(record.pairing_id,32)||!hex(record.key_id,32)||!hex(record.nonce,64)||
+       typeof record.device_id!=='string'||!Number.isSafeInteger(record.issued_at)||record.issued_at<=0)return false;
+    const digest=createHash('sha256').update(JSON.stringify([labId,record.pairing_id,record.device_id,sourceSha,record.key_id,record.nonce])).digest('hex');
+    const markerPath=join(dirname(databasePath),'transport-nonce-'+digest+'.used');
+    let fd;
+    try{
+      guardDirectories();
+      fd=openSync(markerPath,'wx',0o600);
+      const info=fstatSync(fd,{bigint:true});
+      if(!info.isFile()||info.nlink!==1n)return false;
+      fsyncSync(fd);
+      guardDirectories();
+      const current=lstatSync(markerPath,{bigint:true});
+      return current.isFile()&&current.nlink===1n&&current.ino===info.ino&&current.dev===info.dev&&
+        comparable(realpathSync.native(markerPath))===comparable(markerPath);
+    }catch{return false;}finally{if(fd!==undefined)closeSync(fd);}
+  };
 }
 
 // Independently ACL-qualified directory required; no creation of accounts,

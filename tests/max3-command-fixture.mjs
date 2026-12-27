@@ -17,7 +17,7 @@ import {join} from 'node:path';
 import {createConnection} from 'node:net';
 import {createServer} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
-import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
+import {provisionLabCommandDatabase,openLabCommandDatabase,labMissionDatabaseName} from '../scripts/max3-lab-command-database.mjs';
 const owner='max3-lab-owner',repo='test/lab-repo',ref='candidate/mel-clean-autonomy',digest='a'.repeat(64);
 export const configuration={MEL_PERMISSION_OWNER_ID:owner,MELITURGOS_USER:owner,MELITURGOS_PASSWORD:'synthetic-fixture-only-password-123456',
  MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'true',MAX3_CODER_ENABLED:'true',MAX3_MIMO_MODEL_DIGEST:digest,
@@ -162,7 +162,7 @@ export async function exercisePersistentCommandHttp(binding,open,expectOwnerAppr
  let active;
  try{
   mkdirSync(dir,{recursive:true});
-  const options={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+  const options={databasePath:join(dir,labMissionDatabaseName('lab-command-fixture')),labId:binding.lab_id,sourceSha:binding.source_sha};
   await provisionLabCommandDatabase(options);
   active=await openLabCommandDatabase(options);
   const optionsPath=options.databasePath;
@@ -232,7 +232,7 @@ export async function exerciseActualEngine(binding,publicKeyPem,publicKeySha256)
  let active,worker,model,chatCalls=0,modelError;const modelRoutes=[];
  try{
   mkdirSync(dir,{recursive:true});
-  const options={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+  const options={databasePath:join(dir,labMissionDatabaseName('lab-command-fixture')),labId:binding.lab_id,sourceSha:binding.source_sha};
   await provisionLabCommandDatabase(options);
   active=await openLabCommandDatabase(options);
   await withCommandDatabase(binding,async({db,commandId})=>{

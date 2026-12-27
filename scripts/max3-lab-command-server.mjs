@@ -5,15 +5,15 @@
 import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createLabCommandHttpServer} from './max3-lab-command-http.mjs';
 import {createNativeSupervisorAdmission} from './max3-native-supervisor-admission.mjs';
-import {openLabCommandDatabase} from './max3-lab-command-database.mjs';
+import {openLabCommandDatabase,assertLabMissionDatabasePath,createLabTransportNonceFence} from './max3-lab-command-database.mjs';
 import {verifyLabLaunchApproval,reserveLabLaunchApproval} from './max3-lab-owner-approval.mjs';
 import {createHash} from 'node:crypto';
 
-function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry}={}){
+function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry,claimTransportNonce}={}){
   const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry});
   // No caller-supplied dispatch override; the canonical authority is wired to
   // the exact private database used by the nonce reservation.
-  return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized})};
+  return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized,claimTransportNonce})};
 }
 
 // Lifecycle boundary for the future native supervisor. No CLI, no automatic
@@ -139,6 +139,7 @@ export function createAuthenticatedNativeLabCommandListener({binding,secret,data
       const proof=verifyLabLaunchApproval({approval,binding:scope,configuration:config,
         supervisorPin:publicKeySha256,ownerPublicKeyPem,ownerPublicKeySha256,
         transportKeySha256:typeof secret==='string'&&/^[a-f0-9]{64}$/.test(secret)&&!/^0+$/.test(secret)?createHash('sha256').update(Buffer.from(secret,'hex')).digest('hex'):null});
+      assertLabMissionDatabasePath(databasePath,proof.commandId);
       const row=await connection.db.prepare("SELECT plan_json FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'")
         .bind(proof.commandId,scope.device_id).first();
       if(!row||createHash('sha256').update(row.plan_json).digest('hex')!==proof.planSha256)
@@ -152,7 +153,8 @@ export function createAuthenticatedNativeLabCommandListener({binding,secret,data
         reservation??=reserveLabLaunchApproval({db:connection.db,proof,binding:scope,configuration:config,planJson:row.plan_json});
         return await reservation===true&&proof.isLive();
       };
-      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure},()=>connection.close());
+      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure,
+        claimTransportNonce:createLabTransportNonceFence({databasePath,labId:scope.lab_id,sourceSha:scope.source_sha})},()=>connection.close());
     }catch(error){connection.close();throw error;}
   })();
 }

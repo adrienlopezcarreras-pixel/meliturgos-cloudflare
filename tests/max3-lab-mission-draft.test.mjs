@@ -67,11 +67,11 @@ test('independent provisioning signs exact new DB, leaves no heartbeat, and requ
  const secret='5a'.repeat(32);f.options.transportPin=hash(Buffer.from(secret,'hex'));f.options.supervisorPin=hash(supervisor.export({type:'spki',format:'der'}));
  const draft=await prepareLabMissionDraft(f.options);
  const {provisionApprovedLabMission,validatePinnedLabProvisionInput,labMissionProvisionTranscript,LAB_MISSION_PROVISION_SCHEMA}=await import('../scripts/max3-lab-mission-provision.mjs');
- const {openLabCommandDatabase}=await import('../scripts/max3-lab-command-database.mjs');
+ const {openLabCommandDatabase,labMissionDatabaseName}=await import('../scripts/max3-lab-command-database.mjs');
  const {reserveLabLaunchApproval}=await import('../scripts/max3-lab-owner-approval.mjs');
  const {createLabCommandDispatcher}=await import('../src/max3/lab-command-dispatch.js');
  const dir=join(f.root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
- const databasePath=join(dir,'max3-lab-command.sqlite');
+ const databasePath=join(dir,labMissionDatabaseName(draft.command_id));
  const launchApproval={...draft.unsigned_approval,signature:sign(null,labLaunchApprovalTranscript(draft.unsigned_approval),f.privateKey).toString('hex')};
  const unsigned={schema:LAB_MISSION_PROVISION_SCHEMA,draft_sha256:hash(JSON.stringify(draft)),launch_transcript_sha256:draft.approval_transcript_sha256,
   launch_signature:launchApproval.signature,database_path:databasePath,engine_version:'1.5.52',local_compute_profile:'performance',remote_access_enabled:true,
@@ -119,4 +119,51 @@ test('independent provisioning signs exact new DB, leaves no heartbeat, and requ
   assert.equal((await request('/api/computer/v1/control-state?command_id='+draft.command_id)).status,409);
  }finally{handle.close();}
  await assert.rejects(provisionApprovedLabMission(input),/EEXIST/);
+});
+
+test('ten independent signed fixture missions preserve every create-once DB; replay and signed alternative path fail closed',async t=>{
+ const f=setup(t);
+ const paths=['src/diagnostics/outcome-loop.js','src/diagnostics/architecture-audit-store.js','src/diagnostics/development-audit.js','scripts/workers-ai-catalog-diff.mjs','src/continuity/life-contingency.js','src/backup/system-backup-runtime.js','src/capabilities/self-audit-capability.js','src/roadmap/manifest-01-acceptance.js'];
+ for(const file of paths){
+  mkdirSync(join(f.root,file,'..'),{recursive:true});
+  writeFileSync(join(f.root,file),readFileSync(new URL('../'+file,import.meta.url)));
+  f.git('add',file);
+ }
+ f.git('commit','-qm','All ten fixture audit contracts');
+ f.options.baseSha=f.git('rev-parse','HEAD');
+ const {provisionApprovedLabMission,labMissionProvisionTranscript,LAB_MISSION_PROVISION_SCHEMA}=await import('../scripts/max3-lab-mission-provision.mjs');
+ const {openLabCommandDatabase,labMissionDatabaseName,createLabTransportNonceFence}=await import('../scripts/max3-lab-command-database.mjs');
+ const dir=join(f.root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
+ const ids=['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01'];
+ const stored=new Map();
+ const nonce={...f.options.binding,nonce:'9'.repeat(64),issued_at:Date.now()};
+ for(const roadmapId of ids){
+  const draft=await prepareLabMissionDraft({...f.options,roadmapId});
+  const databasePath=join(dir,labMissionDatabaseName(draft.command_id));
+  const launchApproval={...draft.unsigned_approval,signature:sign(null,labLaunchApprovalTranscript(draft.unsigned_approval),f.privateKey).toString('hex')};
+  const unsigned={schema:LAB_MISSION_PROVISION_SCHEMA,draft_sha256:hash(JSON.stringify(draft)),launch_transcript_sha256:draft.approval_transcript_sha256,
+   launch_signature:launchApproval.signature,database_path:databasePath,engine_version:'1.5.52',local_compute_profile:'performance',remote_access_enabled:true,
+   local_compute_enabled:true,expires_at:launchApproval.expires_at};
+  const signed=x=>({...x,signature:sign(null,labMissionProvisionTranscript(x),f.privateKey).toString('hex')});
+  const input={databasePath,draft,launchApproval,provisionApproval:signed(unsigned),ownerPublicKeyPem:f.publicKey.export({type:'spki',format:'pem'}),
+   ownerPin:f.options.ownerPin,supervisorPin:f.options.supervisorPin,transportPin:f.options.transportPin};
+  const alternative=join(dir,labMissionDatabaseName(draft.command_id+'-alternative'));
+  await assert.rejects(provisionApprovedLabMission({...input,databasePath:alternative,provisionApproval:signed({...unsigned,database_path:alternative})}),/COMMAND_PATH_MISMATCH/);
+  assert.equal(existsSync(alternative),false);
+  assert.equal((await provisionApprovedLabMission(input)).command_id,draft.command_id);
+  await assert.rejects(provisionApprovedLabMission(input),/EEXIST/);
+  const opts={databasePath,labId:draft.binding.lab_id,sourceSha:draft.binding.source_sha};
+  const handle=await openLabCommandDatabase(opts);
+  try{
+   assert.equal(await handle.db.prepare('SELECT id FROM computer_commands').first('id'),draft.command_id);
+   assert.equal(await handle.db.prepare('SELECT COUNT(*) AS n FROM max3_lab_launch_approvals').first('n'),0);
+  }finally{handle.close();}
+  // Same transport binding and old request nonce, even across a new DB.
+  const claim=createLabTransportNonceFence(opts);
+  assert.equal(claim(nonce),stored.size===0);
+  assert.equal(claim(nonce),false);
+  stored.set(databasePath,hash(readFileSync(databasePath)));
+ }
+ assert.equal(stored.size,10);
+ for(const [path,pin] of stored)assert.equal(hash(readFileSync(path)),pin);
 });

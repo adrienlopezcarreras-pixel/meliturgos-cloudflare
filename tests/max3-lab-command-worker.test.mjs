@@ -5,7 +5,7 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {validatePinnedLabWorkerInput,createPinnedLabCommandWorker} from '../scripts/max3-lab-command-worker.mjs';
-import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
+import {provisionLabCommandDatabase,openLabCommandDatabase,labMissionDatabaseName} from '../scripts/max3-lab-command-database.mjs';
 import {makeFixtureLaunchApproval,withCommandDatabase} from './max3-command-fixture.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -39,7 +39,7 @@ test('pinned worker without native pipe cannot reserve, claim, or produce a rece
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-worker-entry-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
- const dbOptions={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+ const dbOptions={databasePath:join(dir,labMissionDatabaseName('lab-command-fixture')),labId:binding.lab_id,sourceSha:binding.source_sha};
  await provisionLabCommandDatabase(dbOptions);
  const handle=await openLabCommandDatabase(dbOptions);
  try{
@@ -78,7 +78,8 @@ test('explicit Windows provision mode selects the separate entry and never waits
  const ps=await readFile(new URL('../scripts/max3-lab-start-worker.ps1',import.meta.url),'utf8');
  assert.match(ps,/\[switch\]\$ProvisionOnly/);
  assert.match(ps,/if\(\$ProvisionOnly\)\{'provision-manifest\.json'\}else\{'launch-manifest\.json'\}/);
- assert.match(ps,/\$manifest\.databasePath -ine \(Join-Path \$worker 'max3-lab-command\.sqlite'\)/);
+ assert.match(ps,/\$manifest\.databasePath -cne \$expectedDatabase/);
+ assert.match(ps,/mission-lease\.lock[\s\S]*?FileShare\]::None[\s\S]*?\$manifestLeaf=/);
  assert.match(ps,/if\(\$ProvisionOnly\)\{[\s\S]*?MAX3_LAB_WORKER_DATABASE_EXISTS/);
  assert.match(ps,/if\(\$ProvisionOnly\)\{'scripts\\max3-lab-mission-provision\.mjs'\}else\{'scripts\\max3-lab-command-worker\.mjs'\}/);
  assert.match(ps,/if\(!\$ProvisionOnly\)\{[\s\S]*?WaitNamedPipe\([\s\S]*?\}\s+\$psi=\[Diagnostics\.ProcessStartInfo\]/);

@@ -2,13 +2,15 @@
 // identity, provider or device is simulated as a successful integration.
 import {createServer} from 'node:http';
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,rm,mkdir,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
 import {sqliteD1} from '../tests/helpers/sqlite-d1.mjs';
 import {migrate} from '../src/persistence/migrations.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt, localMemoryArchiveFixture, localMemoryArchiveOperation, memoryArchiveImportReceipt } from './ui-browser-checks.mjs';
+import {GEN2_SCHEMA} from '../src/persistence/gen2-schema.js';
+import {verifyPortableMemorySnapshot} from '../src/memory/portable-export.js';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt, coreJumpReceipt, pipedreamFreeSelectorReceipt, roadmapFilterReceipt, memoryArchivePickerReceipt, memoryArchivePreviewReceipt, localMemoryArchiveFixture, localMemoryArchiveOperation, memoryArchiveImportReceipt, localChatArchiveOperation, chatArchiveSessionReceipt, localMemoryPortableOperation, localMemoryPortableReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -27,6 +29,10 @@ let refuseAutonomyReads=false;
 let holdArchivePreview=false;
 let memoryAuditDB=null;
 let memoryAuditActive=false;
+let chatArchiveAuditActive=false;
+let memoryPortableAuditActive=false;
+let memoryPortableAuditVerified=false;
+let chatArchiveAuditVerified=false;
 let memoryAuditVerified=false;
 let memoryAuditImportCount=0;
 let memoryAuditBackfillCount=0;
@@ -51,7 +57,7 @@ try{
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
-   const scopedMemoryOperation=memoryAuditActive?localMemoryArchiveOperation(req.method,req.url,body):null;
+   const scopedMemoryOperation=memoryAuditActive?(localMemoryArchiveOperation(req.method,req.url,body)||(memoryPortableAuditActive?localMemoryPortableOperation(req.method,req.url):null)):chatArchiveAuditActive?localChatArchiveOperation(req.method,req.url):null;
    if(scopedMemoryOperation){
     const exceeds=scopedMemoryOperation==='ARCHIVE_LOCAL_FIXTURE_WRITE'?++memoryAuditImportCount>1:
      scopedMemoryOperation==='ARCHIVE_LOCAL_BACKFILL_WRITE'?++memoryAuditBackfillCount>2:false;
@@ -777,7 +783,62 @@ try{
     const refreshEvidence=JSON.stringify({refreshClicked,refreshObserved,refreshRead,risk:refreshReceipt.commandRisk});
     record(path,'memory:isolated-status-refresh','real pointer and isolated SQL-backed GET','Exact persisted counts and coverage shown; no command',refreshEvidence,refreshReceipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(refreshReceipt.control,refreshReceipt.passed,'Actual isolated archive status only; production identity not certified',refreshEvidence);
-   }finally{memoryAuditActive=false;memoryAuditDB.close();memoryAuditDB=null;}
+    // Bind only exact GET status/export to the same disposable database.
+    // The exported file is read and cryptographically verified, then deleted
+    // with the Chromium audit directory; no owner data or external upload.
+    const memorySchema=GEN2_SCHEMA.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS memories ('));
+    if(!memorySchema)throw Error('LOCAL_MEMORY_SCHEMA_MISSING');
+    await memoryAuditDB.prepare(memorySchema).run();
+    await memoryAuditDB.prepare('INSERT INTO memories(created_at,content,source,provenance) VALUES(?,?,?,?)')
+     .bind(1700001002,'LOCAL AUDIT MEMORY','local-audit','local-audit').run();
+    const portableRows=async()=>JSON.stringify({
+     memories:(await memoryAuditDB.prepare('SELECT * FROM memories ORDER BY id').all()).results,
+     conversations:(await memoryAuditDB.prepare('SELECT * FROM conversations ORDER BY id').all()).results,
+     archive_messages:(await memoryAuditDB.prepare('SELECT * FROM archive_messages ORDER BY id').all()).results});
+    const portableBefore=await portableRows();
+    memoryPortableAuditActive=true;
+    const memoryReadStart=navigationTraffic.length,memoryCompleted=requests.length;
+    const memoryClicked=await pointerClick('#memoryRefresh');
+    for(let i=0;i<100;i++){if(requests.slice(memoryCompleted).some(r=>r.path==='/api/memory/status'&&r.operation_class==='MEMORY_LOCAL_PORTABLE_READ'))break;await pause(50);}
+    await pause(150);
+    const memoryRendered=await evaluate("(()=>{try{return JSON.parse(document.querySelector('#memoryOut').textContent)}catch{return null}})()");
+    const memoryObserved=memoryRendered?.status==='ONLINE'&&memoryRendered.counts_verified===true&&memoryRendered.memory_count===1&&memoryRendered.archive_count===2&&memoryRendered.conversation_count===1;
+    const memoryReceipt=localMemoryPortableReceipt({controls:snapshot.controls,id:'memoryRefresh',clicked:memoryClicked,observed:memoryObserved,unchanged:portableBefore===await portableRows(),traffic:navigationTraffic.slice(memoryReadStart),completed:requests.slice(memoryCompleted)});
+    const memoryEvidence=JSON.stringify({memoryClicked,memoryObserved,counts:memoryRendered?{status:memoryRendered.status,memory:memoryRendered.memory_count,archive:memoryRendered.archive_count,conversations:memoryRendered.conversation_count}:null,risk:memoryReceipt.risk,reads:memoryReceipt.reads,statuses:memoryReceipt.statuses});
+    record(path,'memory:verified-count-refresh','real pointer, scoped real SQL status','Exact verified counts, no command',memoryEvidence,memoryReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(memoryReceipt.control,memoryReceipt.passed,'Actual isolated memory counts; no production D1 certified',memoryEvidence);
+    const downloadPath=join(directory,'memory-download');await mkdir(downloadPath);
+    await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath,eventsEnabled:true});
+    const exportStart=navigationTraffic.length,exportCompleted=requests.length;
+    let exportClicked=false,downloaded=null;
+    try{
+     exportClicked=await pointerClick('[data-panel="memory"] a[href="/api/export"]');
+     for(let i=0;i<100;i++){const files=(await readdir(downloadPath)).filter(name=>/^meliturgos-memory-\d{4}-\d{2}-\d{2}\.json$/.test(name));if(files.length===1){downloaded=JSON.parse(await readFile(join(downloadPath,files[0]),'utf8'));break;}await pause(50);}
+    }finally{await send('Browser.setDownloadBehavior',{behavior:'deny'});}
+    const manifest=downloaded?await verifyPortableMemorySnapshot(downloaded):null;
+    const exportObserved=manifest?.ok===true&&manifest.complete===true&&manifest.total_records===4&&downloaded.owner==='local-audit'&&
+     downloaded.memories.length===1&&downloaded.memories[0].content==='LOCAL AUDIT MEMORY'&&downloaded.conversations.length===1&&
+     downloaded.conversations[0].id==='chatgpt:local-browser-memory-fixture'&&downloaded.archive_messages.length===2&&
+     downloaded.archive_messages.every(r=>r.conversation_id==='chatgpt:local-browser-memory-fixture')&&
+     downloaded.archive_messages.map(r=>r.content).sort().join('|')==='LOCAL AUDIT ASSISTANT|LOCAL AUDIT USER';
+    const exportReceipt=localMemoryPortableReceipt({controls:snapshot.controls,id:'export',clicked:exportClicked,observed:exportObserved,unchanged:portableBefore===await portableRows(),traffic:navigationTraffic.slice(exportStart),completed:requests.slice(exportCompleted)});
+    const exportEvidence=JSON.stringify({exportClicked,exportObserved,manifestVerified:manifest?.ok===true,complete:manifest?.complete===true,records:manifest?.total_records??null,risk:exportReceipt.risk,reads:exportReceipt.reads,statuses:exportReceipt.statuses});
+    record(path,'memory:portable-download','real pointer and actual downloaded JSON','Verified complete manifest and exact synthetic records, unchanged SQL',exportEvidence,exportReceipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(exportReceipt.control,exportReceipt.passed,'Actual download and manifest validation of isolated synthetic data only',exportEvidence);
+    memoryPortableAuditActive=false;
+    memoryAuditActive=false;
+    const unavailableStart=navigationTraffic.length,unavailableCompleted=requests.length;
+    const unavailableClicked=await pointerClick('#memoryRefresh');
+    for(let i=0;i<100;i++){if(requests.slice(unavailableCompleted).some(r=>r.path==='/api/memory/status'&&r.method==='GET'))break;await pause(50);}
+    await pause(150);
+    const unavailable=await evaluate("(()=>{try{return JSON.parse(document.querySelector('#memoryOut').textContent)}catch{return null}})()");
+    const unavailableObserved=unavailable?.status==='UNAVAILABLE'&&unavailable.counts_verified===false&&unavailable.memory_count===null&&unavailable.archive_count===null&&unavailable.conversation_count===null;
+    const unavailableRisk=navigationTraffic.slice(unavailableStart).filter(r=>r.method!=='GET'||r.operation_class!=='HTTP_READ').length;
+    const unavailableEvidence=JSON.stringify({unavailableClicked,unavailableObserved,risk:unavailableRisk,actualRead:requests.slice(unavailableCompleted).filter(r=>r.path==='/api/memory/status'&&r.status===200).length});
+    const unavailablePassed=unavailableClicked&&unavailableObserved&&unavailableRisk===0&&requests.slice(unavailableCompleted).filter(r=>r.path==='/api/memory/status'&&r.status===200).length===1;
+    record(path,'memory:unavailable-count-fail-closed','real refresh with no database binding','Unknown counts instead of invented zero or stale value',unavailableEvidence,unavailablePassed?'PASS':'FAIL','browser-results.json');
+    memoryPortableAuditVerified=memoryReceipt.passed&&exportReceipt.passed&&unavailablePassed;
+   }finally{memoryPortableAuditActive=false;memoryAuditActive=false;}
    await evaluate("(()=>{const e=document.querySelector('#chatgptFile');e.value='';e.dispatchEvent(new Event('change'))})()");
    // Filter actual locally authenticated roadmap data, not injected rows.
    let roadmapOpened=await pointerClick('#nav button[data-view="roadmap"]');
@@ -865,6 +926,31 @@ try{
     record(path,'diagnostic:read:'+id,'real pointer and actual authenticated local reads','Exact declared status, never execution proof',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(receipt.control,receipt.passed,'Local authenticated diagnostic read only; no capability execution certified',evidence);
    }
+   // Registry refresh is a distinct button, not inferred from diagnostic
+   // navigation. Compare the rendered IDs to the real returned registry.
+   let skillsOpened=await pointerClick('#nav button[data-view="skills"]');
+   if(!skillsOpened){const opened=await pointerClick('#mobileMoreNav');skillsOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="skills"]');}
+   await pause(450);
+   const skillsReadStart=diagnosticReads.length,skillsTrafficStart=navigationTraffic.length;
+   let skillsClicked=false,skillsRendered=null;
+   diagnosticCapture=true;
+   try{
+    skillsClicked=skillsOpened&&await pointerClick('#refreshSkills');
+    for(let i=0;i<200;i++){
+     if(diagnosticReads.length>skillsReadStart&&await evaluate("document.querySelectorAll('#skillsList .skill').length>0"))break;
+     await pause(50);
+    }
+    await pause(200);
+    skillsRendered=await evaluate("(()=>({capCount:document.querySelector('#capCount').textContent,items:[...document.querySelectorAll('#skillsList .skill .code-proof')].map(e=>e.textContent.split(' · ')[0]),active:document.querySelector('.view.active')?.dataset.panel}))()");
+   }finally{diagnosticCapture=false;}
+   const skillsResponses=diagnosticReads.slice(skillsReadStart).filter(r=>r.path==='/api/gen2/capabilities?refresh=1');
+   const skillsResponse=skillsResponses.length===1?skillsResponses[0]:null;
+   const expectedSkills=skillsResponse?.capabilities?.map(c=>c.id)||[];
+   const skillsExact=skillsRendered?.active==='skills'&&expectedSkills.length>0&&skillsRendered.capCount===String(expectedSkills.length)&&JSON.stringify(skillsRendered.items)===JSON.stringify(expectedSkills);
+   const skillsReceipt=localControlReceipt({controls:snapshot.controls,id:'refreshSkills',clicked:skillsClicked,observed:skillsExact,traffic:navigationTraffic.slice(skillsTrafficStart)});
+   const skillsEvidence=JSON.stringify({skillsClicked,reads:skillsResponses.length,expected:expectedSkills.length,rendered:skillsRendered?.items?.length,skillsExact,commandRisk:skillsReceipt.commandRisk});
+   record(path,'skills:registry-refresh','real pointer, authenticated local registry read','Exact capability IDs rendered and no command',skillsEvidence,skillsReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(skillsReceipt.control,skillsReceipt.passed,'Local registry refresh only; no capability execution certified',skillsEvidence);
    // Pairing endpoint drafts only. RFC 5737 documentation addresses never
    // leave this local browser: no Android command or connection is attempted.
    await pointerClick('#nav button[data-view="terminal"]');await pause(300);
@@ -1145,6 +1231,56 @@ try{
 
    }
 
+   // Use only the earlier actual imported fixture to prove resume and new
+   // conversation. A foreign synthetic row, newer than ours, must not leak.
+   if(memoryAuditDB&&memoryAuditVerified){
+    const fixtureId='chatgpt:local-browser-memory-fixture';
+    await memoryAuditDB.prepare('INSERT INTO conversations(id,owner,title,status,created_at,updated_at,metadata) VALUES(?,?,?,?,?,?,?)')
+     .bind('local-browser-foreign','local-audit-other','LOCAL FOREIGN (must not be shown)','active',Date.now()+10000,Date.now()+10000,'{}').run();
+    const archived=async()=>JSON.stringify({
+     conversations:(await memoryAuditDB.prepare('SELECT id,owner,title,status FROM conversations ORDER BY id').all()).results,
+     messages:(await memoryAuditDB.prepare('SELECT id,conversation_id,role,content FROM archive_messages ORDER BY id').all()).results,
+     candidates:(await memoryAuditDB.prepare('SELECT message_id,content FROM memory_candidates ORDER BY message_id').all()).results
+    });
+    const archiveBefore=await archived();
+    let chatOpened=await pointerClick('#nav button[data-view="chat"]');
+    if(!chatOpened){const opened=await pointerClick('#mobileMoreNav');chatOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="chat"]');}
+    await pause(100);
+    const chatState=()=>evaluate("(()=>({id:conversationId,stored:sessionStorage.getItem('mel.tab.conversation'),log:document.querySelector('#chatlog').textContent,status:document.querySelector('#chatStatus').textContent,draft:document.querySelector('#chatInput').value,active:document.querySelector('.view.active')?.dataset.panel}))()");
+    const isResumed=s=>s.active==='chat'&&s.id===fixtureId&&s.stored===fixtureId&&s.log.includes('LOCAL AUDIT USER')&&s.log.includes('LOCAL AUDIT ASSISTANT')&&!s.log.includes('LOCAL FOREIGN')&&s.status==='Dernier échange repris.';
+    chatArchiveAuditActive=true;
+    try{
+     const resumeStart=navigationTraffic.length,resumeCompleted=requests.length;
+     const resumeClicked=chatOpened&&await pointerClick('#resumeLatestChat');
+     for(let i=0;i<120;i++){if(await evaluate("!document.querySelector('#resumeLatestChat').disabled")&&requests.slice(resumeCompleted).some(r=>r.path==='/api/mel/conversations/latest'))break;await pause(50);}
+     const resumed=await chatState();await pause(100);
+     const resumeReceipt=chatArchiveSessionReceipt({controls:snapshot.controls,id:'resumeLatestChat',clicked:resumeClicked,observed:isResumed(resumed),unchanged:archiveBefore===await archived(),traffic:navigationTraffic.slice(resumeStart),completed:requests.slice(resumeCompleted)});
+     const resumeEvidence=JSON.stringify({resumeClicked,ownerScoped:isResumed(resumed),archiveUnchanged:archiveBefore===await archived(),risk:resumeReceipt.risk,reads:resumeReceipt.reads,statuses:resumeReceipt.statuses});
+     record(path,'chat:resume-isolated-archive','real pointer and actual isolated archive GET','Correct owner messages restored; archive unchanged; no command',resumeEvidence,resumeReceipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(resumeReceipt.control,resumeReceipt.passed,'Actual local archive restoration only; no production identity/model certified',resumeEvidence);
+     const draftBefore=await evaluate("document.querySelector('#chatInput').value");
+     await evaluate("document.querySelector('#chatInput').value='LOCAL AUDIT UNSENT DRAFT'");
+     const freshStart=navigationTraffic.length,freshCompleted=requests.length;
+     const freshClicked=await pointerClick('#newCleanChat');await pause(150);
+     const fresh=await chatState();
+     const freshObserved=isResumed(resumed)&&fresh.id!==fixtureId&&fresh.id===fresh.stored&&
+      /^[0-9a-f-]{36}$/.test(fresh.id)&&!fresh.log.includes('LOCAL AUDIT USER')&&!fresh.log.includes('LOCAL AUDIT ASSISTANT')&&
+      fresh.log.includes('Nouvelle conversation.')&&fresh.status==='Nouvelle conversation prête · anciens échanges et mémoires conservés.'&&fresh.draft==='LOCAL AUDIT UNSENT DRAFT';
+     const freshReceipt=chatArchiveSessionReceipt({controls:snapshot.controls,id:'newCleanChat',clicked:freshClicked,observed:freshObserved,unchanged:archiveBefore===await archived(),traffic:navigationTraffic.slice(freshStart),completed:requests.slice(freshCompleted)});
+     const freshEvidence=JSON.stringify({freshClicked,freshObserved,archiveUnchanged:archiveBefore===await archived(),risk:freshReceipt.risk,reads:freshReceipt.reads});
+     record(path,'chat:new-isolated-session','real pointer on new conversation','New tab ID, old history retained in DB, unsent draft unchanged, no command',freshEvidence,freshReceipt.passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(freshReceipt.control,freshReceipt.passed,'New local chat session without mutation of earlier archive or message send',freshEvidence);
+     const secondStart=navigationTraffic.length,secondCompleted=requests.length;
+     const secondClicked=await pointerClick('#resumeLatestChat');
+     for(let i=0;i<120;i++){if(await evaluate("!document.querySelector('#resumeLatestChat').disabled")&&requests.slice(secondCompleted).some(r=>r.path==='/api/mel/conversations/latest'))break;await pause(50);}
+     const second=await chatState();await pause(100);
+     const secondReceipt=chatArchiveSessionReceipt({controls:snapshot.controls,id:'resumeLatestChat',clicked:secondClicked,observed:isResumed(second)&&second.draft==='LOCAL AUDIT UNSENT DRAFT',unchanged:archiveBefore===await archived(),traffic:navigationTraffic.slice(secondStart),completed:requests.slice(secondCompleted)});
+     const secondEvidence=JSON.stringify({secondClicked,restored:isResumed(second),draftPreserved:second.draft==='LOCAL AUDIT UNSENT DRAFT',archiveUnchanged:archiveBefore===await archived(),risk:secondReceipt.risk,reads:secondReceipt.reads,statuses:secondReceipt.statuses});
+     record(path,'chat:resume-after-new-session','real pointer on resume again','Prior exact archive restored after new session with draft and DB intact',secondEvidence,secondReceipt.passed?'PASS':'FAIL','browser-results.json');
+     chatArchiveAuditVerified=resumeReceipt.passed&&freshReceipt.passed&&secondReceipt.passed;
+     await evaluate("document.querySelector('#chatInput').value="+JSON.stringify(draftBefore));
+    }finally{chatArchiveAuditActive=false;memoryAuditDB.close();memoryAuditDB=null;}
+   }
   }
   for(const width of [390,768]){await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});await pause(100);const layout=await evaluate('({width:innerWidth,document:document.documentElement.scrollWidth})');record(path,'viewport:'+width,'resize','No page-wide horizontal overflow',JSON.stringify(layout),layout.document<=width+1?'PASS':'FAIL','browser-results.json');}
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
@@ -1153,7 +1289,7 @@ try{
  for(const error of errors)record(error.page,'JavaScript runtime','load / interact','No uncaught exceptions',error.text,'FAIL','errors.json');
  for(const feature of ['MAX persistence after release','MAX3 isolated mission and exact MiMo receipt','Mentor code generation','WORK delivery and real revenue','Windows keyboard/mouse/screen','Android and MINI hardware','Memory durable archive/import','LoRA real training','OAuth authorized account','Production SHA and D1'])record('live',feature,'live end-to-end acceptance','Actual authorized integration/device outcome','Local audit has no production identity, durable database, live provider or hardware; separate authorized live acceptance required','BLOCKED','live-access');
  await writeFile(join(output,'inventory.json'),JSON.stringify(inventories,null,2));await writeFile(join(output,'errors.json'),JSON.stringify(errors,null,2));await writeFile(join(output,'requests.json'),JSON.stringify(requests,null,2));await writeFile(join(output,'navigation-traffic.json'),JSON.stringify(navigationTraffic,null,2));
- const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,isolated_memory_sqlite_verified:memoryAuditVerified,external_network_blocked:true,matrix};
+ const result={schema:'mel.interface-browser-audit/v1',production:false,entrypoint:'src/visual-final-entry.js',source_sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),source_tracked_dirty:Boolean(execFileSync('git',['status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim()),provider_fixtures:false,database_available:false,isolated_memory_sqlite_verified:memoryAuditVerified,isolated_chat_archive_verified:chatArchiveAuditVerified,isolated_memory_portable_verified:memoryPortableAuditVerified,external_network_blocked:true,matrix};
  await writeFile(join(output,'browser-results.json'),JSON.stringify(result,null,2));
  const cell=v=>String(v??'').replaceAll('|','\\|').replaceAll('\n',' ');
  await writeFile(join(output,'matrix.md'),'# Local Chromium interface audit\n\nLocal UI only; blocked integrations are never certified.\n\nPage | Élément | Action | Résultat attendu | Résultat obtenu | PASS/FAIL/BLOCKED | Preuve\n--- | --- | --- | --- | --- | --- | ---\n'+matrix.map(r=>[r.page,r.element,r.action,r.expected,r.obtained,r.status,r.proof].map(cell).join(' | ')).join('\n')+'\n');

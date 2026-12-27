@@ -59,7 +59,7 @@ Le job Windows natif 160852528167 a révélé une fermeture prématurée du hand
 ## Base persistante des commandes (préparation hors ligne)
 
 `scripts/max3-lab-command-database.mjs` provisionne exclusivement un fichier
-neuf `MEL-Max3-Lab/worker/max3-lab-command.sqlite` dans un répertoire déjà
+neuf `MEL-Max3-Lab/worker/max3-lab-command-<SHA256(command_id ASCII minuscule)>.sqlite` dans un répertoire déjà
 qualifié indépendamment. Il applique les migrations canoniques sur une
 base vide et crée les tables spécifiques de commandes et de nonces ; aucune
 association, permission, commande ou ligne d'admission n'est ajoutée.
@@ -76,7 +76,7 @@ le mode journal, le marqueur, le DDL exact et le registre de migrations.
 Les mutations passent par des transactions synchrones bornées par la
 vérification de la base avant/après ; les instructions de création
 idempotentes déjà couvertes par le schéma sont des non-op exactes.
-Les nonces sont append-only. Les fichiers préexistants, liens et
+Les nonces sont append-only. Le listener natif réserve aussi chaque nonce authentifié dans un marqueur create-once du répertoire privé Worker avant la réservation SQLite, pour préserver la preuve et refuser le rejeu entre bases de missions successives. Les marqueurs et bases précédentes ne sont ni effacés ni réutilisés. Les fichiers préexistants, liens et
 auxiliaires orphelins sont refusés ; aucun nettoyage automatique d'un
 provisionnement interrompu. Ces contrôles ponctuels nécessitent encore
 les ACL/identités et les handles de stockage du superviseur natif.
