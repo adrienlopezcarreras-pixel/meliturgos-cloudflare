@@ -24,7 +24,7 @@ const validPlan=p=>p?.origin_engine==='MAX3'&&p.schema==='mel.sovereignty.local-
 const parse=s=>JSON.parse(s);
 const changes=r=>r?.success!==false&&r?.meta?.changes===1;
 
-export function createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted}={}){
+export function createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand}={}){
   if(!db||typeof db.prepare!=='function'||typeof supervisorAdmitted!=='function'||!binding||
     !hex(binding.lab_id,64)||!hex(binding.pairing_id,32)||
     typeof binding.device_id!=='string'||LAB_DEVICE_ID.exec(binding.device_id)?.[0]!==binding.device_id||
@@ -60,13 +60,17 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
       AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
       AND json_extract(c.metadata_json,'$.repair') IS NULL
       AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0)`;
+  const approvalSql=approvedCommand?` AND EXISTS (SELECT 1 FROM max3_lab_launch_approvals l WHERE l.approval_sha256=? AND l.command_id=? AND l.plan_sha256=? AND l.expires_at=? AND l.expires_at>${nowSql})`:'';
+  const approvalValues=approvedCommand?[approvedCommand.id,approvedCommand.commandId,approvedCommand.planSha256,approvedCommand.expiresAt]:[];
+  values.push(...approvalValues);
+  const liveGate=gate+approvalSql;
   const deviceSql=" AND EXISTS (SELECT 1 FROM computer_devices d WHERE d.id=? AND d.halted=0 AND d.metadata=? AND json_valid(d.metadata) AND json_extract(d.metadata,'$.remote_access_enabled')=1)";
   const noHistorical=" AND NOT EXISTS (SELECT 1 FROM computer_historical_replay_fences hf WHERE hf.command_id=computer_commands.id COLLATE NOCASE)";
   const select=async(sql,v=[])=>db.prepare(sql).bind(...v).first();
   const write=async(sql,v=[])=>db.prepare(sql).bind(...v).run();
   async function isAdmitted(){
     try{return await supervisorAdmitted()===true&&
-      (await select('SELECT 1 AS allowed WHERE 1=1'+gate,values))?.allowed===1;}catch{return false;}
+      (await select('SELECT 1 AS allowed WHERE 1=1'+liveGate,values))?.allowed===1;}catch{return false;}
   }
   async function historicalAllowed(id){
     // No production registry is read in the lab. Its own independently
@@ -77,8 +81,9 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
       (await historicalFenceClaimGuard(env,id)).ok===true;
   }
   async function readRow(id,status,mode='running'){
-    const row=await select('SELECT * FROM computer_commands WHERE id=? AND device_id=? AND status=?'+gate,[id,scope.device_id,status,...values]);
-    if(!row||!await historicalAllowed(row.id))return null;
+    if(approvedCommand&&id!==approvedCommand.commandId)return null;
+    const row=await select('SELECT * FROM computer_commands WHERE id=? AND device_id=? AND status=?'+liveGate,[id,scope.device_id,status,...values]);
+    if(!row||(approvedCommand&&row.plan_json!==approvedCommand.planJson)||!await historicalAllowed(row.id))return null;
     const plan=parse(row.plan_json);
     // Initial qualification is only the MiMo inference command; the Git
     // command is not exposed until the signed Git engine is qualified.
@@ -90,9 +95,11 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     return {row,plan,fence,device};
   }
   function precise(c){return [c.row.id,scope.device_id,c.row.session_id,c.row.plan_json,...values,...c.fence.bindings,scope.device_id,c.device.metadata];}
-  const fenced=c=>" WHERE id=? AND device_id=? AND session_id=? AND plan_json=?"+gate+c.fence.sql+deviceSql+noHistorical;
+  const fenced=c=>" WHERE id=? AND device_id=? AND session_id=? AND plan_json=?"+liveGate+c.fence.sql+deviceSql+noHistorical;
   async function claim(){
-    const next=await select("SELECT id FROM computer_commands WHERE device_id=? AND status='PENDING'"+gate+" ORDER BY created_at,id LIMIT 1",[scope.device_id,...values]);
+    const commandSql=approvedCommand?' AND id=? AND plan_json=?':'';
+    const commandValues=approvedCommand?[approvedCommand.commandId,approvedCommand.planJson]:[];
+    const next=await select("SELECT id FROM computer_commands WHERE device_id=? AND status='PENDING'"+commandSql+liveGate+" ORDER BY created_at,id LIMIT 1",[scope.device_id,...commandValues,...values]);
     if(!next)return reply(200,{ok:true,halted:false,command:null});
     const c=await readRow(next.id,'PENDING');
     if(!c||!evaluateQueuedOptionalComputeClaim({plan:c.plan,device:c.device}).ok||!await isAdmitted())return deny();
@@ -138,12 +145,12 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     if(!body.remote_access_enabled||!body.local_compute_enabled){
       // A negative local report may only revoke the current admission; a
       // subsequent positive heartbeat cannot re-enable it.
-      await write('UPDATE max3_lab_command_admission SET enabled=0 WHERE singleton=1'+gate,values);
+      await write('UPDATE max3_lab_command_admission SET enabled=0 WHERE singleton=1'+liveGate,values);
       return deny();
     }
     // Presence only, never accept client claims of permission, profile,
     // telemetry, key identity or owner consent. Native admission owns them.
-    const out=await write("UPDATE computer_devices SET last_seen_at="+nowSql+",metadata=json_set(metadata,'$.engine_heartbeat_at',"+nowSql+") WHERE id=? AND halted=0 AND json_valid(metadata) AND json_extract(metadata,'$.remote_access_enabled')=1"+gate,[scope.device_id,...values]);
+    const out=await write("UPDATE computer_devices SET last_seen_at="+nowSql+",metadata=json_set(metadata,'$.engine_heartbeat_at',"+nowSql+") WHERE id=? AND halted=0 AND json_valid(metadata) AND json_extract(metadata,'$.remote_access_enabled')=1"+liveGate,[scope.device_id,...values]);
     return changes(out)?reply(200,{ok:true,server_time:Date.now()}):deny();
   }
   async function dispatchAuthorized({method,path,body}={}){

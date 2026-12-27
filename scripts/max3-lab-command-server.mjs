@@ -6,9 +6,11 @@ import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createLabCommandHttpServer} from './max3-lab-command-http.mjs';
 import {createNativeSupervisorAdmission} from './max3-native-supervisor-admission.mjs';
 import {openLabCommandDatabase} from './max3-lab-command-database.mjs';
+import {verifyLabLaunchApproval,reserveLabLaunchApproval} from './max3-lab-owner-approval.mjs';
+import {createHash} from 'node:crypto';
 
-function compose({binding,secret,db,configuration,supervisorAdmitted}={}){
-  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted});
+function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand}={}){
+  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand});
   // No caller-supplied dispatch override; the canonical authority is wired to
   // the exact private database used by the nonce reservation.
   return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized})};
@@ -115,14 +117,30 @@ export function createAuthorizedLabCommandListener(options={}){
 // and its lifetime. No caller-supplied DB, callback or production fallback.
 // The qualified supervisor still must verify ACLs, configure the separate
 // identity, supply the public pin and authorize the actual mission.
-export function createAuthenticatedNativeLabCommandListener({binding,secret,databasePath,configuration,publicKeyPem,publicKeySha256,...unexpected}={}){
+export function createAuthenticatedNativeLabCommandListener({binding,secret,databasePath,configuration,publicKeyPem,publicKeySha256,approval,ownerPublicKeyPem,ownerPublicKeySha256,...unexpected}={}){
   if(Object.keys(unexpected).length||typeof databasePath!=='string')throw new Error('MAX3_NATIVE_ADMISSION_ARGUMENT_INVALID');
   const scope=Object.freeze({...binding}), config=Object.freeze({...configuration});
-  const supervisorAdmitted=createNativeSupervisorAdmission({binding:scope,publicKeyPem,publicKeySha256});
+  const nativeAdmitted=createNativeSupervisorAdmission({binding:scope,publicKeyPem,publicKeySha256});
   return (async()=>{
     const connection=await openLabCommandDatabase({databasePath,labId:scope.lab_id,sourceSha:scope.source_sha});
     try{
-      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted},()=>connection.close());
+      const proof=verifyLabLaunchApproval({approval,binding:scope,configuration:config,
+        supervisorPin:publicKeySha256,ownerPublicKeyPem,ownerPublicKeySha256,
+        transportKeySha256:typeof secret==='string'&&/^[a-f0-9]{64}$/.test(secret)&&!/^0+$/.test(secret)?createHash('sha256').update(Buffer.from(secret,'hex')).digest('hex'):null});
+      const row=await connection.db.prepare("SELECT plan_json FROM computer_commands WHERE id=? AND device_id=? AND status='PENDING'")
+        .bind(proof.commandId,scope.device_id).first();
+      if(!row||createHash('sha256').update(row.plan_json).digest('hex')!==proof.planSha256)
+        throw new Error('MAX3_LAB_OWNER_APPROVAL_PLAN_REFUSED');
+      const approvedCommand=Object.freeze({...proof,planJson:row.plan_json});
+      let reservation;
+      const supervisorAdmitted=async()=>{
+        if(!proof.isLive()||!await nativeAdmitted())return false;
+        // A single promise per listener; SQLite UNIQUE constraints forbid
+        // another listener or restart from reusing this exact approval.
+        reservation??=reserveLabLaunchApproval({db:connection.db,proof,binding:scope,configuration:config,planJson:row.plan_json});
+        return await reservation===true&&proof.isLive();
+      };
+      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand},()=>connection.close());
     }catch(error){connection.close();throw error;}
   })();
 }

@@ -8,7 +8,9 @@ import {planSha256} from '../src/portability/atomic-dispatch.mjs';
 import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,generateKeyPairSync,createHash,sign} from 'node:crypto';
+import {LAB_LAUNCH_APPROVAL_SCHEMA,labLaunchApprovalTranscript} from '../scripts/max3-lab-owner-approval.mjs';
+import {nativeAdmissionScope} from '../scripts/max3-native-supervisor-admission.mjs';
 import {mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -108,7 +110,7 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
 
 // A real file owned by the test worker. No production DB or credentials.
 // The HTTP receipt and STOP must still be present on a fresh SQLite handle.
-export async function exercisePersistentCommandHttp(binding,open){
+export async function exercisePersistentCommandHttp(binding,open,expectOwnerApproval=false){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-command-http-'));
  const dir=join(root,'MEL-Max3-Lab','worker');
  let active;
@@ -123,14 +125,33 @@ export async function exercisePersistentCommandHttp(binding,open){
   assert.equal(await active.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
   assert.equal(await active.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);
   assert.ok(await active.db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n')>=3);
+  assert.equal(await active.db.prepare('SELECT COUNT(*) n FROM max3_lab_launch_approvals').first('n'),expectOwnerApproval?1:0);
  }finally{
   if(active)active.close();
   rmSync(root,{recursive:true,force:true});
  }
 }
 
+// Fixture only. The real owner key must never be embedded or supplied here.
+export function makeFixtureLaunchApproval(binding,supervisorPin,commandId,planJson,overrides={},secret='e'.repeat(64)){
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const ownerPublicKeyPem=publicKey.export({type:'spki',format:'pem'});
+ const ownerPublicKeySha256=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+ const now=Date.now();
+ const approval={schema:LAB_LAUNCH_APPROVAL_SCHEMA,scope_sha256:nativeAdmissionScope(binding).toString('hex'),
+  supervisor_public_key_sha256:supervisorPin,owner_public_key_sha256:ownerPublicKeySha256,
+  owner_id:configuration.MEL_PERMISSION_OWNER_ID,repository:configuration.MEL_GITHUB_REPOSITORY,
+  base_ref:configuration.MEL_GITHUB_BRANCH,model_digest:configuration.MAX3_MIMO_MODEL_DIGEST,
+  transport_key_sha256:createHash('sha256').update(Buffer.from(secret,'hex')).digest('hex'),
+  command_id:commandId,plan_sha256:createHash('sha256').update(planJson).digest('hex'),
+  nonce:randomBytes(32).toString('hex'),issued_at:now,expires_at:now+60000,...overrides};
+ approval.signature=sign(null,labLaunchApprovalTranscript(approval),privateKey).toString('hex');
+ return {approval,ownerPublicKeyPem,ownerPublicKeySha256};
+}
 export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
- return exercisePersistentCommandHttp(binding, ({db,...options},databasePath)=>createAuthenticatedNativeLabCommandListener({
-   ...options,databasePath,publicKeyPem,publicKeySha256
- }));
+ return exercisePersistentCommandHttp(binding, async ({db,...options},databasePath)=>{
+  const row=await db.prepare("SELECT id,plan_json FROM computer_commands WHERE status='PENDING'").first();
+  const owner=makeFixtureLaunchApproval(binding,publicKeySha256,row.id,row.plan_json,{},options.secret);
+  return createAuthenticatedNativeLabCommandListener({...options,databasePath,publicKeyPem,publicKeySha256,...owner});
+ },true);
 }

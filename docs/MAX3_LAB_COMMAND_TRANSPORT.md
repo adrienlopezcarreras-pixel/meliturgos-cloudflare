@@ -101,3 +101,36 @@ base persistante, dont celle contrôlée par ce point de composition.
 Les triggers de nonces refusent aussi INSERT OR REPLACE. L'ouverture
 d'une base étrangère ou d'une base vide sans admission ne démarre
 pas de listener. Ce raccordement ne démarre pas le Worker de production.
+
+
+### Approbation propriétaire indépendante du démarrage
+
+Le point de composition natif exige une approbation Ed25519
+`mel.max3.lab-launch-approval/v1` et le pin SPKI public fourni
+indépendamment du superviseur et du Worker. Une clé RSA native valide ne
+suffit plus. Le transcript est un tableau JSON UTF-8 d'ordre fixé par
+`labLaunchApprovalTranscript` : domaine, scope natif (laboratoire,
+appairage, device, SHA source, génération de clé), pin RSA natif, pin
+propriétaire, propriétaire, dépôt, branche, digest MiMo, empreinte SHA-256
+des 32 octets de la clé transport, commande, empreinte des octets UTF-8
+du plan, nonce et dates UTC en millisecondes. Durée maximale 180 s ;
+l'horloge monotone ne permet pas de prolonger l'admission.
+
+Le listener exige un plan préexistant exact et une autorité SQL
+préexistante. Après preuve native fraîche, il consomme atomiquement
+l'approbation dans la base privée : nonce, empreinte et commande uniques,
+lignes append-only, aucune création ou activation de permission. Le
+dispatcher restreint la session à cette seule commande et à son plan
+exact ; il continue de vérifier l'autorité, le STOP et la durée aux
+frontières existantes. Une nouvelle mission requiert une nouvelle
+approbation. La base du laboratoire doit être provisionnée avec le
+schéma exact de cette révision ; pas de migration ni conversion
+automatique d'une ancienne base.
+
+Le harness Windows utilise une clé Ed25519 éphémère de test distincte
+de la clé native, vérifie le reçu et la consommation durable après
+réouverture et exige `MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK`.
+Cela ne prouve pas la possession indépendante de la vraie clé
+propriétaire, la provenance du pin, le provisionnement physique des
+permissions ou l'exécution réelle de MiMo. Le démarrage produit reste
+verrouillé jusqu'à leur raccordement/qualification.

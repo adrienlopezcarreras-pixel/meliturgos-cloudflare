@@ -6,7 +6,9 @@ import {mkdtempSync,mkdirSync,rmSync,realpathSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
-import {configuration} from './max3-command-fixture.mjs';
+import {configuration,makeFixtureLaunchApproval,withCommandDatabase} from './max3-command-fixture.mjs';
+import {verifyLabLaunchApproval,reserveLabLaunchApproval} from '../scripts/max3-lab-owner-approval.mjs';
+import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {nativeAdmissionScope,nativeAdmissionTranscript,nativeAdmissionConfirmation,verifyNativeAdmissionProof,createNativeSupervisorAdmission} from '../scripts/max3-native-supervisor-admission.mjs';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-native-proof',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
@@ -14,6 +16,7 @@ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072,publi
 const publicKeyPem=publicKey.export({type:'spki',format:'pem'});
 const publicKeySha256=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
 const options={binding,publicKeyPem,publicKeySha256};
+const transportKeySha256=createHash('sha256').update(Buffer.from('e'.repeat(64),'hex')).digest('hex');
 test('proof binds exact source, pairing, key generation and one nonce to the pinned RSA public key',()=>{
  const nonce=randomBytes(32),scope=nativeAdmissionScope(binding);
  const transcript=nativeAdmissionTranscript(scope,nonce);
@@ -43,15 +46,84 @@ test('native listener owns an exact persistent database and refuses startup with
  await provisionLabCommandDatabase(dbOptions);
  const before=readFileSync(databasePath);
  await assert.rejects(createAuthenticatedNativeLabCommandListener({...args,binding:{...scope,lab_id:'f'.repeat(64)}}),/IDENTITY_MISMATCH/);
- const listener=await createAuthenticatedNativeLabCommandListener(args);
- try{
-  await assert.rejects(listener.start(),/NOT_ADMITTED/);
-  await assert.rejects(listener.start(),/ONE_SHOT/);
- }finally{await listener.stop();}
+ const grant=makeFixtureLaunchApproval(scope,publicKeySha256,'lab-command-fixture','{}');
+ await assert.rejects(createAuthenticatedNativeLabCommandListener(args),/OWNER_APPROVAL_REFUSED/);
+ await assert.rejects(createAuthenticatedNativeLabCommandListener({...args,...grant}),/APPROVAL_PLAN_REFUSED/);
  assert.deepEqual(readFileSync(databasePath),before);
  const reopened=await openLabCommandDatabase(dbOptions);
- try{assert.equal(await reopened.db.prepare('SELECT COUNT(*) n FROM max3_lab_command_admission').first('n'),0);}
- finally{reopened.close();}
+ try{
+  assert.equal(await reopened.db.prepare('SELECT COUNT(*) n FROM max3_lab_command_admission').first('n'),0);
+  await withCommandDatabase(scope,async({db,commandId})=>{
+   const row=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(commandId).first();
+   const owner=makeFixtureLaunchApproval(scope,publicKeySha256,commandId,row.plan_json);
+   const listener=await createAuthenticatedNativeLabCommandListener({...args,...owner});
+   try{
+    await assert.rejects(listener.start(),/NOT_ADMITTED/);
+    await assert.rejects(listener.start(),/ONE_SHOT/);
+   }finally{await listener.stop();}
+   assert.equal(await db.prepare('SELECT COUNT(*) n FROM max3_lab_launch_approvals').first('n'),0);
+  },'MEL-LIFE-01',reopened.db);
+ }finally{reopened.close();}
+});
+test('owner launch signature binds exact command, source, owner, model and supervisor; other keys and expired grants fail',()=>{
+ const fixture=makeFixtureLaunchApproval(binding,publicKeySha256,'one-command','{"exact":true}');
+ const args={...fixture,binding,configuration,supervisorPin:publicKeySha256,transportKeySha256};
+ assert.equal(verifyLabLaunchApproval(args).isLive(),true);
+ for(const patch of [{command_id:'another'},{plan_sha256:'e'.repeat(64)},{scope_sha256:'e'.repeat(64)},
+  {model_digest:'e'.repeat(64)},{transport_key_sha256:'e'.repeat(64)},{repository:'another/repo'},{owner_id:'max3-lab-other'},{nonce:'e'.repeat(64)},
+  {expires_at:Date.now()+1000},{signature:'f'.repeat(128)},{extra:true}])
+  assert.throws(()=>verifyLabLaunchApproval({...args,approval:{...fixture.approval,...patch}}),/OWNER_APPROVAL_REFUSED/);
+ assert.throws(()=>verifyLabLaunchApproval({...args,ownerPublicKeySha256:'e'.repeat(64)}),/OWNER_APPROVAL_REFUSED/);
+ assert.throws(()=>verifyLabLaunchApproval({...args,supervisorPin:'e'.repeat(64)}),/OWNER_APPROVAL_REFUSED/);
+ assert.throws(()=>verifyLabLaunchApproval({...args,transportKeySha256:'e'.repeat(64)}),/OWNER_APPROVAL_REFUSED/);
+ const expired=makeFixtureLaunchApproval(binding,publicKeySha256,'one-command','{}',{issued_at:Date.now()-2000,expires_at:Date.now()-1000});
+ assert.throws(()=>verifyLabLaunchApproval({...args,...expired}),/OWNER_APPROVAL_REFUSED/);
+ const foreign=makeFixtureLaunchApproval(binding,publicKeySha256,'one-command','{"exact":true}');
+ assert.throws(()=>verifyLabLaunchApproval({...args,ownerPublicKeyPem:foreign.ownerPublicKeyPem}),/OWNER_APPROVAL_REFUSED/);
+ const proof=verifyLabLaunchApproval(args);fixture.approval.expires_at=0;assert.equal(proof.isLive(),true);
+});
+test('owner approval is consumed once for exact pending plan, persists across restart and cannot resurrect after STOP',async t=>{
+ const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-owner-launch-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
+ const dbOptions={databasePath:join(dir,'max3-lab-command.sqlite'),labId:binding.lab_id,sourceSha:binding.source_sha};
+ await provisionLabCommandDatabase(dbOptions);
+ let connection=await openLabCommandDatabase(dbOptions);
+ let proof,planJson;
+ try{
+  await withCommandDatabase(binding,async({db,commandId,run})=>{
+   planJson=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(commandId).first('plan_json');
+   const fixture=makeFixtureLaunchApproval(binding,publicKeySha256,commandId,planJson);
+   proof=verifyLabLaunchApproval({...fixture,binding,configuration,supervisorPin:publicKeySha256,transportKeySha256});
+   const args={db,proof,binding,configuration,planJson};
+   assert.equal(await reserveLabLaunchApproval({...args,planJson:'{}'}),false);
+   assert.equal(await reserveLabLaunchApproval(args),true);
+   assert.equal(await reserveLabLaunchApproval(args),false);
+   const scoped=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted:async()=>true,
+    approvedCommand:{...proof,planJson}});
+   assert.equal(await scoped.isAdmitted(),true);
+   // Exact plan is pinned in the claim; a second pending command or changed
+   // plan cannot be delivered by this signed session.
+   await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('other-command',?,'other-session',?,'PENDING',1)",binding.device_id,planJson);
+   await run("UPDATE computer_commands SET plan_json='{}' WHERE id=?",commandId);
+   const refused=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/commands',body:new Uint8Array()});
+   assert.equal(JSON.parse(new TextDecoder().decode(refused.body)).command,null);
+   await run('UPDATE computer_commands SET plan_json=? WHERE id=?',planJson,commandId);
+   const granted=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/commands',body:new Uint8Array()});
+   assert.equal(JSON.parse(new TextDecoder().decode(granted.body)).command.id,commandId);
+   assert.equal(await db.prepare("SELECT status FROM computer_commands WHERE id='other-command'").first('status'),'PENDING');
+   const other=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/control-state?command_id=other-command',body:new Uint8Array()});
+   assert.equal(JSON.parse(new TextDecoder().decode(other.body)).permitted,false);
+   await assert.rejects(db.prepare('DELETE FROM max3_lab_launch_approvals').run(),/APPROVAL_APPEND_ONLY/);
+   await assert.rejects(db.prepare('UPDATE max3_lab_launch_approvals SET expires_at=1').run(),/APPROVAL_APPEND_ONLY/);
+   await assert.rejects(db.prepare('INSERT OR REPLACE INTO max3_lab_launch_approvals SELECT nonce,approval_sha256,command_id,plan_sha256,1 FROM max3_lab_launch_approvals').run(),/APPROVAL_APPEND_ONLY/);
+   await run('UPDATE max3_lab_command_admission SET enabled=0');
+  },'MEL-LIFE-01',connection.db);
+  connection.close();connection=await openLabCommandDatabase(dbOptions);
+  assert.equal(await connection.db.prepare('SELECT COUNT(*) n FROM max3_lab_launch_approvals').first('n'),1);
+  assert.equal(await reserveLabLaunchApproval({db:connection.db,proof,binding,configuration,planJson}),false);
+  assert.equal(await connection.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);
+ }finally{connection.close();}
 });
 test('native verifier refuses off Windows and has no fallback', {skip:process.platform==='win32'},async()=>{
  const check=createNativeSupervisorAdmission(options);

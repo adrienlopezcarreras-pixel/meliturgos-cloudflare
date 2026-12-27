@@ -53,6 +53,8 @@ function Invoke-AdmissionProbe($account,[Security.SecureString]$password,[string
       Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_HTTP_RECEIPT_OK'
       if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_PERSISTENT_COMMAND_DB_OK\s*$') {throw 'MAX3_NATIVE_COMMAND_DB_RESTART_MISSING'}
       Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_PERSISTENT_COMMAND_DB_OK'
+      if ($stdout -notmatch '(?m)^MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK\s*$') {throw 'MAX3_NATIVE_OWNER_APPROVAL_MISSING'}
+      Write-Output 'MAX3_NATIVE_CROSS_ACCOUNT_OWNER_APPROVAL_OK'
     }
     Write-Output $marker
   } finally { if ($null -ne $probe) {if (-not $probe.HasExited) {$probe.Kill();$probe.WaitForExit()};$probe.Dispose()} }

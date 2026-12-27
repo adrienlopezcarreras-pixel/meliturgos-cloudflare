@@ -9,6 +9,7 @@ import {D1EvolutionLedger} from '../src/evolution/evolution-ledger.js';
 import {LAB_DATABASE_IDENTITY_SQL} from '../src/max3/lab-pairing.js';
 import {LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
+import {LAB_LAUNCH_APPROVAL_TABLE_SQL} from './max3-lab-owner-approval.mjs';
 
 const DB_NAME='max3-lab-command.sqlite';
 const SCOPE='MAX3_LAB_COMMAND_ONLY';
@@ -24,7 +25,9 @@ const marker=sql=>sql.prepare('SELECT singleton,lab_id,scope,source_sha FROM max
 // Only the tables used by the command fence beyond the canonical migrations.
 // No row in any authority/credential table is inserted by provisioning.
 const supplemental=[
-  LAB_DATABASE_IDENTITY_SQL,LAB_COMMAND_ADMISSION_SQL,LAB_COMMAND_NONCE_TABLE_SQL,
+  LAB_DATABASE_IDENTITY_SQL,LAB_COMMAND_ADMISSION_SQL,LAB_COMMAND_NONCE_TABLE_SQL,LAB_LAUNCH_APPROVAL_TABLE_SQL,
+  "CREATE TRIGGER max3_lab_approval_no_update BEFORE UPDATE ON max3_lab_launch_approvals BEGIN SELECT RAISE(ABORT,'MAX3_LAB_APPROVAL_APPEND_ONLY'); END",
+  "CREATE TRIGGER max3_lab_approval_no_delete BEFORE DELETE ON max3_lab_launch_approvals BEGIN SELECT RAISE(ABORT,'MAX3_LAB_APPROVAL_APPEND_ONLY'); END",
   "CREATE TRIGGER max3_lab_nonce_no_update BEFORE UPDATE ON max3_lab_command_nonces BEGIN SELECT RAISE(ABORT,'MAX3_LAB_COMMAND_NONCE_APPEND_ONLY'); END",
   "CREATE TRIGGER max3_lab_nonce_no_delete BEFORE DELETE ON max3_lab_command_nonces BEGIN SELECT RAISE(ABORT,'MAX3_LAB_COMMAND_NONCE_APPEND_ONLY'); END",
   'CREATE TABLE permission_device_bindings(device_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,token_hash TEXT NOT NULL,created_at INTEGER NOT NULL,revoked_at INTEGER)',
