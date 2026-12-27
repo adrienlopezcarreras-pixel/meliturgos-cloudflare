@@ -1,5 +1,33 @@
 import { POWERSHELL_SCOPE, powerShellOAuthPrincipal } from '../companion-auth/powershell-scope.js';
 
+const OAUTH_VERIFY_TIMEOUT_MS = 5000;
+
+// A private RPC need not implement AbortSignal. Bound the caller's wait and
+// ignore any result (or rejection) arriving after cancellation. This does not
+// claim that an already-started remote operation has been physically cancelled.
+async function boundedServiceTokenValidation(request, service, resource, token) {
+  const signal = request.signal;
+  if (signal?.aborted) return null;
+  let timer;
+  let onAbort;
+  const stopped = new Promise(resolve => {
+    onAbort = () => resolve(null);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(onAbort, OAUTH_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    if (signal?.aborted) return null;
+    const data = await Promise.race([
+      Promise.resolve().then(() => signal?.aborted ? null : service.validateToken(resource, token)),
+      stopped,
+    ]);
+    return signal?.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Verify a Cloudflare Workers OAuth Provider 1.x token through a private
  * authorization-Worker Service Binding. Never accept token claims from the
@@ -30,7 +58,7 @@ export async function verifyCompanionCloudflareOAuthOwner(request, env) {
   const match = /^Bearer ([A-Za-z0-9._~+/%:-]+=*)$/i.exec(authorization);
   if (!match || match[1].length > 4096) return deny;
   try {
-    const data = await env.AUTH_SERVER.validateToken(resource, match[1]);
+    const data = await boundedServiceTokenValidation(request, env.AUTH_SERVER, resource, match[1]);
     const now = Math.floor(Date.now() / 1000);
     if (!data || data.audience !== resource || data.userId !== expectedSubject ||
         !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= now ||
@@ -89,7 +117,7 @@ export async function verifyCompanionOAuthOwner(request, env) {
       },
       body: new URLSearchParams({ token: match[1], token_type_hint: 'access_token' }),
       redirect: 'error',
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(OAUTH_VERIFY_TIMEOUT_MS)
     });
     if (!res.ok) return { authenticated: false, owner: false };
     // Do not parse unbounded or non-JSON responses from the identity provider.
