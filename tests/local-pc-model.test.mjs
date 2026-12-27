@@ -418,3 +418,16 @@ test('LOCAL_ONLY Mentor finds the built-in coder without cloud and refuses a sto
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,0);
   assert.equal(cloudCalls,0);
 });
+
+test('legacy chat and Code requests never delegate GPU selection to the local server', () => {
+  for (const pinCoder of [false, true]) {
+    for (const interactive of [false, true]) {
+      const {command} = localPcCommand({
+        messages: [{role:'user', content:'GPU consent is separate from local compute.'}],
+        pinCoder, interactive, localOnly:true, preserveTask:true
+      });
+      const payload = command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
+      assert.equal(JSON.parse(Buffer.from(payload, 'base64')).options.num_gpu, 0);
+    }
+  }
+});
