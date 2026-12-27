@@ -137,6 +137,21 @@ async function ensureBindingSchema(db){
     ON release_backup_bindings(bound_at DESC)`).run();
 }
 
+// Preserve the exact D1 row selected before asynchronous object I/O.
+function selectedIndex(rows,candidate){
+  return rows.find(row=>row?.id===candidate.id&&row?.object_key===candidate.objectKey);
+}
+
+async function currentIndexMatches(db,selected){
+  if(!selected)return false;
+  const result=await db.prepare(
+    'SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE id=?'
+  ).bind(selected.id).all();
+  const current=result?.results||[];
+  return current.length===1&&['id','object_key','metadata_json','created_at']
+    .every(field=>current[0]?.[field]===selected[field]);
+}
+
 async function bindBackup(env,targetSha){
   const result=await env.DB.prepare(
     "SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE object_key LIKE 'backups/system/%' ORDER BY created_at DESC LIMIT 100"
@@ -149,6 +164,8 @@ async function bindBackup(env,targetSha){
     diagnostics:diagnoseCandidates(rows),
   };
 
+  const index=selectedIndex(rows,candidate);
+  if(!index)return {ok:false,status:'BACKUP_INDEX_CHANGED'};
   const object=await env.MEDIA_BUCKET.head(candidate.objectKey);
   if(!object||Number(object?.size||0)<=0){
     return {ok:false,status:'BACKUP_OBJECT_NOT_PROVEN'};
@@ -167,9 +184,12 @@ async function bindBackup(env,targetSha){
   };
   const bindingSha256=await sha256Hex(bindingCanonical(binding));
 
-  await env.DB.prepare(`INSERT OR REPLACE INTO release_backup_bindings(
+  // The R2 HEAD is not an index lock. Make the persisted binding conditional
+  // on the exact row that was selected, in the same D1 statement.
+  const inserted=await env.DB.prepare(`INSERT OR REPLACE INTO release_backup_bindings(
     deployed_sha,snapshot_id,snapshot_integrity_sha256,snapshot_deployed_sha,snapshot_created_at,bound_at,binding_sha256
-  ) VALUES(?,?,?,?,?,?,?)`).bind(
+  ) SELECT ?,?,?,?,?,?,? FROM backup_objects
+    WHERE id=? AND object_key=? AND metadata_json=? AND created_at=?`).bind(
     binding.deployed_sha,
     binding.snapshot_id,
     binding.snapshot_integrity_sha256,
@@ -177,7 +197,11 @@ async function bindBackup(env,targetSha){
     binding.snapshot_created_at,
     binding.bound_at,
     bindingSha256,
+    index.id,index.object_key,index.metadata_json,index.created_at,
   ).run();
+  if(inserted?.success===false||Number(inserted?.meta?.changes??inserted?.changes)!==1){
+    return {ok:false,status:'BACKUP_INDEX_CHANGED'};
+  }
 
   const stored=await env.DB.prepare(`SELECT deployed_sha,snapshot_id,snapshot_integrity_sha256,
     snapshot_deployed_sha,snapshot_created_at,bound_at,binding_sha256
@@ -201,6 +225,7 @@ async function bindBackup(env,targetSha){
     && storedDigest===bindingSha256;
 
   if(!verified) return {ok:false,status:'RELEASE_BACKUP_BINDING_VERIFY_FAILED'};
+  if(!await currentIndexMatches(env.DB,index)) return {ok:false,status:'BACKUP_INDEX_CHANGED'};
 
   return {
     ok:true,
@@ -341,10 +366,12 @@ export async function preparePredeployRelease(env,{nowMs=Date.now()}={}){
     autonomy,
     diagnostics:diagnoseCandidates(rows,{nowMs}),
   };
+  const index=selectedIndex(rows,candidate);
   const object=await env.MEDIA_BUCKET.head(candidate.objectKey);
   if(!object||Number(object?.size||0)<=0){
     return {ok:false,status:'BACKUP_OBJECT_NOT_PROVEN',autonomy};
   }
+  if(!await currentIndexMatches(env.DB,index)) return {ok:false,status:'BACKUP_INDEX_CHANGED',autonomy};
   await requireReleasePause(env.DB,expected);
   return {
     ok:true,
