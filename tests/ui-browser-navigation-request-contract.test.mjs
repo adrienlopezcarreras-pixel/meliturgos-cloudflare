@@ -225,3 +225,22 @@ test('local compute preference credits only exact checkbox and conflicting adapt
    assert.equal(computePreferenceReceipt({...valid,...delta}).passed,false);
  }
 });
+
+import {attachmentOpenerReceipt,normalFullNavigationReceipt} from '../scripts/ui-browser-checks.mjs';
+test('exact visible attachment opener must open matching chooser and produce successful attachment receipt',()=>{
+ for(const [path,id,tag] of [['/','drop','DIV'],['/professor','chatAttach','BUTTON']]){
+  const control={id,tag,disabled:false,accessibleName:true};
+  const valid={path,controls:[control],clicked:true,chooserCount:1,matchedInput:true,attached:true};
+  assert.deepEqual(attachmentOpenerReceipt(valid),{control,passed:true});
+  for(const delta of [{path:'/other'},{controls:[control,control]},{clicked:false},{chooserCount:0},{chooserCount:2},{matchedInput:false},{attached:false}])
+    assert.equal(attachmentOpenerReceipt({...valid,...delta}).passed,false);
+ }
+});
+test('Normal full mode requires exact control and committed destination with read-only traffic',()=>{
+ const control={id:'full',tag:'BUTTON',type:'button',disabled:false,accessibleName:true};
+ const valid={controls:[control],clicked:true,destination:true,traffic:[]};
+ assert.deepEqual(normalFullNavigationReceipt(valid),{control,commandRisk:0,passed:true});
+ for(const delta of [{controls:[control,control]},{clicked:false},{destination:false},{traffic:null},
+  {traffic:[{method:'POST',path:'/api/chat',operation_class:'COMMAND_OR_UNKNOWN'}]}])
+  assert.equal(normalFullNavigationReceipt({...valid,...delta}).passed,false);
+});

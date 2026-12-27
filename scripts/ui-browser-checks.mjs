@@ -415,3 +415,20 @@ export function computePreferenceReceipt({path,controls,initial,adapterSelected,
  return {control,adapter,commandRisk,passed:Boolean(control&&adapter&&initial===true&&adapterSelected===true&&
    localSelected===true&&restored===true&&commandRisk===0)};
 }
+
+// A chooser opener is not qualified merely by directly setting a hidden input.
+export function attachmentOpenerReceipt({path,controls,clicked,chooserCount,matchedInput,attached}={}){
+ const id=path==='/'?'drop':path==='/professor'?'chatAttach':null;
+ const matches=id&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+ const control=matches.length===1&&matches[0].tag===(path==='/'?'DIV':'BUTTON')&&
+   matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ return {control,passed:Boolean(control&&clicked===true&&chooserCount===1&&matchedInput===true&&attached===true)};
+}
+
+export function normalFullNavigationReceipt({controls,clicked,destination,traffic}={}){
+ const matches=Array.isArray(controls)?controls.filter(c=>c?.id==='full'):[];
+ const control=matches.length===1&&matches[0].tag==='BUTTON'&&matches[0].type==='button'&&
+   matches[0].disabled===false&&matches[0].accessibleName===true?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.method!=='GET'||r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&clicked===true&&destination===true&&commandRisk===0)};
+}

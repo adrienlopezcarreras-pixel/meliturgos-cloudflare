@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint, setupFieldReceipt, setupFieldRetryAllowed, attachmentPickerReceipt, computePreferenceReceipt, attachmentOpenerReceipt, normalFullNavigationReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -71,9 +71,9 @@ try{
  await writeFile(join(output,'browser-startup.json'),JSON.stringify({status:'STARTED',debug_port_available:true}));
  const page=await(await fetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT'})).json();
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
- let serial=0;const pending=new Map();
+ let serial=0;const pending=new Map(),chooserEvents=[];
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -359,7 +359,20 @@ try{
    const fixture=join(directory,'attachment-reselect.txt');await writeFile(fixture,'Local text fixture for file-picker reselection.');
    const dom=await send('DOM.getDocument');const inputNode=await send('DOM.querySelector',{nodeId:dom.root.nodeId,selector:inputSelector});
    const uploads=()=>requests.filter(r=>r.path==='/api/files/upload'&&r.method==='POST').length;
-   await send('DOM.setFileInputFiles',{nodeId:inputNode.nodeId,files:[fixture]});
+   const expectedInput=(await send('DOM.describeNode',{nodeId:inputNode.nodeId})).node.backendNodeId;
+   const opener=path==='/'?'#drop':'#chatAttach';
+   const chooserStart=chooserEvents.length;
+   let clicked=false,matchedInput=false,chooserCount=0;
+   await send('Page.setInterceptFileChooserDialog',{enabled:true});
+   try{
+    clicked=await pointerClick(opener);
+    for(let i=0;i<40&&chooserEvents.length===chooserStart;i++)await pause(50);
+    const opened=chooserEvents.slice(chooserStart);
+    chooserCount=opened.length;
+    matchedInput=chooserCount===1&&opened[0].backendNodeId===expectedInput&&
+      (opened[0].mode==='selectMultiple'||opened[0].mode==='selectSingle');
+    if(matchedInput)await send('DOM.setFileInputFiles',{backendNodeId:expectedInput,files:[fixture]});
+   }finally{await send('Page.setInterceptFileChooserDialog',{enabled:false});}
    for(let i=0;i<100;i++){if(await evaluate(`!!document.querySelector('${attachmentSelector} button')`))break;await pause(50);}
    const staged=await evaluate(`document.querySelector('${attachmentSelector}')?.textContent.includes('attachment-reselect.txt')`);
    record(path,'attachment:first-selection','real Chromium file selection','Text file uploaded and staged',staged,staged?'PASS':'FAIL','browser-results.json');
@@ -376,6 +389,10 @@ try{
    const evidence=JSON.stringify({initialEmpty,staged,removed,reselected,restored,uploads:completed.filter(r=>r.method==='POST'&&r.path==='/api/files/upload').map(r=>r.status),otherWrites:localTraffic.filter(r=>r.method!=='GET'&&r.path!=='/api/files/upload').length});
    record(path,'attachment:picker-inventory','two actual Chromium selections and removals','Two successful isolated uploads, no other write, restored empty attachment area',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(receipt.control,receipt.passed,'Isolated local file upload and reversible staging only; no chat submission or durable production storage certified',evidence);
+   const openerReceipt=attachmentOpenerReceipt({path,controls:snapshot.controls,clicked,chooserCount,matchedInput,attached:receipt.passed});
+   const openerEvidence=JSON.stringify({clicked,chooserCount,matchedInput,attached:receipt.passed});
+   record(path,'attachment:visible-opener','real pointer then intercept Chromium chooser','One chooser for exact hidden input followed by successful uploads and restoration',openerEvidence,openerReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(openerReceipt.control,openerReceipt.passed,'Local chooser opening and attachment staging; no chat delivered',openerEvidence);
   }
   if(path==='/'){
    await checkComputePreference();
@@ -412,6 +429,17 @@ try{
    if(choices.some(c=>c.theme===originalTheme)){
     await pointerClick('#themeTrigger');await pointerClick('[data-mel-theme-choice="'+originalTheme+'"]');
    }
+   const navigationStart=navigationTraffic.length;
+   const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
+   const fullClicked=await pointerClick('#full');
+   const fullDestination=fullClicked&&await observePointerDocument({send,evaluate,pause},previous,'/professor',"document.querySelector('#nav')&&document.querySelector('#chatForm')");
+   await pause(100);
+   const fullReceipt=normalFullNavigationReceipt({controls:snapshot.controls,clicked:fullClicked,destination:fullDestination,traffic:navigationTraffic.slice(navigationStart)});
+   const fullEvidence=JSON.stringify({clicked:fullClicked,destination:fullDestination,commandRisk:fullReceipt.commandRisk});
+   record(path,'document-link:full-mode','real pointer navigation','Professor document newly committed, no command',fullEvidence,fullReceipt.passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(fullReceipt.control,fullReceipt.passed,'Local Normal to Professor navigation only',fullEvidence);
+   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
+   await pause(350);
   }
   if(path==='/professor'){
    // Removed controls are intentionally absent, not a browser exception.
