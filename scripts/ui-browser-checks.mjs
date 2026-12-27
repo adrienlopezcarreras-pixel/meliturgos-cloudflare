@@ -23,6 +23,24 @@ export async function navigateAuditDocument({ send, evaluate, pause }, url) {
   throw new Error('AUDIT_NAVIGATION_TIMEOUT');
 }
 
+// Inline links may wrap into disjoint line fragments. The centre of their
+// bounding union can lie over plain text, so require a real hit in a visible
+// client rectangle. Never fall back to element.click() or a covered point.
+export function pointerHitPoint(element,doc,width,height) {
+  if(!element||!doc||!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return null;
+  for(const rect of Array.from(element.getClientRects())) {
+    const left=Math.max(0,rect.left),top=Math.max(0,rect.top);
+    const right=Math.min(width,rect.right),bottom=Math.min(height,rect.bottom);
+    if(!(right>left&&bottom>top))continue;
+    for(const fraction of [0.5,0.25,0.75]) {
+      const x=left+(right-left)*fraction,y=top+(bottom-top)*0.5;
+      const hit=doc.elementFromPoint(x,y);
+      if(hit&&element.contains(hit))return {x,y};
+    }
+  }
+  return null;
+}
+
 // A pointer navigation must observe a new committed document, including its
 // exact query string and destination marker. A pre-existing ready page is not
 // evidence of clicking a document link.

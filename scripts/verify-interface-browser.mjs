@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt, pointerHitPoint } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -78,7 +78,7 @@ try{
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  const pointerClick=async selector=>{
-  const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return r.width>0&&r.height>0&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&e.contains(document.elementFromPoint(x,y))?{x,y}:null})()`);
+  const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',inline:'nearest'});return (${pointerHitPoint.toString()})(e,document,innerWidth,innerHeight)})()`);
   if(!point)return false;
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
@@ -193,13 +193,11 @@ try{
   if(allowedTarget){
    for(const c of snapshot.controls.filter(c=>c.tag==='A'&&c.visible&&!c.disabled&&c.href===allowedTarget)){
     const prepared=await evaluate(`(()=>{const e=[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')][${c.index}];if(!e||e.tagName!=='A'||e.getAttribute('href')!==${JSON.stringify(allowedTarget)}||e.getAttribute('target')&&e.getAttribute('target')!=='_self')return false;e.setAttribute('data-audit-public-link','true');return true;})()`);
+    const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
     const start=navigationTraffic.length;
     const clicked=prepared&&await pointerClick('[data-audit-public-link="true"]');
-    let destination=false;
-    if(clicked)for(let attempt=0;attempt<100;attempt++){
-     try{if(await evaluate(`location.pathname===${JSON.stringify(allowedTarget)}&&document.readyState==='complete'`)){destination=true;break;}}catch{}
-     await pause(50);
-    }
+    const destination=clicked&&await observePointerDocument({send,evaluate,pause},previous,allowedTarget,
+      "document.querySelector('h1,h2')?.textContent?.trim()");
     await pause(100);
     const commandRisk=navigationTraffic.slice(start).filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r.operation_class)).length;
     const passed=clicked&&destination&&commandRisk===0;

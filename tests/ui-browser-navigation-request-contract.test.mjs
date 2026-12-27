@@ -139,3 +139,19 @@ test('consultation selects require actual changed and restored values with outpu
   for(const delta of [{id:'rmStatus'},{focused:false},{changed:before},{changed:'invalid'},{restored:changed},{unchangedOutput:false},{controls:[control,control]},{controls:[{...control,tag:'INPUT'}]},{controls:[{...control,disabled:true}]},{traffic:null},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{}]}])assert.equal(consultationOptionReceipt({...valid,...delta}).passed,false);
  }
 });
+
+import {pointerHitPoint} from '../scripts/ui-browser-checks.mjs';
+
+test('pointer proof uses visible inline fragments rather than empty bounding-union centre',()=>{
+ const part={};const element={contains:hit=>hit===part,getClientRects:()=>[
+  {left:300,right:400,top:20,bottom:40},{left:10,right:100,top:40,bottom:60},
+ ]};
+ const doc={elementFromPoint:(x,y)=>x>=300&&x<400&&y>=20&&y<40?part:null};
+ assert.deepEqual(pointerHitPoint(element,doc,500,100),{x:350,y:30});
+ const wrapped={...element,getClientRects:()=>[{left:600,right:700,top:20,bottom:40},{left:10,right:100,top:40,bottom:60}]};
+ const second={elementFromPoint:(x,y)=>y===50?part:null};
+ assert.deepEqual(pointerHitPoint(wrapped,second,500,100),{x:55,y:50});
+ assert.equal(pointerHitPoint(element,{elementFromPoint:()=>({})},500,100),null);
+ assert.equal(pointerHitPoint(wrapped,second,0,100),null);
+ assert.equal(pointerHitPoint(null,second,500,100),null);
+});
