@@ -14,6 +14,8 @@ import {nativeAdmissionScope} from '../scripts/max3-native-supervisor-admission.
 import {mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createConnection} from 'node:net';
+import {setTimeout as delay} from 'node:timers/promises';
 import {provisionLabCommandDatabase,openLabCommandDatabase} from '../scripts/max3-lab-command-database.mjs';
 const owner='max3-lab-owner',repo='test/lab-repo',ref='candidate/mel-clean-autonomy',digest='a'.repeat(64);
 export const configuration={MEL_PERMISSION_OWNER_ID:owner,MELITURGOS_USER:owner,MELITURGOS_PASSWORD:'synthetic-fixture-only-password-123456',
@@ -65,7 +67,24 @@ export const answer={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-lo
 
 // One in-memory command. The Windows worker supplies the real native listener.
 // No model is run and no production credentials or database are used.
-export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null){
+// The watchdog may close the listener before or during a final HTTP request.
+// Prove actual refusal on a fresh TCP socket, not an arbitrary fetch rejected
+// promise or an artificially stopped listener. Keep the deadline bounded.
+async function assertRevokedPortClosed(){
+ const deadline=performance.now()+4000;
+ while(performance.now()<deadline){
+  const closed=await new Promise((resolve,reject)=>{
+   const socket=createConnection({host:'127.0.0.1',port:17693});
+   const timer=setTimeout(()=>{socket.destroy();reject(new Error('MAX3_STOP_PROBE_TIMEOUT'));},500);
+   socket.once('connect',()=>{clearTimeout(timer);socket.destroy();resolve(false);});
+   socket.once('error',error=>{clearTimeout(timer);if(error.code==='ECONNREFUSED')resolve(true);else reject(error);});
+  });
+  if(closed)return;
+  await delay(25);
+ }
+ assert.fail('MAX3_STOP_PORT_STILL_OPEN');
+}
+export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null,waitForWatchdog=false){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
   const listener=await open({binding,secret,db,configuration});
@@ -76,9 +95,18 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
     const headers={'x-max3-lab-nonce':request.nonce,'x-max3-lab-issued-at':String(request.issued_at),
      'x-max3-lab-body-sha256':request.body_sha256,'x-max3-lab-proof':request.proof};
     if(method==='POST')headers['content-type']='application/json; charset=utf-8';
-    const raw=await fetch('http://127.0.0.1:17693'+path,{method,headers,body:method==='POST'?bytes:undefined,redirect:'manual',signal:AbortSignal.timeout(5000)});
+    let raw,received;
+    try{
+     raw=await fetch('http://127.0.0.1:17693'+path,{method,headers,body:method==='POST'?bytes:undefined,redirect:'manual',signal:AbortSignal.timeout(5000)});
+     received=new Uint8Array(await raw.arrayBuffer());
+    }catch(error){
+     // Only connection closure is an acceptable alternative to unsigned 403.
+     // Any headers already received must themselves be unsigned 403.
+     if(!revoked||!['ECONNREFUSED','ECONNRESET','UND_ERR_SOCKET'].includes(error?.cause?.code))throw error;
+     if(raw){assert.equal(raw.status,403);assert.equal(raw.headers.get('x-max3-lab-proof'),null);assert.equal(raw.headers.get('x-max3-lab-body-sha256'),null);}
+     return;
+    }
     const response={status:raw.status,body_sha256:raw.headers.get('x-max3-lab-body-sha256'),proof:raw.headers.get('x-max3-lab-proof')};
-    const received=new Uint8Array(await raw.arrayBuffer());
     if(revoked){
      assert.equal(raw.status,403);
      assert.equal(received.length,0);
@@ -101,8 +129,13 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
    assert.equal(parse(await send('GET','/api/computer/v1/control-state?command_id='+commandId)).permitted,true);
    assert.equal(parse(await send('POST','/api/computer/v1/result',body({command_id:commandId,ok:true,result:answer}))).ok,true);
    assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'SUCCEEDED');
+   const nonces=await db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n');
    await run('UPDATE max3_lab_command_admission SET enabled=0');
+   if(waitForWatchdog)await assertRevokedPortClosed();
    await send('GET','/api/computer/v1/commands',new Uint8Array(),true);
+   await assertRevokedPortClosed();
+   assert.equal(await db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n'),nonces);
+   assert.equal(await db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
   }finally{await listener.stop();}
   await assert.rejects(listener.start(),/ONE_SHOT/);
  },roadmapId,existingDb);
@@ -110,7 +143,7 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
 
 // A real file owned by the test worker. No production DB or credentials.
 // The HTTP receipt and STOP must still be present on a fresh SQLite handle.
-export async function exercisePersistentCommandHttp(binding,open,expectOwnerApproval=false){
+export async function exercisePersistentCommandHttp(binding,open,expectOwnerApproval=false,waitForWatchdog=false){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'mel-command-http-'));
  const dir=join(root,'MEL-Max3-Lab','worker');
  let active;
@@ -120,7 +153,7 @@ export async function exercisePersistentCommandHttp(binding,open,expectOwnerAppr
   await provisionLabCommandDatabase(options);
   active=await openLabCommandDatabase(options);
   const optionsPath=options.databasePath;
-  await exerciseCommandHttp(binding,options=>open(options,optionsPath),'MEL-LIFE-01',active.db);
+  await exerciseCommandHttp(binding,options=>open(options,optionsPath),'MEL-LIFE-01',active.db,waitForWatchdog);
   active.close();active=await openLabCommandDatabase(options);
   assert.equal(await active.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
   assert.equal(await active.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);

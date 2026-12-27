@@ -238,3 +238,7 @@ test('startup refuses a stalled authority read and discards late permission',()=
 test('real HTTP command authority on a persistent lab DB preserves receipt and STOP after reopen',
  {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
  ()=>exercisePersistentCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true})));
+
+test('persistent STOP closes the port before a later authenticated request even if watchdog wins the race',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
+ ()=>exercisePersistentCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true}),false,true));
