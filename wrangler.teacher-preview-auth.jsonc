@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mel-teacher-preview-auth",
+  "main": "src/companion-auth/index.js",
+  "compatibility_date": "2026-09-18",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "dae29daf8fb3491a91d4a82f052c7bba" }
+  ],
+  "vars": {
+    "MEL_TEACHER_OAUTH_ONLY": "true",
+    "MCP_OAUTH_ISOLATED": "true",
+    "MCP_OAUTH_ISSUER": "https://mel-teacher-preview-auth.adrien-lopezcarreras.workers.dev",
+    "MCP_RESOURCE_URL": "https://mel-teacher-preview-relay.adrien-lopezcarreras.workers.dev/mcp/teacher",
+    "MEL_COMPANION_TEACHER_OAUTH_AUDIENCE": "https://mel-teacher-preview-relay.adrien-lopezcarreras.workers.dev/mcp/teacher",
+    "MEL_COMPANION_TEACHER_OAUTH_SUBJECT": "github%3A325292704",
+    "MEL_COMPANION_TEACHER_OAUTH_CLIENT_ID": "",
+    "GITHUB_OWNER_USER_ID": "325292704",
+    "GITHUB_OAUTH_ENABLED": "false",
+    "GITHUB_OAUTH_CLIENT_ID": "Ov23liDBRK5l5Pnk30Ib",
+    "GITHUB_OAUTH_REDIRECT_URI": "https://mel-teacher-preview-auth.adrien-lopezcarreras.workers.dev/github/callback",
+    "COMPANION_MCP_POWERSHELL_ENABLED": "false",
+    "MEL_CAPABILITY_MCP_ENABLED": "false",
+    "MEL_CAPABILITY_MCP_OAUTH_ENABLED": "false"
+  },
+  "secrets": {
+    "required": ["GITHUB_OAUTH_CLIENT_SECRET"]
+  }
+}
