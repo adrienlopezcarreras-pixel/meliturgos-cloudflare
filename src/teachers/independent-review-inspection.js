@@ -4,6 +4,14 @@ import { requireValue } from '../core/contracts.js';
 const EXACT_SHA = /^[a-f0-9]{40}$/i;
 const REVIEW_PATH = /^(?:src|tests|scripts|docs|assets)\/[A-Za-z0-9_./-]+\.(?:[cm]?js|tsx?|jsx|json|md|txt|ya?ml|css|html|sql|sh|ps1)$/i;
 const MAX_PATHS = 8;
+const GIT_TRUST_FIELDS = ['MEL_GITHUB_REPOSITORY','MEL_GITHUB_BRANCH','MEL_TEACHER_BRANCH','MEL_GITHUB_TOKEN'];
+
+// Capture only the configured identity/transport context, never emit values.
+export function captureIndependentInspectionTrust(env) {
+  const values = GIT_TRUST_FIELDS.map(field => env[field]);
+  return () => requireValue(GIT_TRUST_FIELDS.every((field,i) => env[field] === values[i]),
+    'TEACHER_QUALIFICATION_TRUST_CHANGED', 409);
+}
 
 async function verifiedBlob(file) {
   if (typeof file?.content !== 'string' || !file.content.length ||
@@ -27,6 +35,7 @@ async function verifiedBlob(file) {
  */
 export async function inspectIndependentTeacherCandidate({ env = {}, job, requested, candidate, fetchImpl = fetch, signal: callerSignal } = {}) {
   callerSignal?.throwIfAborted();
+  const requireCurrentTrust = captureIndependentInspectionTrust(env);
   const repository = String(env.MEL_GITHUB_REPOSITORY || 'adrienlopezcarreras-pixel/meliturgos-cloudflare');
   const branch = String(env.MEL_GITHUB_BRANCH || 'candidate/mel-clean-autonomy').trim();
   const teacherBranch = String(env.MEL_TEACHER_BRANCH || branch).trim();
@@ -50,37 +59,38 @@ export async function inspectIndependentTeacherCandidate({ env = {}, job, reques
 
   const timeout = AbortSignal.timeout(30_000);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+  const guard = () => { signal.throwIfAborted(); requireCurrentTrust(); };
   const reader = createGitHubCodeReader({ repository, branch, pinnedSha: sha,
     token: String(env.MEL_GITHUB_TOKEN || ''),
     fetchImpl: async (url, init = {}) => {
       // The reader can fall back to another URL after a failed fetch. A STOP
       // must prohibit that fallback as well as later pinned reads.
-      signal.throwIfAborted();
+      guard();
       try {
         const response = await fetchImpl(url, { ...init, signal });
-        signal.throwIfAborted();
+        guard();
         return response;
       } catch (error) {
-        signal.throwIfAborted();
+        guard();
         throw error;
       }
     },
   });
   const checkHead = async () => {
-    signal.throwIfAborted();
-    const head = await reader.head();
-    signal.throwIfAborted();
+    guard();
+    const head = await reader.head().catch(error => { guard(); throw error; });
+    guard();
     requireValue(head.remote_verified === true && head.sha === sha,
       'TEACHER_CANDIDATE_HEAD_UNVERIFIED', 409);
   };
   await checkHead();
   const evidence = [];
   for (const path of paths) {
-    signal.throwIfAborted();
-    const file = await reader.read(path);
-    signal.throwIfAborted();
+    guard();
+    const file = await reader.read(path).catch(error => { guard(); throw error; });
+    guard();
     const blob = await verifiedBlob(file);
-    signal.throwIfAborted();
+    guard();
     requireValue(file.path === path && file.branch === branch && file.repository === repository && blob,
       'TEACHER_INSPECTION_BLOB_UNVERIFIED', 409);
     evidence.push({ kind: 'CODE_READ', path, sha: blob.sha, bytes: blob.bytes,
