@@ -440,9 +440,21 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   if (contract.roadmapId === 'MEL-AUDIT-06') {
     const prompt = JSON.parse(command.plan_json).steps[0].payload.messages[0].content;
     assert.ok(Buffer.byteLength(prompt) > 1200 && Buffer.byteLength(prompt) <= MAX3_CONTEXT_BYTES);
-    assert.ok(prompt.includes(contract.before));
-    assert.ok(prompt.includes('function catalogCandidates('));
-    assert.ok(prompt.includes(contract.regression));
+    // The six scoped prompts intentionally exclude the full function. Prove the
+    // real dispatch carries only the pinned context excerpt and one editable line.
+    const {parse}=await import('acorn');
+    const declarations=parse(source,{ecmaVersion:'latest',sourceType:'module'}).body
+      .filter(node=>node.type==='FunctionDeclaration'&&node.id?.name===contract.contextSymbol);
+    assert.equal(declarations.length,1);
+    const definition=source.slice(declarations[0].start,declarations[0].end);
+    const at=definition.indexOf(contract.before);
+    assert.ok(at>=0&&definition.indexOf(contract.before,at+contract.before.length)===-1);
+    const start=Math.max(0,at-600),end=Math.min(definition.length,at+contract.before.length+600);
+    const excerpt=(start>0?'[extrait tronqué]\n':'')+definition.slice(start,at)+'[ligne cible omise : voir ci-dessous]'+definition.slice(at+contract.before.length,end)+(end<definition.length?'\n[extrait tronqué]':'');
+    assert.equal(prompt.split(contract.before).length,2,'only one editable target');
+    assert.ok(prompt.startsWith('Contexte source en lecture seule (ne pas recopier) :\n'+excerpt+'\n\n'));
+    assert.ok(prompt.includes('Test de régression en lecture seule :\n'+contract.regression+'\n\nLIGNE CIBLE (seule ligne remplaçable) :\n'+contract.before));
+    assert.ok(prompt.endsWith(contract.outputFooter));
   }
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command.id, command.id);
   const response = await maybeHandleComputerApi(deviceRequest('result', { command_id: command.id, ok: true, result: {
