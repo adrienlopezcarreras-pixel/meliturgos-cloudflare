@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from types import SimpleNamespace
 
 
 def sibling(name):
@@ -17,9 +18,53 @@ def sibling(name):
 
 O = sibling('qualify-mimo-local-ollama')
 R = sibling('review-mimo-local-benchmark')
+J = sibling('review-mimo-gguf-pair')
 V = O.V
 require = O.require
 GATES = sorted(set(O.G.REQUIRED_FALSE + R.GATES + ('reviewer_independence_attested',)))
+
+
+# All optional inputs must be present together. A historical v1 packet is
+# explicitly partial and cannot masquerade as the full v2 reconciliation.
+GGUF_FIELDS = ('base_model_path','baseline_folder','baseline_evidence_sha256',
+               'holdout_sha256','train_dataset','eval_dataset','paired_dir',
+               'gguf_packet_sha256','gguf_key_file','gguf_blind','gguf_blind_sha256',
+               'gguf_scorecard','gguf_scorecard_sha256','gguf_summary','gguf_summary_sha256')
+
+
+def reconcile_gguf(args, result, protected):
+    require(all(not Path(key).resolve().is_relative_to(p)
+                for key in (args.key_file,args.gguf_key_file) for p in protected),
+            'MIMO_RECONCILE_KEY_IN_CANDIDATE')
+    require(args.holdout_sha256==R.B.HOLDOUT_SHA,'MIMO_RECONCILE_HOLDOUT_MISMATCH')
+    gg=SimpleNamespace(**vars(args))
+    for k in ('packet_sha256','key_file','blind','blind_sha256','scorecard','scorecard_sha256'):
+        setattr(gg,k,getattr(args,'gguf_'+k))
+    packet,holdout=J.checked_packet(gg)
+    require(packet['pair']['candidate_gguf_sha256']==result['bindings']['gguf_sha256']
+            and packet['pair']['baseline_evidence_sha256']==args.baseline_evidence_sha256
+            and all(packet[k]==result['bindings'][k] for k in
+                    ('expected_plan_sha256','snapshot_manifest_sha256','adapter_sha256',
+                     'dataset_sha256','eval_dataset_sha256','holdout_sha256','ollama_sha256')),
+            'MIMO_RECONCILE_GGUF_BINDINGS')
+    key=R.read_key(gg.key_file)
+    view=R.blind_rows(packet['arms']['baseline']['rows'],packet['arms']['candidate']['rows'],
+                      gg.packet_sha256,holdout,key)
+    summary=J.summarize_checked(gg,packet,holdout,view,key)
+    supplied=R.read_pinned(args.gguf_summary,args.gguf_summary_sha256)
+    require(R.encode(supplied)==R.encode(summary),'MIMO_RECONCILE_GGUF_SUMMARY')
+    result['schema']='mel.mimo-candidate-reconciliation/v2'
+    result['gguf_review_counts']=summary['total']
+    result['bindings'].update({
+        'baseline_evidence_sha256':args.baseline_evidence_sha256,
+        'baseline_gguf_sha256':packet['pair']['baseline_gguf_sha256'],
+        'gguf_paired_sha256':args.gguf_packet_sha256,
+        'gguf_blind_sha256':args.gguf_blind_sha256,
+        'gguf_scorecard_sha256':args.gguf_scorecard_sha256,
+        'gguf_summary_sha256':args.gguf_summary_sha256,
+        'baseline_pair_manifest_sha256':packet['arms']['baseline']['manifest_sha256'],
+        'candidate_pair_manifest_sha256':packet['arms']['candidate']['manifest_sha256'],
+    })
 
 
 def reconcile(args):
@@ -28,10 +73,17 @@ def reconcile(args):
     require(root.resolve() == root and root.is_dir() and not (root/'INCOMPLETE').exists()
             and not (root/'INCOMPLETE').is_symlink(), 'MIMO_RECONCILE_RUNTIME_INCOMPLETE')
     output = Path(args.output).absolute()
+    provided=[getattr(args,k,None) is not None for k in GGUF_FIELDS]
+    require(not any(provided) or all(provided),'MIMO_RECONCILE_GGUF_INPUTS_REQUIRED')
+    full=all(provided)
+    protected=[Path(p).resolve() for p in (root,args.converted,args.merged,args.adapter_dir,args.converter_checkout)]
+    if full:
+        protected.extend(Path(p).resolve() for p in (args.base_model_path,args.baseline_folder,args.paired_dir))
+        source=Path(args.base_model_path).resolve()
+        if source.parent.name=='snapshots':protected.append(source.parent.parent)
     require(output.parent.resolve() == output.parent and output.parent.is_dir()
             and not output.exists() and not output.is_symlink()
-            and all(not output.is_relative_to(Path(p).resolve()) for p in
-                    (root,args.converted,args.merged,args.adapter_dir,args.converter_checkout)),
+            and all(not output.is_relative_to(p) for p in protected),
             'MIMO_RECONCILE_OUTPUT_REQUIRED')
     require(not Path(args.key_file).resolve().is_relative_to(Path(args.adapter_dir).resolve()),
             'MIMO_RECONCILE_KEY_IN_CANDIDATE')
@@ -97,6 +149,7 @@ def reconcile(args):
         'gguf_smoke_exact_ok':smoke['exact_ok'],
         **{k:False for k in GATES},
     }
+    if full:reconcile_gguf(args,result,protected)
     return R.private_write(output,result)
 
 
@@ -109,6 +162,7 @@ def main():
                  'packet-sha256','holdout','key-file','blind','blind-sha256','scorecard','scorecard-sha256',
                  'summary','summary-sha256','output'):
         parser.add_argument('--'+name,required=True)
+    for name in GGUF_FIELDS:parser.add_argument('--'+name.replace('_','-'))
     print(json.dumps({'status':'MIMO_CANDIDATE_CONSISTENT_UNATTESTED',
                       'output_sha256':reconcile(parser.parse_args()),'activated':False}))
 

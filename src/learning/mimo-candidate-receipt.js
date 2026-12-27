@@ -15,6 +15,11 @@ const BINDINGS = [
   'merge_evidence_sha256','conversion_evidence_sha256','gguf_sha256','ollama_evidence_sha256',
   'ollama_sha256','manifest_sha256','holdout_sha256','paired_sha256','blind_sha256','scorecard_sha256','summary_sha256',
 ];
+const GGUF_BINDINGS = [
+  'baseline_evidence_sha256','baseline_gguf_sha256','gguf_paired_sha256',
+  'gguf_blind_sha256','gguf_scorecard_sha256','gguf_summary_sha256',
+  'baseline_pair_manifest_sha256','candidate_pair_manifest_sha256',
+];
 const COUNTS = [
   'cases','baseline_pass','baseline_fail','baseline_unscorable','candidate_pass','candidate_fail',
   'candidate_unscorable','unscorable_pairs','ties','improvements','regressions',
@@ -36,13 +41,8 @@ function canonical(value) {
   }
   return JSON.stringify(sorted(value),null,2)+'\n';
 }
-function validPacket(p) {
-  if (!exactKeys(p,['schema','status','source_revision','bindings','nf4_review_counts','gguf_smoke_exact_ok',...GATES]) ||
-      p.schema !== 'mel.mimo-candidate-reconciliation/v1' || p.status !== 'MIMO_CANDIDATE_CONSISTENT_UNATTESTED' ||
-      p.source_revision !== REVISION || GATES.some(k => p[k] !== false) || typeof p.gguf_smoke_exact_ok !== 'boolean' ||
-      !exactKeys(p.bindings,BINDINGS) || BINDINGS.some(k => !isSha(p.bindings[k])) ||
-      p.bindings.holdout_sha256 !== HOLDOUT || !exactKeys(p.nf4_review_counts,COUNTS)) return false;
-  const c=p.nf4_review_counts;
+function validCounts(c) {
+  if (!exactKeys(c,COUNTS)) return false;
   if (!(COUNTS.every(k => count(c[k])) && c.cases===48 &&
     c.baseline_pass+c.baseline_fail+c.baseline_unscorable===48 &&
     c.candidate_pass+c.candidate_fail+c.candidate_unscorable===48 &&
@@ -61,6 +61,22 @@ function validPacket(p) {
         pu+fu+both===c.candidate_unscorable && up+uf+both===c.baseline_unscorable) return true;
   }
   return false;
+}
+function validPacket(p) {
+  const full=p?.schema==='mel.mimo-candidate-reconciliation/v2';
+  const fields=full?[...BINDINGS,...GGUF_BINDINGS]:BINDINGS;
+  if (!exactKeys(p,['schema','status','source_revision','bindings','nf4_review_counts','gguf_smoke_exact_ok',...GATES,
+        ...(full?['gguf_review_counts']:[])]) ||
+      (!full && p.schema !== 'mel.mimo-candidate-reconciliation/v1') ||
+      p.status !== 'MIMO_CANDIDATE_CONSISTENT_UNATTESTED' ||
+      p.source_revision !== REVISION || GATES.some(k => p[k] !== false) || typeof p.gguf_smoke_exact_ok !== 'boolean' ||
+      !exactKeys(p.bindings,fields) || fields.some(k => !isSha(p.bindings[k])) ||
+      p.bindings.holdout_sha256 !== HOLDOUT || !validCounts(p.nf4_review_counts)) return false;
+  return !full || (p.bindings.baseline_gguf_sha256!==p.bindings.gguf_sha256 &&
+    p.bindings.baseline_pair_manifest_sha256!==p.bindings.candidate_pair_manifest_sha256 &&
+    p.bindings.gguf_paired_sha256!==p.bindings.paired_sha256 &&
+    p.bindings.gguf_summary_sha256!==p.bindings.summary_sha256 &&
+    validCounts(p.gguf_review_counts));
 }
 const gates = () => Object.fromEntries(GATES.map(k => [k,false]));
 const refusal = status => ({status,...gates()});
@@ -88,6 +104,8 @@ export async function readMimoCandidateReceipt(env = {}) {
     // Do not forward the producer's internal bindings, raw text or gate claims.
     return {status:'MIMO_RECEIPT_BYTES_MATCH_UNATTESTED',receipt_sha256:digest,
       nf4_review_counts:{...packet.nf4_review_counts},gguf_smoke_exact_ok:packet.gguf_smoke_exact_ok,
+      gguf_pair_reconciled:packet.schema==='mel.mimo-candidate-reconciliation/v2',
+      ...(packet.schema==='mel.mimo-candidate-reconciliation/v2'?{gguf_review_counts:{...packet.gguf_review_counts}}:{}),
       ...gates()};
   } catch {
     // No sensitive storage errors, payload, configuration or local path.

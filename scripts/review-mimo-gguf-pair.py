@@ -82,18 +82,25 @@ def run(args):
         status='MIMO_GGUF_BLIND_PACKET_PREPARED_UNREVIEWED'
     else:
         require(args.mode=='summarize' and all(others),'MIMO_GGUF_REVIEW_SCORECARD_REQUIRED')
-        blind=R.read_pinned(args.blind,args.blind_sha256)
-        review=R.read_pinned(args.scorecard,args.scorecard_sha256)
-        counts=R.score_rows(view,args.packet_sha256,holdout,key,blind,args.blind_sha256,review)
-        status='MIMO_GGUF_BLIND_SCORECARD_CONSISTENT_UNATTESTED'
-        result={'schema':'mel.mimo-gguf-blind-review-summary/v1','status':status,
-                'paired_sha256':args.packet_sha256,'blind_sha256':args.blind_sha256,'review_sha256':args.scorecard_sha256,
-                **{k:packet[k] for k in ('holdout_sha256','expected_plan_sha256','adapter_sha256')},
-                'baseline_gguf_sha256':packet['pair']['baseline_gguf_sha256'],
-                'candidate_gguf_sha256':packet['pair']['candidate_gguf_sha256'],
-                **counts,'reviewer_independence_attested':False,**{k:False for k in R.GATES}}
+        result=summarize_checked(args,packet,holdout,view,key)
+        status=result['status']
     digest=R.private_write(output,result)
     return {'status':status,'output_sha256':digest,'benchmark_verified':False,'activated':False}
+
+
+def summarize_checked(args,packet,holdout,view,key):
+    """Recompute a summary from a checked packet and independently pinned scorecard."""
+    blind=R.read_pinned(args.blind,args.blind_sha256)
+    review=R.read_pinned(args.scorecard,args.scorecard_sha256)
+    counts=R.score_rows(view,args.packet_sha256,holdout,key,blind,args.blind_sha256,review)
+    status='MIMO_GGUF_BLIND_SCORECARD_CONSISTENT_UNATTESTED'
+    result={'schema':'mel.mimo-gguf-blind-review-summary/v1','status':status,
+            'paired_sha256':args.packet_sha256,'blind_sha256':args.blind_sha256,'review_sha256':args.scorecard_sha256,
+            **{k:packet[k] for k in ('holdout_sha256','expected_plan_sha256','adapter_sha256')},
+            'baseline_gguf_sha256':packet['pair']['baseline_gguf_sha256'],
+            'candidate_gguf_sha256':packet['pair']['candidate_gguf_sha256'],
+            **counts,'reviewer_independence_attested':False,**{k:False for k in R.GATES}}
+    return result
 
 
 def main():

@@ -180,4 +180,30 @@ Le statut MIMO_GGUF_PAIRED_ANSWERS_UNREVIEWED ne constitue pas un benchmark scor
 
 `scripts/review-mimo-gguf-pair.py prepare` reprend les entrées épinglées du collecteur (sans consentement, prévol ni sortie de collecte) et ajoute `--paired-dir isolated/gguf-paired --packet-sha256 sha256:EMPREINTE_PAQUET --key-file independent/review.key --output independent/gguf-blind.json`. La clé privée de 32 octets aléatoires (0600) reste hors des répertoires candidat/runtime et n'est jamais communiquée au relecteur. Le script ne lance aucun binaire. Il revalide les sources et reçus de conversion, les octets des deux imports, les manifests, les logs, les bindings, les compteurs et les 96 réponses ; un marqueur INCOMPLETE ou une qualification prétendue bloque. Le relecteur ne reçoit que les questions/références et réponses A/B ; les réponses peuvent toutefois révéler leur modèle ou contenir des instructions non fiables, à ne jamais exécuter. Ne pas diffuser la clé ni le paquet brut.
 
-En mode `summarize`, reprendre les mêmes entrées et ajouter `--blind independent/gguf-blind.json --blind-sha256 sha256:EMPREINTE_AVEUGLE --scorecard independent/gguf-scorecard.json --scorecard-sha256 sha256:EMPREINTE_SCORECARD --output independent/gguf-summary.json` (remplacer la destination précédente). La grille suit le contrat `mel.mimo-blind-scorecard/v1` : un cas par ID en ordre, A et B chacun avec grade PASS/FAIL/UNSCORABLE et raison concrète. Les empreintes attendues proviennent d'un canal indépendant. La vue est recalculée et les scores dévoilés à partir de la clé. Le résumé `mel.mimo-gguf-blind-review-summary/v1` distinct du NF4 ne contient que les empreintes et compteurs. Statut MIMO_GGUF_BLIND_SCORECARD_CONSISTENT_UNATTESTED ; toutes gates false, aucune preuve d'indépendance du relecteur ni de performance physique. Les tests emploient des sorties et notations synthétiques ; la réconciliation du résultat avec la chaîne de réception indépendante reste à réaliser.
+En mode `summarize`, reprendre les mêmes entrées et ajouter `--blind independent/gguf-blind.json --blind-sha256 sha256:EMPREINTE_AVEUGLE --scorecard independent/gguf-scorecard.json --scorecard-sha256 sha256:EMPREINTE_SCORECARD --output independent/gguf-summary.json` (remplacer la destination précédente). La grille suit le contrat `mel.mimo-blind-scorecard/v1` : un cas par ID en ordre, A et B chacun avec grade PASS/FAIL/UNSCORABLE et raison concrète. Les empreintes attendues proviennent d'un canal indépendant. La vue est recalculée et les scores dévoilés à partir de la clé. Le résumé `mel.mimo-gguf-blind-review-summary/v1` distinct du NF4 ne contient que les empreintes et compteurs. Statut MIMO_GGUF_BLIND_SCORECARD_CONSISTENT_UNATTESTED ; toutes gates false, aucune preuve d'indépendance du relecteur ni de performance physique. Les tests emploient des sorties et notations synthétiques ; la réconciliation locale du résultat est décrite ci-dessous ; la réception signée indépendante reste à réaliser.
+
+## Réconciliation complète NF4 + GGUF (dossier v2)
+
+Le réconciliateur hors ligne `scripts/reconcile-mimo-local-evidence.py` conserve le mode historique v1 (smoke GGUF et scores NF4 seulement). Pour produire le dossier v2, reprendre **tous** ses arguments NF4/smoke existants et ajouter :
+
+```text
+--base-model-path local/1f09ddcc1a0ea45751ae0dfe2af20d533168c46f
+--baseline-folder isolated/baseline-gguf
+--baseline-evidence-sha256 sha256:EMPREINTE_BASELINE
+--holdout-sha256 sha256:EMPREINTE_HOLDOUT
+--train-dataset local/train.jsonl
+--eval-dataset local/eval.jsonl
+--paired-dir isolated/gguf-paired
+--gguf-packet-sha256 sha256:EMPREINTE_PAQUET_GGUF
+--gguf-key-file independent/gguf-review.key
+--gguf-blind independent/gguf-blind.json
+--gguf-blind-sha256 sha256:EMPREINTE_VUE_GGUF
+--gguf-scorecard independent/gguf-scorecard.json
+--gguf-scorecard-sha256 sha256:EMPREINTE_SCORECARD_GGUF
+--gguf-summary independent/gguf-summary.json
+--gguf-summary-sha256 sha256:EMPREINTE_RESUME_GGUF
+```
+
+Utiliser le même snapshot, plan, adaptateur, corpus, holdout, candidat converti, exécutable et version que dans les deux parcours. La sortie est un nouveau fichier privé hors des répertoires sources, candidat, modèles et runtime. Toutes les empreintes attendues proviennent du canal indépendant. Une liste d'arguments GGUF incomplète échoue sans écritures ; le mode v1 sans ces arguments ne prétend pas contenir un benchmark GGUF. Le mode v2 revalide les deux bras et leurs journaux, reconstruit la vue aveugle avec la clé GGUF, recalcule le scorecard et vérifie exactement la synthèse fournie. Il ne lance aucun exécutable. Les deux revues sont distinctes et les comptes sont conservés sans réponses brutes ni secrets. Aucune gate de qualification, admission ou activation ne devient vraie.
+
+Le récepteur en lecture seule accepte le schéma historique v1 ou le v2 canonique avec les deux tableaux de contingence cohérents et les empreintes GGUF distinctes. Sur la même route propriétaire authentifiée, `gguf_pair_reconciled` indique uniquement la présence structurellement valide du dossier v2 épinglé, et les comptes GGUF sont projetés séparément ; le rendu indique toujours « non attesté et non admis ». Le mode v1 affiche la réconciliation comparative non confirmée. Ne pas configurer le pin ou écrire dans le stockage de production sans autorité indépendante. Les tests exécutent une chaîne de conversion, smoke et deux bras avec des binaires et réponses synthétiques, notes de fixture et stockage simulé ; ils refusent les dossiers incomplets, altérés ou prétendant autoriser une qualification. Ils ne prouvent ni l'indépendance du producteur, ni les performances du modèle réel, ni la réception signée Companion.

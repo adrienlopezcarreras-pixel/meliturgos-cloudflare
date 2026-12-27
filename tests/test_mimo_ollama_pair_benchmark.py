@@ -151,3 +151,83 @@ class PairTests(unittest.TestCase):
         packet['arms']['candidate']['rows'][0]['answer']='tampered'
         packetpath.write_bytes(J.R.encode(packet));self.args.packet_sha256=J.V.digest(packetpath)
         with self.assertRaisesRegex(ValueError,'PAIR_INVALID'):J.checked_packet(self.args)
+
+    def test_full_reconciliation_recomputes_both_reviews_and_refuses_partial_or_forged(self):
+        C=P.B.sibling('reconcile-mimo-local-evidence.py')
+        J=C.J
+        R=C.R
+        # Same pinned executable serves smoke and 48-prompt arms.
+        exe=self.args.ollama_executable
+        fake=FAKE.replace("  assert body['options']['num_gpu']", """  if body['options']['num_predict']==32:
+   self.send_json({'model':body['model'],'done':True,'done_reason':'stop','response':'OK','prompt_eval_count':7,'eval_count':1})
+   return
+  assert body['options']['num_gpu']""",1)
+        exe.write_text('#!'+sys.executable+'\n'+fake)
+        self.args.ollama_sha256=P.V.digest(exe)
+        result=self.execute()
+        self.args.paired_dir=self.args.output
+        self.args.gguf_packet_sha256=result['output_sha256']
+        self.args.output=self.root/'smoke'
+        self.args.consent=P.O.CONSENT
+        with patch.object(P.O,'isolated_network'),patch.object(P.O,'check_resources'):
+            result=P.O.run(self.args)
+        self.args.ollama_dir=self.args.output
+        self.args.ollama_evidence_sha256=result['evidence_sha256']
+        self.args.output=self.root/'reconciled-v2.json'
+        a=self.args
+        holdout=P.B.load_holdout(a.holdout,a.holdout_sha256)
+        def write(name,data):
+            path=self.root/(name+'.json')
+            if path.exists():path.unlink()
+            setattr(a,name,path);setattr(a,name+'_sha256',R.private_write(path,data))
+        def key(name,salt):
+            path=self.root/name;path.write_bytes(bytes(range(salt,salt+32)));path.chmod(0o600)
+            setattr(a,name,path);return R.read_key(path)
+        def scorecard(view,sha):
+            return {'schema':'mel.mimo-blind-scorecard/v1','blind_sha256':sha,
+                    'cases':[{'id':c['id'],'A':{'grade':'PASS','reason':'synthetic only'},
+                              'B':{'grade':'PASS','reason':'synthetic only'}} for c in view['cases']]}
+        nfkey=key('key_file',0)
+        bindings=R.actual_bindings(a)
+        plan=json.loads(Path(a.expected_plan).read_text())
+        nf4=P.B.review_packet(holdout,plan,bindings,P.B.collect_answers(holdout,lambda *_:('baseline synthetic',3)),
+                             P.B.collect_answers(holdout,lambda *_:('candidate synthetic',4)))
+        write('packet',nf4)
+        blind=R.blind_packet(nf4,a.packet_sha256,holdout,nfkey,bindings)
+        write('blind',blind)
+        write('scorecard',scorecard(blind,a.blind_sha256))
+        write('summary',R.summarize(nf4,a.packet_sha256,holdout,nfkey,bindings,blind,a.blind_sha256,
+                                     json.loads(a.scorecard.read_text()),a.scorecard_sha256))
+        ggkey=key('gguf_key_file',32)
+        from types import SimpleNamespace
+        gg=SimpleNamespace(**vars(a));gg.packet_sha256=a.gguf_packet_sha256;gg.key_file=a.gguf_key_file
+        packet,h=J.checked_packet(gg)
+        view=R.blind_rows(packet['arms']['baseline']['rows'],packet['arms']['candidate']['rows'],gg.packet_sha256,h,ggkey)
+        write('gguf_blind',view)
+        write('gguf_scorecard',scorecard(view,a.gguf_blind_sha256))
+        for k in ('blind','blind_sha256','scorecard','scorecard_sha256'):setattr(gg,k,getattr(a,'gguf_'+k))
+        summary=J.summarize_checked(gg,packet,h,view,ggkey)
+        write('gguf_summary',summary)
+
+        full=C.reconcile(a)
+        receipt=R.read_pinned(a.output,full)
+        self.assertEqual(receipt['schema'],'mel.mimo-candidate-reconciliation/v2')
+        self.assertEqual(receipt['nf4_review_counts']['ties'],48)
+        self.assertEqual(receipt['gguf_review_counts']['ties'],48)
+        self.assertNotEqual(receipt['bindings']['baseline_gguf_sha256'],receipt['bindings']['gguf_sha256'])
+        self.assertTrue(all(receipt[k] is False for k in C.GATES))
+        self.assertNotIn('synthetic',a.output.read_text())
+        self.assertEqual(a.output.stat().st_mode & 0o777,0o600)
+        a.output=self.root/'bad.json'
+        valid_pin=a.gguf_summary_sha256
+        a.gguf_summary_sha256=None
+        with self.assertRaisesRegex(ValueError,'GGUF_INPUTS_REQUIRED'):C.reconcile(a)
+        a.gguf_summary_sha256=valid_pin
+        altered={**summary,'benchmark_verified':True}
+        write('gguf_summary',altered)
+        with self.assertRaisesRegex(ValueError,'GGUF_SUMMARY'):C.reconcile(a)
+        self.assertFalse(a.output.exists())
+        write('gguf_summary',summary)
+        a.gguf_key_file=a.key_file
+        with self.assertRaisesRegex(ValueError,'BLIND_PACKET_CHANGED'):C.reconcile(a)
+        self.assertFalse(a.output.exists())

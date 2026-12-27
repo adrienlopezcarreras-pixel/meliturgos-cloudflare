@@ -109,3 +109,57 @@ test('owner-authenticated free-status projects local receipt; unauthorized and u
     const v=browser({...data,candidate_receipt});assert.equal(v.legacy,false);assert.doesNotMatch(v.message,/octets conformes/);
   }
 });
+
+function fullFixture() {
+  const p=fixture();
+  p.schema='mel.mimo-candidate-reconciliation/v2';
+  for(const k of ['baseline_evidence_sha256','baseline_gguf_sha256','gguf_paired_sha256',
+    'gguf_blind_sha256','gguf_scorecard_sha256','gguf_summary_sha256','baseline_pair_manifest_sha256',
+    'candidate_pair_manifest_sha256'])p.bindings[k]=sha(k);
+  p.gguf_review_counts={cases:48,baseline_pass:10,baseline_fail:38,baseline_unscorable:0,
+    candidate_pass:12,candidate_fail:36,candidate_unscorable:0,unscorable_pairs:0,ties:46,improvements:2,regressions:0};
+  return p;
+}
+test('v2 projects distinct NF4 and GGUF counts through the authenticated route, never admission',async()=>{
+  const p=fullFixture(),{env,calls}=store(encode(p));
+  const service={...env,MELITURGOS_USER:'fixture',MELITURGOS_PASSWORD:'fixture-only',MEL_LORA_TRAINING_PROFILE:'mimo',
+    DB:{prepare(){assert.fail('database forbidden');}},AI:{run(){assert.fail('inference forbidden');}}};
+  const url='https://fixture.invalid/api/learning/lora/free-status';
+  assert.equal((await professor.fetch(new Request(url),service,{})).status,401);
+  assert.deepEqual(calls,[]);
+  const res=await professor.fetch(new Request(url,{headers:{authorization:'Basic '+btoa('fixture:fixture-only')}}),service,{});
+  assert.equal(res.status,200);
+  const data=await res.json(),r=data.candidate_receipt;
+  assert.equal(r.gguf_pair_reconciled,true);
+  assert.deepEqual(r.gguf_review_counts,p.gguf_review_counts);
+  assert.deepEqual(r.nf4_review_counts,p.nf4_review_counts);
+  assert.equal(r.gguf_review_counts.improvements,2);
+  assert.equal(r.nf4_review_counts.improvements,5);
+  for(const k of gates)assert.equal(r[k],false);
+  assert.equal(Object.hasOwn(r,'bindings'),false);
+  assert.equal(data.training_profile.qualification_status,'UNPROVEN');
+  assert.match(loraProfileView(data).message,/Deux séries de 48 paires NF4 et GGUF réconciliées, sans qualification indépendante/);
+  const legacy=await readMimoCandidateReceipt(store(encode(fixture())).env);
+  assert.equal(legacy.gguf_pair_reconciled,false);
+  assert.equal(Object.hasOwn(legacy,'gguf_review_counts'),false);
+  assert.match(loraProfileView({...data,candidate_receipt:legacy}).message,/Réconciliation GGUF comparative non confirmée/);
+});
+test('v2 rejects incomplete or inconsistent pair, false attestation and re-pinned invalid counts',async()=>{
+  for(const mutate of [
+    p=>delete p.gguf_review_counts,
+    p=>p.schema='mel.mimo-candidate-reconciliation/v1',
+    p=>delete p.bindings.gguf_summary_sha256,
+    p=>p.bindings.baseline_gguf_sha256=p.bindings.gguf_sha256,
+    p=>p.bindings.baseline_pair_manifest_sha256=p.bindings.candidate_pair_manifest_sha256,
+    p=>p.bindings.gguf_paired_sha256=p.bindings.paired_sha256,
+    p=>p.bindings.gguf_summary_sha256=p.bindings.summary_sha256,
+    p=>p.gguf_review_counts.improvements=10,
+    p=>p.gguf_review_counts.candidate_pass=11,
+    p=>p.merged_runtime_benchmark_verified=true,
+    p=>p.gguf_review_counts.raw_answers=['private'],
+  ]) {
+    const p=fullFixture();mutate(p);
+    const r=await readMimoCandidateReceipt(store(encode(p)).env);
+    blocked(r,'MIMO_RECEIPT_INVALID');assert.equal(Object.hasOwn(r,'gguf_review_counts'),false);
+  }
+});

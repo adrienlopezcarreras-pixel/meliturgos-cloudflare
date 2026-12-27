@@ -21,6 +21,11 @@ export function loraProfileView(snapshot) {
         receipt.semantic_separation_verified === false && receipt.activation_qualified === false &&
         receipt.reviewer_independence_attested === false) {
       message+=' Dossier candidat reçu : octets conformes à l’empreinte épinglée, mais non attesté et non admis.';
+      if (receipt.gguf_pair_reconciled===true && receipt.gguf_review_counts?.cases===48) {
+        message+=' Deux séries de 48 paires NF4 et GGUF réconciliées, sans qualification indépendante.';
+      } else {
+        message+=' Réconciliation GGUF comparative non confirmée.';
+      }
     } else if (receipt?.status && receipt.status !== 'MIMO_RECEIPT_NOT_PINNED') {
       message+=' Dossier candidat indisponible ou non vérifié.';
     }
