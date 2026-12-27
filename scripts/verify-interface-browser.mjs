@@ -36,6 +36,9 @@ let browser,server,ws;
 let refuseAutonomyReads=false;
 let pauseAuditDB=null,pauseAuditArm=null;
 const pauseAuditReplies=[];
+let activityAuditDB=null,activityAuditArmed=false;
+const activityAuditReplies=[];
+const activityFixtureIds=['local-audit-reset-max','local-audit-reset-chat','local-audit-reset-done','local-audit-reset-other'];
 let holdArchivePreview=false;
 let memoryAuditDB=null;
 let terminalAuditDB=null;
@@ -110,6 +113,17 @@ try{
     refuseAutonomyReads=false;
    }
    if(scopedPauseOperation)traffic.operation_class=scopedPauseOperation;
+   let scopedActivityOperation=activityAuditDB&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control','/api/gen2/autonomy/activity'].includes(req.url)?'ACTIVITY_LOCAL_READ':null;
+   if(req.method==='POST'&&path==='/api/gen2/autonomy/activity/reset'){
+    const control=activityAuditDB&&activityAuditArmed?await readAutonomyControl(activityAuditDB):null;
+    const ids=control?(await activityAuditDB.prepare('SELECT id FROM dev_jobs ORDER BY id').all()).results.map(r=>r.id):[];
+    if(!activityAuditDB||!activityAuditArmed||req.url!==path||body.toString('utf8')!=='{}'||control?.paused!==true||control.owner_stopped!==true||control.max_autonomy!==false||
+       JSON.stringify(ids)!==JSON.stringify([...activityFixtureIds].sort())){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_ACTIVITY_RESET_DENIED');return;
+    }
+    activityAuditArmed=false;scopedActivityOperation='ACTIVITY_LOCAL_RESET_WRITE';
+   }
+   if(scopedActivityOperation)traffic.operation_class=scopedActivityOperation;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -144,7 +158,10 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedActivityOperation==='ACTIVITY_LOCAL_RESET_WRITE'){
+    const d=await result.clone().json();activityAuditReplies.push({status:result.status,ok:d.ok,reset:d.reset,epoch:d.activity?.activity_list_epoch,jobIds:d.activity?.jobs?.map(j=>j.id)});
+   }
    if(scopedPauseOperation==='AUTONOMY_LOCAL_PAUSE_WRITE'){
     const d=await result.clone().json(),c=d.control;
     pauseAuditReplies.push({status:result.status,ok:d.ok,paused:c?.paused,max:c?.max_autonomy,ownerStopped:c?.owner_stopped,
@@ -197,9 +214,9 @@ try{
  if(!Number.isInteger(port)||port<1||port>65535)throw Error('LOCAL_AUDIT_INVALID_DEVTOOLS_PORT');
  const page=await(await devtoolsFetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT',redirect:'error'})).json();
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
- let serial=0;const pending=new Map(),chooserEvents=[];
+ let serial=0;const pending=new Map(),chooserEvents=[],dialogEvents=[];
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.origin==='http://127.0.0.1:'+server.address().port)send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.origin==='http://127.0.0.1:'+server.address().port)send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.javascriptDialogOpening')dialogEvents.push(m.params);else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -209,6 +226,18 @@ try{
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
 
+ const confirmPointer=async(selector,accept)=>{
+  const start=dialogEvents.length;
+  const click=pointerClick(selector);
+  try{
+   for(let i=0;i<100&&dialogEvents.length===start;i++)await pause(50);
+   const dialog=dialogEvents[start];
+   if(!dialog)return {clicked:await click,confirmed:false};
+   const expected=dialog.type==='confirm'&&dialog.message.includes('Rien n’est effacé de la base.');
+   await send('Page.handleJavaScriptDialog',{accept:expected&&accept});
+   return {clicked:await click,confirmed:expected};
+  }finally{if(dialogEvents.length>start+1)throw Error('UNEXPECTED_MULTIPLE_ACTIVITY_DIALOGS');}
+ };
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
  for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
@@ -764,6 +793,53 @@ try{
      record(path,'autonomy:owner-stop:'+id,'real pointer, scoped authenticated SQLite STOP and full readback','Owner STOP persisted; starts disabled; no job, cycle, resume or physical stop certified',evidence,passed?'PASS':'FAIL','browser-results.json');
      linkLocalReceipt(control[0],passed,'Real isolated STOP and readback only; no physical stop or resume certified',evidence);
     }finally{pauseAuditArm=null;refuseAutonomyReads=false;pauseAuditDB.close();pauseAuditDB=null;}
+   }
+   // Real confirm dialogs, fresh local SQLite per viewport; no user's data.
+   for(const [id,width,trigger,panel,feedback] of [
+    ['melClearActivity',1440,'melFullActivity','desktopActivityBody','activityResetResult'],
+    ['mobileClearActivity',390,'mobileActivityAutonomy','mobileActivityPanel','mobileAutonomyFeedback'],
+   ]){
+    activityAuditDB=sqliteD1();
+    try{
+     await migrate(activityAuditDB);
+     await setAutonomyControl(activityAuditDB,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+     const control=await readAutonomyControl(activityAuditDB),old=Date.now()-60000;
+     const fixtures=[['mel-autonomy','PLANNING'],['owner-chat-test','QUEUED'],['mel-autonomy','COMPLETED'],['external-fixture','QUEUED']];
+     for(let i=0;i<fixtures.length;i++){
+      await activityAuditDB.prepare('INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,result_json) VALUES(?,?,?,?,?,?,?,?)')
+       .bind(activityFixtureIds[i],old,old,fixtures[i][1],fixtures[i][0],'isolated reset fixture '+i,'{}',JSON.stringify({preserve:'fixture-'+i})).run();
+     }
+     const rows=async()=>(await activityAuditDB.prepare('SELECT id,status,error,result_json,updated_at FROM dev_jobs ORDER BY id').all()).results;
+     const before=await rows();
+     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+     await navigateAuditDocument({send,evaluate,pause});await pause(350);
+     if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+      await pointerClick('#mobileMoreNav');await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+     }
+     const opened=await pointerClick('#'+trigger);
+     const panelState=()=>evaluate(`(()=>{const p=document.getElementById(${JSON.stringify(panel)});return {loaded:!!p?.querySelector('.act-sec'),old:p?.textContent.includes('local-audit-reset-done'),empty:p?.textContent.includes('Aucune activité récente observée.'),feedback:document.getElementById(${JSON.stringify(feedback)})?.textContent}})()`);
+     let initial;
+     for(let i=0;i<120;i++){initial=await panelState();if(initial.loaded&&initial.old)break;await pause(50);}
+     const start=navigationTraffic.length,completed=requests.length,receiptStart=activityAuditReplies.length,egressBefore=blockedWorkerFetches;
+     const cancelled=await confirmPointer('#'+id,false);
+     await pause(150);
+     const unchanged=JSON.stringify(await rows())===JSON.stringify(before)&&!requests.slice(completed).some(r=>r.method==='POST');
+     activityAuditArmed=true;
+     const accepted=await confirmPointer('#'+id,true);
+     let ui;
+     for(let i=0;i<120;i++){ui=await panelState();if(ui.empty&&!ui.old&&ui.feedback?.includes('2 travaux annulés.'))break;await pause(50);}
+     const after=await rows(),receipt=activityAuditReplies.slice(receiptStart),r=receipt[0];
+     const preserved=after.length===before.length&&after.every((row,i)=>row.id===before[i].id&&row.result_json===before[i].result_json&&
+      (['local-audit-reset-max','local-audit-reset-chat'].includes(row.id)?row.status==='CANCELLED'&&row.error==='ACTIVITY_LIST_RESET'&&row.updated_at===r?.reset?.epoch:JSON.stringify(row)===JSON.stringify(before[i])));
+     const epoch=await activityAuditDB.prepare("SELECT last_seen,status FROM dev_bridge_state WHERE bridge_id='activity-list-epoch'").first();
+     const stopped=JSON.stringify(await readAutonomyControl(activityAuditDB))===JSON.stringify(control)&&control.paused===true&&control.owner_stopped===true&&control.max_autonomy===false;
+     const writes=requests.slice(completed).filter(r=>r.method==='POST');
+     const risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','ACTIVITY_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='ACTIVITY_LOCAL_RESET_WRITE'))).length;
+     const passed=opened&&initial?.old&&cancelled.clicked&&cancelled.confirmed&&unchanged&&accepted.clicked&&accepted.confirmed&&preserved&&stopped&&receipt.length===1&&r.status===200&&r.ok===true&&r.reset?.ok===true&&r.reset.cancelled_active===2&&r.reset.policy==='hide-before-epoch-do-not-delete'&&epoch?.status==='RESET'&&epoch.last_seen===r.reset.epoch&&r.epoch===epoch.last_seen&&r.jobIds?.length===0&&ui?.empty&&!ui.old&&ui.feedback?.includes('2 travaux annulés.')&&writes.length===1&&risk===0&&!activityAuditArmed&&blockedWorkerFetches===egressBefore;
+     const evidence=JSON.stringify({opened,initial,cancelled,unchanged,accepted,preserved,stopped,receipt,epoch,ui,writes:writes.map(x=>x.status),risk,noEgress:blockedWorkerFetches===egressBefore});
+     record(path,'activity:reset:'+id,'real pointer and native confirmation, scoped SQLite reset','Cancel leaves rows unchanged; confirm cancels two synthetic jobs, preserves all rows, hides old activity and leaves STOP intact',evidence,passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(snapshot.controls.find(c=>c.id===id),passed,'Actual local reset only, no production data or physical interruption certified',evidence);
+    }finally{activityAuditArmed=false;activityAuditDB.close();activityAuditDB=null;}
    }
    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
    await navigateAuditDocument({send,evaluate,pause});await pause(350);
@@ -1825,7 +1901,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);
