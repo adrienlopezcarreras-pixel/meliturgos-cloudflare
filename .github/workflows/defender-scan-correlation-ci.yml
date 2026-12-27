@@ -1,0 +1,22 @@
+name: Defender scan correlation contract CI
+on:
+  pull_request:
+    paths:
+      - 'scripts/windows/scan-release-defender.ps1'
+      - 'tests/defender-scan-correlation.ps1'
+      - '.github/workflows/defender-scan-correlation-ci.yml'
+permissions:
+  contents: read
+jobs:
+  correlation:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native Windows PowerShell event correlation (no Defender scan)
+        shell: powershell
+        run: |
+          Write-Host "DEFENDER_CORRELATION_CHECKOUT=$(git rev-parse HEAD)"
+          ./tests/defender-scan-correlation.ps1

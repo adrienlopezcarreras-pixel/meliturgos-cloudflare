@@ -1,0 +1,78 @@
+param([string]$Source = (Join-Path $PSScriptRoot '..\scripts\windows\scan-release-defender.ps1'))
+$ErrorActionPreference = 'Stop'
+# Extract functions from the exact scanner source; never execute the top-level
+# Defender scan/update. Only the event provider is replaced in this fixture.
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Source).Path,[ref]$tokens,[ref]$errors)
+if ($errors.Count -ne 0) { throw ('DEFENDER_PARSE_FAILED ' + ($errors -join ';')) }
+foreach ($name in @('Get-EventDataMap','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
+    $function = $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false)
+    if (@($function).Count -ne 1) { throw "DEFENDER_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($function[0].Extent.Text))
+}
+$script:passCount = 0
+function Check($condition, [string]$label) {
+    if (-not $condition) { throw "FAIL:$label" }
+    $script:passCount++
+    Write-Output "PASS:$label"
+}
+function Expect-Failure([scriptblock]$Block,[string]$Expected) {
+    $failure = $null
+    try { $null = & $Block } catch { $failure = $_.Exception.Message }
+    Check ($null -ne $failure -and $failure.Contains($Expected)) $Expected
+}
+function Event([int]$Id,[long]$RecordId,[datetime]$Time,[string]$ScanId,[string]$Resource) {
+    $event = [pscustomobject]@{ Id=$Id; RecordId=$RecordId; TimeCreated=$Time; ScanId=$ScanId; Resource=$Resource }
+    $event | Add-Member -MemberType ScriptMethod -Name ToXml -Value {
+        '<Event><EventData><Data Name="Scan ID">' + [Security.SecurityElement]::Escape($this.ScanId) +
+        '</Data><Data Name="Scan Resources">' + [Security.SecurityElement]::Escape($this.Resource) + '</Data></EventData></Event>'
+    }
+    return $event
+}
+$target = 'C:\lab\stage'
+$zip = 'C:\lab\package.zip'
+Check (Test-DefenderScanResource 'folder:_C:\LAB\stage\' $target $true) 'folder exact canonical'
+Check (Test-DefenderScanResource 'file: C:\lab\package.zip' $zip $false) 'file exact'
+Check (-not (Test-DefenderScanResource 'folder:_C:\lab\stage-other' $target $true)) 'sibling refused'
+Check (-not (Test-DefenderScanResource 'folder:_C:\lab' $target $true)) 'ancestor refused'
+Check (-not (Test-DefenderScanResource 'folder:_C:\lab\stage\child' $target $true)) 'child refused'
+Check (-not (Test-DefenderScanResource 'file:_C:\lab\stage' $target $true)) 'resource type refused'
+Check (-not (Test-DefenderScanResource 'folder:_C:\lab\stage;folder:_C:\other' $target $true)) 'multi-target refused'
+Check (-not (Test-DefenderScanResource '' $target $true)) 'absent refused'
+$time = [DateTime]::Now
+$foreignId = '{11111111-1111-1111-1111-111111111111}'
+$targetId = '{22222222-2222-2222-2222-222222222222}'
+$foreign = Event 1000 10 $time $foreignId 'folder:_C:\other'
+$mine = Event 1000 11 $time $targetId 'folder:_C:\lab\stage'
+Check ((Find-DefenderScanStart @($foreign,$mine) $time $target $true).scan_id -ceq $targetId) 'concurrent foreign scan not selected'
+Check ($null -eq (Find-DefenderScanStart @($foreign) $time $target $true)) 'foreign only not proven'
+Check ($null -eq (Find-DefenderScanStart @($mine) ($time.AddSeconds(1)) $target $true)) 'stale event refused'
+Expect-Failure { Find-DefenderScanStart @($mine,(Event 1000 12 $time $foreignId 'folder:_C:\lab\stage')) $time $target $true } 'WINDOWS_DEFENDER_TARGET_SCAN_AMBIGUOUS'
+Expect-Failure { Find-DefenderScanStart @((Event 1000 12 $time 'invalid' 'folder:_C:\lab\stage')) $time $target $true } 'WINDOWS_DEFENDER_TARGET_SCAN_ID_INVALID'
+# Real execution of the polling function with a stub for its three OS inputs.
+# No Microsoft Defender cmdlet runs in this test, even when installed.
+function Start-MpScan { param($ScanType,$ScanPath,$ErrorAction) $script:started = [DateTime]::Now }
+function Get-DefenderScanEvents {
+    param([datetime]$StartTime)
+    $resource = 'file:_' + $script:fixturePath
+    $t = $script:started
+    $events = @((Event 1000 10 $t $foreignId 'file:_C:\other.zip'),
+                (Event 1001 11 $t $foreignId ''),
+                (Event 1000 12 $t $targetId $resource),
+                (Event 1001 9 ($t.AddSeconds(-1)) $targetId ''),
+                (Event 1001 13 $t $targetId ''))
+    if ($script:mode -eq 'cancel') { $events += Event 1002 14 $t $targetId '' }
+    if ($script:mode -eq 'duplicate') { $events += Event 1001 14 $t $targetId '' }
+    return $events
+}
+$scanTimeoutMinutes = 1
+$script:fixturePath = $zip # no real filesystem effect; Test-Path false = file
+$script:mode = 'success'
+$receipt = Invoke-VerifiedDefenderScan $zip 'test-package'
+Check ($receipt.scan_id -ceq $targetId -and $receipt.start_record_id -eq 12 -and $receipt.completion_record_id -eq 13) 'full polling selects exact start and fresh matching completion'
+$script:mode = 'cancel'
+Expect-Failure { Invoke-VerifiedDefenderScan $zip 'test-package' } 'WINDOWS_DEFENDER_SCAN_CANCELLED'
+$script:mode = 'duplicate'
+Expect-Failure { Invoke-VerifiedDefenderScan $zip 'test-package' } 'WINDOWS_DEFENDER_TARGET_SCAN_COMPLETION_AMBIGUOUS'
+if ($script:passCount -ne 16) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
+Write-Output "DEFENDER_CORRELATION_TESTS_PASS=$script:passCount"
