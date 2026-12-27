@@ -306,3 +306,22 @@ export function delegatedSelectionReceipt({controls,family,value,clicked,observe
  const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
  return {control,commandRisk,passed:Boolean(control&&clicked===true&&observed===true&&commandRisk===0)};
 }
+
+// Exact home shortcuts, not generic data-jump buttons or action controls.
+export function overviewJumpReceipt({controls,view,before,clicked,active,visible,traffic}={}){
+ const allowed=['chat','roadmap','diagnostics'].includes(view);
+ const matches=allowed&&Array.isArray(controls)?controls.filter(c=>c?.overviewJump===view&&c.panel==='overview'&&c.tag==='BUTTON'):[];
+ const control=matches.length===1&&matches[0].disabled===false?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>!['HTTP_READ','SKILL_LIST_READ'].includes(r?.operation_class)).length:null;
+ return {control,commandRisk,passed:Boolean(control&&before==='overview'&&clicked===true&&active===view&&visible===true&&commandRisk===0)};
+}
+
+// Only the two consultation options which do not execute a request on change.
+// A changed selection cannot certify model/provider/Teacher availability.
+export function consultationOptionReceipt({controls,id,focused,before,changed,restored,unchangedOutput,traffic}={}){
+ const allowed=id==='multiN'?['2','4','6','8','12']:id==='multiTeacher'?['false','true']:[];
+ const matches=allowed.length&&Array.isArray(controls)?controls.filter(c=>c?.id===id&&c.panel==='multi'&&c.tag==='SELECT'):[];
+ const control=matches.length===1&&matches[0].disabled===false?matches[0]:null;
+ const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
+ return {control,commandRisk,passed:Boolean(control&&focused===true&&allowed.includes(before)&&allowed.includes(changed)&&before!==changed&&restored===before&&unchangedOutput===true&&commandRisk===0)};
+}

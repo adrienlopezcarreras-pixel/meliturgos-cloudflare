@@ -121,3 +121,21 @@ test('delegated selection binds exact mode and scope to pointer effect and rejec
   }
  }
 });
+
+import {overviewJumpReceipt,consultationOptionReceipt} from '../scripts/ui-browser-checks.mjs';
+test('overview shortcut receipt binds the three actual home buttons and only their local navigation',()=>{
+ for(const view of ['chat','roadmap','diagnostics']){
+  const control={overviewJump:view,panel:'overview',tag:'BUTTON',disabled:false};
+  const valid={controls:[control],view,before:'overview',clicked:true,active:view,visible:true,traffic:[{operation_class:'HTTP_READ'},{operation_class:'SKILL_LIST_READ'}]};
+  assert.deepEqual(overviewJumpReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{view:'lora'},{before:'chat'},{active:'other'},{visible:false},{clicked:false},{controls:[control,control]},{controls:[{...control,panel:'chat'}]},{controls:[{...control,disabled:true}]},{traffic:null},{traffic:[{}]}])assert.equal(overviewJumpReceipt({...valid,...delta}).passed,false);
+ }
+});
+test('consultation selects require actual changed and restored values with output and commands untouched',()=>{
+ for(const [id,before,changed] of [['multiN','4','6'],['multiTeacher','true','false']]){
+  const control={id,panel:'multi',tag:'SELECT',disabled:false};
+  const valid={controls:[control],id,focused:true,before,changed,restored:before,unchangedOutput:true,traffic:[]};
+  assert.deepEqual(consultationOptionReceipt(valid),{control,commandRisk:0,passed:true});
+  for(const delta of [{id:'rmStatus'},{focused:false},{changed:before},{changed:'invalid'},{restored:changed},{unchangedOutput:false},{controls:[control,control]},{controls:[{...control,tag:'INPUT'}]},{controls:[{...control,disabled:true}]},{traffic:null},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{}]}])assert.equal(consultationOptionReceipt({...valid,...delta}).passed,false);
+ }
+});

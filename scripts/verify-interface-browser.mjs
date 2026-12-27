@@ -6,7 +6,7 @@ import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import worker from '../src/visual-final-entry.js';
-import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt } from './ui-browser-checks.mjs';
+import { navigateAuditDocument, classifyNavigationRequest, directNavigationReceipt, fidesLocalReceipt, localControlReceipt, draftEditReceipt, learningDisclosureReceipt, observePointerDocument, professorDocumentLinkReceipt, delegatedSelectionReceipt, overviewJumpReceipt, consultationOptionReceipt } from './ui-browser-checks.mjs';
 
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
@@ -93,7 +93,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -479,7 +479,28 @@ try{
     const evidence=JSON.stringify({before,mode,clicked,observed,commandRisk:receipt.commandRisk});
     record(path,'tab:'+id,'real browser pointer click','Exact active tab, visible matching panel, no command-risk request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(receipt.control,receipt.passed,'Local tab selection only; no consultation or job executed',evidence);
-    if(mode==='meeting')await checkDraft('multiInput','#multiOut',null,true);
+    if(mode==='meeting'){
+     await checkDraft('multiInput','#multiOut',null,true);
+     // Closed select + actual key presses: change and restore local options.
+     // No click on the consultation action, no inferred provider capability.
+     for(const id of ['multiN','multiTeacher']){
+      const selector='#'+id;
+      const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return {value:e.value,index:e.selectedIndex,count:e.options.length,output:document.querySelector('#multiOut').textContent}})()`);
+      const start=navigationTraffic.length;
+      const focused=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e?.getClientRects().length||e.disabled)return false;e.focus();return document.activeElement===e})()`);
+      const forward=initial.index+1<initial.count;
+      const key=async(next)=>{const k=next?'ArrowDown':'ArrowUp',code=next?40:38;await send('Input.dispatchKeyEvent',{type:'keyDown',key:k,code:k,windowsVirtualKeyCode:code});await send('Input.dispatchKeyEvent',{type:'keyUp',key:k,code:k,windowsVirtualKeyCode:code});};
+      if(focused)await key(forward);
+      const changed=await evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
+      if(focused&&changed!==initial.value)await key(!forward);
+      await pause(100);
+      const final=await evaluate(`(()=>({value:document.querySelector(${JSON.stringify(selector)}).value,output:document.querySelector('#multiOut').textContent}))()`);
+      const receipt=consultationOptionReceipt({controls:snapshot.controls,id,focused,before:initial.value,changed,restored:final.value,unchangedOutput:final.output===initial.output,traffic:navigationTraffic.slice(start)});
+      const evidence=JSON.stringify({focused,before:initial.value,changed,restored:final.value,unchangedOutput:final.output===initial.output,commandRisk:receipt.commandRisk});
+      record(path,'consultation-option:'+id,'real keyboard selection and restore','Selection changed/restored with output untouched and no consultation',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+      linkLocalReceipt(receipt.control,receipt.passed,'Local option selection only; no model/Teacher invoked',evidence);
+     }
+    }
     else{
      await checkDraft('workGoal','#workOut',null,true);
      const blank=await evaluate("document.querySelector('#workGoal').value.trim()===''");
@@ -509,6 +530,20 @@ try{
     // traffic leaves the inventory row BLOCKED; visibility alone is not
     // proof of a read-only local interaction or a durable service result.
     linkLocalReceipt(receipt.control,receipt.passed,'Local direct navigation only; no command-risk request observed',JSON.stringify(evidence));
+   }
+   // Each overview shortcut is a distinct inventory control. Start from
+   // the actual overview, click the shortcut itself, and observe its panel.
+   for(const view of ['chat','roadmap','diagnostics']){
+    const home=await pointerClick('#nav button[data-view="overview"]');
+    const before=await evaluate("document.querySelector('.view.active')?.dataset.panel");
+    const start=navigationTraffic.length;
+    const clicked=home&&before==='overview'&&await pointerClick('[data-panel="overview"] button[data-jump="'+view+'"]');
+    await pause(150);
+    const result=await evaluate(`(()=>{const el=document.querySelector('.view.active');return {active:el?.dataset.panel,visible:!!el?.getClientRects().length}})()`);
+    const receipt=overviewJumpReceipt({controls:snapshot.controls,view,before,clicked,...result,traffic:navigationTraffic.slice(start)});
+    const evidence=JSON.stringify({before,clicked,...result,commandRisk:receipt.commandRisk});
+    record(path,'overview-jump:'+view,'real pointer click from overview','Requested visible panel; no diagnosis, consultation or command submitted',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(receipt.control,receipt.passed,'Local shortcut navigation only',evidence);
    }
    // Exercise actual secondary navigation controls rather than treating an
    // inventory entry as a failed or untested live operation.
