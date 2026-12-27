@@ -42,6 +42,8 @@ on:
       - 'tests/test_mimo_local_review.py'
       - 'scripts/build-mimo-snapshot-inventory.py'
       - 'tests/test_mimo_snapshot_inventory.py'
+      - 'scripts/merge-mimo-local-adapter.py'
+      - 'tests/test_mimo_local_merge.py'
       - 'scripts/mimo_local_benchmark.py'
       - 'scripts/verify-mimo-local-artifacts.py'
       - 'tests/test_qwen_kaggle_output_layout.py'
@@ -94,6 +96,8 @@ on:
       - 'tests/test_mimo_local_review.py'
       - 'scripts/build-mimo-snapshot-inventory.py'
       - 'tests/test_mimo_snapshot_inventory.py'
+      - 'scripts/merge-mimo-local-adapter.py'
+      - 'tests/test_mimo_local_merge.py'
       - 'scripts/mimo_local_benchmark.py'
       - 'scripts/verify-mimo-local-artifacts.py'
       - 'tests/test_qwen_kaggle_output_layout.py'
@@ -141,7 +145,7 @@ jobs:
         run: npm run check
 
       - name: Python trainer syntax
-        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py tests/test_mimo_local_artifacts.py scripts/verify-mimo-local-artifacts.py scripts/mimo_local_benchmark.py scripts/run-local-lora-impact.py tests/test_mimo_local_benchmark.py scripts/review-mimo-local-benchmark.py tests/test_mimo_local_review.py scripts/build-mimo-snapshot-inventory.py tests/test_mimo_snapshot_inventory.py
+        run: python -m py_compile scripts/train-mel-lora.py scripts/train-qwen3-lora.py tests/test_qwen3_training.py tests/test_qwen_gpu_evidence.py scripts/verify-qwen-gpu-artifacts.py tests/test_mimo_local_artifacts.py scripts/verify-mimo-local-artifacts.py scripts/mimo_local_benchmark.py scripts/run-local-lora-impact.py tests/test_mimo_local_benchmark.py scripts/review-mimo-local-benchmark.py tests/test_mimo_local_review.py scripts/build-mimo-snapshot-inventory.py tests/test_mimo_snapshot_inventory.py scripts/merge-mimo-local-adapter.py tests/test_mimo_local_merge.py
 
       - name: Qwen3 offline evidence contract (no GPU, no model download)
         run: python -m unittest discover -s tests -p 'test_qwen3_training.py' -v
@@ -172,6 +176,12 @@ jobs:
 
       - name: MiMo pinned source Git inventory (offline; no weights or GPU)
         run: python -m unittest discover -s tests -p 'test_mimo_snapshot_inventory.py' -v
+
+      - name: MiMo CPU merge math dependency (CI only; pinned binary)
+        run: python -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.3.5
+
+      - name: MiMo local candidate merge (CPU synthetic weights; no activation)
+        run: python -m unittest discover -s tests -p 'test_mimo_local_merge.py' -v
 
       - name: Qwen3 Kaggle output layout (offline)
         run: python -m unittest discover -s tests -p 'test_qwen_kaggle_output_layout.py' -v
