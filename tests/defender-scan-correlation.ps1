@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Source).Path,[ref]$tokens,[ref]$errors)
 if ($errors.Count -ne 0) { throw ('DEFENDER_PARSE_FAILED ' + ($errors -join ';')) }
-foreach ($name in @('Get-EventDataMap','Test-ExcludedPath','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
+foreach ($name in @('Get-FileInventory','Assert-ArchiveMatchesStage','Get-EventDataMap','Test-ExcludedPath','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
     $function = $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false)
     if (@($function).Count -ne 1) { throw "DEFENDER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($function[0].Extent.Text))
@@ -88,5 +88,49 @@ Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\a') $suffix) -ceq (
 Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\mel-defender-review-other') $suffix) -ceq ('C:\mel-defender-review-' + $suffix)) 'nonintersecting sibling allowed'
 Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\') $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
 Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\*') $suffix } 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION'
-if ($script:passCount -ne 20) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
+# Exercise real ZIP and filesystem bytes, not a Defender provider fixture.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function New-TestZip([string]$Path,[string[]]$Names,[string[]]$Contents) {
+    $z = [IO.Compression.ZipFile]::Open($Path,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        for ($i=0; $i -lt $Names.Count; $i++) {
+            $stream = $z.CreateEntry($Names[$i]).Open()
+            try {
+                $bytes = [Text.Encoding]::UTF8.GetBytes($Contents[$i])
+                $stream.Write($bytes,0,$bytes.Length)
+            } finally { $stream.Dispose() }
+        }
+    } finally { $z.Dispose() }
+}
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('mel-defender-bind-' + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path $fixtureRoot 'stage'
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+try {
+    [IO.File]::WriteAllText((Join-Path $stage 'MEL-Companion.exe'),'abc',[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $stage 'release-manifest.json'),'{}',[Text.UTF8Encoding]::new($false))
+    $inventory = Get-FileInventory $stage
+    $p = Join-Path $fixtureRoot 'match.zip'
+    New-TestZip $p @('release-manifest.json','MEL-Companion.exe') @('{}','abc')
+    Assert-ArchiveMatchesStage $p $inventory
+    Check $true 'exact stage and ZIP bytes match independent of entry order'
+    $p = Join-Path $fixtureRoot 'changed.zip'
+    New-TestZip $p @('release-manifest.json','MEL-Companion.exe') @('{}','xyz')
+    Expect-Failure { Assert-ArchiveMatchesStage $p $inventory } 'WINDOWS_DEFENDER_ARCHIVE_STAGE_HASH_MISMATCH'
+    $p = Join-Path $fixtureRoot 'extra.zip'
+    New-TestZip $p @('release-manifest.json','MEL-Companion.exe','extra.ps1') @('{}','abc','x')
+    Expect-Failure { Assert-ArchiveMatchesStage $p $inventory } 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+    $p = Join-Path $fixtureRoot 'case.zip'
+    New-TestZip $p @('release-manifest.json','mel-companion.exe') @('{}','abc')
+    Expect-Failure { Assert-ArchiveMatchesStage $p $inventory } 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+    $p = Join-Path $fixtureRoot 'duplicate.zip'
+    New-TestZip $p @('MEL-Companion.exe','MEL-Companion.exe') @('abc','abc')
+    Expect-Failure { Assert-ArchiveMatchesStage $p $inventory } 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+    $p = Join-Path $fixtureRoot 'nested.zip'
+    New-TestZip $p @('release-manifest.json','sub/MEL-Companion.exe') @('{}','abc')
+    Expect-Failure { Assert-ArchiveMatchesStage $p $inventory } 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+    New-Item -ItemType Directory -Path (Join-Path $stage 'unexpected-directory') | Out-Null
+    Expect-Failure { Get-FileInventory $stage } 'WINDOWS_DEFENDER_STAGE_NONREGULAR_ENTRY'
+} finally { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+if ($script:passCount -ne 27) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
 Write-Output "DEFENDER_CORRELATION_TESTS_PASS=$script:passCount"

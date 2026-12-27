@@ -30,6 +30,18 @@ Le prévol retourne `TRAINING_PLAN_VALIDATED_UNTRAINED`; il ne crée ni adaptate
 5. Mesurer les benchmarks métier MEL contre la même base et un holdout indépendant. Qualifier la conversion/merge et le runtime candidat Ollama sous un tag distinct à provenance exacte (la compatibilité d'un adaptateur PEFT MiMo avec l'API ADAPTER n'est pas établie). Aucune activation automatique ; préserver base, arrêt, consentements, mécanisme de retour et politique zéro surcoût.
 6. Raccorder le dispatch Companion, le registre LearningEngine et l'UI LoRA existante au reçu local vérifié. Réconcilier la chaîne legacy sans effacer son historique. Aucun lancement de MAX3 ni laboratoire, aucune fusion/deploy.
 
+## Prévol GPU NF4 autonome, sans poids ni entraînement
+
+Sur un hôte **isolé, exclusif, autorisé**, possédant déjà PyTorch ROCm/CUDA, bitsandbytes, PEFT, Accelerate et Transformers Qwen3.5 revus, lancer :
+
+```text
+python scripts/train-qwen3-lora.py --model-profile mimo --mimo-gpu-preflight-only --mimo-gpu-consent ISOLATED_LOCAL_GPU_NF4_PROBE
+```
+
+Le probe refuse le partage/multi-GPU, la VRAM libre inférieure à 10 Gio et l'absence de BF16 (profil standard). Le profil expérimental T4 explicite `--mimo-compute-profile t4-fp16-experimental` reste limité à la vraie T4 isolée, sans qualifier BF16. Il quantifie une couche synthétique 64×64 à deux échelles en NF4 double quantification, vérifie le placement GPU, les valeurs et la finitude du forward et du gradient d'entrée, puis synchronise le GPU. Pas d'optimiseur, de poids MiMo, de corpus, de sortie candidate ou de téléchargement. Les mêmes contrôles sont obligatoires avant chargement du modèle dans le trainer et le benchmark NF4, et les observations sont exigées dans le reçu futur. La commande refuse un mélange avec les arguments d'entraînement et exige le consentement dédié. Elle n'établit ni l'exclusivité physique, ni une attestation indépendante de l'hôte.
+
+`MIMO_NF4_KERNELS_OBSERVED_UNATTESTED` signifie seulement que les noyaux minuscules ont répondu comme attendu ; `gpu_qualified`, `physical_training_verified` et `activated` demeurent false. Les tests CPU couvrent les refus, pas l'exécution réelle des noyaux. Le snapshot complet, l'inférence et le pilote restent obligatoires. Ne pas diminuer le plancher VRAM pour obtenir artificiellement un résultat positif, ne pas lancer sur le poste du propriétaire sans autorisation, ne pas activer un service distant payant.
+
 ## Vérification du snapshot local avant chargement
 
 Un vrai entraînement MiMo exige maintenant un inventaire **indépendamment revu** et son SHA-256 attendu, obtenus séparément du cache candidat. L'inventaire utilise le schéma `mel-mimo-snapshot-manifest/v1`, avec `source_model`, `source_revision` épinglés ci-dessus et `files` (une entrée par fichier : `path` POSIX relatif, `size` en octets, `sha256` préfixé). Inclure tous les fichiers réellement présents, y compris config, tokenizer, template de chat et index/shards safetensors. Ne jamais fabriquer le manifeste de confiance en hachant uniquement le cache qui doit être contrôlé.

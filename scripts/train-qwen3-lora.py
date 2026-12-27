@@ -285,6 +285,97 @@ def t4_gpu_preflight(torch):
             "fp16_kernel_observed": True}
 
 
+def mimo_compute_preflight(torch, profile):
+    """Observe a tiny NF4 forward/backward on one GPU, never load a model."""
+    if (not torch.cuda.is_available() or torch.cuda.device_count() != 1
+            or os.environ.get("WORLD_SIZE", "1") != "1"
+            or os.environ.get("LOCAL_RANK", "-1") not in {"-1", "0"}):
+        raise RuntimeError("MIMO_SINGLE_GPU_REQUIRED")
+    if profile == "t4-fp16-experimental":
+        observed = t4_gpu_preflight(torch)
+        dtype = torch.float16
+    elif profile == "bf16":
+        if not torch.cuda.is_bf16_supported():
+            raise RuntimeError("MIMO_BFLOAT16_GPU_REQUIRED")
+        free, total = torch.cuda.mem_get_info(0)
+        if free < 10 * 1024**3:
+            raise RuntimeError("MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
+        observed = {"gpu_name": torch.cuda.get_device_name(0),
+                    "free_gpu_bytes": free, "total_gpu_bytes": total,
+                    "bf16_supported": True}
+        dtype = torch.bfloat16
+    else:
+        raise RuntimeError("MIMO_UNKNOWN_COMPUTE_PROFILE")
+    try:
+        import bitsandbytes as bnb
+    except ImportError as exc:
+        raise RuntimeError("MIMO_NF4_DEPENDENCY_REQUIRED") from exc
+    # A deterministic 64x64 synthetic layer with two distinct scales.
+    # No model weights, optimizer, external data, or model download.
+    try:
+        layer = bnb.nn.Linear4bit(64, 64, bias=False, compute_dtype=dtype,
+                                  compress_statistics=True, quant_type="nf4")
+        with torch.no_grad():
+            layer.weight[:32].fill_(0.5)
+            layer.weight[32:].fill_(1.0)
+        layer = layer.to("cuda:0")
+        state = layer.weight.quant_state
+        if (layer.weight.device.type != "cuda" or layer.weight.device.index != 0
+                or state is None or state.quant_type != "nf4" or not state.nested
+                or layer.weight.requires_grad):
+            raise RuntimeError("MIMO_NF4_QUANTIZATION_UNVERIFIED")
+        x = torch.ones((2, 64), device="cuda:0", dtype=dtype, requires_grad=True)
+        y = layer(x)
+        expected = torch.cat((torch.full((2, 32), 32.0, device="cuda:0", dtype=dtype),
+                              torch.full((2, 32), 64.0, device="cuda:0", dtype=dtype)), dim=1)
+        if (y.device != x.device or y.dtype != dtype or not torch.isfinite(y).all().item()
+                or not torch.allclose(y, expected, rtol=0.03, atol=0.25)):
+            raise RuntimeError("MIMO_NF4_FORWARD_FAILED")
+        y.sum().backward()
+        torch.cuda.synchronize()
+        if (x.grad is None or x.grad.device != x.device or not torch.isfinite(x.grad).all().item()
+                or not torch.allclose(x.grad, torch.full_like(x, 48.0), rtol=0.03, atol=0.25)):
+            raise RuntimeError("MIMO_NF4_BACKWARD_FAILED")
+    except Exception as exc:
+        if isinstance(exc, RuntimeError) and str(exc).startswith("MIMO_NF4_"):
+            raise
+        raise RuntimeError("MIMO_NF4_KERNEL_EXECUTION_FAILED") from exc
+    return {**observed, "backend": "rocm" if torch.version.hip else "cuda",
+            "torch_version": str(torch.__version__), "bitsandbytes_version": str(bnb.__version__),
+            "nf4_double_quant_observed": True, "nf4_forward_observed": True,
+            "nf4_backward_observed": True}
+
+
+def standalone_mimo_gpu_probe(args):
+    if (args.model_profile != "mimo" or args.dry_run
+            or args.mimo_gpu_consent != "ISOLATED_LOCAL_GPU_NF4_PROBE"
+            or any((args.dataset, args.manifest, args.output, args.eval_dataset,
+                    args.mimo_snapshot_manifest, args.mimo_snapshot_manifest_sha256,
+                    args.mimo_local_snapshot))):
+        raise ValueError("MIMO_GPU_PROBE_SCOPE_OR_CONSENT_REQUIRED")
+    # No implicit download; imports are only of installed local dependencies.
+    os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+                       "HF_DATASETS_OFFLINE": "1"})
+    try:
+        import torch
+        import peft
+        import accelerate
+        import transformers
+        from transformers import Qwen3_5ForConditionalGeneration
+    except ImportError as exc:
+        raise RuntimeError("MIMO_GPU_PROBE_DEPENDENCIES_MISSING") from exc
+    probe = mimo_compute_preflight(torch, args.mimo_compute_profile)
+    result = {"status": "MIMO_NF4_KERNELS_OBSERVED_UNATTESTED",
+              "trainer_sha256": sha256(Path(__file__)),
+              "compute_profile": args.mimo_compute_profile, "gpu_preflight": probe,
+              "peft_version": str(peft.__version__), "accelerate_version": str(accelerate.__version__),
+              "transformers_version": str(transformers.__version__),
+              "model_loaded": False, "training_performed": False,
+              "gpu_qualified": False, "physical_training_verified": False, "activated": False}
+    print(json.dumps(result, sort_keys=True))
+    return result
+
+
 def trainable_fingerprint(model, torch, *, t4=True):
     """Fingerprint actual finite FP32 LoRA tensors, not global_step alone."""
     prefix = "MIMO_T4" if t4 else "MIMO"
@@ -330,9 +421,11 @@ def parse_args(argv=None):
     ap.add_argument("--mimo-snapshot-manifest", help="Independent exact inventory of local checkpoint files")
     ap.add_argument("--mimo-snapshot-manifest-sha256", help="Expected independent manifest SHA-256")
     ap.add_argument("--mimo-local-snapshot", help="Explicit local snapshot; --dry-run verifies bytes if provided")
-    ap.add_argument("--dataset", required=True)
-    ap.add_argument("--manifest", required=True, help="Reviewed source manifest with dataset_sha256")
-    ap.add_argument("--output", required=True)
+    ap.add_argument("--dataset")
+    ap.add_argument("--manifest", help="Reviewed source manifest with dataset_sha256")
+    ap.add_argument("--output")
+    ap.add_argument("--mimo-gpu-preflight-only", action="store_true", help="Synthetic NF4 GPU kernel probe; no model or training")
+    ap.add_argument("--mimo-gpu-consent", help="Explicit consent for isolated GPU probe only")
     ap.add_argument("--dry-run", action="store_true", help="Validate only, no model download or GPU")
     ap.add_argument("--max-steps", type=int, default=50)
     ap.add_argument("--max-length", type=int, default=512)
@@ -340,11 +433,16 @@ def parse_args(argv=None):
     ap.add_argument("--alpha", type=int, default=32)
     ap.add_argument("--learning-rate", type=float, default=2e-4)
     ap.add_argument("--seed", type=int, default=42)
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if not args.mimo_gpu_preflight_only and (not all((args.dataset, args.manifest, args.output)) or args.mimo_gpu_consent):
+        ap.error("training/dry-run requires --dataset, --manifest, --output and no standalone GPU consent")
+    return args
 
 
 def run(argv=None):
     args = parse_args(argv)
+    if args.mimo_gpu_preflight_only:
+        return standalone_mimo_gpu_probe(args)
     t4 = validate_t4_experiment(args)
     dataset = Path(args.dataset).resolve()
     source_manifest = Path(args.manifest).resolve()
@@ -459,19 +557,7 @@ def run(argv=None):
             from huggingface_hub import snapshot_download
         except ImportError as exc:
             raise RuntimeError("MIMO_QWEN35_DEPENDENCIES_REQUIRED") from exc
-        if t4:
-            plan["gpu_preflight"] = t4_gpu_preflight(torch)
-        elif not torch.cuda.is_bf16_supported():
-            raise RuntimeError("MIMO_BFLOAT16_GPU_REQUIRED")
-        # No download, cloud dispatch, CPU offload or implicit model substitution.
-        # This conservative memory floor is a precheck, not proof of feasibility.
-        free, total = torch.cuda.mem_get_info(0)
-        if free < 10 * 1024**3:
-            raise RuntimeError("MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
-        if not t4:
-            plan["gpu_preflight"] = {"gpu_name": torch.cuda.get_device_name(0),
-                                     "free_gpu_bytes": free, "total_gpu_bytes": total,
-                                     "bf16_supported": True}
+        plan["gpu_preflight"] = mimo_compute_preflight(torch, args.mimo_compute_profile)
         try:
             snapshot = (Path(args.mimo_local_snapshot) if args.mimo_local_snapshot
                         else Path(snapshot_download(repo_id=MIMO_MODEL, revision=MIMO_REVISION,

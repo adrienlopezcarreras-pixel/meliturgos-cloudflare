@@ -86,15 +86,71 @@ function Update-DefenderSignatures {
 
 function Get-FileInventory([string]$Root) {
     $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
-    $files = @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -Force | Sort-Object FullName)
+    # Release archives are flat. Do not follow junctions, symbolic links or
+    # alternate stage trees when recording the files that will be scanned.
+    $rootItem = Get-Item -LiteralPath $rootPath -Force
+    if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'WINDOWS_DEFENDER_STAGE_REPARSE_POINT'
+    }
+    $files = @(Get-ChildItem -LiteralPath $rootPath -Force | Sort-Object FullName)
     if ($files.Count -eq 0) { throw 'WINDOWS_DEFENDER_EMPTY_RELEASE_STAGE' }
+    if ($files.Count -gt 256) { throw 'WINDOWS_DEFENDER_STAGE_INVENTORY_LIMIT' }
+    $total = [int64]0
+    foreach ($file in $files) {
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'WINDOWS_DEFENDER_STAGE_NONREGULAR_ENTRY'
+        }
+        if ($file.Name -cnotmatch '^[A-Za-z0-9_.-]+$' -or
+            $file.Name.Length -gt 128 -or $file.Name.EndsWith('.')) {
+            throw 'WINDOWS_DEFENDER_STAGE_INVALID_NAME'
+        }
+        $total += $file.Length
+        if ($file.Length -gt 64MB -or $total -gt 256MB) { throw 'WINDOWS_DEFENDER_STAGE_INVENTORY_LIMIT' }
+    }
     @($files | ForEach-Object {
         [pscustomobject]@{
-            name = $_.FullName.Substring($rootPath.Length).TrimStart('\')
+            name = $_.Name
             length = [int64]$_.Length
             sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     })
+}
+
+# The signer's status is read from the extracted stage. Before claiming that it
+# belongs to the archive, require identical names, sizes and hashes for every
+# entry, including release-manifest.json. Never extract untrusted ZIP members.
+function Assert-ArchiveMatchesStage([string]$Archive, [object[]]$Inventory) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    if ($Inventory.Count -lt 1 -or $Inventory.Count -gt 256) { throw 'WINDOWS_DEFENDER_STAGE_INVENTORY_LIMIT' }
+    foreach ($file in $Inventory) {
+        if ($expected.ContainsKey($file.name)) { throw 'WINDOWS_DEFENDER_STAGE_DUPLICATE_ENTRY' }
+        $expected.Add($file.name,$file)
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        if ($zip.Entries.Count -ne $expected.Count) { throw 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH' }
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $total = [int64]0
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName
+            if ($name -cnotmatch '^[A-Za-z0-9_.-]+$' -or $name.Length -gt 128 -or
+                $name.EndsWith('.') -or !$seen.Add($name) -or !$expected.ContainsKey($name)) {
+                throw 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+            }
+            $file = $expected[$name]
+            if ($file.name -cne $name -or $entry.Length -ne $file.length) {
+                throw 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_MISMATCH'
+            }
+            $total += $entry.Length
+            if ($entry.Length -gt 64MB -or $total -gt 256MB) { throw 'WINDOWS_DEFENDER_ARCHIVE_INVENTORY_LIMIT' }
+            $stream = $entry.Open()
+            try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() }
+            finally { $stream.Dispose() }
+            if ($hash -cne $file.sha256) { throw 'WINDOWS_DEFENDER_ARCHIVE_STAGE_HASH_MISMATCH' }
+        }
+    } finally { $zip.Dispose() }
 }
 
 function Get-EventDataMap($Event) {
@@ -259,6 +315,7 @@ $stageInventoryBefore = Get-FileInventory $stage
 $archiveHashBefore = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 $archiveBytes = [int64](Get-Item -LiteralPath $archive).Length
 if ($archiveBytes -le 0) { throw 'WINDOWS_DEFENDER_ARCHIVE_EMPTY' }
+Assert-ArchiveMatchesStage $archive $stageInventoryBefore
 
 $preference = Get-MpPreference -ErrorAction Stop
 $excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
@@ -319,6 +376,7 @@ $stageAfterJson = ConvertTo-Json -InputObject $stageInventoryAfter -Depth 4 -Com
 if ($stageBeforeJson -cne $stageAfterJson) { throw 'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN' }
 $archiveHashAfter = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($archiveHashAfter -cne $archiveHashBefore) { throw 'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN' }
+Assert-ArchiveMatchesStage $archive $stageInventoryAfter
 
 $authenticode = @()
 if ($RequireAuthenticode) {
@@ -339,6 +397,15 @@ if ($RequireAuthenticode) {
             thumbprint = $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
         }
     }
+}
+
+# The package and stage must still be identical to the scanned bytes after
+# signature inspection (no later file substitution may enter the receipt).
+$finalInventory = Get-FileInventory $stage
+$finalInventoryJson = ConvertTo-Json -InputObject $finalInventory -Depth 4 -Compress
+if ($finalInventoryJson -cne $stageBeforeJson) { throw 'WINDOWS_DEFENDER_STAGE_CHANGED_DURING_SCAN' }
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $archiveHashBefore) {
+    throw 'WINDOWS_DEFENDER_ARCHIVE_CHANGED_DURING_SCAN'
 }
 
 $evidence = [ordered]@{

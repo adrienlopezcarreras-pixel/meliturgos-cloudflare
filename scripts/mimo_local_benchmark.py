@@ -160,13 +160,8 @@ def real_generation(args,holdout,plan,train):
     require(torch.cuda.is_available() and torch.cuda.device_count()==1
             and os.environ.get("WORLD_SIZE","1")=="1"
             and os.environ.get("LOCAL_RANK","-1") in ("-1","0"),"MIMO_BENCHMARK_SINGLE_GPU_REQUIRED")
-    if plan["compute_profile"]=="t4-fp16-experimental":
-        train.t4_gpu_preflight(torch)
-        dtype=torch.float16
-    else:
-        require(torch.cuda.is_bf16_supported(),"MIMO_BENCHMARK_BF16_REQUIRED")
-        require(torch.cuda.mem_get_info(0)[0]>=10*1024**3,"MIMO_INSUFFICIENT_FREE_GPU_MEMORY")
-        dtype=torch.bfloat16
+    train.mimo_compute_preflight(torch,plan["compute_profile"])
+    dtype=torch.float16 if plan["compute_profile"]=="t4-fp16-experimental" else torch.bfloat16
     tokenizer=AutoTokenizer.from_pretrained(args.base_model_path,local_files_only=True,trust_remote_code=False)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token=tokenizer.eos_token
