@@ -184,3 +184,33 @@ test('owner intent rechecks the full snapshot, never reverses intent, and a stop
   assert.equal(calls.length,3);
   assert.equal(calls[2][1],'/api/gen2/autonomy/pause');
 });
+
+test('full-state reader never authorizes a fallback and displays the loss of both reads explicitly',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const a=source.indexOf('let autonomyRefreshFlight=null;'),b=source.indexOf('function autonomyCycleFeedback(',a);
+  assert.ok(a>=0&&b>a);
+  const note={textContent:'',dataset:{}},rendered=[],read=[];
+  let response=async()=>{throw Error('network unavailable')};
+  const load=runInNewContext(source.slice(a,b)+'\n({loadAutonomy,reloadAutonomyAfterAction})',{
+    qs:()=>note,refreshPcMode:()=>{},jfetch:async(url)=>{read.push(url);return response(url)},
+    renderAutonomy:data=>rendered.push(data),autonomyReasonText:x=>x,
+    runtimeConfigurationText:()=> 'configuration',showCoreMessages:()=>{},melSyncMaxActivity:()=>{},
+    autonomyRuntimeConfiguration:null,
+  });
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.deepEqual(read,['/api/gen2/autonomy/state','/api/gen2/autonomy/control']);
+  assert.equal(note.dataset.observation,'unavailable');
+  assert.equal(note.textContent,'État autonomie indisponible : aucune lecture confirmée.');
+  response=async url=>url.endsWith('/state')?{ok:false,control:{paused:false,max_autonomy:true}}:{ok:true,paused:false,max_autonomy:true};
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.equal(note.dataset.observation,'partial');
+  assert.equal(rendered.at(-1).ok,false);
+  assert.match(note.textContent,/démarrage non autorisé/);
+  response=async url=>url.endsWith('/state')?{ok:true,control:{paused:false}}:{ok:true,control:{paused:false,max_autonomy:true}};
+  assert.equal(await load.reloadAutonomyAfterAction(),null);
+  assert.equal(note.dataset.observation,'unavailable');
+  const full={ok:true,control:{paused:false,max_autonomy:false},runtime_configuration:{}};
+  response=async()=>full;
+  assert.equal(await load.reloadAutonomyAfterAction(),full);
+  assert.equal(note.dataset.observation,'confirmed');
+});

@@ -1601,6 +1601,7 @@ async function loadAutonomy(){
   try{
     const d=await jfetch('/api/gen2/autonomy/state');
     if(!current())return null;
+    if(d?.ok!==true||typeof d?.control?.paused!=='boolean'||typeof d?.control?.max_autonomy!=='boolean')throw Error('AUTONOMY_STATE_UNCONFIRMED');
     showCoreMessages(d?.core_messages,d?.core_observed_at);
     if(typeof melUpdateRepairStatus==='function')melUpdateRepairStatus(d?.supervision?.followup);
     renderAutonomy(d);
@@ -1618,18 +1619,27 @@ async function loadAutonomy(){
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).map(autonomyReasonText).join(' · ')
             :'Boucle prête · candidate uniquement · production verrouillée.');
     qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
+    qs('#autonomyNote').dataset.observation='confirmed';
     return d;
   }catch(e){
     if(!current())return null;
     autonomyRuntimeConfiguration=null;renderAutonomy({ok:false});
+    const note=qs('#autonomyNote');
+    note.dataset.observation='pending';
+    note.textContent='État autonomie indisponible : vérification secondaire en cours.';
     try{
       const d=await jfetch('/api/gen2/autonomy/control',{cache:'no-store'});
       if(!current())return null;
+      if(d?.ok!==true||typeof d.paused!=='boolean')throw Error('AUTONOMY_CONTROL_UNCONFIRMED');
       renderAutonomy({control:d,ok:false});
-      qs('#autonomyNote').textContent=runtimeConfigurationText(null)+' · Tableau complet indisponible.';return d;
+      note.dataset.observation='partial';
+      note.textContent='État autonomie indisponible : lecture partielle uniquement, démarrage non autorisé.';
+      // A public control read is never a full authenticated launch snapshot.
+      return null;
     }catch{
       if(!current())return null;
-      if(current())qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;
+      note.dataset.observation='unavailable';
+      note.textContent='État autonomie indisponible : aucune lecture confirmée.';
       return null;
     }
   }finally{if(current())autonomyRefreshFlight=null}

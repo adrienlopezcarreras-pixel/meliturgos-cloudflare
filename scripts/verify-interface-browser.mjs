@@ -34,6 +34,12 @@ try{
    const bytes=[];for await(const chunk of req)bytes.push(chunk);
    const body=Buffer.concat(bytes),url='http://127.0.0.1:'+server.address().port+req.url;
    traffic.operation_class=classifyNavigationRequest(req.method,req.url,body);
+   // In the local audit alone, exercise a real HTTP read failure at the
+   // isolated server boundary. Never simulate a successful provider/state.
+   if(refuseAutonomyReads&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(path)){
+    refusedAutonomyReads.add(path);requests.push({...traffic,status:503});
+    res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
+   }
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
@@ -67,7 +73,7 @@ try{
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
  let serial=0;const pending=new Map();
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(refuseAutonomyReads&&u.hostname==='127.0.0.1'&&m.params.request.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(u.pathname)){refusedAutonomyReads.add(u.pathname);send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.hostname==='127.0.0.1')send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -205,7 +211,7 @@ try{
   }
 
   if(path==='/professor'){
-   // Exercise real transport failure, not a successful synthetic provider.
+   // Exercise two real local HTTP 503 responses, not a successful synthetic provider.
    // Observe controls without clicking any operational command.
    refuseAutonomyReads=true;
    const guardStart=navigationTraffic.length;
@@ -214,7 +220,7 @@ try{
     await navigateAuditDocument({send,evaluate,pause});
     for(let n=0;n<100;n++){
      guard=await evaluate(`(()=>({unknown:document.querySelector('#autonomyBadge')?.textContent==='NON CONFIRMÉ',
-       note:document.querySelector('#autonomyNote')?.textContent?.startsWith('État autonomie indisponible'),
+       note:document.querySelector('#autonomyNote')?.dataset.observation==='unavailable'&&document.querySelector('#autonomyNote')?.textContent==='État autonomie indisponible : aucune lecture confirmée.',
        starts:['melFullCycle','mobileStartCycle'].every(id=>document.getElementById(id)?.disabled===true),
        stops:['melFullStop','mobilePauseAutonomy'].every(id=>document.getElementById(id)?.textContent==='Mettre MEL en pause'&&document.getElementById(id)?.disabled===false)
      }))()`);
@@ -223,7 +229,7 @@ try{
     }
     const commands=navigationTraffic.slice(guardStart).filter(r=>r.method==='POST'&&r.path.startsWith('/api/gen2/autonomy/')).length;
     const passed=guard?.unknown&&guard.note&&guard.starts&&guard.stops&&refusedAutonomyReads.size===2&&commands===0;
-    record(path,'autonomy:unknown-read-guard','real browser transport failure, inspect only','Both reads refused, starts disabled, explicit stop retained, no operational request',JSON.stringify({guard,refused:[...refusedAutonomyReads],commands}),passed?'PASS':'FAIL','browser-results.json');
+    record(path,'autonomy:unknown-read-guard','real browser local HTTP 503 failures, inspect only','Both reads refused, starts disabled, explicit stop retained, no operational request',JSON.stringify({guard,refused:[...refusedAutonomyReads],commands}),passed?'PASS':'FAIL','browser-results.json');
    }finally{
     refuseAutonomyReads=false;
     await navigateAuditDocument({send,evaluate,pause});
