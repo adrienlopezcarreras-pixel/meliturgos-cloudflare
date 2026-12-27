@@ -1,8 +1,8 @@
 {
   "schema": "mel-mimo-business-supplement/v1",
   "status": "DRAFT_PENDING_INDEPENDENT_REVIEW",
-  "dataset_sha256": "sha256:47a95e1c7ee3c0dede69c63610f514d4f11b2aa259cfbb314e822ad9997cc95e",
-  "examples": 24,
+  "dataset_sha256": "sha256:9c22d156fbe8db32a22bb07c0fcc2abaa961e3886eafd679f9ed628c3f7019eb",
+  "examples": 48,
   "source_snapshot": "aab7ea40cbf44b43073345de99658b17cc35933c",
   "sources": [
     {
@@ -31,6 +31,48 @@
       "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
       "path": "docs/INDEPENDENT_TEACHER_AND_LEGACY_QUALIFICATION.md",
       "git_blob": "d6a898a5a7e04f7a7e1a3df2e2815640d371d01e",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "oauth",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/companion-mcp-oauth-activation-runbook.md",
+      "git_blob": "cbeec98046603080396528ce1c83ffbc8a237137",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "release-recovery",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MAX_RELEASE_RECOVERY_20261021.md",
+      "git_blob": "e94fbf1b6a48cbbaf9d9b89c48c8eeef7e6dce9e",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "vault",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/COMPANION-RECOVERY-VAULT.md",
+      "git_blob": "823b1a107777b66d11018ae7f3336c9aed48bfb3",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "interface",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MEL_INTERFACE_CLEANUP.md",
+      "git_blob": "ff59b9da440c3a8f8b283b1f830ef42d626ece85",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "local-only",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/VIA-LOCAL-ONLY-TRANSITION.md",
+      "git_blob": "f72573979fda370155e66aa4128429e9835c9833",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "core",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MEL_CORE_CONVERSATION_RECOVERY_P0.md",
+      "git_blob": "c0c42a6056143e4ea4045ce455c0ebc78c699101",
       "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
     }
   ],
