@@ -2,7 +2,7 @@ import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,labWorkerInventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,labWorkerInventoryExactPaths,labMissionDraftExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 import {authenticatedProofPaths,authenticatedProofOrchestration} from '../scripts/ci/main-authenticated-proof-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
@@ -347,7 +347,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...max2MandateExactPaths,...max2InventoryExactPaths,...labWorkerInventoryExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...max2MandateExactPaths,...max2InventoryExactPaths,...labWorkerInventoryExactPaths,...labMissionDraftExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -865,5 +865,19 @@ test('offline MAX3 worker inventory triggers its exact installed Linux test, inc
   const mixed=select([path,'src/core/config.js']);
   assert.ok(mixed.tests.includes(labWorkerInventoryExactPaths[1]));
   assert.ok(mixed.syntax.includes(labWorkerInventoryExactPaths[0]));
+ }
+});
+
+
+test('offline MAX3 mission draft has its own Linux contract, also retained in mixed changes',()=>{
+ for(const path of labMissionDraftExactPaths){
+  assert.equal(selectCampaigns([path]).linux,true);
+  const p=select([path]);
+  assert.deepEqual(p.tests,[labMissionDraftExactPaths[1]]);
+  assert.deepEqual(p.syntax,[labMissionDraftExactPaths[0]]);
+  assert.equal(p.install,true);assert.equal(p.ignoreScripts,true);assert.equal(p.full,false);
+  const mixed=select([path,'src/core/config.js']);
+  assert.ok(mixed.tests.includes(labMissionDraftExactPaths[1]));
+  assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[0]));
  }
 });
