@@ -1,0 +1,64 @@
+import { receiptSha256 } from '../security/independent-signed-receipt.js';
+import { requestIndependentTeacherReview } from './independent-teacher-exchange.js';
+const ID=/^[A-Za-z0-9_-]{1,120}$/;
+const HEX=/^[a-f0-9]{64}$/;
+const AGE=30*60_000, MAX=96*1024;
+const enc=new TextEncoder();
+const fail=()=>{throw Object.assign(new Error('TEACHER_ASYNC_JOB_REQUEST_REFUSED'),{status:409});};
+
+// Only authenticated server-owned job IDs may reach these helpers. The
+// record is immutable; neither failed dispatch nor a completion failure
+// deletes it. A new review requires a fresh authorized job identity.
+function capture(env,job){
+  const db=env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB, service=env.MEL_INDEPENDENT_TEACHER_SERVICE,
+    signer=env.MEL_INDEPENDENT_TEACHER_KEY_SHA256, flag=env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED;
+  const jobId=job?.id, branch=job?.candidate_branch, target=job?.optional_context?.target_sha;
+  if(flag!=='true'||!db?.prepare||!service?.fetch||!HEX.test(signer||'')||!ID.test(jobId||'')||
+    typeof branch!=='string'||!branch.startsWith('candidate/')||typeof target!=='string'||! /^[a-f0-9]{40}$/.test(target))fail();
+  const guard=()=>{
+    if(env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB!==db||env.MEL_INDEPENDENT_TEACHER_SERVICE!==service||
+      env.MEL_INDEPENDENT_TEACHER_KEY_SHA256!==signer||env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED!==flag||
+      job.id!==jobId||job.candidate_branch!==branch||job.optional_context?.target_sha!==target)fail();
+  };
+  return {db,signer,jobId,branch,target,guard};
+}
+export function createIndependentTeacherAsyncJobStore({env={},job,now=()=>Date.now()}={}){
+  const {db,signer,jobId,branch,target,guard}=capture(env,job);
+  const check=(request,body)=>{
+    if(request?.candidate?.branch!==branch||request?.candidate?.sha!==target||request.target_sha!==target||
+      !ID.test(request.request_id||'')||typeof body!=='string'||enc.encode(body).length>MAX)fail();
+  };
+  return {
+    async persist({requestBody,requestSha256,signal}={}){
+      signal?.throwIfAborted();guard();
+      const request=JSON.parse(requestBody);check(request,requestBody);
+      const digest=await receiptSha256(enc.encode(requestBody));if(digest!==requestSha256)fail();
+      const created=now();if(!Number.isSafeInteger(created)||created<=0)fail();
+      signal?.throwIfAborted();guard();
+      const result=await db.prepare(`INSERT INTO independent_teacher_async_request
+        (job_id,request_id,target_sha,request_sha256,request_body,signer_key_sha256,created_at,expires_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .bind(jobId,request.request_id,target,digest,requestBody,signer,created,created+AGE).run();
+      signal?.throwIfAborted();guard();
+      return result?.success===true&&result.meta?.changes===1;
+    },
+    async load({signal}={}){
+      signal?.throwIfAborted();guard();
+      const row=await db.prepare('SELECT * FROM independent_teacher_async_request WHERE job_id=?').bind(jobId).first();
+      signal?.throwIfAborted();guard();
+      const current=now();
+      if(!row||row.job_id!==jobId||row.signer_key_sha256!==signer||row.target_sha!==target||
+        !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.expires_at)||row.created_at>current||
+        row.expires_at<=current||row.expires_at-row.created_at!==AGE)fail();
+      const request=JSON.parse(row.request_body);check(request,row.request_body);
+      if(request.request_id!==row.request_id||JSON.stringify(request)!==row.request_body||
+        await receiptSha256(enc.encode(row.request_body))!==row.request_sha256)fail();
+      signal?.throwIfAborted();guard();return request;
+    }
+  };
+}
+export async function continueIndependentTeacherQualification({env={},job,signal}={}){
+  const store=createIndependentTeacherAsyncJobStore({env,job});
+  const request=await store.load({signal});
+  return requestIndependentTeacherReview({env,request,phase:'complete',signal});
+}

@@ -4,6 +4,8 @@ import {generateKeyPairSync,createHash,sign as cryptoSign} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {createIndependentTeacherPrivateEndpoint} from '../src/teachers/independent-teacher-private-endpoint.js';
+import {continueIndependentTeacherQualification} from '../src/teachers/independent-teacher-async-store.js';
+import {requestIndependentTeacherReview} from '../src/teachers/independent-teacher-exchange.js';
 import {companionTeacherSigningTuple} from '../src/teachers/companion-teacher-review.js';
 import {qualifyIndependentTeacher} from '../src/teachers/independent-teacher-qualification.js';
 
@@ -11,17 +13,23 @@ const sha='a'.repeat(40), repository='fixture/teacher-review', branch='candidate
 const source='export const value = 42;\n', evidence='review fixture: exact pinned candidate';
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const blob=createHash('sha1').update('blob '+Buffer.byteLength(source)+'\0').update(source).digest('hex');
-function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,companion=false,relayHook}={}){
+function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,companion=false,relayHook,asyncMode=false}={}){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   db.exec(readFileSync(new URL('../scripts/sql/independent-teacher-review-ledger.sql',import.meta.url),'utf8'));
-  const d1={prepare(sql){return {bind(...args){return {async run(){return {success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}};}};}};}};
+  db.exec(readFileSync(new URL('../scripts/sql/independent-teacher-async-ledger.sql',import.meta.url),'utf8'));
+  const d1For=database=>({prepare(sql){return {bind(...args){return {async first(){return database.prepare(sql).get(...args)??null;},async run(){return {success:true,meta:{changes:Number(database.prepare(sql).run(...args).changes)}};}};}};}});
+  const d1=d1For(db);
+  const clientDb=new DatabaseSync(':memory:');t.after(()=>clientDb.close());
+  clientDb.exec(readFileSync(new URL('../scripts/sql/independent-teacher-async-client.sql',import.meta.url),'utf8'));
   const pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
   const jwk=pair.publicKey.export({format:'jwk'}),key=hash(JSON.stringify(['EC','P-256',jwk.x,jwk.y]));
   const common={MEL_GITHUB_REPOSITORY:repository,MEL_GITHUB_BRANCH:branch,
     MEL_INDEPENDENT_TEACHER_PUBLIC_JWK:JSON.stringify(jwk),MEL_INDEPENDENT_TEACHER_KEY_SHA256:key};
   const serviceEnv={...common,MEL_GITHUB_TOKEN:'separate-service-fixture-token',
     MEL_INDEPENDENT_TEACHER_SERVICE_ENABLED:'true',MEL_INDEPENDENT_TEACHER_REVIEW_DB:d1};
-  const stats={clientGit:0,serviceGit:0,auth:0,review:0,sign:0,relay:0};let original;
+  let epoch='first_epoch';
+  const stats={clientGit:0,serviceGit:0,auth:0,review:0,sign:0,relay:0,dispatch:0,complete:0};let original;
+  if(asyncMode)serviceEnv.MEL_COMPANION_TEACHER_ASYNC_ENABLED='true';
   if(companion){
     const relay=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
     const relayJwk=relay.publicKey.export({format:'jwk'});
@@ -31,11 +39,16 @@ function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,compan
       MEL_COMPANION_TEACHER_OAUTH_ISSUER:'https://preview-issuer.example',MEL_COMPANION_TEACHER_OAUTH_AUDIENCE:'https://teacher.example/mcp',
       MEL_COMPANION_TEACHER_OAUTH_SUBJECT:'fixture-reviewer',
       MEL_COMPANION_TEACHER_SERVICE:{async fetch(url,opt){
-        stats.relay++;assert.equal(url,'https://companion-teacher.internal/v1/review');assert.equal(opt.redirect,'manual');
+        stats.relay++;
+        const phase=url.endsWith('/dispatch')?'dispatch':url.endsWith('/complete')?'complete':'sync';
+        if(phase!=='sync')stats[phase]++;
+        assert.equal(url,'https://companion-teacher.internal/v1/review'+(phase==='sync'?'':'/'+phase));assert.equal(opt.redirect,'manual');
         assert.equal(opt.method,'POST');assert.ok(opt.signal);assert.deepEqual(Object.keys(opt.headers),['content-type']);
         const input=JSON.parse(opt.body);assert.equal(input.provider,'chatgpt-companion');
         assert.equal(input.target_sha,sha);assert.equal(input.manifest_sha256,hash(JSON.stringify(input.manifest)));
         assert.deepEqual(input.manifest.files,[{path,sha:blob,bytes:Buffer.byteLength(source)}]);
+        const pending=()=>Response.json({schema:input.schema,provider:input.provider,request_id:input.request_id,
+          target_sha:input.target_sha,request_sha256:input.request_sha256,manifest_sha256:input.manifest_sha256,status:'PENDING'},{status:202});
         const issued=Date.now();const reply={schema:input.schema,provider:input.provider,key_sha256:relayKey,
           request_id:input.request_id,target_sha:input.target_sha,request_sha256:input.request_sha256,manifest_sha256:input.manifest_sha256,
           issuer:serviceEnv.MEL_COMPANION_TEACHER_OAUTH_ISSUER,audience:serviceEnv.MEL_COMPANION_TEACHER_OAUTH_AUDIENCE,
@@ -43,7 +56,8 @@ function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,compan
           feedback:'fixture relay review',evidence:'fixture read exact blob',issued_at:issued,expires_at:issued+60_000};
         const signReply=()=>{reply.signature=cryptoSign('sha256',Buffer.from(JSON.stringify(companionTeacherSigningTuple(reply))),
           {key:relay.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64');};
-        if(relayHook){const result=await relayHook({reply,signReply,env:serviceEnv,signal:opt.signal});if(result)return result;}
+        if(relayHook){const result=await relayHook({reply,signReply,env:serviceEnv,signal:opt.signal,phase,pending,input});if(result)return result;}
+        if(phase==='dispatch')return pending();
         signReply();return Response.json(reply);
       }}});
   }
@@ -54,7 +68,7 @@ function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,compan
     if(u.pathname.includes('/git/ref/heads/'))return Response.json({object:{sha}});
     return Response.json({type:'file',path,sha:blob,size:Buffer.byteLength(source),encoding:'base64',content:Buffer.from(source).toString('base64')});
   };
-  const endpoint=createIndependentTeacherPrivateEndpoint({env:serviceEnv,fetchImpl:git('serviceGit',serviceGitHook),
+  const endpoint=createIndependentTeacherPrivateEndpoint({env:serviceEnv,getAuthorizationEpoch:async()=>epoch,fetchImpl:git('serviceGit',serviceGitHook),
     authorize:async({identity,request,signal})=>{stats.auth++;assert.equal(identity.target_sha,sha);assert.equal(request.method,'POST');assert.ok(signal);
       return authorizeHook?authorizeHook(stats.auth):true;},
     review:async({candidate,inspection,signal})=>{stats.review++;assert.equal(candidate.sha,sha);assert.equal(inspection.evidence[0].sha,blob);assert.ok(signal);
@@ -63,11 +77,11 @@ function setup(t,{reviewHook,signHook,mutate,authorizeHook,serviceGitHook,compan
     sign:async({bytes})=>{stats.sign++;return signHook?signHook(bytes):cryptoSign('sha256',bytes,{key:pair.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64');}
   });
   const service={async fetch(url,opt){original={url,opt};const next=mutate?mutate(opt):opt;return endpoint.fetch(new Request(url,next));}};
-  const params={env:{...common,MEL_GITHUB_TOKEN:'client-fixture-token',MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED:'true',
-    MEL_INDEPENDENT_TEACHER_SERVICE:service},job:{candidate_branch:branch},candidate:{repository,branch,sha},
+  const params={env:{...common,...(asyncMode?{MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED:'true',MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB:d1For(clientDb)}:{}),MEL_GITHUB_TOKEN:'client-fixture-token',MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED:'true',
+    MEL_INDEPENDENT_TEACHER_SERVICE:service},job:{candidate_branch:branch,...(asyncMode?{id:'job-async',optional_context:{target_sha:sha}}:{})},candidate:{repository,branch,sha},
     requested:{status:'COMPLETE',evidence:[{path}]},fetchImpl:git('clientGit')};
   const rows=()=>db.prepare('SELECT * FROM independent_teacher_review_ledger').all();
-  return {params,endpoint,serviceEnv,stats,rows,replay:()=>endpoint.fetch(new Request(original.url,{...original.opt,signal:undefined}))};
+  return {params,endpoint,serviceEnv,stats,rows,db,clientDb,clientRows:()=>clientDb.prepare('SELECT * FROM independent_teacher_async_request').all(),setEpoch:value=>{epoch=value;},asyncRows:()=>db.prepare('SELECT * FROM independent_teacher_async_ledger').all(),replay:()=>endpoint.fetch(new Request(original.url,{...original.opt,signal:undefined}))};
 }
 test('real client + private endpoint + SQLite + P256; replay rejected, no development authority',async t=>{
   const f=setup(t);const result=await qualifyIndependentTeacher(f.params);
@@ -210,4 +224,96 @@ test('authority revocation after authenticated Companion review refuses outer si
   const f=setup(t,{companion:true,authorizeHook:n=>n<=3});
   await assert.rejects(qualifyIndependentTeacher(f.params));assert.equal(f.stats.relay,1);assert.equal(f.stats.sign,0);
   assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+});
+
+
+async function startAsync(f){
+  const pending=await qualifyIndependentTeacher({...f.params,phase:'dispatch'});
+  const saved=JSON.parse(f.clientRows()[0].request_body);
+  assert.equal(pending.status,'PENDING');assert.equal(pending.development_allowed,false);assert.equal(pending.release_allowed,false);
+  assert.equal(f.stats.dispatch,1);assert.equal(f.stats.sign,0);
+  assert.equal(f.asyncRows()[0].state,'PENDING');assert.equal(f.rows()[0].state,'CLAIMED_NON_REPLAYABLE');
+  return saved;
+}
+const step=(f,request,options={})=>requestIndependentTeacherReview({env:f.params.env,request,phase:'complete',...options});
+test('async dispatch persists exact request, returns pending and later signs once on the same SHA',async t=>{
+  let ready=false;
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase,pending})=>{if(phase==='complete'&&!ready)return pending();}});
+  const req=await startAsync(f);
+  assert.equal((await step(f,req)).status,'PENDING');assert.equal(f.stats.sign,0);
+  ready=true;
+  const result=await continueIndependentTeacherQualification({env:f.params.env,job:f.params.job});
+  assert.equal(result.status,'SIGNED_REVIEW_VERIFIED');assert.equal(result.release_allowed,false);assert.equal(f.stats.sign,1);
+  assert.equal(f.stats.dispatch,1);assert.equal(f.stats.complete,2);assert.equal(f.stats.review,0);
+  assert.equal(f.asyncRows()[0].state,'FINALIZED');assert.equal(f.rows()[0].state,'REVIEWED_DIAGNOSTIC');
+  await assert.rejects(step(f,req));assert.equal(f.stats.sign,1);assert.equal(f.stats.complete,2);
+});
+test('async same request dispatch cannot dispatch twice',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);
+  await assert.rejects(requestIndependentTeacherReview({env:f.params.env,request:req,phase:'dispatch'}));
+  assert.equal(f.stats.dispatch,1);assert.equal(f.stats.sign,0);
+});
+test('async no request persistence no remote dispatch',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});
+  delete f.params.env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB;
+  await assert.rejects(qualifyIndependentTeacher({...f.params,phase:'dispatch'}));
+  assert.equal(f.stats.dispatch,0);assert.equal(f.rows().length,0);
+});
+test('async STOP then rearm epoch prevents continuation',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);f.setEpoch('second_epoch');
+  await assert.rejects(step(f,req));assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
+});
+test('async rotated relay OAuth subject invalidates persisted trust',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);f.serviceEnv.MEL_COMPANION_TEACHER_OAUTH_SUBJECT='other';
+  await assert.rejects(step(f,req));assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
+});
+test('async stale/expired reservation refuses without reading relay',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);
+  f.db.prepare('UPDATE independent_teacher_async_ledger SET claimed_at=?,expires_at=?').run(Date.now()-31*60_000,Date.now()-60_000);
+  await assert.rejects(step(f,req));assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
+});
+test('async changed request body cannot use original reservation',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);
+  await assert.rejects(step(f,{...req,objective:'changed'}));assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
+});
+test('async ambiguous dispatch cannot be reissued or completed',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase})=>{if(phase==='dispatch')throw Error('lost reply');}});
+  await assert.rejects(qualifyIndependentTeacher({...f.params,phase:'dispatch'}));
+  const req=JSON.parse(f.clientRows()[0].request_body);
+  assert.equal(f.asyncRows()[0].state,'DISPATCHING');
+  await assert.rejects(requestIndependentTeacherReview({env:f.params.env,request:req,phase:'dispatch'}));
+  await assert.rejects(step(f,req));assert.equal(f.stats.dispatch,1);assert.equal(f.stats.complete,0);
+});
+test('async concurrent completion reaches independent signer exactly once',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});const req=await startAsync(f);
+  const results=await Promise.allSettled([step(f,req),step(f,req)]);
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(f.stats.sign,1);
+  assert.equal(f.asyncRows()[0].state,'FINALIZED');
+});
+test('async failed final signature cannot sign twice',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true,signHook:()=>{throw Error('signer unavailable');}});
+  const req=await startAsync(f);await assert.rejects(step(f,req));
+  assert.equal(f.asyncRows()[0].state,'FINALIZING');await assert.rejects(step(f,req));assert.equal(f.stats.sign,1);
+});
+test('async OAuth wrong scope cannot finalize',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase,reply})=>{if(phase==='complete')reply.scope='companion:control';}});
+  const req=await startAsync(f);await assert.rejects(step(f,req));assert.equal(f.stats.sign,0);
+});
+test('async STOP while completion pending prevents finalization',async t=>{
+  const aborter=new AbortController();
+  const f=setup(t,{companion:true,asyncMode:true,relayHook:({phase})=>{if(phase==='complete'){aborter.abort();return new Promise(()=>{});}}});
+  const req=await startAsync(f);await assert.rejects(step(f,req,{signal:aborter.signal}));assert.equal(f.stats.sign,0);
+});
+
+
+test('async client job immutable: a second qualification cannot create a new request for same job',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});await startAsync(f);
+  await assert.rejects(qualifyIndependentTeacher({...f.params,phase:'dispatch'}));
+  assert.equal(f.clientRows().length,1);assert.equal(f.stats.dispatch,1);
+});
+test('async client persisted body tampering blocks continuation before service',async t=>{
+  const f=setup(t,{companion:true,asyncMode:true});await startAsync(f);
+  f.clientDb.prepare('UPDATE independent_teacher_async_request SET request_body=?').run('{}');
+  await assert.rejects(continueIndependentTeacherQualification({env:f.params.env,job:f.params.job}));
+  assert.equal(f.stats.complete,0);assert.equal(f.stats.sign,0);
 });
