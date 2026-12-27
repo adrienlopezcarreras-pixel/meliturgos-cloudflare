@@ -96,11 +96,33 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
   }
   function precise(c){return [c.row.id,scope.device_id,c.row.session_id,c.row.plan_json,...values,...c.fence.bindings,scope.device_id,c.device.metadata];}
   const fenced=c=>" WHERE id=? AND device_id=? AND session_id=? AND plan_json=?"+liveGate+c.fence.sql+deviceSql+noHistorical;
+  // The actual native listener is bound to an independently reserved
+  // approval. Readiness is an authenticated observation, not a claim.
+  // Never authorize an actual claim until this instance has passed it.
+  let readyForClaim=false;
+  async function readiness(){
+    readyForClaim=false;
+    if(!approvedCommand||!approvedCommand.isLive?.())return deny();
+    const c=await readRow(approvedCommand.commandId,'PENDING');
+    if(!c||!evaluateQueuedOptionalComputeClaim({plan:c.plan,device:c.device}).ok||!await isAdmitted())return deny();
+    const exact=await select('SELECT id FROM computer_commands'+fenced(c)+
+      " AND status='PENDING' AND NOT EXISTS (SELECT 1 FROM computer_commands running WHERE running.device_id=? AND running.status='RUNNING')",
+      [...precise(c),scope.device_id]);
+    if(!exact||!await isAdmitted()||!approvedCommand.isLive())return deny();
+    readyForClaim=true;
+    return reply(200,{ok:true,ready:true,command_id:c.row.id,plan_sha256:approvedCommand.planSha256,
+      source_sha:scope.source_sha,model_digest:c.plan.steps[0].payload.model_digest,expires_at:approvedCommand.expiresAt});
+  }
   async function claim(){
+    if(approvedCommand){
+      if(!readyForClaim||!approvedCommand.isLive?.())return deny();
+      // One attempt per readiness, even if the request/result is lost.
+      readyForClaim=false;
+    }
     const commandSql=approvedCommand?' AND id=? AND plan_json=?':'';
     const commandValues=approvedCommand?[approvedCommand.commandId,approvedCommand.planJson]:[];
     const next=await select("SELECT id FROM computer_commands WHERE device_id=? AND status='PENDING'"+commandSql+liveGate+" ORDER BY created_at,id LIMIT 1",[scope.device_id,...commandValues,...values]);
-    if(!next)return reply(200,{ok:true,halted:false,command:null});
+    if(!next)return approvedCommand?deny():reply(200,{ok:true,halted:false,command:null});
     const c=await readRow(next.id,'PENDING');
     if(!c||!evaluateQueuedOptionalComputeClaim({plan:c.plan,device:c.device}).ok||!await isAdmitted())return deny();
     const update=await write("UPDATE computer_commands SET status='RUNNING',claimed_at="+nowSql+fenced(c)+
@@ -157,6 +179,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     try{
       if(!await isAdmitted()||!(body instanceof Uint8Array)||body.byteLength>2097152)return deny();
       if(method==='GET'&&body.byteLength===0){
+        if(path==='/api/computer/v1/lab-ready')return await readiness();
         if(path==='/api/computer/v1/commands')return await claim();
         const match=/^\/api\/computer\/v1\/control-state\?command_id=([A-Za-z0-9._~-]{1,128})$/.exec(path);
         if(match&&match[0]===path)return await control(match[1]);

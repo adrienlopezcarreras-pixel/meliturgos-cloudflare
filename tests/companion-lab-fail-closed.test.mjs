@@ -454,3 +454,23 @@ test('actual engine preflight remains read-only, scoped, and excluded from comma
   assert.ok(fixture.includes('preflight left consent and encrypted bootstrap unchanged'));
   assert.ok(harness.includes('MAX3_NATIVE_ACTUAL_ENGINE_PREFLIGHT_OK'));
 });
+
+test('authenticated lab readiness precedes the only approved claim and cannot be retried after HTTP',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  const js=await readFile(new URL('../src/max3/lab-command-dispatch.js',import.meta.url),'utf8');
+  const wait=ps.slice(ps.indexOf('function Wait-Max3LabAuthenticatedReady'),ps.indexOf('function Invoke-Max3LabAdmittedMimoCycle'));
+  assert.equal((wait.match(/Send-CompanionLabHttp/g)||[]).length,1);
+  assert.ok(wait.includes("Send-CompanionLabHttp '/api/computer/v1/lab-ready'"));
+  assert.ok(wait.includes('[Net.Sockets.SocketError]::ConnectionRefused'));
+  assert.doesNotMatch(wait,/\/api\/computer\/v1\/commands/);
+  const cycle=ps.slice(ps.indexOf('function Invoke-Max3LabMimoCycle'),ps.indexOf('function Wait-Max3LabAuthenticatedReady'));
+  assert.ok(cycle.indexOf('MAX3_LAB_READY_EXPIRED')<cycle.indexOf('Assert-OllamaCloudDisabled'));
+  assert.equal((cycle.match(/Send-CompanionLabHttp '\/api\/computer\/v1\/commands'/g)||[]).length,1);
+  const admitted=ps.slice(ps.indexOf('function Invoke-Max3LabAdmittedMimoCycle'));
+  assert.ok(admitted.indexOf('Wait-Max3LabAuthenticatedReady')<admitted.indexOf('Invoke-Max3LabMimoCycle -ExpectedCommandId'));
+  const ready=js.slice(js.indexOf('async function readiness()'),js.indexOf('async function claim('));
+  assert.ok(ready.includes('readyForClaim=false'));
+  assert.ok(ready.includes('readyForClaim=true'));
+  assert.doesNotMatch(ready,/UPDATE|\.run\(/);
+  assert.match(js,/if\(!readyForClaim\|\|!approvedCommand\.isLive\?\.\(\)\)return deny\(\);[\s\S]*?readyForClaim=false/);
+});

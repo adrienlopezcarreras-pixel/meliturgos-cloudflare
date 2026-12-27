@@ -59,10 +59,10 @@ test('all route, method, identity, body, nonce and timestamp tampering fails bef
   assert.equal(claims,0);
 });
 test('only canonical lab routes and exact method/body pairing are admitted',async()=>{
-  for(const path of ['/api/computer/v1/commands','/api/computer/v1/control-state?command_id=abc-1']) {
+  for(const path of ['/api/computer/v1/commands','/api/computer/v1/lab-ready','/api/computer/v1/control-state?command_id=abc-1']) {
     await makeLabCommandRequest({...opts,path,method:'GET',body:empty});
   }
-  for(const path of ['/api/computer/v1/commands?x=1','/api/computer/v1/control-state?command_id=x\n',
+  for(const path of ['/api/computer/v1/lab-ready?x=1','/api/computer/v1/lab-ready/','/api/computer/v1/commands?x=1','/api/computer/v1/control-state?command_id=x\n',
     '/api/computer/v1/control-state?command_id=foo&other=1','/api/computer/v1/proposals/next','//evil.invalid',
     '/api/computer/v1/commands/../result','/api/computer/v1/control-state?command_id=%2e','/api/computer/v1/commands\n']) {
     await assert.rejects(makeLabCommandRequest({...opts,path,method:'GET',body:empty}));

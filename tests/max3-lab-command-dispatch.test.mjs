@@ -9,7 +9,7 @@ const body=value=>new TextEncoder().encode(JSON.stringify(value));
 const parse=r=>JSON.parse(new TextDecoder().decode(r.body));
 const get=(dispatch,path)=>dispatch({method:'GET',path:'/api/computer/v1/'+path,body:new Uint8Array()});
 const post=(dispatch,path,data)=>dispatch({method:'POST',path:'/api/computer/v1/'+path,body:body(data)});
-import {withCommandDatabase,exerciseCommandHttp,exercisePersistentCommandHttp,configuration,answer} from './max3-command-fixture.mjs';
+import {withCommandDatabase,exerciseCommandHttp,exercisePersistentCommandHttp,configuration,answer,approveFixtureCommand} from './max3-command-fixture.mjs';
 function fixture(fn){
  return withCommandDatabase(binding,async({db,run,commandId})=>{
   let live=true;
@@ -242,3 +242,45 @@ test('real HTTP command authority on a persistent lab DB preserves receipt and S
 test('persistent STOP closes the port before a later authenticated request even if watchdog wins the race',
  {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
  ()=>exercisePersistentCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true}),false,true));
+
+test('readiness requires reserved approval and does not claim, then permits only the exact pending command',async()=>{
+ await fixture(async({dispatch,db})=>{
+  assert.equal((await get(dispatch,'lab-ready')).status,409);
+  assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+ });
+ await withCommandDatabase(binding,async({db,run,commandId})=>{
+  const approvedCommand=await approveFixtureCommand(db,binding,commandId,'e5'.repeat(32));
+  const {dispatchAuthorized:dispatch}=createLabCommandDispatcher({binding,db,configuration,approvedCommand,supervisorAdmitted:async()=>true});
+  assert.equal((await get(dispatch,'commands')).status,409);
+  const before=await db.prepare('SELECT * FROM computer_commands').first();
+  const ready=await get(dispatch,'lab-ready');
+  assert.equal(ready.status,200);
+  assert.deepEqual(parse(ready),{ok:true,ready:true,command_id:commandId,plan_sha256:approvedCommand.planSha256,
+    source_sha:binding.source_sha,model_digest:configuration.MAX3_MIMO_MODEL_DIGEST,expires_at:approvedCommand.expiresAt});
+  assert.deepEqual(await db.prepare('SELECT * FROM computer_commands').first(),before);
+  assert.equal((await get(dispatch,'commands')).status,200);
+  assert.equal((await get(dispatch,'commands')).status,409);
+  assert.equal((await get(dispatch,'lab-ready')).status,409);
+ });
+});
+test('readiness cannot survive plan replacement or STOP between readiness and claim',async()=>{
+ for(const mode of ['plan','stop']){
+  await withCommandDatabase(binding,async({db,run,commandId})=>{
+   const approvedCommand=await approveFixtureCommand(db,binding,commandId,'e5'.repeat(32));
+   const {dispatchAuthorized:dispatch}=createLabCommandDispatcher({binding,db,configuration,approvedCommand,supervisorAdmitted:async()=>true});
+   assert.equal((await get(dispatch,'lab-ready')).status,200);
+   if(mode==='stop')await run('UPDATE max3_lab_command_admission SET enabled=0');
+   else await run('UPDATE computer_commands SET plan_json=? WHERE id=?',approvedCommand.planJson+' ',commandId);
+   assert.equal((await get(dispatch,'commands')).status,409);
+   assert.equal((await get(dispatch,'lab-ready')).status,409);
+   assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'PENDING');
+  });
+ }
+});
+
+test('real loopback readiness is signed and cannot claim before approval',{skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},()=>
+ exerciseCommandHttp(binding,async options=>{
+   const row=await options.db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
+   const approvedCommand=await approveFixtureCommand(options.db,binding,row.id,options.secret);
+   return createAuthorizedLabCommandListener({...options,approvedCommand,supervisorAdmitted:async()=>true});
+ },'MEL-LIFE-01',null,false,true));

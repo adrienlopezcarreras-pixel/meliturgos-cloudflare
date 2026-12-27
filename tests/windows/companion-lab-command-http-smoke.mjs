@@ -80,11 +80,12 @@ test('server cannot be constructed without both independent admission and author
 // No production session or model. Only the device probes, local model and
 // durable delivery adapter are fixtures. The result still crosses HTTP.
 test('PowerShell lab cycle delivers the pinned MiMo response and refuses a different digest',{skip:!process.argv[2]},async()=>{
- const {withCommandDatabase,configuration}=await import('../max3-command-fixture.mjs');
+ const {withCommandDatabase,configuration,approveFixtureCommand}=await import('../max3-command-fixture.mjs');
  const {createAuthorizedLabCommandListener}=await import('../../scripts/max3-lab-command-server.mjs');
  for(const mismatch of [false,true]){
   await withCommandDatabase(binding,async({db,commandId})=>{
-   const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,supervisorAdmitted:async()=>true});
+   const approvedCommand=await approveFixtureCommand(db,binding,commandId,secret);
+   const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,approvedCommand,supervisorAdmitted:async()=>true});
    try{
     await listener.start();
     const script=`
@@ -135,8 +136,8 @@ function Submit-CommandResult($body){
  if($receipt.ok -ne $true){throw 'NO_RECEIPT'}
 }
 $denied=$false
-try{Invoke-Max3LabMimoCycle}catch{
- if($_.Exception.Message -cne 'MAX3_LAB_MIMO_PLAN_REFUSED'){throw}
+try{Invoke-Max3LabAdmittedMimoCycle}catch{
+ if($_.Exception.Message -cne 'MAX3_LAB_READY_PROOF_REFUSED'){throw}
  $denied=$true
 }
 if($denied -ne $${mismatch?'true':'false'} -or $script:calls -ne ${mismatch?0:1}){throw 'UNEXPECTED_CYCLE'}
@@ -147,7 +148,7 @@ Write-Output 'MAX3_LAB_MIMO_CYCLE_OK'
       MAX3_LAB_HTTP_FIXTURE:resolve('scripts/max3-lab-command-http.ps1'),MAX3_ENGINE_FIXTURE:resolve('assets/MEL-Computer-Companion.ps1')},timeout:30000});
     assert.match(result.stdout,/MAX3_LAB_MIMO_CYCLE_OK/);
     const row=await db.prepare('SELECT status,result_json FROM computer_commands WHERE id=?').bind(commandId).first();
-    assert.equal(row.status,mismatch?'RUNNING':'SUCCEEDED');
+    assert.equal(row.status,mismatch?'PENDING':'SUCCEEDED');
     if(mismatch)assert.equal(row.result_json,null);
     else assert.equal(JSON.parse(row.result_json).outputs[0].text,'Synthetic inference answer.');
    }finally{await listener.stop();}

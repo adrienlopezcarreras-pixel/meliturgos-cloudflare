@@ -106,9 +106,11 @@ test('owner approval is consumed once for exact pending plan, persists across re
    // plan cannot be delivered by this signed session.
    await run("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES('other-command',?,'other-session',?,'PENDING',1)",binding.device_id,planJson);
    await run("UPDATE computer_commands SET plan_json='{}' WHERE id=?",commandId);
-   const refused=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/commands',body:new Uint8Array()});
-   assert.equal(JSON.parse(new TextDecoder().decode(refused.body)).command,null);
+   const refused=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/lab-ready',body:new Uint8Array()});
+   assert.equal(refused.status,409);
    await run('UPDATE computer_commands SET plan_json=? WHERE id=?',planJson,commandId);
+   const readiness=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/lab-ready',body:new Uint8Array()});
+   assert.equal(readiness.status,200);
    const granted=await scoped.dispatchAuthorized({method:'GET',path:'/api/computer/v1/commands',body:new Uint8Array()});
    assert.equal(JSON.parse(new TextDecoder().decode(granted.body)).command.id,commandId);
    assert.equal(await db.prepare("SELECT status FROM computer_commands WHERE id='other-command'").first('status'),'PENDING');

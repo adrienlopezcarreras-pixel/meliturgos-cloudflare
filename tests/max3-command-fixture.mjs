@@ -9,7 +9,7 @@ import {LAB_COMMAND_ADMISSION_SQL} from '../src/max3/lab-command-dispatch.js';
 import {createAuthenticatedNativeLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 import {makeLabCommandRequest,verifyLabCommandResponse,LAB_COMMAND_NONCE_TABLE_SQL} from '../src/max3/lab-command-auth.js';
 import {randomBytes,generateKeyPairSync,createHash,sign} from 'node:crypto';
-import {LAB_LAUNCH_APPROVAL_SCHEMA,labLaunchApprovalTranscript} from '../scripts/max3-lab-owner-approval.mjs';
+import {LAB_LAUNCH_APPROVAL_SCHEMA,labLaunchApprovalTranscript,LAB_LAUNCH_APPROVAL_TABLE_SQL,verifyLabLaunchApproval,reserveLabLaunchApproval} from '../scripts/max3-lab-owner-approval.mjs';
 import {nativeAdmissionScope} from '../scripts/max3-native-supervisor-admission.mjs';
 import {mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -84,7 +84,7 @@ async function assertRevokedPortClosed(){
  }
  assert.fail('MAX3_STOP_PORT_STILL_OPEN');
 }
-export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null,waitForWatchdog=false){
+export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null,waitForWatchdog=false,expectOwnerApproval=false){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
   const listener=await open({binding,secret,db,configuration});
@@ -115,6 +115,18 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
      return;
     }
     return {status:raw.status,body:(await verifyLabCommandResponse({binding,secret,request,requestBody:bytes,response,status:raw.status,body:received})).body};
+   }
+   if(expectOwnerApproval){
+    const denied=await send('GET','/api/computer/v1/commands');
+    assert.equal(denied.status,409);
+    const before=await db.prepare("SELECT status,plan_json,claimed_at FROM computer_commands WHERE id=?").bind(commandId).first();
+    const ready=await send('GET','/api/computer/v1/lab-ready');
+    assert.equal(ready.status,200);
+    const proof=parse(ready);
+    assert.equal(proof.ready,true);assert.equal(proof.command_id,commandId);
+    assert.equal(proof.plan_sha256,createHash('sha256').update(before.plan_json).digest('hex'));
+    assert.equal(proof.source_sha,binding.source_sha);assert.equal(proof.model_digest,digest);
+    assert.deepEqual(await db.prepare("SELECT status,plan_json,claimed_at FROM computer_commands WHERE id=?").bind(commandId).first(),before);
    }
    const {command}=parse(await send('GET','/api/computer/v1/commands'));
    assert.equal(command.id,commandId);
@@ -153,7 +165,7 @@ export async function exercisePersistentCommandHttp(binding,open,expectOwnerAppr
   await provisionLabCommandDatabase(options);
   active=await openLabCommandDatabase(options);
   const optionsPath=options.databasePath;
-  await exerciseCommandHttp(binding,options=>open(options,optionsPath),'MEL-LIFE-01',active.db,waitForWatchdog);
+  await exerciseCommandHttp(binding,options=>open(options,optionsPath),'MEL-LIFE-01',active.db,waitForWatchdog,expectOwnerApproval);
   active.close();active=await openLabCommandDatabase(options);
   assert.equal(await active.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
   assert.equal(await active.db.prepare('SELECT enabled FROM max3_lab_command_admission').first('enabled'),0);
@@ -187,4 +199,17 @@ export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
   const owner=makeFixtureLaunchApproval(binding,publicKeySha256,row.id,row.plan_json,{},options.secret);
   return createAuthenticatedNativeLabCommandListener({...options,databasePath,publicKeyPem,publicKeySha256,...owner});
  },true);
+}
+
+// Hosted/local fixture only: reserve a genuine ephemeral signed approval
+// in the disposable in-memory DB for the actual PowerShell client tests.
+export async function approveFixtureCommand(db,binding,commandId,secret){
+ await db.prepare(LAB_LAUNCH_APPROVAL_TABLE_SQL).run();
+ const row=await db.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(commandId).first();
+ const supervisorPin='9a'.repeat(32);
+ const owner=makeFixtureLaunchApproval(binding,supervisorPin,commandId,row.plan_json,{},secret);
+ const proof=verifyLabLaunchApproval({...owner,binding,configuration,supervisorPin,
+   transportKeySha256:createHash('sha256').update(Buffer.from(secret,'hex')).digest('hex')});
+ assert.equal(await reserveLabLaunchApproval({db,proof,binding,configuration,planJson:row.plan_json}),true);
+ return Object.freeze({...proof,planJson:row.plan_json});
 }

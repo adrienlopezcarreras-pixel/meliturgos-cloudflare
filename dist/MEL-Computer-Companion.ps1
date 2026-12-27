@@ -675,7 +675,7 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
   if (-not $script:CompanionContext.IsLaboratory -or
       $script:CompanionContext.RequiredServer -cne 'http://127.0.0.1:17693' -or
       $Server -cne 'http://127.0.0.1:17693' -or
-      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result)\z' -and
+      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result|lab-ready)\z' -and
        $Path -cnotmatch '\A/api/computer/v1/control-state\?command_id=[A-Za-z0-9._~-]{1,128}\z')) {
     throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
   }
@@ -703,7 +703,7 @@ function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
 function Convert-CompanionLabResponse([string]$Path, [string]$Content) {
   # PowerShell function output can enumerate a one-element JSON array into
   # its sole object. Check the authority envelope before parsing or returning it.
-  if ($Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
+  if ($Path -ceq '/api/computer/v1/lab-ready' -or $Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
     if ([string]::IsNullOrWhiteSpace($Content) -or
         -not $Content.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) {
       throw "MAX3_LAB_WORKER_JSON_INVALID"

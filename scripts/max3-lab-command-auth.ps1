@@ -59,7 +59,7 @@ function Assert-Max3LabCommandRequest($Request,[byte[]]$Body,[long]$Now) {
       $Request.body_sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $Request.proof -cnotmatch '\A[a-f0-9]{64}\z') {
     throw 'MAX3_LAB_COMMAND_REQUEST_INVALID'
   }
-  $read=$Request.method -ceq 'GET' -and ($Request.path -ceq '/api/computer/v1/commands' -or
+  $read=$Request.method -ceq 'GET' -and ($Request.path -cin @('/api/computer/v1/commands','/api/computer/v1/lab-ready') -or
     $Request.path -cmatch '\A/api/computer/v1/control-state\?command_id=[A-Za-z0-9._~-]{1,128}\z')
   $write=$Request.method -ceq 'POST' -and $Request.path -cin @('/api/computer/v1/heartbeat','/api/computer/v1/result')
   if ((-not $read -and -not $write) -or ($read -and $Body.Length -ne 0) -or ($write -and $Body.Length -eq 0)) {
