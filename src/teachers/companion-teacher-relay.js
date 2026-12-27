@@ -98,6 +98,20 @@ export function createCompanionTeacherRelay({env={},authorizePrivate,getOperatio
         if(reply.expires_at<=issued)fail(403);
         if(enc.encode(JSON.stringify({...reply,signature:'x'.repeat(88)})).length>MAX)fail(413);
         if(await authorizePrivate({request,phase,signal,identity:{request_id:r.request_id,target_sha:r.target_sha,request_sha256:r.request_sha256}})!==true)fail(403);
+        // Reserve the one permitted signing attempt in the relay's own D1.
+        // Concurrent finalizers and ambiguous failures after reservation must
+        // never obtain a fresh signature or extend the receipt lifetime.
+        const reserved=await db.prepare(`INSERT INTO companion_teacher_relay_finalization
+          (request_id,request_sha256,epoch,trust_sha256,reserved_at)
+          SELECT request_id,request_sha256,epoch,trust_sha256,? FROM companion_teacher_relay
+          WHERE request_id=? AND request_sha256=? AND state='ANSWERED'
+          AND epoch=? AND trust_sha256=? AND expires_at>?
+          ON CONFLICT(request_id) DO NOTHING`)
+          .bind(Date.now(),r.request_id,r.request_sha256,epoch,trust,Date.now()).run();
+        guard();if(reserved?.success!==true||reserved.meta?.changes!==1)fail();
+        await assertGrant(row);
+        if(await authorizePrivate({request,phase,signal,identity:{request_id:r.request_id,target_sha:r.target_sha,request_sha256:r.request_sha256}})!==true)fail(403);guard();
+        if(reply.expires_at<=Date.now())fail(403);
         reply.signature=await sign({bytes:receiptBytes(companionTeacherSigningTuple(reply)),identity:r.request_id,signal});guard();
         await verifyIndependentSignature({jwk,expectedKeySha256:key,tuple:companionTeacherSigningTuple(reply),signature:reply.signature});
         await assertGrant(row);if(await authorizePrivate({request,phase,signal,identity:{request_id:r.request_id,target_sha:r.target_sha,request_sha256:r.request_sha256}})!==true)fail(403);guard();

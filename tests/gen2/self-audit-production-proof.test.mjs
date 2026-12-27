@@ -54,7 +54,7 @@ test('self-audit uses existing exact-SHA parallel proof, never puts or deletes p
   assert.ok(!workflow.includes('npx wrangler secret '));
   assert.ok(!workflow.includes('MEL_LAUNCH_BOOTSTRAP_TOKEN --env='));
   assert.ok(!workflow.includes('CLOUDFLARE_API_TOKEN:'));
-  assert.ok(workflow.includes('group: mel-self-audit-production-proof'));
+  assert.ok(workflow.includes("|| 'mel-self-audit-production-proof' }}"));
   assert.ok(!workflow.includes('group: mel-launch-bootstrap-token'));
 });
 
@@ -72,4 +72,20 @@ test('parallel proof heredoc is closed at Bash root after YAML indentation strip
   const terminators=(block.match(/^ {10}NODE$/gm)||[]).length;
   assert.equal(openings,terminators,'every heredoc terminator must align to Bash column 0');
   assert.ok(openings>=2);
+});
+
+test('PR proof queues are isolated by PR number without changing production serialization', () => {
+  const max2 = fs.readFileSync('.github/workflows/max2-cutover-readonly-evidence.yml','utf8');
+  for (const [source, prPrefix, productionGroup] of [
+    [workflow, 'mel-self-audit-contract', 'mel-self-audit-production-proof'],
+    [max2, 'max2-cutover-contract', 'max2-cutover-readonly-evidence'],
+  ]) {
+    const expected = "  group: ${{ github.event_name == 'pull_request' && format('" + prPrefix + "-{0}', github.event.pull_request.number) || '" + productionGroup + "' }}";
+    const concurrency = source.split('\nconcurrency:\n')[1].split('\njobs:\n')[0];
+    assert.ok(concurrency.split('\n').includes(expected), prPrefix + ' must not share the production queue');
+    assert.match(concurrency, /^  cancel-in-progress: false$/m);
+    assert.equal((concurrency.match(/^  group:/gm) || []).length, 1);
+  }
+  assert.match(workflow, /production-proof:\n    if: \(github\.event_name == 'workflow_run' && github\.event\.workflow_run\.conclusion == 'success'\) \|\| github\.event_name == 'workflow_dispatch'/);
+  assert.equal((max2.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g) || []).length, 2);
 });

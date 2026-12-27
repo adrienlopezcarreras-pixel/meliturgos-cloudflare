@@ -84,6 +84,9 @@ test('Professor document link proof is bound to the exact allowed scope and dest
  const control={tag:'A',linkScope:'desktop-mode',href:'/professor?mode=workshop',disabled:false};
  const valid={controls:[control],scope:control.linkScope,href:control.href,clicked:true,destination:true,traffic:[{operation_class:'HTTP_READ'}]};
  assert.deepEqual(professorDocumentLinkReceipt(valid),{control,commandRisk:0,passed:true});
+ const shard={tag:'A',linkScope:'memory-shardvault',href:'/shardvault',disabled:false};
+ assert.equal(professorDocumentLinkReceipt({...valid,controls:[shard],scope:shard.linkScope,href:shard.href}).passed,true);
+ assert.equal(professorDocumentLinkReceipt({...valid,controls:[shard],scope:shard.linkScope,href:'/api/gen2/shardvault/snapshot'}).passed,false);
  for(const patch of [{scope:'mobile-mode'},{href:'/professor'},{href:'/api/export'},{scope:'__proto__'},
   {controls:[control,control]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,disabled:true}]},
   {controls:[{...control,href:'/api/export'}],href:'/api/export'},{clicked:false},{destination:false},{traffic:null},

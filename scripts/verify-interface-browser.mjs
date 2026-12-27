@@ -19,6 +19,7 @@ const devtoolsFetch=globalThis.fetch.bind(globalThis);
 let blockedWorkerFetches=0;
 globalThis.fetch=async()=>{blockedWorkerFetches++;throw new Error('LOCAL_AUDIT_WORKER_EGRESS_DENIED');};
 const {default:worker}=await import('../src/visual-final-entry.js');
+const {setAutonomyControl,readAutonomyControl}=await import('../src/evolution/autonomy-control.js');
 const output=process.env.MEL_UI_AUDIT_OUTPUT || '/tmp/mel-interface-browser-proof';
 await mkdir(output,{recursive:true});
 const directory=await mkdtemp(join(tmpdir(),'mel-ui-audit-'));
@@ -33,9 +34,18 @@ const isAuditAvatarRequest=request=>request.method==='GET'&&/^\/assets\/avatars\
 const requests=[],navigationTraffic=[],errors=[],matrix=[],inventories=[];
 let browser,server,ws;
 let refuseAutonomyReads=false;
+let pauseAuditDB=null,pauseAuditArm=null;
+const pauseAuditReplies=[];
+let activityAuditDB=null,activityAuditArmed=false;
+const activityAuditReplies=[];
+const activityFixtureIds=['local-audit-reset-max','local-audit-reset-chat','local-audit-reset-done','local-audit-reset-other'];
 let holdArchivePreview=false;
 let memoryAuditDB=null;
 let terminalAuditDB=null;
+let watchAuditDB=null;
+const watchAuditReads=[],watchAuditDecisions=[];
+const watchAuditIds=['capability:local-audit-watch','capability:local-audit-watch-second'];
+let watchAuditApprovalArm=null;
 let computerAuditDB=null;
 const computerAuditReads=[];
 let computerAuditAuthorityArm=null;const computerAuditAuthorityReplies=[];
@@ -76,6 +86,44 @@ try{
     res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify({ok:false,code:'LOCAL_AUDIT_READ_UNAVAILABLE'}));return;
    }
    if(holdArchivePreview&&traffic.operation_class==='ARCHIVE_PREVIEW_READ'){for(let i=0;i<100&&holdArchivePreview;i++)await new Promise(resolve=>setTimeout(resolve,25));}
+   let scopedWatchOperation=watchAuditDB&&req.method==='GET'&&req.url==='/api/mel/capability-watch'?'WATCH_LOCAL_READ':null;
+   if(req.method==='POST'&&path==='/api/mel/capability-watch/proposal'){
+    let data=null;try{data=JSON.parse(body.toString('utf8'))}catch{}
+    const control=watchAuditDB&&watchAuditApprovalArm?await readAutonomyControl(watchAuditDB):null;
+    if(!watchAuditDB||!watchAuditApprovalArm||req.url!==path||!data||Object.keys(data).length!==2||data.action!=='APPROVE'||
+       !watchAuditIds.includes(data.fingerprint)||!watchAuditApprovalArm.has(data.fingerprint)||
+       control?.paused!==true||control.owner_stopped!==true||control.max_autonomy!==false){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_WATCH_DECISION_DENIED');return;
+    }
+    watchAuditApprovalArm.delete(data.fingerprint);scopedWatchOperation='WATCH_LOCAL_APPROVAL_WRITE';
+   }
+   if(scopedWatchOperation)traffic.operation_class=scopedWatchOperation;
+   let scopedPauseOperation=pauseAuditDB&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control'].includes(req.url)?'AUTONOMY_LOCAL_READ':null;
+   if(req.method==='POST'&&path==='/api/gen2/autonomy/pause'){
+    let data=null;try{data=JSON.parse(body.toString('utf8'))}catch{}
+    const control=pauseAuditDB&&pauseAuditArm?await readAutonomyControl(pauseAuditDB):null;
+    if(!pauseAuditDB||!pauseAuditArm||req.url!==path||!data||Object.keys(data).length!==1||data.reason!==pauseAuditArm||
+       !['owner-control-center-pause','owner-mobile-standby'].includes(data.reason)||
+       control?.paused!==false||control.max_autonomy!==false||control.owner_stopped===true){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_OWNER_PAUSE_DENIED');return;
+    }
+    pauseAuditArm=null;scopedPauseOperation='AUTONOMY_LOCAL_PAUSE_WRITE';
+    // The mobile scenario starts with both reads unavailable; the actual
+    // write must not depend on them, and readback becomes available afterwards.
+    refuseAutonomyReads=false;
+   }
+   if(scopedPauseOperation)traffic.operation_class=scopedPauseOperation;
+   let scopedActivityOperation=activityAuditDB&&req.method==='GET'&&['/api/gen2/autonomy/state','/api/gen2/autonomy/control','/api/gen2/autonomy/activity'].includes(req.url)?'ACTIVITY_LOCAL_READ':null;
+   if(req.method==='POST'&&path==='/api/gen2/autonomy/activity/reset'){
+    const control=activityAuditDB&&activityAuditArmed?await readAutonomyControl(activityAuditDB):null;
+    const ids=control?(await activityAuditDB.prepare('SELECT id FROM dev_jobs ORDER BY id').all()).results.map(r=>r.id):[];
+    if(!activityAuditDB||!activityAuditArmed||req.url!==path||body.toString('utf8')!=='{}'||control?.paused!==true||control.owner_stopped!==true||control.max_autonomy!==false||
+       JSON.stringify(ids)!==JSON.stringify([...activityFixtureIds].sort())){
+     requests.push({...traffic,status:403});res.writeHead(403);res.end('LOCAL_AUDIT_ACTIVITY_RESET_DENIED');return;
+    }
+    activityAuditArmed=false;scopedActivityOperation='ACTIVITY_LOCAL_RESET_WRITE';
+   }
+   if(scopedActivityOperation)traffic.operation_class=scopedActivityOperation;
    const scopedShardOperation=shardAuditMode?localShardVaultOperation(req.method,req.url):null;
    if(scopedShardOperation)traffic.operation_class=scopedShardOperation;
    // One explicitly armed write to an exact fixture ID, never a real
@@ -110,7 +158,21 @@ try{
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+   if(scopedActivityOperation==='ACTIVITY_LOCAL_RESET_WRITE'){
+    const d=await result.clone().json();activityAuditReplies.push({status:result.status,ok:d.ok,reset:d.reset,epoch:d.activity?.activity_list_epoch,jobIds:d.activity?.jobs?.map(j=>j.id)});
+   }
+   if(scopedPauseOperation==='AUTONOMY_LOCAL_PAUSE_WRITE'){
+    const d=await result.clone().json(),c=d.control;
+    pauseAuditReplies.push({status:result.status,ok:d.ok,paused:c?.paused,max:c?.max_autonomy,ownerStopped:c?.owner_stopped,
+     source:c?.source,reason:c?.reason,updated_at:c?.updated_at,owner_control_version:c?.owner_control_version});
+   }
+   if(scopedWatchOperation==='WATCH_LOCAL_READ'&&result.status===200)watchAuditReads.push(await result.clone().json());
+   if(scopedWatchOperation==='WATCH_LOCAL_APPROVAL_WRITE'){
+    const d=await result.clone().json();
+    watchAuditDecisions.push({status:result.status,ok:d.ok,action:d.action,fingerprint:d.fingerprint,decision:d.owner_decision?.status,
+     deferred:d.handoff_deferred,handoff:d.handoff??null,activation:d.production_activation_allowed});
+   }
    if(scopedShardOperation&&result.status===200)shardAuditReads.push(await result.clone().json());
    if(authorityOperation)computerAuditAuthorityReplies.push({path,status:result.status,data:await result.clone().json()});
    if(scopedComputerOperation&&result.status===200)computerAuditReads.push(await result.clone().json());
@@ -152,9 +214,9 @@ try{
  if(!Number.isInteger(port)||port<1||port>65535)throw Error('LOCAL_AUDIT_INVALID_DEVTOOLS_PORT');
  const page=await(await devtoolsFetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT',redirect:'error'})).json();
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
- let serial=0;const pending=new Map(),chooserEvents=[];
+ let serial=0;const pending=new Map(),chooserEvents=[],dialogEvents=[];
  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timeout=setTimeout(()=>{pending.delete(id);reject(new Error('CDP_TIMEOUT:'+method));},15000);pending.set(id,{resolve:r=>{clearTimeout(timeout);resolve(r)},reject:e=>{clearTimeout(timeout);reject(e)}});ws.send(JSON.stringify({id,method,params}));});
- ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.origin==='http://127.0.0.1:'+server.address().port)send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
+ ws.addEventListener('message',event=>{const m=JSON.parse(event.data),p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Fetch.authRequired')send('Fetch.continueWithAuth',{requestId:m.params.requestId,authChallengeResponse:{response:'ProvideCredentials',username:env.MELITURGOS_USER,password:env.MELITURGOS_PASSWORD}}).catch(()=>{});else if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.origin==='http://127.0.0.1:'+server.address().port)send('Fetch.continueRequest',{requestId:m.params.requestId}).catch(()=>{});else send('Fetch.failRequest',{requestId:m.params.requestId,errorReason:'BlockedByClient'}).catch(()=>{});}else if(m.method==='Page.javascriptDialogOpening')dialogEvents.push(m.params);else if(m.method==='Page.fileChooserOpened')chooserEvents.push(m.params);else if(m.method==='Runtime.exceptionThrown')errors.push({page:currentPage,text:m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text});});
  let currentPage='';
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -164,6 +226,18 @@ try{
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
 
+ const confirmPointer=async(selector,accept)=>{
+  const start=dialogEvents.length;
+  const click=pointerClick(selector);
+  try{
+   for(let i=0;i<100&&dialogEvents.length===start;i++)await pause(50);
+   const dialog=dialogEvents[start];
+   if(!dialog)return {clicked:await click,confirmed:false};
+   const expected=dialog.type==='confirm'&&dialog.message.includes('Rien n’est effacé de la base.');
+   await send('Page.handleJavaScriptDialog',{accept:expected&&accept});
+   return {clicked:await click,confirmed:expected};
+  }finally{if(dialogEvents.length>start+1)throw Error('UNEXPECTED_MULTIPLE_ACTIVITY_DIALOGS');}
+ };
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
  for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
@@ -174,7 +248,7 @@ try{
    const portrait=await evaluate(`(async()=>{const img=document.querySelector(${JSON.stringify(selector)});if(!img)return {loaded:false,reason:'image missing'};try{await Promise.race([img.decode(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('decode timeout')),3000))]);return {loaded:img.complete&&img.naturalWidth>0&&img.naturalHeight>0,width:img.naturalWidth,height:img.naturalHeight};}catch{return {loaded:false,reason:'image decode failed'};}})()`);
    record(path,'avatar:static-image','decode local portrait','Portrait decoded with nonzero dimensions',JSON.stringify(portrait),portrait.loaded?'PASS':'FAIL','browser-results.json');
   }
-  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
+  const snapshot=await evaluate(`(()=>({title:document.title,bodyLength:document.body.textContent.trim().length,heading:document.querySelector('h1,h2')?.textContent,controls:[...document.querySelectorAll('button,a[href],input,textarea,select,[role="button"]')].map((e,i)=>({index:i,id:e.id,name:e.name||null,formId:e.form?.id||null,tag:e.tagName,label:(e.getAttribute('aria-label')||Array.from(e.labels||[]).map(label=>label.textContent.trim()).join(' ')||e.textContent||e.getAttribute('placeholder')||e.name||'').trim().slice(0,160),type:e.type||null,href:e.getAttribute('href'),linkScope:e.tagName==='A'?(e.closest('.mel-mode-menu')?'desktop-mode':e.matches('#mobileMoreMenu .mobile-mode-link')?'mobile-mode':e.matches('#nav a')?'primary-nav':e.matches('a.home')?'home':e.matches('a.canonical-watch-link')?'desktop-watch':e.matches('a.mobile-watch-link')?'mobile-watch':e.matches('[data-panel=memory] a[href="/shardvault"]')?'memory-shardvault':null):null,view:e.dataset.view||null,directNav:e.matches('#nav button[data-view]'),secondaryNav:e.matches('#mobileMoreMenu button[data-jump]'),secondaryMode:e.matches('#mobileMoreMenu button[data-open-mode]')?e.dataset.openMode:null,overviewJump:e.matches('[data-panel=overview] button[data-jump]')?e.dataset.jump:null,chatChannel:e.matches('#chatChannelFilter button[data-chat-channel]')?e.dataset.chatChannel:null,panel:e.closest('[data-panel]')?.dataset.panel||null,disabled:e.disabled===true,visible:!!e.getClientRects().length,accessibleName:!!(e.getAttribute('aria-label')||e.getAttribute('aria-labelledby')||e.textContent?.trim()||e.labels?.length||e.title)}))}))()`);
   if(path==='/revenus'){
    const masked=await evaluate(`['api_key','app_password'].every(name=>document.querySelector('input[name="'+name+'"]').type==='password')`);
    record(path,'provider credentials','inspect browser input types','API key and app password masked',masked,masked?'PASS':'FAIL','browser-results.json');
@@ -403,6 +477,76 @@ try{
    linkLocalReceipt(receipt.control,receipt.passed,'Actual local status reads; no snapshot or external storage certified',evidence);
   };
   if(path==='/shardvault')await checkShardVaultRefresh('refresh');
+  if(path==='/veille'){
+   // Exact authenticated GET and explicitly armed synthetic owner decisions
+   // on a disposable DB with STOP active. No research or Teacher handoff.
+   let success=null,approval=null;
+   watchAuditDB=sqliteD1();
+   try{
+    await migrate(watchAuditDB);const now=Date.now();
+    const item={fingerprint:'capability:local-audit-watch',action:'REUSE_EXISTING',evidence_status:'SOURCED_OBSERVATION',
+      best_match:{id:'web.research'},capability_hint:'local-audit-observation',observed_on:['local-fixture'],citations_count:1,sources:[{title:'Synthetic audit source',url:'https://example.invalid/audit'}]};
+    const item2={...item,fingerprint:watchAuditIds[1],capability_hint:'local-audit-second-observation',action:'REVIEW_EXISTING'};
+    await setAutonomyControl(watchAuditDB,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+    for(const [id,value] of [['ecosystem-canonical',{run_count:7,last_run_at:now}],['ecosystem-discoveries-canonical',{items:[item,item2]}]])
+     await watchAuditDB.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind(id,JSON.stringify(value),now).run();
+    const rows=async()=>JSON.stringify({watch:(await watchAuditDB.prepare('SELECT * FROM capability_watch_state ORDER BY id').all()).results,jobs:(await watchAuditDB.prepare('SELECT * FROM dev_jobs').all()).results});
+    const before=await rows(),start=navigationTraffic.length,completed=requests.length,readStart=watchAuditReads.length;
+    const clicked=await pointerClick('#refresh');
+    for(let i=0;i<100;i++){if(requests.slice(completed).some(r=>r.operation_class==='WATCH_LOCAL_READ')&&await evaluate("!document.querySelector('#refresh').disabled"))break;await pause(50)}
+    const data=watchAuditReads.slice(readStart);
+    const view=await evaluate("(()=>({targets:document.querySelector('#targetCount').textContent,runs:document.querySelector('#runCount').textContent,discoveries:document.querySelector('#discoveryCount').textContent,labels:[...document.querySelectorAll('#targets .target strong')].map(e=>e.textContent),proposal:document.querySelector('#proposals .proposal strong')?.textContent,buttons:document.querySelectorAll('#proposals [data-act]').length,ready:document.querySelector('#actionState').textContent==='Veille actualisée.'}))()");
+    const exact=data.length===1&&data[0]?.ok===true&&data[0].state.run_count===7&&data[0].discoveries.items.length===2&&
+     view.targets===String(data[0].catalog.targets.length)&&JSON.stringify(view.labels)===JSON.stringify(data[0].catalog.targets.map(t=>t.metadata?.label||t.id))&&view.runs==='7'&&view.discoveries==='2'&&view.proposal===item.capability_hint&&view.buttons===8&&view.ready;
+    const unchanged=before===await rows();
+    const traffic=navigationTraffic.slice(start),statuses=requests.slice(completed).filter(r=>r.operation_class==='WATCH_LOCAL_READ').map(r=>r.status);
+    const risk=traffic.filter(r=>r.method!=='GET'||!['HTTP_READ','WATCH_LOCAL_READ'].includes(r.operation_class)).length;
+    success={clicked,exact,unchanged,statuses,risk,passed:clicked&&exact&&unchanged&&risk===0&&statuses.length===1&&statuses[0]===200};
+    // Approve only the exact two synthetic fingerprints, once each, after
+    // observing the owner STOP in this same DB. The server verifies it again.
+    const approvalStart=navigationTraffic.length,approvalCompleted=requests.length,decisionStart=watchAuditDecisions.length,egressBefore=blockedWorkerFetches;
+    const stopBefore=await readAutonomyControl(watchAuditDB);
+    const bridgeBefore=JSON.stringify((await watchAuditDB.prepare('SELECT * FROM dev_bridge_state ORDER BY bridge_id').all()).results);
+    const runBefore=await watchAuditDB.prepare('SELECT state_json,updated_at FROM capability_watch_state WHERE id=?').bind('ecosystem-canonical').first();
+    watchAuditApprovalArm=new Set(watchAuditIds);
+    const approvalClicked=stopBefore.paused&&stopBefore.owner_stopped===true&&stopBefore.max_autonomy===false&&await pointerClick('#approveAll');
+    for(let i=0;i<120;i++){
+     if(watchAuditDecisions.length-decisionStart===2&&await evaluate("!document.querySelector('#approveAll').disabled&&document.querySelector('#actionState').textContent.includes('approbation(s) confirmée(s)')"))break;
+     await pause(50);
+    }
+    const receipt=watchAuditDecisions.slice(decisionStart);
+    const ledger=JSON.parse((await watchAuditDB.prepare('SELECT state_json FROM capability_watch_state WHERE id=?').bind('ecosystem-discoveries-canonical').first()).state_json);
+    const stopAfter=await readAutonomyControl(watchAuditDB);
+    const stopUnchanged=stopAfter.paused===true&&stopAfter.owner_stopped===true&&stopAfter.max_autonomy===false&&stopBefore.updated_at===stopAfter.updated_at&&
+      bridgeBefore===JSON.stringify((await watchAuditDB.prepare('SELECT * FROM dev_bridge_state ORDER BY bridge_id').all()).results);
+    const jobs=(await watchAuditDB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
+    const watchUnchanged=JSON.stringify(runBefore)===JSON.stringify(await watchAuditDB.prepare('SELECT state_json,updated_at FROM capability_watch_state WHERE id=?').bind('ecosystem-canonical').first());
+    const exactDecisions=receipt.length===2&&JSON.stringify(receipt.map(r=>r.fingerprint).sort())===JSON.stringify([...watchAuditIds].sort())&&receipt.every(r=>r.status===200&&r.ok===true&&r.action==='APPROVE'&&r.decision==='APPROVED'&&r.deferred==='AUTONOMY_PAUSED'&&r.handoff===null&&r.activation===false)&&
+      ledger.items.length===2&&ledger.items.every(x=>watchAuditIds.includes(x.fingerprint)&&x.owner_decision?.status==='APPROVED'&&!x.handoff);
+    const rendered=await evaluate("(()=>({status:document.querySelector('#actionState').textContent,tags:[...document.querySelectorAll('#proposals .proposal .tag')].map(e=>e.textContent)}))()");
+    const exactUI=rendered.status.includes('2 approbation(s) confirmée(s)')&&rendered.status.includes('0 transmission(s) Teacher confirmée(s)')&&rendered.status.includes('2 transmission(s) différée(s)')&&rendered.tags.length===2&&rendered.tags.every(x=>x==='APPROVED');
+    const approvalTraffic=navigationTraffic.slice(approvalStart),writeStatuses=requests.slice(approvalCompleted).filter(r=>r.operation_class==='WATCH_LOCAL_APPROVAL_WRITE').map(r=>r.status);
+    const approvalRisk=approvalTraffic.filter(r=>!((r.method==='GET'&&['WATCH_LOCAL_READ','HTTP_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='WATCH_LOCAL_APPROVAL_WRITE'))).length;
+    const noEgress=blockedWorkerFetches===egressBefore,armExhausted=watchAuditApprovalArm.size===0;
+    approval={clicked:approvalClicked,exactDecisions,exactUI,stopUnchanged,jobs,watchUnchanged,writeStatuses,risk:approvalRisk,noEgress,armExhausted};
+    approval.passed=approvalClicked&&exactDecisions&&exactUI&&stopUnchanged&&jobs===0&&watchUnchanged&&writeStatuses.length===2&&writeStatuses.every(x=>x===200)&&approvalRisk===0&&noEgress&&armExhausted;
+    const approvalControl=snapshot.controls.filter(c=>c.id==='approveAll'&&c.tag==='BUTTON');
+    record(path,'watch:bulk-owner-decision-stop','real pointer, two exact authenticated SQL decisions with owner STOP','APPROVED receipts and durable rows, zero Teacher transmissions and jobs, STOP unchanged',JSON.stringify(approval),approval.passed&&approvalControl.length===1?'PASS':'FAIL','browser-results.json');
+    linkLocalReceipt(approvalControl[0],approval.passed&&approvalControl.length===1,'Actual isolated owner approval under STOP only; no Teacher transmission or release certified',JSON.stringify(approval));
+   }finally{watchAuditApprovalArm=null;watchAuditDB.close();watchAuditDB=null;}
+   const start=navigationTraffic.length,completed=requests.length;
+   const clicked=await pointerClick('#refresh');
+   for(let i=0;i<100;i++){if(requests.slice(completed).some(r=>r.path==='/api/mel/capability-watch')&&await evaluate("!document.querySelector('#refresh').disabled"))break;await pause(50)}
+   const cleared=await evaluate("['targetCount','runCount','discoveryCount'].every(id=>document.getElementById(id).textContent==='—')&&!document.querySelector('#targets .target,#proposals .proposal,#proposals [data-act]')&&document.querySelector('#approveAll').disabled&&document.querySelector('#actionState').textContent.startsWith('Erreur :')");
+   const statuses=requests.slice(completed).filter(r=>r.path==='/api/mel/capability-watch').map(r=>r.status);
+   const risk=navigationTraffic.slice(start).filter(r=>r.method!=='GET'||r.operation_class!=='HTTP_READ').length;
+   const control=snapshot.controls.filter(c=>c.id==='refresh'&&c.tag==='BUTTON');
+   const passed=control.length===1&&success?.passed&&clicked&&cleared&&risk===0&&statuses.length===1&&statuses[0]===503;
+   const evidence=JSON.stringify({success,failure:{clicked,cleared,statuses,risk}});
+   record(path,'watch:verified-refresh','real pointer, scoped authenticated SQLite GET then unavailable DB','Exact catalog and persisted synthetic observation; unchanged rows; stale proposals cleared on failure',evidence,passed?'PASS':'FAIL','browser-results.json');
+   linkLocalReceipt(control[0],passed,'Real isolated read only; research and proposals not executed',evidence);
+  }
+
 
   const checkComputePreference=async()=>{
    const adapter=path==='/'?'#uncensored':'#chatLoraMode';
@@ -601,6 +745,104 @@ try{
     await navigateAuditDocument({send,evaluate,pause});
     await pause(350);
    }
+   // Two independent disposable DBs, no engine binding and no actual jobs.
+   // First verify normal desktop STOP, then mobile STOP despite failed reads.
+   for(const [id,width,reason,unknown,feedbackId] of [
+    ['melFullStop',1440,'owner-control-center-pause',false,'melFullFeedback'],
+    ['mobilePauseAutonomy',390,'owner-mobile-standby',true,'mobileAutonomyFeedback'],
+   ]){
+    pauseAuditDB=sqliteD1();
+    try{
+     await migrate(pauseAuditDB);
+     await setAutonomyControl(pauseAuditDB,{paused:false,max_autonomy:false,source:'owner-ui'});
+     const before=await readAutonomyControl(pauseAuditDB);
+     if(before.paused!==false||before.max_autonomy!==false||before.owner_stopped===true)throw Error('LOCAL_AUDIT_STOP_FIXTURE_NOT_READY');
+     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+     refuseAutonomyReads=unknown;if(unknown)refusedAutonomyReads.clear();
+     await navigateAuditDocument({send,evaluate,pause});
+     let overviewReached=true;
+     if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+      overviewReached=await pointerClick('#mobileMoreNav')&&await pointerClick('#mobileMoreMenu [data-jump="overview"]')&&await evaluate("document.querySelector('.view.active')?.dataset.panel==='overview'");
+     }
+     let ready=false;
+     for(let i=0;i<120;i++){
+      ready=await evaluate(`(()=>{const b=document.getElementById(${JSON.stringify(id)}),note=document.querySelector('#autonomyNote');return b?.getClientRects().length>0&&!b.disabled&&b.textContent==='Mettre MEL en pause'&&note?.dataset.observation===${JSON.stringify(unknown?'unavailable':'confirmed')}})()`);
+      if(ready&&(!unknown||refusedAutonomyReads.size===2))break;
+      await pause(50);
+     }
+     const initialUnknown=unknown?refusedAutonomyReads.size===2:true;
+     const start=navigationTraffic.length,completed=requests.length,receiptStart=pauseAuditReplies.length;
+     pauseAuditArm=reason;
+     const clicked=overviewReached&&ready&&initialUnknown&&await pointerClick('#'+id);
+     for(let i=0;i<120;i++){
+      if(pauseAuditReplies.length>receiptStart&&await evaluate(`document.getElementById(${JSON.stringify(feedbackId)})?.textContent.includes('Arrêt physique non confirmé')`))break;
+      await pause(50);
+     }
+     const receipt=pauseAuditReplies.slice(receiptStart),after=await readAutonomyControl(pauseAuditDB);
+     const exact=receipt.length===1&&receipt[0].status===200&&receipt[0].ok===true&&receipt[0].paused===true&&receipt[0].max===false&&receipt[0].ownerStopped===true&&
+      receipt[0].source==='owner-ui'&&receipt[0].reason===reason&&after.paused===true&&after.max_autonomy===false&&after.owner_stopped===true&&after.source==='owner-ui'&&after.reason===reason&&
+      after.updated_at===receipt[0].updated_at&&after.owner_control_version===receipt[0].owner_control_version&&after.updated_at>before.updated_at;
+     const jobs=(await pauseAuditDB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
+     const ui=await evaluate(`(()=>({feedback:document.getElementById(${JSON.stringify(feedbackId)})?.textContent,read:document.querySelector('#autonomyNote')?.dataset.observation,paused:document.querySelector('#autonomyBadge')?.textContent==='PAUSE',starts:['melFullCycle','mobileStartCycle'].every(x=>document.getElementById(x)?.disabled),stops:['melFullStop','mobilePauseAutonomy'].every(x=>document.getElementById(x)?.textContent==='Reprendre MEL')}))()`);
+     const observed=ui.feedback?.includes('STOP propriétaire confirmé côté serveur')&&ui.feedback?.includes('Arrêt physique non confirmé')&&ui.read==='confirmed'&&ui.paused&&ui.starts&&ui.stops;
+     const writes=requests.slice(completed).filter(r=>r.method==='POST'),reads=requests.slice(completed).filter(r=>r.method==='GET'&&r.path==='/api/gen2/autonomy/state'&&r.status===200&&r.operation_class==='AUTONOMY_LOCAL_READ').length;
+     const risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','AUTONOMY_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='AUTONOMY_LOCAL_PAUSE_WRITE'))).length;
+     const control=snapshot.controls.filter(c=>c.id===id&&c.tag==='BUTTON');
+     const passed=control.length===1&&ready&&initialUnknown&&clicked&&exact&&jobs===0&&observed&&writes.length===1&&writes[0].status===200&&writes[0].operation_class==='AUTONOMY_LOCAL_PAUSE_WRITE'&&reads>0&&risk===0&&pauseAuditArm===null;
+     const evidence=JSON.stringify({overviewReached,ready,initialUnknown,clicked,exact,jobs,observed,writes:writes.map(r=>r.status),reads,risk,ui});
+     record(path,'autonomy:owner-stop:'+id,'real pointer, scoped authenticated SQLite STOP and full readback','Owner STOP persisted; starts disabled; no job, cycle, resume or physical stop certified',evidence,passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(control[0],passed,'Real isolated STOP and readback only; no physical stop or resume certified',evidence);
+    }finally{pauseAuditArm=null;refuseAutonomyReads=false;pauseAuditDB.close();pauseAuditDB=null;}
+   }
+   // Real confirm dialogs, fresh local SQLite per viewport; no user's data.
+   for(const [id,width,trigger,panel,feedback] of [
+    ['melClearActivity',1440,'melFullActivity','desktopActivityBody','activityResetResult'],
+    ['mobileClearActivity',390,'mobileActivityAutonomy','mobileActivityPanel','mobileAutonomyFeedback'],
+   ]){
+    activityAuditDB=sqliteD1();
+    try{
+     await migrate(activityAuditDB);
+     await setAutonomyControl(activityAuditDB,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+     const control=await readAutonomyControl(activityAuditDB),old=Date.now()-60000;
+     const fixtures=[['mel-autonomy','PLANNING'],['owner-chat-test','QUEUED'],['mel-autonomy','COMPLETED'],['external-fixture','QUEUED']];
+     for(let i=0;i<fixtures.length;i++){
+      await activityAuditDB.prepare('INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,result_json) VALUES(?,?,?,?,?,?,?,?)')
+       .bind(activityFixtureIds[i],old,old,fixtures[i][1],fixtures[i][0],'isolated reset fixture '+i,'{}',JSON.stringify({preserve:'fixture-'+i})).run();
+     }
+     const rows=async()=>(await activityAuditDB.prepare('SELECT id,status,error,result_json,updated_at FROM dev_jobs ORDER BY id').all()).results;
+     const before=await rows();
+     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
+     await navigateAuditDocument({send,evaluate,pause});await pause(350);
+     if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
+      await pointerClick('#mobileMoreNav');await pointerClick('#mobileMoreMenu [data-jump="overview"]');
+     }
+     const opened=await pointerClick('#'+trigger);
+     const panelState=()=>evaluate(`(()=>{const p=document.getElementById(${JSON.stringify(panel)});return {loaded:!!p?.querySelector('.act-sec'),old:p?.textContent.includes('local-audit-reset-done'),empty:p?.textContent.includes('Aucune activité récente observée.'),feedback:document.getElementById(${JSON.stringify(feedback)})?.textContent}})()`);
+     let initial;
+     for(let i=0;i<120;i++){initial=await panelState();if(initial.loaded&&initial.old)break;await pause(50);}
+     const start=navigationTraffic.length,completed=requests.length,receiptStart=activityAuditReplies.length,egressBefore=blockedWorkerFetches;
+     const cancelled=await confirmPointer('#'+id,false);
+     await pause(150);
+     const unchanged=JSON.stringify(await rows())===JSON.stringify(before)&&!requests.slice(completed).some(r=>r.method==='POST');
+     activityAuditArmed=true;
+     const accepted=await confirmPointer('#'+id,true);
+     let ui;
+     for(let i=0;i<120;i++){ui=await panelState();if(ui.empty&&!ui.old&&ui.feedback?.includes('2 travaux annulés.'))break;await pause(50);}
+     const after=await rows(),receipt=activityAuditReplies.slice(receiptStart),r=receipt[0];
+     const preserved=after.length===before.length&&after.every((row,i)=>row.id===before[i].id&&row.result_json===before[i].result_json&&
+      (['local-audit-reset-max','local-audit-reset-chat'].includes(row.id)?row.status==='CANCELLED'&&row.error==='ACTIVITY_LIST_RESET'&&row.updated_at===r?.reset?.epoch:JSON.stringify(row)===JSON.stringify(before[i])));
+     const epoch=await activityAuditDB.prepare("SELECT last_seen,status FROM dev_bridge_state WHERE bridge_id='activity-list-epoch'").first();
+     const stopped=JSON.stringify(await readAutonomyControl(activityAuditDB))===JSON.stringify(control)&&control.paused===true&&control.owner_stopped===true&&control.max_autonomy===false;
+     const writes=requests.slice(completed).filter(r=>r.method==='POST');
+     const risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','ACTIVITY_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='ACTIVITY_LOCAL_RESET_WRITE'))).length;
+     const passed=opened&&initial?.old&&cancelled.clicked&&cancelled.confirmed&&unchanged&&accepted.clicked&&accepted.confirmed&&preserved&&stopped&&receipt.length===1&&r.status===200&&r.ok===true&&r.reset?.ok===true&&r.reset.cancelled_active===2&&r.reset.policy==='hide-before-epoch-do-not-delete'&&epoch?.status==='RESET'&&epoch.last_seen===r.reset.epoch&&r.epoch===epoch.last_seen&&r.jobIds?.length===0&&ui?.empty&&!ui.old&&ui.feedback?.includes('2 travaux annulés.')&&writes.length===1&&risk===0&&!activityAuditArmed&&blockedWorkerFetches===egressBefore;
+     const evidence=JSON.stringify({opened,initial,cancelled,unchanged,accepted,preserved,stopped,receipt,epoch,ui,writes:writes.map(x=>x.status),risk,noEgress:blockedWorkerFetches===egressBefore});
+     record(path,'activity:reset:'+id,'real pointer and native confirmation, scoped SQLite reset','Cancel leaves rows unchanged; confirm cancels two synthetic jobs, preserves all rows, hides old activity and leaves STOP intact',evidence,passed?'PASS':'FAIL','browser-results.json');
+     linkLocalReceipt(snapshot.controls.find(c=>c.id===id),passed,'Actual local reset only, no production data or physical interruption certified',evidence);
+    }finally{activityAuditArmed=false;activityAuditDB.close();activityAuditDB=null;}
+   }
+   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+   await navigateAuditDocument({send,evaluate,pause});await pause(350);
    const modeStart=navigationTraffic.length;
    const modeOpened=await pointerClick('#melModeSwitcher');
    const menuOpen=await evaluate("document.querySelector('.mel-mode-switch').open");
@@ -619,6 +861,7 @@ try{
     ['home','/','a.home[href="/"]',1440,"document.querySelector('#promptInput')"],
     ['desktop-watch','/veille','a.canonical-watch-link[href="/veille"]',1440,"document.querySelector('h1')?.textContent==='Veille MEL'"],
     ['mobile-watch','/veille','a.mobile-watch-link[href="/veille"]',390,"document.querySelector('h1')?.textContent==='Veille MEL'"],
+    ['memory-shardvault','/shardvault','[data-panel=memory] a[href="/shardvault"]',1440,"document.querySelector('h1')?.textContent==='ShardVault · statut'&&document.querySelector('#summary')"],
    ];
    for(const [scope,href,selector,width,marker] of linkCases){
     await send('Emulation.setDeviceMetricsOverride',{width,height:width===1440?1000:844,deviceScaleFactor:1,mobile:width!==1440});
@@ -628,6 +871,7 @@ try{
     let exposed=true;
     if(scope==='desktop-mode')exposed=await pointerClick('#melModeSwitcher');
     if(scope==='mobile-mode'||scope==='mobile-watch')exposed=await pointerClick('#mobileMoreNav');
+    if(scope==='memory-shardvault')exposed=await pointerClick('#nav button[data-view="memory"]');
     if(scope==='mobile-watch')exposed=exposed&&await pointerClick('#mobileMoreMenu [data-jump="overview"]');
     const exact=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?.tagName==='A'&&e.getAttribute('href')===${JSON.stringify(href)}&&(!e.target||e.target==='_self')})()`);
     const previous=(await send('Page.getFrameTree')).frameTree.frame.loaderId;
@@ -1657,7 +1901,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);

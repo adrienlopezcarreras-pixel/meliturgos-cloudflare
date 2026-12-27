@@ -25,7 +25,7 @@ permissions:
 concurrency:
   # Parallel proof needs no mutable production secret and must not contend
   # with, or be cancelled by, production deploy's bootstrap-token lock.
-  group: mel-self-audit-production-proof
+  group: ${{ github.event_name == 'pull_request' && format('mel-self-audit-contract-{0}', github.event.pull_request.number) || 'mel-self-audit-production-proof' }}
   cancel-in-progress: false
 
 jobs:

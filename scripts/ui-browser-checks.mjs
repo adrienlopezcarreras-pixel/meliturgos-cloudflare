@@ -68,6 +68,7 @@ const PROFESSOR_DOCUMENT_LINKS=Object.freeze({
   'home':['/'],
   'desktop-watch':['/veille'],
   'mobile-watch':['/veille'],
+  'memory-shardvault':['/shardvault'],
 });
 export function professorDocumentLinkReceipt({controls,scope,href,clicked,destination,traffic}={}){
   const allowed=Object.hasOwn(PROFESSOR_DOCUMENT_LINKS,scope)&&PROFESSOR_DOCUMENT_LINKS[scope].includes(href);

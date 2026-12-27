@@ -187,9 +187,27 @@ function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
     $candidatePath = [IO.Path]::GetFullPath($Candidate).TrimEnd('\')
     foreach ($entry in $ExcludedPaths) {
         if ([string]::IsNullOrWhiteSpace($entry)) { continue }
-        $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"'))
+        $pathEntry = $entry.Trim().Trim('"')
+        # Defender contextual syntax is base-path\:{restrictions}. Treat every
+        # well-formed suffix as unconditional on its base path: restrictions
+        # can only narrow an exclusion, so this never permits an excluded path.
+        # Do not interpret scan type, trigger or process conditions.
+        $contextual = [regex]::Match($pathEntry, '^(?<base>.+\\):\{[^{}\r\n]+\}\z')
+        if ($contextual.Success) { $pathEntry = $contextual.Groups['base'].Value }
+        $expanded = [Environment]::ExpandEnvironmentVariables($pathEntry)
         if ($expanded.IndexOfAny([char[]]'*?') -ge 0) { throw 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION' }
-        $excludedPath = [IO.Path]::GetFullPath($expanded).TrimEnd('\')
+        # Ordinary absolute DOS paths only. Never resolve a relative path,
+        # unknown variable, device alias, UNC path, ADS or malformed context
+        # against the caller's working directory; refuse without raw details.
+        if ($expanded -notmatch '^[A-Za-z]:\\' -or
+            $expanded.Substring(2) -match '[:%{}"/\r\n]') {
+            throw 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+        }
+        try {
+            $excludedPath = [IO.Path]::GetFullPath($expanded).TrimEnd('\')
+        } catch {
+            throw 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+        }
         if ($candidatePath.Equals($excludedPath, [StringComparison]::OrdinalIgnoreCase) -or
             $candidatePath.StartsWith($excludedPath + '\', [StringComparison]::OrdinalIgnoreCase) -or
             $excludedPath.StartsWith($candidatePath + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -197,6 +215,29 @@ function Test-ExcludedPath([string]$Candidate, [string[]]$ExcludedPaths) {
         }
     }
     return $false
+}
+
+# Defender extension exclusions are global. A CLEAN receipt must cover every
+# exact staged file and the ZIP, not just executables and PowerShell scripts.
+# Keep the original three required suffixes even if an unusual stage omits one.
+function Assert-NoReleaseExtensionExclusion([object[]]$Inventory, [string]$Archive, [string[]]$ExcludedExtensions) {
+    $names = @($Inventory | ForEach-Object { [string]$_.name }) +
+        @([IO.Path]::GetFileName($Archive), 'required.exe', 'required.zip', 'required.ps1')
+    foreach ($entry in $ExcludedExtensions) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $extension = $entry.Trim()
+        # The documented extension list accepts a literal extension with an
+        # optional leading dot. Unknown formats must not silently pass.
+        if ($extension -cnotmatch '^\.?[A-Za-z0-9_-]+\z') {
+            throw 'WINDOWS_DEFENDER_UNINTERPRETABLE_EXTENSION_EXCLUSION'
+        }
+        $suffix = '.' + $extension.TrimStart('.')
+        foreach ($name in $names) {
+            if ($name.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED'
+            }
+        }
+    }
 }
 
 # Defender event 1000 includes Scan Resources (Microsoft Defender Antivirus
@@ -319,9 +360,7 @@ Assert-ArchiveMatchesStage $archive $stageInventoryBefore
 
 $preference = Get-MpPreference -ErrorAction Stop
 $excludedPaths = @($preference.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-$excludedExtensions = @($preference.ExclusionExtension | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
-$blockedExtensions = @('.exe','exe','.zip','zip','.ps1','ps1') | Where-Object { $excludedExtensions -contains $_ }
-if ($blockedExtensions.Count -gt 0) { throw 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED' }
+Assert-NoReleaseExtensionExclusion $stageInventoryBefore $archive @($preference.ExclusionExtension)
 $stageExclusions = @($excludedPaths | Where-Object { Test-ExcludedPath $stage @([string]$_) })
 $archiveExclusions = @($excludedPaths | Where-Object { Test-ExcludedPath $archive @([string]$_) })
 if ($stageExclusions.Count -gt 0 -or $archiveExclusions.Count -gt 0) {

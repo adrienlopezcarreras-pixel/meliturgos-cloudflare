@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Source).Path,[ref]$tokens,[ref]$errors)
 if ($errors.Count -ne 0) { throw ('DEFENDER_PARSE_FAILED ' + ($errors -join ';')) }
-foreach ($name in @('Get-FileInventory','Assert-ArchiveMatchesStage','Get-EventDataMap','Test-ExcludedPath','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
+foreach ($name in @('Get-FileInventory','Assert-ArchiveMatchesStage','Get-EventDataMap','Test-ExcludedPath','Assert-NoReleaseExtensionExclusion','Test-DefenderScanResource','Find-DefenderScanStart','Invoke-VerifiedDefenderScan')) {
     $function = $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false)
     if (@($function).Count -ne 1) { throw "DEFENDER_FUNCTION_MISSING:$name" }
     . ([scriptblock]::Create($function[0].Extent.Text))
@@ -88,6 +88,33 @@ Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\a') $suffix) -ceq (
 Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\mel-defender-review-other') $suffix) -ceq ('C:\mel-defender-review-' + $suffix)) 'nonintersecting sibling allowed'
 Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\','D:\') $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
 Expect-Failure { Select-DefenderReviewRoot @('C:\','D:\') @('C:\*') $suffix } 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION'
+
+# Context restrictions are deliberately ignored, not interpreted as permission
+# to scan an otherwise excluded path. Only an unambiguous base is normalized.
+Check (Test-ExcludedPath 'C:\stage\inner' @('C:\stage\:{ScanTrigger:OnAccess}')) 'contextual ancestor remains excluded on demand'
+Check (Test-ExcludedPath 'C:\stage' @('C:\stage\child.exe\:{PathType:file,Process:"C:\Program Files*\tool.exe"}')) 'contextual descendant remains excluded regardless of process wildcard'
+Check (-not (Test-ExcludedPath 'C:\stage' @('C:\sibling\:{ScanType:quick}'))) 'disjoint absolute contextual base does not block candidate'
+Check (Test-ExcludedPath 'C:\stage' @('C:\:{ScanType:full}')) 'contextual drive root remains excluded'
+Check ((Select-DefenderReviewRoot @('C:\','D:\') @('C:\:{ScanType:quick}') $suffix) -ceq ('D:\mel-defender-review-' + $suffix)) 'whole contextual volume blocked conservatively'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('C:\*\:{ScanTrigger:OnAccess}') } 'WINDOWS_DEFENDER_AMBIGUOUS_PATH_EXCLUSION'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('C:\other\:{ScanTrigger:OnAccess') } 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('relative\folder') } 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('\\server\share') } 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('%MEL_DEFINITELY_UNSET_QUALIFICATION_VAR%\folder') } 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+Expect-Failure { Test-ExcludedPath 'C:\stage' @('C:\other:stream') } 'WINDOWS_DEFENDER_UNINTERPRETABLE_PATH_EXCLUSION'
+
+# Use representative names from the actual flat release inventory. The
+# archive and all staged extensions must be protected, even non-executables.
+$extensionInventory = @('MEL-Companion.exe','Install-MEL.cmd','module.PSM1','tool.py','bridge.mjs','MEL-portrait.png','MEL-Companion-MCP-README.md','release-manifest.json' | ForEach-Object { [pscustomobject]@{name=$_} })
+$extensionArchive = 'C:\fixture\MEL-Windows-2.3.25.zip'
+foreach ($ext in @('cmd','.PY','psm1','.mjs','png','md','json','zip','.EXE','ps1')) {
+    Expect-Failure { Assert-NoReleaseExtensionExclusion $extensionInventory $extensionArchive @($ext) } 'WINDOWS_DEFENDER_RELEASE_EXTENSION_EXCLUDED'
+}
+Assert-NoReleaseExtensionExclusion $extensionInventory $extensionArchive @('tmp','.csv')
+Check $true 'unrelated literal extensions allowed'
+foreach ($ext in @('*.py','p?','C:\path','.tar.gz')) {
+    Expect-Failure { Assert-NoReleaseExtensionExclusion $extensionInventory $extensionArchive @($ext) } 'WINDOWS_DEFENDER_UNINTERPRETABLE_EXTENSION_EXCLUSION'
+}
 # Exercise real ZIP and filesystem bytes, not a Defender provider fixture.
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
