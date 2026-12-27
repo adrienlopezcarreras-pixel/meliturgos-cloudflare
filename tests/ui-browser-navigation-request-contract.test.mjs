@@ -53,13 +53,13 @@ test('FIDES local receipts require a clicked tab or example, changed state and z
 
 import {draftEditReceipt} from '../scripts/ui-browser-checks.mjs';
 
-test('draft edit receipt binds only the three known chat fields to reversible real input and no command',()=>{
- for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','INPUT'],['/fides','message','TEXTAREA']]){
+test('draft edit receipt binds only the six known draft fields to reversible real input and no command',()=>{
+ for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','INPUT'],['/fides','message','TEXTAREA'],['/professor','multiInput','TEXTAREA'],['/professor','workGoal','TEXTAREA'],['/public/wordpress-chat','q','TEXTAREA']]){
   const control={id,tag,disabled:false};
-  const params={path,controls:[control],clicked:true,edited:true,restored:true,unchangedLog:true,traffic:[]};
+  const params={path,id,controls:[control],clicked:true,edited:true,restored:true,unchangedLog:true,traffic:[]};
   assert.deepEqual(draftEditReceipt(params),{control,commandRisk:0,passed:true});
   assert.equal(draftEditReceipt({...params,traffic:[{operation_class:'HTTP_READ'}]}).passed,true);
-  for(const delta of [{path:'/unknown'},{path:'__proto__'},{controls:[control,control]},{controls:[{...control,disabled:true}]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,id:'send'}]}, {clicked:false},{edited:false},{restored:false},{unchangedLog:false},{traffic:null},{traffic:[{}]},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
+  for(const delta of [{path:'/unknown'},{path:'__proto__'},{id:'__proto__'},{id:'send'},{id:undefined},{controls:[control,control]},{controls:[{...control,disabled:true}]},{controls:[{...control,tag:'BUTTON'}]},{controls:[{...control,id:'send'}]}, {clicked:false},{edited:false},{restored:false},{unchangedLog:false},{traffic:null},{traffic:[{}]},{traffic:[{operation_class:'SKILL_LIST_READ'}]},{traffic:[{operation_class:'COMMAND_OR_UNKNOWN'}]}]){
    assert.equal(draftEditReceipt({...params,...delta}).passed,false,JSON.stringify(delta));
   }
  }

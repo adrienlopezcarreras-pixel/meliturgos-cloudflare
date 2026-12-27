@@ -108,7 +108,7 @@ test('Work prepares a job with only screen references and never shares the scree
   const end=source.indexOf('function setLoraTag(',begin);
   assert.ok(begin>=0&&end>begin);
   const elements={
-    '#workCreate':{disabled:false},'#workGoal':{value:'Analyser le document'},
+    '#workCreate':{disabled:false},'#workGoal':{value:'Analyser le document'},'#workGoalFeedback':{},
     '#workComputerInterpretConsent':{checked:true},'#workComputerAnalysis':{style:{}},
     '#workOut':{}
   };
@@ -124,7 +124,12 @@ test('Work prepares a job with only screen references and never shares the scree
       return {ok:true,id:'job-id'};
     }};
   runInNewContext(source.slice(begin,end),ctx);
+  elements['#workGoal'].value=' ';let focused=false;elements['#workGoal'].focus=()=>{focused=true};
   await elements['#workCreate'].onclick();
+  assert.equal(calls.length,0);assert.equal(focused,true);assert.match(elements['#workGoalFeedback'].textContent,/objectif/);assert.equal(elements['#workCreate'].disabled,false);
+  elements['#workGoal'].value='Analyser le document';
+  await elements['#workCreate'].onclick();
+  assert.equal(elements['#workGoalFeedback'].textContent,'');
   assert.equal(calls.length,2);
   assert.deepEqual(calls[0],{url:'/api/work/screen-interpretation',body:{computer_id:'lab-fixture',command_id:'capture-id',consent:'INTERPRET_SCREEN_WITH_WORKERS_AI',question:'Analyser le document'}});
   assert.deepEqual(calls[1],{url:'/api/work/jobs',body:{goal:'Analyser le document',mode:'prepare',context:{origin:'work-ui',computer:{computer_id:'lab-fixture'},screen_capture:{computer_id:'lab-fixture',command_id:'capture-id'},screen_interpretation:'interpretation-id'}}});

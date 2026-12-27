@@ -240,11 +240,12 @@ export function fidesLocalReceipt({control,clicked,observed,traffic}={}){
 
 // A text field is qualified only for reversible editing in this isolated UI.
 // This does not certify sending, durable persistence, model inference or a live service.
-export function draftEditReceipt({path,controls,clicked,edited,restored,unchangedLog,traffic}={}) {
-  const fields={'/':['promptInput','TEXTAREA'],'/professor':['chatInput','INPUT'],'/fides':['message','TEXTAREA']};
-  const field=Object.hasOwn(fields,path)?fields[path]:null;
-  const matches=field&&Array.isArray(controls)?controls.filter(c=>c?.id===field[0]):[];
-  const control=matches.length===1&&matches[0].tag===field[1]&&matches[0].disabled===false?matches[0]:null;
+export function draftEditReceipt({path,id,controls,clicked,edited,restored,unchangedLog,traffic}={}) {
+  const fields={'/':{promptInput:'TEXTAREA'},'/professor':{chatInput:'INPUT',multiInput:'TEXTAREA',workGoal:'TEXTAREA'},'/fides':{message:'TEXTAREA'},'/public/wordpress-chat':{q:'TEXTAREA'}};
+  const page=Object.hasOwn(fields,path)?fields[path]:null;
+  const tag=page&&Object.hasOwn(page,id)?page[id]:null;
+  const matches=tag&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];
+  const control=matches.length===1&&matches[0].tag===tag&&matches[0].disabled===false?matches[0]:null;
   const commandRisk=Array.isArray(traffic)?traffic.filter(r=>r?.operation_class!=='HTTP_READ').length:null;
   return {control,commandRisk,passed:Boolean(control&&clicked===true&&edited===true&&restored===true&&unchangedLog===true&&commandRisk===0)};
 }

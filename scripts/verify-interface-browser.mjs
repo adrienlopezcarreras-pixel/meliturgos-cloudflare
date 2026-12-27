@@ -105,9 +105,9 @@ try{
 
   // Exercise an actual draft via Chromium input, not a synthetic assignment.
   // Immediately restore the isolated fixture and never press Enter/send.
-  const checkDraft=async(id,logSelector,countId=null)=>{
+  const checkDraft=async(id,logSelector,countId=null,observeText=false)=>{
    const selector='#'+id;
-   const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?{value:e.value,users:document.querySelectorAll(${JSON.stringify(logSelector)}).length}:null})()`);
+   const initial=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return e?{value:e.value,users:document.querySelectorAll(${JSON.stringify(logSelector)}).length,output:${observeText?'Array.from(document.querySelectorAll('+JSON.stringify(logSelector)+'),n=>n.textContent)':'null'}}:null})()`);
    const fixture='Local audit draft 27';
    const start=navigationTraffic.length;
    const clicked=!!initial&&initial.value!==fixture&&await pointerClick(selector);
@@ -126,14 +126,15 @@ try{
     restored=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});return document.activeElement===e&&e.value===${JSON.stringify(initial.value)}${countMatches(initial.value)}})()`);
    }
    await pause(100);
-   const unchangedLog=!!initial&&await evaluate(`document.querySelectorAll(${JSON.stringify(logSelector)}).length===${initial.users}`);
-   const receipt=draftEditReceipt({path,controls:snapshot.controls,clicked,edited,restored,unchangedLog,traffic:navigationTraffic.slice(start)});
+   const unchangedLog=!!initial&&(!observeText||initial.users>0)&&await evaluate(`document.querySelectorAll(${JSON.stringify(logSelector)}).length===${initial.users} ${observeText?'&&JSON.stringify(Array.from(document.querySelectorAll('+JSON.stringify(logSelector)+'),n=>n.textContent))==='+JSON.stringify(JSON.stringify(initial.output)):''}`);
+   const receipt=draftEditReceipt({path,id,controls:snapshot.controls,clicked,edited,restored,unchangedLog,traffic:navigationTraffic.slice(start)});
    const evidence=JSON.stringify({clicked,edited,restored,unchangedLog,commandRisk:receipt.commandRisk});
-   record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without sending or altering the chat log',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
+   record(path,'draft:'+id,'real browser input, restore draft','Draft changes and restores without submitting or altering the output',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(receipt.control,receipt.passed,'Local draft editing only; no message sent or service result certified',evidence);
   };
 
   if(path==='/')await checkDraft('promptInput','#messages .user','charCount');
+  if(path==='/public/wordpress-chat')await checkDraft('q','#answer,#status,#sources',null,true);
   if(path==='/fides'){
    const check=async(control,selector,observation,expected)=>{
     const start=navigationTraffic.length;
@@ -402,6 +403,17 @@ try{
     const evidence=JSON.stringify({before,mode,clicked,observed,commandRisk:receipt.commandRisk});
     record(path,'tab:'+id,'real browser pointer click','Exact active tab, visible matching panel, no command-risk request',evidence,receipt.passed?'PASS':'FAIL','browser-results.json');
     linkLocalReceipt(receipt.control,receipt.passed,'Local tab selection only; no consultation or job executed',evidence);
+    if(mode==='meeting')await checkDraft('multiInput','#multiOut',null,true);
+    else{
+     await checkDraft('workGoal','#workOut',null,true);
+     const blank=await evaluate("document.querySelector('#workGoal').value.trim()===''");
+     const emptyStart=navigationTraffic.length;
+     const emptyClicked=blank&&await pointerClick('#workCreate');
+     const emptyRefused=await evaluate("document.activeElement?.id==='workGoal'&&document.querySelector('#workGoalFeedback').textContent.length>0&&document.querySelector('#workCreate').disabled===false");
+     await pause(100);
+     const emptyRisk=navigationTraffic.slice(emptyStart).filter(r=>r.operation_class!=='HTTP_READ').length;
+     record(path,'work:empty-goal','click prepare with empty goal','Local validation and focus; no job, not proof of preparation',JSON.stringify({blank,emptyClicked,emptyRefused,commandRisk:emptyRisk}),blank&&emptyClicked&&emptyRefused&&emptyRisk===0?'PASS':'FAIL','browser-results.json');
+    }
    }
    await navigateAuditDocument({send,evaluate,pause});
    await pause(100);
