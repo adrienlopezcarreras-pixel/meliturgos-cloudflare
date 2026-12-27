@@ -39,7 +39,12 @@ export function publicWordPressChatCors(request) {
 
 export async function handlePublicWordPressChat(request, env) {
   const origin=String(request.headers.get('origin')||'');
-  if(origin && origin!=='https://verite-interdite.fr') return json({ok:false,error:'PUBLIC_ORIGIN_FORBIDDEN'},403);
+  // The canonical public page submits a relative URL from the Worker itself.
+  // Keep the cross-origin CORS allowlist unchanged and require both the exact
+  // request origin and browser same-origin metadata for this public-only path.
+  const sameOriginBrowser=origin===new URL(request.url).origin
+    &&request.headers.get('sec-fetch-site')==='same-origin';
+  if(origin && origin!=='https://verite-interdite.fr' && !sameOriginBrowser) return json({ok:false,error:'PUBLIC_ORIGIN_FORBIDDEN'},403);
   if(!env?.AI || typeof env.AI.run!=='function') return json({ok:false,error:'PUBLIC_AI_UNAVAILABLE'},503);
   const rate=await enforcePublicRateLimit(request,env,{scope:'wordpress-public-chat',limit:20,windowMs:60_000});
   if(!rate.ok)return json({ok:false,error:'PUBLIC_RATE_LIMITED'},429,{'retry-after':String(rate.retry_after_seconds)});
