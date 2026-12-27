@@ -874,10 +874,10 @@ test('offline MAX3 mission draft has its own Linux contract, also retained in mi
   assert.equal(selectCampaigns([path]).linux,true);
   const p=select([path]);
   assert.deepEqual(p.tests,[labMissionDraftExactPaths[1]]);
-  assert.deepEqual(p.syntax,[labMissionDraftExactPaths[0]]);
+  assert.deepEqual(p.syntax,[labMissionDraftExactPaths[0],labMissionDraftExactPaths[2]]);
   assert.equal(p.install,true);assert.equal(p.ignoreScripts,true);assert.equal(p.full,false);
   const mixed=select([path,'src/core/config.js']);
   assert.ok(mixed.tests.includes(labMissionDraftExactPaths[1]));
-  assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[0]));
+  assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[0]));assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[2]));
  }
 });

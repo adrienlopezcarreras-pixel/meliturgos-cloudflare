@@ -176,6 +176,7 @@ on:
       - 'tests/ci-audit-workflow-fanout.test.mjs'
       - 'scripts/ci/companion-device-plan.mjs'
       - 'scripts/ci/linux-contracts-plan.mjs'
+      - 'scripts/max3-lab-mission-provision.mjs'
       - 'scripts/max3-lab-mission-draft.mjs'
       - 'tests/max3-lab-mission-draft.test.mjs'
       - 'scripts/max3-lab-worker-inventory.mjs'

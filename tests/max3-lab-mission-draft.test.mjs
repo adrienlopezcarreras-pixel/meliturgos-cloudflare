@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync,existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -59,4 +59,55 @@ test('refuses missing contract, changed committed source, invalid pins and extra
  writeFileSync(join(f.root,f.file),'export const changed=true;');
  f.git('add',f.file);f.git('commit','-qm','changed source');
  await assert.rejects(prepareLabMissionDraft({...f.options,baseSha:f.git('rev-parse','HEAD')}),/SOURCE_CHANGED/);
+});
+
+test('independent provisioning signs exact new DB, leaves no heartbeat, and requires separate launch plus native proof',async t=>{
+ const f=setup(t),draft=await prepareLabMissionDraft(f.options);
+ const {provisionApprovedLabMission,labMissionProvisionTranscript,LAB_MISSION_PROVISION_SCHEMA}=await import('../scripts/max3-lab-mission-provision.mjs');
+ const {openLabCommandDatabase}=await import('../scripts/max3-lab-command-database.mjs');
+ const {reserveLabLaunchApproval}=await import('../scripts/max3-lab-owner-approval.mjs');
+ const {createLabCommandDispatcher}=await import('../src/max3/lab-command-dispatch.js');
+ const dir=join(f.root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
+ const databasePath=join(dir,'max3-lab-command.sqlite');
+ const launchApproval={...draft.unsigned_approval,signature:sign(null,labLaunchApprovalTranscript(draft.unsigned_approval),f.privateKey).toString('hex')};
+ const unsigned={schema:LAB_MISSION_PROVISION_SCHEMA,draft_sha256:hash(JSON.stringify(draft)),launch_transcript_sha256:draft.approval_transcript_sha256,
+  launch_signature:launchApproval.signature,database_path:databasePath,engine_version:'1.5.52',local_compute_profile:'performance',remote_access_enabled:true,
+  local_compute_enabled:true,expires_at:launchApproval.expires_at};
+ const provisionApproval={...unsigned,signature:sign(null,labMissionProvisionTranscript(unsigned),f.privateKey).toString('hex')};
+ const input={databasePath,draft,launchApproval,provisionApproval,ownerPublicKeyPem:f.publicKey.export({type:'spki',format:'pem'}),
+  ownerPin:f.options.ownerPin,supervisorPin:f.options.supervisorPin,transportPin:f.options.transportPin};
+ await assert.rejects(provisionApprovedLabMission({...input,provisionApproval:{...unsigned,signature:launchApproval.signature}}),/PROVISION_REFUSED/);
+ await assert.rejects(provisionApprovedLabMission({...input,provisionApproval:{...provisionApproval,local_compute_enabled:false}}),/PROVISION_REFUSED/);
+ await assert.rejects(provisionApprovedLabMission({...input,draft:{...draft,session_id:'lab-session-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'}}),/PROVISION_REFUSED/);
+ assert.equal(existsSync(databasePath),false);
+ const saved=await provisionApprovedLabMission(input);
+ assert.equal(saved.status,'PENDING_NATIVE_ADMISSION');
+ const dbOptions={databasePath,labId:draft.binding.lab_id,sourceSha:draft.binding.source_sha};
+ const handle=await openLabCommandDatabase(dbOptions);
+ try{
+  const db=handle.db;
+  const device=await db.prepare('SELECT * FROM computer_devices').first();
+  const meta=JSON.parse(device.metadata);
+  assert.equal(device.last_seen_at,0);assert.equal(meta.engine_heartbeat_at,0);assert.ok(!Object.hasOwn(meta,'local_compute_telemetry'));
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM max3_lab_launch_approvals').first('n'),0);
+  assert.equal(await db.prepare('SELECT status FROM computer_commands').first('status'),'PENDING');
+  const configuration={MEL_PERMISSION_OWNER_ID:f.options.ownerId,MELITURGOS_USER:f.options.ownerId,MELITURGOS_PASSWORD:'f'.repeat(64),MEL_AUTONOMY_ENGINE:'MAX3_ONLY',
+   MAX3_ASSIGNMENT_ENABLED:'true',MAX3_CODER_ENABLED:'true',MEL_GITHUB_REPOSITORY:f.options.repository,MEL_GITHUB_BRANCH:f.options.baseRef,MAX3_MIMO_MODEL_DIGEST:f.options.modelDigest};
+  const proof=verifyLabLaunchApproval({approval:launchApproval,binding:draft.binding,configuration,supervisorPin:f.options.supervisorPin,ownerPublicKeyPem:input.ownerPublicKeyPem,ownerPublicKeySha256:f.options.ownerPin,transportKeySha256:f.options.transportPin});
+  const approvedCommand={...proof,planJson:draft.plan_json};
+  let native=false;
+  const dispatcher=createLabCommandDispatcher({binding:draft.binding,db,configuration,approvedCommand,supervisorAdmitted:async()=>native,
+   supervisorTelemetry:async()=>({observed_at:Date.now(),cpu_percent:5,free_ram_mb:10240,on_battery:false})});
+  const request=path=>dispatcher.dispatchAuthorized({method:'GET',path,body:new Uint8Array()});
+  assert.equal((await request('/api/computer/v1/lab-ready')).status,409);
+  native=true;
+  assert.equal((await request('/api/computer/v1/lab-ready')).status,409);
+  assert.equal(await reserveLabLaunchApproval({db,proof,binding:draft.binding,configuration,planJson:draft.plan_json}),true);
+  assert.equal((await request('/api/computer/v1/lab-ready')).status,200);
+  assert.equal((await request('/api/computer/v1/commands')).status,200);
+  assert.equal(await db.prepare('SELECT status FROM computer_commands').first('status'),'RUNNING');
+  await db.prepare('UPDATE max3_lab_command_admission SET enabled=0 WHERE singleton=1').run();
+  assert.equal((await request('/api/computer/v1/control-state?command_id='+draft.command_id)).status,409);
+ }finally{handle.close();}
+ await assert.rejects(provisionApprovedLabMission(input),/EEXIST/);
 });
