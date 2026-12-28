@@ -2,7 +2,7 @@
 // cleanup. The expired launch approval is checked as historical evidence,
 // never accepted by a live mission or used to re-authorize it.
 import {createHash,createPublicKey,verify} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
+import {createRequire} from 'node:module';
 import {lstatSync,readFileSync,realpathSync} from 'node:fs';
 import {resolve,dirname,basename,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -66,6 +66,9 @@ export function readTerminalFailureEvidence({databasePath,binding,approval,owner
  if(!signatureValid(publicKey(ownerPublicKeyPem,ownerPin),transcript,a.signature))fail();
  if(basename(databasePath)!=='max3-lab-command-'+hash(a.command_id.toLowerCase())+'.sqlite')fail();
  const pre=snapshot(databasePath);
+ // SQLite is only loaded by the worker evidence path. Verification of
+ // the archive approval is crypto-only (no SQLite warning or DB access).
+ const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite');
  const db=new DatabaseSync(databasePath,{readOnly:true,enableForeignKeyConstraints:true,allowExtension:false});
  let result;
  try{

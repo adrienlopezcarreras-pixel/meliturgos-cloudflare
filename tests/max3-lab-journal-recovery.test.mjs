@@ -4,6 +4,8 @@ import {generateKeyPairSync,sign,createHash} from 'node:crypto';
 import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {nativeAdmissionScope} from '../scripts/max3-native-supervisor-admission.mjs';
 import {labLaunchApprovalTranscript} from '../scripts/max3-lab-owner-approval.mjs';
@@ -96,4 +98,19 @@ test('offline archive script keeps consent disabled, verifies authority before D
  assert.match(source,/FileMode\]::Open,\[IO.FileAccess\]::ReadWrite,\[IO.FileShare\]::None/);
  assert.doesNotMatch(source,/Invoke-WebRequest|Invoke-RestMethod|Set-ExecutionPolicy|Set-Content|Start-Service|Remove-Item|Start-Job/);
  assert.match(source,/FAILED_JOURNAL_ARCHIVED/);
+});
+
+test('approval-only CLI is crypto-only and emits no SQLite warning or other stderr',()=>{
+ const t=Date.now();
+ const a={schema:'mel.max3.lab-journal-recovery.v1',operation:'ARCHIVE_FAILED_JOURNAL_ONLY',status:'FAILED',
+  database_sha256:'11'.repeat(32),scope_sha256:'22'.repeat(32),approval_sha256:'33'.repeat(32),owner_public_key_sha256:ownerPin,
+  command_id:launch.command_id,device_id:binding.device_id,source_sha:binding.source_sha,model_digest:launch.model_digest,
+  plan_sha256:launch.plan_sha256,error_code:'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED',claimed_at:t-40000,finished_at:t-30000,launch_expires_at:t-20000,
+  lab_sid:'S-1-5-21-1-2-3-1001',worker_sid:'S-1-5-21-1-2-3-1002',production_sid:'S-1-5-21-1-2-3-1003',
+  intent_sha256:'a1'.repeat(32),result_sha256:'b2'.repeat(32),nonce:'c3'.repeat(32),issued_at:t-1000,expires_at:t+120000};
+ a.signature=sign(null,recoveryTranscript(a),privateKey).toString('hex');
+ const path=fileURLToPath(new URL('../scripts/max3-lab-journal-recovery.mjs',import.meta.url));
+ const result=spawnSync(process.execPath,['--no-addons',path,'--verify-approval',ownerPin],{input:JSON.stringify({approval:a,ownerPublicKeyPem}),encoding:'utf8',timeout:15000});
+ assert.equal(result.status,0,result.stderr);assert.equal(result.stderr,'');
+ assert.equal(JSON.parse(result.stdout).operation,'ARCHIVE_FAILED_JOURNAL_ONLY');
 });

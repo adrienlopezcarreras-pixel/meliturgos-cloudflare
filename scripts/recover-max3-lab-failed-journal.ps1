@@ -13,7 +13,8 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
-function Refuse { throw 'MAX3_LAB_OFFLINE_RECOVERY_REFUSED' }
+$script:RecoveryStage='INPUT'
+function Refuse { throw ('MAX3_LAB_OFFLINE_RECOVERY_REFUSED:'+$script:RecoveryStage) }
 function Hex([byte[]]$bytes) {
   $h=[Security.Cryptography.SHA256]::Create()
   try { return [BitConverter]::ToString($h.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
@@ -113,15 +114,18 @@ try {
   $nodeLease=Read-Pinned $NodeExe $NodeSha256 268435456; $leases+=,$nodeLease
   $verifierLease=Read-Pinned $VerifierFile $VerifierSha256 1048576; $leases+=,$verifierLease
   $approvalBytes=Read-Leased $approvalLease
+  $script:RecoveryStage='AUTHENTICATION'
   $a=Invoke-PinnedVerifier $approvalBytes
   if ($a.schema -cne 'mel.max3.lab-journal-recovery.v1' -or $a.operation -cne 'ARCHIVE_FAILED_JOURNAL_ONLY' -or $a.status -cne 'FAILED' -or
       $a.lab_sid -cne $labSid -or $a.worker_sid -ceq $labSid -or $a.production_sid -ceq $labSid -or
       $a.owner_public_key_sha256 -cne $OwnerPublicKeySha256) { Refuse }
   Assert-SignedTime $a
   # Open the pre-existing exclusive lane lock; never create or delete it.
+  $script:RecoveryStage='LOCK'
   Assert-Private $lockPath $labSid $false
   if ([IO.File]::GetAttributes($lockPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { Refuse }
   $lane=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  $script:RecoveryStage='CONSENT'
   $configPath=Join-Path $root 'computer.json'
   Assert-Private $configPath $labSid $false
   $configLease=Open-Regular $configPath 8192; $leases+=,$configLease
@@ -130,6 +134,7 @@ try {
   $entries=@([IO.Directory]::EnumerateFileSystemEntries($root,'max3-lab-mimo-result.bin*',[IO.SearchOption]::TopDirectoryOnly)|ForEach-Object {[IO.Path]::GetFileName($_)})
   if($entries.Count -ne 3 -or $entries -cnotcontains 'max3-lab-mimo-result.bin' -or
     $entries -cnotcontains 'max3-lab-mimo-result.bin.lab-intent' -or $entries -cnotcontains 'max3-lab-mimo-result.bin.lane-lock') { Refuse }
+  $script:RecoveryStage='CIPHERTEXT_PIN'
   Assert-Private $journal $labSid $false
   Assert-Private $intentPath $labSid $false
   $resultLease=Read-Pinned $journal $a.result_sha256 4194304
@@ -138,6 +143,7 @@ try {
   $intentBytes=Read-Leased $intentLease
   # Decrypt only after signature, exact ciphertext pins, identity and STOP
   # checks. Plaintext never leaves this process or appears in the archive.
+  $script:RecoveryStage='DPAPI_SCOPE'
   Add-Type -AssemblyName System.Security
   $plainResult=[Security.Cryptography.ProtectedData]::Unprotect($resultBytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
   $plainIntent=[Security.Cryptography.ProtectedData]::Unprotect($intentBytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -153,6 +159,7 @@ try {
       $intent.plan_sha256 -cne $a.plan_sha256 -or $intent.source_sha -cne $a.source_sha -or
       $intent.model_digest -cne $a.model_digest -or $intent.device_id -cne $a.device_id -or $intent.expires_at -ne $a.launch_expires_at) { Refuse }
   Assert-SignedTime $a
+  $script:RecoveryStage='ARCHIVE'
   $archive=Join-Path $root ('max3-lab-recovered-failure-'+$a.result_sha256+'.json')
   $record=[ordered]@{schema='mel.max3.lab-offline-recovered-failure.v1';status='FAILED';approval_package=[Convert]::ToBase64String($approvalBytes);
     approval_sha256=$ApprovalSha256;transcript_sha256=$a.transcript_sha256;result_sha256=$a.result_sha256;intent_sha256=$a.intent_sha256;
@@ -165,6 +172,7 @@ try {
   $archiveLease=Read-Pinned $archive $archivePin 12000000; $leases+=,$archiveLease
   # Intent remains until the archive has been read back and both original
   # records are still exact. Any partial deletion retains a veto.
+  $script:RecoveryStage='FINAL_PINS'
   $resultLease.Dispose();$resultLease=$null
   $intentLease.Dispose();$intentLease=$null
   $checkResult=Read-Pinned $journal $a.result_sha256 4194304; $checkResult.Dispose()
