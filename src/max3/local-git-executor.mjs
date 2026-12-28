@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { devNull as osNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditEditContract, validAuditReplacement } from './audit-edit-contracts.js';
 
+// Git for Windows accepts /dev/null, but rejects the Win32 device path
+// returned by node:os. Keep hooks and global config isolated on both hosts.
+const devNull = process.platform === 'win32' ? '/dev/null' : osNull;
 const execFileAsync = promisify(execFile);
 const commitTrailer = 'Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>';
 const signerPattern = /^(?:SHA256:[A-Za-z0-9+/]{43}|[A-F0-9]{40}|[A-F0-9]{64})$/;

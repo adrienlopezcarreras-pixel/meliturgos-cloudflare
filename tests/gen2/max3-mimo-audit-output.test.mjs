@@ -106,3 +106,15 @@ for(const id of ['MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','
     if(receipt) assert.equal(await validAuditReplacement(contract,receipt.response),false);
   });
 }
+
+for (const id of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02',
+    'MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01']) {
+  test(id+' uses the same bounded prompt for Windows and LF checkouts', () => {
+    const contract = auditEditContract(id);
+    const lf = exactContext(contract).replace(/\r\n/g, '\n');
+    const prompt = buildAuditPrompt(contract, lf);
+    assert.equal(buildAuditPrompt(contract, lf.replace(/\n/g, '\r\n')), prompt);
+    assert.ok(!prompt.includes(contract.expected), 'do not supply the answer');
+    assert.ok(Buffer.byteLength(prompt) < 3500);
+  });
+}
