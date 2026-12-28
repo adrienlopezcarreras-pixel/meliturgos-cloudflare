@@ -58,28 +58,31 @@ function Wait-DefenderProtectionRecovery {
 # freshness rule before allowing either scan.
 function Update-DefenderSignatures {
     $busyCount = 0
-    $rpcCount = 0
-    while ($true) {
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Update-MpSignature -ErrorAction Stop | Out-Null
-            return $true
+            # Count installer contention separately across all RPC attempts.
+            # CIM can wrap the installer HRESULT in FullyQualifiedErrorId.
+            while ($true) {
+                try {
+                    Update-MpSignature -ErrorAction Stop | Out-Null
+                    return $true
+                } catch {
+                    $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+                    if ($detail -notmatch '(?i)0x80070652(?![0-9a-f])' -and
+                        $_.Exception.HResult -ne -2147023278) { throw }
+                    if ($busyCount -ge 5) {
+                        Write-Warning 'WINDOWS_DEFENDER_INSTALL_BUSY_EXHAUSTED'
+                        return $false
+                    }
+                    $delay = @(10, 20, 30, 45, 60)[$busyCount]
+                    $busyCount++
+                    Write-Warning "WINDOWS_DEFENDER_INSTALL_BUSY_RETRY:$busyCount"
+                    Start-Sleep -Seconds $delay
+                    $null = Wait-DefenderProtectionRecovery
+                }
+            }
         } catch {
             $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
-            # Defender can restart while its own installer still holds the MSI lock.
-            # The CIM exception often wraps this HRESULT in FullyQualifiedErrorId.
-            if ($detail -match '(?i)0x80070652(?![0-9a-f])' -or
-                $_.Exception.HResult -eq -2147023278) {
-                if ($busyCount -ge 5) {
-                    Write-Warning 'WINDOWS_DEFENDER_INSTALL_BUSY_EXHAUSTED'
-                    return $false
-                }
-                $delay = @(10, 20, 30, 45, 60)[$busyCount]
-                $busyCount++
-                Write-Warning "WINDOWS_DEFENDER_INSTALL_BUSY_RETRY:$busyCount"
-                Start-Sleep -Seconds $delay
-                $null = Wait-DefenderProtectionRecovery
-                continue
-            }
             $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba|0x800706be'
             if (-not $transient) {
                 $hresult = '0x{0:X8}' -f ([int64]$_.Exception.HResult -band 0xffffffffL)
@@ -89,12 +92,11 @@ function Update-DefenderSignatures {
                 Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_FAILED_UNCLASSIFIED HRESULT=$hresult TYPE=$exceptionType FQID=$fullyQualifiedId")
                 return $false
             }
-            $rpcCount++
-            if ($rpcCount -ge 3) {
+            if ($attempt -ge 3) {
                 Write-Warning 'WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRIES_EXHAUSTED'
                 return $false
             }
-            Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRY:" + $rpcCount)
+            Write-Warning ("WINDOWS_DEFENDER_SIGNATURE_UPDATE_RETRY:" + $attempt)
             Start-Sleep -Seconds 2
             $null = Wait-DefenderProtectionRecovery
         }
