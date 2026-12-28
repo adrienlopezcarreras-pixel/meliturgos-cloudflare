@@ -13,7 +13,7 @@ function temporary(t){
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  return root;
 }
-test('real worker staged with deterministic exact inventory, minimal package and no test or dependency tree',async t=>{
+test('real worker staged with deterministic exact inventory, minimal package and only the pinned ESM parser dependency',async t=>{
  const root=temporary(t),output=join(root,'bundle');
  const a=collectLabWorkerInventory(repo),b=collectLabWorkerInventory(repo);
  assert.equal(a.inventorySha256,b.inventorySha256);
@@ -24,11 +24,18 @@ test('real worker staged with deterministic exact inventory, minimal package and
  assert.equal(inv.files.length,staged.files);
  assert.ok(inv.files.length>20);
  for(const item of inv.files){
-  assert.match(item.path,/^(?:package\.json|(?:src|scripts)\/.*\.m?js)$/);
+  if(!item.path.startsWith('node_modules/'))assert.match(item.path,/^(?:package\.json|(?:src|scripts)\/.*\.m?js)$/);
   assert.equal(hash(readFileSync(join(output,'code',item.path))),item.sha256);
  }
  assert.equal(readFileSync(join(output,'code','package.json'),'utf8'),'{"type":"module"}');
- assert.ok(!existsSync(join(output,'code','node_modules')));
+ assert.deepEqual(inv.files.filter(f=>f.path.startsWith('node_modules/')).map(f=>f.path),
+   ['node_modules/acorn/acorn.mjs','node_modules/acorn/package.json']);
+ assert.equal(hash(readFileSync(join(output,'code','node_modules/acorn/acorn.mjs'))),
+   'b4c8c70200e72bae33cf1085e0ecb1e792c1b6924ed50cab817caf14f51bb249');
+ const {auditEditContract,validAuditReplacement}=await import(pathToFileURL(join(output,'code','src/max3/audit-edit-contracts.js')).href);
+ const c=auditEditContract('MEL-AUDIT-03');
+ assert.equal(await validAuditReplacement(c,c.expected),true);
+ assert.equal(await validAuditReplacement(c,'throw 42'),false);
  assert.ok(!existsSync(join(output,'code','tests')));
  const worker=await import(pathToFileURL(join(output,'code','scripts','max3-lab-command-worker.mjs')).href);
  assert.equal(typeof worker.createPinnedLabCommandWorker,'function');

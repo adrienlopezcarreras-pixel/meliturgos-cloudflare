@@ -76,6 +76,17 @@ export function collectLabWorkerInventory(sourceRoot){
     files.set(path,bytes);
     pending.push(...staticDependencies(sourceRoot,path,bytes));
   }
+  // The Git and review contracts parse the proposed edit with a dynamic
+  // import. Stage only the exact Acorn ESM build, never a dependency tree.
+  if(files.has('scripts/max3-lab-git-signer.mjs')){
+    const parser=readFileSync(fileURLToPath(import.meta.resolve('acorn')));
+    if(hash(parser)!=='b4c8c70200e72bae33cf1085e0ecb1e792c1b6924ed50cab817caf14f51bb249')
+      fail('PARSER_REFUSED');
+    const manifest=Buffer.from('{"name":"acorn","type":"module","exports":"./acorn.mjs"}');
+    if(files.size+2>4096||total+parser.length+manifest.length>64*1024*1024)fail('GRAPH_REFUSED');
+    files.set('node_modules/acorn/package.json',manifest);
+    files.set('node_modules/acorn/acorn.mjs',parser);
+  }
   const paths=[...files.keys()].sort();
   const inventoryBytes=Buffer.from(JSON.stringify({schema,files:paths.map(path=>({path,sha256:hash(files.get(path))}))}),'utf8');
   if(inventoryBytes.length>1048576)fail('GRAPH_REFUSED');

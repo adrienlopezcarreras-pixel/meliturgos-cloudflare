@@ -24,7 +24,8 @@ const baseBinding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'
 const repo=configuration.MEL_GITHUB_REPOSITORY,branch=configuration.MEL_GITHUB_BRANCH;
 async function setup(t,roadmapId='MEL-AUDIT-03'){
  const root=mkdtempSync(join(realpathSync(tmpdir()),'lab-git-'));
- t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let handle;
+ t.after(async()=>{try{await handle?.close();}finally{rmSync(root,{recursive:true,force:true,maxRetries:4});}});
  const snapshot=join(root,'source'),dir=join(root,'MEL-Max3-Lab','worker'),bare=join(dir,'audit.git');
  mkdirSync(dir,{recursive:true});mkdirSync(snapshot);
  const run=(cwd,program,...args)=>execFileSync(program,args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe'],
@@ -75,8 +76,9 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
  cpSync('node_modules/acorn',join(snapshot,'node_modules/acorn'),{recursive:true,dereference:true});
  git('clone','--bare','--no-local',snapshot,bare);
  const key=join(dir,'fixture'),allowed=join(dir,'allowed');
- run(dir,'ssh-keygen','-q','-t','ed25519','-N','','-f',key);
- const fingerprint=run(dir,'ssh-keygen','-lf',key+'.pub').split(' ')[1];
+ const keygen=process.platform==='win32'?'C:/Program Files/Git/usr/bin/ssh-keygen.exe':'ssh-keygen';
+ run(dir,keygen,'-q','-t','ed25519','-N','','-f',key);
+ const fingerprint=run(dir,keygen,'-lf',key+'.pub').split(' ')[1];
  writeFileSync(allowed,'max3@localhost '+readFileSync(key+'.pub','utf8'));
  for(const [k,v] of Object.entries({'remote.origin.url':'https://github.com/'+repo+'.git','gpg.format':'ssh',
     'gpg.ssh.allowedSignersFile':allowed,'user.signingkey':key,'max3.signerFingerprint':fingerprint}))privateGit('config',k,v);
@@ -98,8 +100,8 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
  await assert.rejects(provisionApprovedLabMission({...input,launchApproval:{...a,signature:provision.signature}}));
  await provisionApprovedLabMission(input);
  await assert.rejects(provisionApprovedLabMission(input));
- const handle=await openLabCommandDatabase({databasePath,labId:binding.lab_id,sourceSha:binding.source_sha});
- t.after(()=>handle.close());
+ handle=await openLabCommandDatabase({databasePath,labId:binding.lab_id,sourceSha:binding.source_sha});
+
  const db=handle.db;
  const proof=verifyLabLaunchApproval({approval:a,binding,configuration,supervisorPin,ownerPublicKeyPem,ownerPublicKeySha256:ownerPin,transportKeySha256:transportPin});
  const reserve=()=>reserveLabLaunchApproval({db,proof,binding,configuration,planJson:draft.plan_json});
