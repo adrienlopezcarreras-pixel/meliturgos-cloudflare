@@ -357,3 +357,12 @@ test('Git lab: checking a receipt never reconstructs a missing signed blob',asyn
  assert.equal((await send('result',{command_id:id,ok:true,result:{outputs:[output],active_window:null}})).status,409);
  assert.equal(existsSync(path),false);
 });
+
+test('only Windows lab revision and diff reads trust the fixed administrator checkout',()=>{
+ const src=readFileSync(new URL('../scripts/max3-git-companion.mjs',import.meta.url),'utf8');
+ assert.ok(src.includes("const runner = 'C:/Program Files/MEL-MAX3/audit-runner';"));
+ assert.match(src,/const readOptions = lab && process\.platform === 'win32' &&\s+repoRoot === path\.win32\.normalize\(runner\) && path\.dirname\(import\.meta\.dirname\) === repoRoot\s+\? \['-c', 'safe\.directory=' \+ runner\] : \[\];/);
+ assert.equal(src.match(/safe\.directory/g)?.length,1);
+ assert.equal(src.match(/\.\.\.readOptions/g)?.length,2);
+ for(const command of ['rev-parse','diff'])assert.ok(src.includes("await git('git', [...readOptions, '"+command+"'"));
+});

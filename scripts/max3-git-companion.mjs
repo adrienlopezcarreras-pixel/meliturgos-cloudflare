@@ -14,9 +14,15 @@ try {
       !/^[a-f0-9]{40}$/.test(payload?.max3_worker_sha || '')) throw new Error('MAX3_INPUT_INVALID');
   const lab=process.argv[2]==='--lab-tests-only';
   if(lab!==commandId?.startsWith('lab-command-'))throw new Error('MAX3_LAB_MODE_MISMATCH');
-  const head = await git('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, windowsHide: true });
+  // The isolated Node child has no global Git configuration. Only the two
+  // checks of the administrator-owned runner need this fixed exception.
+  const runner = 'C:/Program Files/MEL-MAX3/audit-runner';
+  const readOptions = lab && process.platform === 'win32' &&
+    repoRoot === path.win32.normalize(runner) && path.dirname(import.meta.dirname) === repoRoot
+    ? ['-c', 'safe.directory=' + runner] : [];
+  const head = await git('git', [...readOptions, 'rev-parse', 'HEAD'], { cwd: repoRoot, windowsHide: true });
   if (head.stdout.trim() !== payload.max3_worker_sha) throw new Error('MAX3_EXECUTOR_SHA_MISMATCH');
-  await git('git', ['diff', '--exit-code', payload.max3_worker_sha, '--',
+  await git('git', [...readOptions, 'diff', '--exit-code', payload.max3_worker_sha, '--',
     'scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs', 'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js',...(lab?['src/max3/lab-git-contract.js','package.json']:[])],
   { cwd: repoRoot, windowsHide: true });
   // Load executable code only after checking the exact committed source of
