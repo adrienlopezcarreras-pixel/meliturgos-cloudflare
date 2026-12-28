@@ -8,6 +8,8 @@ import {provisionLabCommandDatabase,openLabCommandDatabase,assertLabMissionDatab
 import {labLaunchApprovalTranscript,verifyLabLaunchApproval} from './max3-lab-owner-approval.mjs';
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
 import {auditContractForTask} from '../src/max3/audit-edit-contracts.js';
+import {GIT_ACTION,validLabGitPayload} from '../src/max3/lab-git-contract.js';
+import {labSignerPin} from './max3-lab-git-signer.mjs';
 import {fitsCoderPrompt} from '../src/max3/context-budget.js';
 import {nativeAdmissionScope} from './max3-native-supervisor-admission.mjs';
 
@@ -50,17 +52,21 @@ export async function provisionApprovedLabMission(input){
  const plan=JSON.parse(d.plan_json),step=plan?.steps?.[0],payload=step?.payload;
  if(JSON.stringify(plan)!==d.plan_json||!exact(plan,['schema','owner_authorized','internal_executor','origin_engine','steps'])||
    plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||plan.origin_engine!=='MAX3'||
-   !Array.isArray(plan.steps)||plan.steps.length!==1||!exact(step,['id','action','payload'])||step.id!=='sovereignty-1'||step.action!=='sovereignty.ai.invoke'||
+   !Array.isArray(plan.steps)||plan.steps.length!==1||!exact(step,['id','action','payload'])||step.id!=='sovereignty-1'||payload?.max3_job_id!==d.job.id||payload.max3_base_sha!==d.source.base_sha||
+   payload.max3_worker_sha!==d.binding.source_sha||payload.max3_roadmap_id!==task.roadmapId||
+   payload.owner_inference_deadline_ms!==a.expires_at||a.expires_at-a.issued_at>120000||
+   proof.scopeSha256!==nativeAdmissionScope(d.binding).toString('hex')||!proof.isLive())fail();
+ assertLabMissionDatabasePath(databasePath,d.command_id);
+ const git=step.action===GIT_ACTION;
+ if(git){
+   if(!await validLabGitPayload(payload)||payload.repository!==a.repository||payload.branch!==a.base_ref||
+      payload.max3_signer_fingerprint!==await labSignerPin(databasePath))fail();
+ }else if(step.action!=='sovereignty.ai.invoke'||
    !exact(payload,['max3_job_id','max3_base_sha','max3_worker_sha','max3_roadmap_id','model','model_digest','local_only','required_compute_profile','messages','temperature','max_tokens','owner_inference_deadline_ms'])||
-   payload.max3_job_id!==d.job.id||payload.max3_base_sha!==d.source.base_sha||payload.max3_worker_sha!==d.binding.source_sha||
-   payload.max3_roadmap_id!==task.roadmapId||payload.model!=='mimo-v2.6:9b-q4_K_M'||payload.model_digest!==a.model_digest||
+   payload.model!=='mimo-v2.6:9b-q4_K_M'||payload.model_digest!==a.model_digest||
    payload.local_only!==true||payload.required_compute_profile!=='performance'||payload.temperature!==0||payload.max_tokens!==256||
    !Array.isArray(payload.messages)||payload.messages.length!==1||!exact(payload.messages[0],['role','content'])||
-   payload.messages[0].role!=='user'||!fitsCoderPrompt(payload.messages[0].content,{scoped:true})||
-   payload.owner_inference_deadline_ms!==a.expires_at||payload.owner_inference_deadline_ms-a.issued_at>120000||
-   proof.scopeSha256!==nativeAdmissionScope(d.binding).toString('hex')||!proof.isLive())fail();
-
- assertLabMissionDatabasePath(databasePath,d.command_id);
+   payload.messages[0].role!=='user'||!fitsCoderPrompt(payload.messages[0].content,{scoped:true}))fail();
  const dbOptions={databasePath,labId:d.binding.lab_id,sourceSha:d.binding.source_sha};
  // This path is create-once; any prior DB (even HALTED) is refused.
  // Native ACL/identity and exact path qualification are separate prerequisites.
@@ -88,7 +94,8 @@ export async function provisionApprovedLabMission(input){
    stmt("INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at) VALUES(?,?,?,?,NULL)",device,ownerId,unissuedHash,now),
    stmt("INSERT INTO max3_authorizations VALUES(?,?,?,?,?,?,'ACTIVE',?)",ownerId,authId,device,a.repository,a.base_ref,JSON.stringify({[task.roadmapId]:task.contractRevision}),now),
    stmt("INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,files_json,tests_json,result_json,approval_status) VALUES(?,?,?,'MAX3_ASSIGNED','mel-autonomy',?,?,'[]','[]',?,'PENDING')",
-     d.job.id,now,now,d.job.goal,JSON.stringify(d.job.optional_context),JSON.stringify({max3_assignment:assignment,max3_coder:receipt,lab_provision_sha256:provisionHash})),
+     d.job.id,now,now,d.job.goal,JSON.stringify(d.job.optional_context),JSON.stringify({max3_assignment:assignment,
+       ...(git?{max3_git:receipt,max3_coder_result:{proposal:payload.proposal,source:'owner-reviewed-draft',draft_sha256:p.draft_sha256}}:{max3_coder:receipt}),lab_provision_sha256:provisionHash})),
    stmt("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,'PENDING',?)",d.command_id,device,d.session_id,d.plan_json,now),
    stmt("INSERT INTO max3_lab_command_admission VALUES(1,?,?,?,?,?,?,1,?)",d.binding.lab_id,d.binding.pairing_id,device,d.binding.source_sha,d.binding.key_id,ownerId,a.expires_at)
   ];

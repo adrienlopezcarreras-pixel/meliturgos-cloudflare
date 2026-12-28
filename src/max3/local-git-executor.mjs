@@ -318,3 +318,48 @@ export async function executeMax3AuditEdit({ repoRoot, repository, branch, baseS
     path: target, tests, result_ref: resultRef, roadmap_id:contract.roadmapId,
     signature_verified:true, signer_fingerprint:expectedSignerFingerprint };
 }
+
+// Laboratory only. No signing configuration, network, linked worktree or
+// shared object store. The snapshot is pre-positioned by the integrator.
+export async function testLabGitEdit({snapshot,commandId,payload:p,assertAuthority}){
+  const {labGitId,validLabGitPayload,testEvidence}=await import('./lab-git-contract.js');
+  if(!labGitId(commandId)||!await validLabGitPayload(p)||!path.isAbsolute(snapshot))fail('MAX3_GIT_INPUT_INVALID');
+  const check=async()=>{
+    if(await assertAuthority()!==true||Date.now()>=p.owner_inference_deadline_ms)fail('MAX3_AUTHORITY_REQUIRED');
+  };
+  await check();
+  const c=auditEditContract(p.max3_roadmap_id);
+  const root=await mkdtemp(path.join(tmpdir(),'max3-audit-'));
+  const work=path.join(root,'candidate');
+  const git=(...args)=>command('git',['--no-replace-objects','-c','core.autocrlf=false','-c','core.hooksPath='+devNull,
+    '-c','protocol.allow=never',...args],work,{testProcess:true});
+  try{
+    await command('git',['-c','protocol.allow=never','-c','protocol.file.allow=always','clone','--no-local',
+      '--no-checkout','--no-tags','--single-branch','--branch',p.branch,'--',snapshot,work],root,{testProcess:true});
+    await check();
+    if(await git('rev-parse','HEAD')!==p.max3_base_sha)fail('MAX3_GIT_BASE_CHANGED');
+    await git('checkout','--detach',p.max3_base_sha);
+    const file=path.join(work,c.path);
+    if(!(await lstat(file)).isFile()||await realpath(file)!==path.join(await realpath(work),c.path))fail('MAX3_GIT_PATH_INVALID');
+    const before=await readFile(file,'utf8');
+    if(before.split(c.before).length!==2)fail('MAX3_GIT_SOURCE_CHANGED');
+    const after=before.replace(c.before,()=>p.proposal.after);
+    await writeFile(file,after);
+    await git('add','--',c.path);
+    const tree=await git('write-tree');
+    if(await git('diff','--cached','--name-status','--no-renames')!=='M\t'+c.path||
+       await git('status','--porcelain=v1','--untracked-files=all')!=='M  '+c.path)fail('MAX3_GIT_SCOPE_CHANGED');
+    for(const args of [[referenceTest,c.roadmapId],...c.testPaths.map(file=>['--test',file])]){
+      await check();
+      const tap=await command(process.execPath,['--test-reporter=tap',...args],work,{testProcess:true});
+      const summary=/# tests (\d+)\r?\n# suites \d+\r?\n# pass (\d+)\r?\n# fail 0\r?\n# cancelled 0\r?\n# skipped 0\r?\n# todo 0\r?\n# duration_ms [\d.]+$/.exec(tap);
+      if(!summary||Number(summary[1])===0||summary[1]!==summary[2])fail('MAX3_GIT_TEST_PROOF_INVALID');
+    }
+    await check();
+    if(await readFile(file,'utf8')!==after||await git('write-tree')!==tree||
+       await git('rev-parse','HEAD')!==p.max3_base_sha||
+       await git('status','--porcelain=v1','--untracked-files=all')!=='M  '+c.path)fail('MAX3_GIT_SCOPE_CHANGED');
+    await check();
+    return testEvidence(commandId,p,tree);
+  }finally{await rm(root,{recursive:true,force:true});}
+}

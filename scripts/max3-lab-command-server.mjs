@@ -7,10 +7,12 @@ import {createLabCommandHttpServer} from './max3-lab-command-http.mjs';
 import {createNativeSupervisorAdmission} from './max3-native-supervisor-admission.mjs';
 import {openLabCommandDatabase,assertLabMissionDatabasePath,createLabTransportNonceFence} from './max3-lab-command-database.mjs';
 import {verifyLabLaunchApproval,reserveLabLaunchApproval} from './max3-lab-owner-approval.mjs';
+import {GIT_ACTION} from '../src/max3/lab-git-contract.js';
+import {labCommit,labSignerPin} from './max3-lab-git-signer.mjs';
 import {createHash} from 'node:crypto';
 
-function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry,claimTransportNonce}={}){
-  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry});
+function compose({binding,secret,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry,commitTestedTree,claimTransportNonce}={}){
+  const {isAdmitted,dispatchAuthorized}=createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry,commitTestedTree});
   // No caller-supplied dispatch override; the canonical authority is wired to
   // the exact private database used by the nonce reservation.
   return {isAdmitted,server:createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatchAuthorized,claimTransportNonce})};
@@ -153,7 +155,10 @@ export function createAuthenticatedNativeLabCommandListener({binding,secret,data
         reservation??=reserveLabLaunchApproval({db:connection.db,proof,binding:scope,configuration:config,planJson:row.plan_json});
         return await reservation===true&&proof.isLive();
       };
-      return createListener({binding:scope,secret,db:connection.db,configuration:config,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure,
+      const git=JSON.parse(row.plan_json).steps?.[0]?.action===GIT_ACTION;
+      const configurationForPlan=git?{...config,MAX3_GIT_SIGNER_FINGERPRINT:await labSignerPin(databasePath)}:config;
+      return createListener({binding:scope,secret,db:connection.db,configuration:configurationForPlan,
+        commitTestedTree:git?args=>labCommit({...args,databasePath}):undefined,supervisorAdmitted,approvedCommand,supervisorTelemetry:nativeAdmitted.measure,
         claimTransportNonce:createLabTransportNonceFence({databasePath,labId:scope.lab_id,sourceSha:scope.source_sha})},()=>connection.close());
     }catch(error){connection.close();throw error;}
   })();

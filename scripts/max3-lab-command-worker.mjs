@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 import {createAuthenticatedNativeLabCommandListener} from './max3-lab-command-server.mjs';
 import {openLabCommandDatabase} from './max3-lab-command-database.mjs';
 import {verifyLabLaunchApproval} from './max3-lab-owner-approval.mjs';
+import {GIT_ACTION} from '../src/max3/lab-git-contract.js';
+import {labCommit} from './max3-lab-git-signer.mjs';
 import {evaluateOptionalAiResultProof} from '../src/devices/companion-compute-admission.js';
 
 const MAX_MANIFEST=32768,MAX_INPUT=65536;
@@ -69,7 +71,13 @@ export async function createPinnedLabCommandWorker(input){
      const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
      if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.origin_engine!=='MAX3'||
        plan.internal_executor!==true||plan.owner_authorized!==true||!Array.isArray(plan.steps)||plan.steps.length!==1||
-       plan.steps[0]?.action!=='sovereignty.ai.invoke'||plan.steps[0]?.payload?.local_only!==true||
+       plan.steps[0]?.payload?.max3_worker_sha!==binding.source_sha)fail('TERMINAL_UNCONFIRMED');
+     const step=plan.steps[0];
+     if(step.action===GIT_ACTION){
+       if(step.payload.owner_inference_deadline_ms!==proof.expiresAt||step.payload.repository!==options.approval.repository||
+          step.payload.branch!==options.approval.base_ref)fail('TERMINAL_UNCONFIRMED');
+       await labCommit({databasePath,id:row.id,p:step.payload,result,verifyOnly:true});
+     }else if(plan.steps[0]?.action!=='sovereignty.ai.invoke'||plan.steps[0]?.payload?.local_only!==true||
        plan.steps[0]?.payload?.model_digest!==options.approval.model_digest||
        plan.steps[0]?.payload?.max3_worker_sha!==binding.source_sha||
        !Number.isSafeInteger(plan.steps?.[0]?.payload?.owner_inference_deadline_ms)||

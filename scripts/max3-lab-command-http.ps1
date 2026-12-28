@@ -101,6 +101,18 @@ function Invoke-Max3LabMimoCycle([string]$ExpectedCommandId="",[long]$ApprovalDe
   Assert-CompanionLabPlan $command.plan
   $step=$command.plan.steps[0]
   $p=$step.payload
+  if ($step.action -is [string] -and $step.action -ceq 'sovereignty.source_control.max3_audit') {
+    if ($command.id -cnotmatch '\Alab-command-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
+        $step.id -cne 'sovereignty-1' -or $profile -cne 'performance' -or
+        $p.required_compute_profile -cne $profile -or $p.max3_worker_sha -cne $ctx.CommandBinding.source_sha -or
+        $p.owner_inference_deadline_ms -isnot [long] -or $p.owner_inference_deadline_ms -ne $ApprovalDeadlineMs -or
+        $p.max3_signer_fingerprint -cnotmatch '\ASHA256:[A-Za-z0-9+/]{43}\z' -or
+        $p.max3_base_sha -cnotmatch '\A[a-f0-9]{40}\z' -or $p.proposal.base_sha -cne $p.max3_base_sha -or
+        $p.proposal.worker_sha -cne $p.max3_worker_sha) { throw 'MAX3_LAB_GIT_PLAN_REFUSED' }
+    Assert-ActiveRemoteCommand $command.id
+    Process-Command $command
+    return
+  }
   if ($step.action -isnot [string] -or $step.action -cne 'sovereignty.ai.invoke' -or
       $p.model -isnot [string] -or $p.model -cne 'mimo-v2.6:9b-q4_K_M' -or
       $p.model_digest -isnot [string] -or $p.model_digest -cne $ctx.MimoDigest -or
@@ -257,7 +269,12 @@ function Submit-Max3LabMimoResult($body) {
   Save-CommandResult $body
   $resultPin=Get-Max3LabJournalPin $script:ResultJournal
   if ($body.ok) { Assert-ActiveRemoteCommand $body.command_id }
-  $receipt=Send-CompanionLabHttp '/api/computer/v1/result' 'POST' $body 5
+  $timeout=5
+  if ($body.ok -and $body.result.outputs[0].action -ceq 'sovereignty.source_control.max3_audit') {
+    if ((Get-LocalComputeProfile) -cne 'performance') { throw 'MAX3_LAB_COMPUTE_DISABLED' }
+    $timeout=20
+  }
+  $receipt=Send-CompanionLabHttp '/api/computer/v1/result' 'POST' $body $timeout
   if ($receipt -isnot [pscustomobject] -or @($receipt.PSObject.Properties).Count -ne 1 -or
       $receipt.ok -isnot [bool] -or !$receipt.ok) { throw 'MAX3_LAB_RESULT_ACK_UNCONFIRMED' }
   # Remove only this cycle's records, in order. A crash between deletions

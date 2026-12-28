@@ -1,6 +1,8 @@
 // Laboratory command authority adapter. No provisioning, no listener startup,
 // no production bearer, no fallback. Only a qualified supervisor may supply
 // an independently admitted database, lab-only configuration and live check.
+import {GIT_ACTION,validLabGitPayload,labGitId,matchesEvidence} from './lab-git-contract.js';
+import {evaluateMeasuredOptionalCompute,supportsMax2OwnerProfiles} from '../devices/companion-compute-admission.js';
 import { readMax3CommandFence } from './command-authority.js';
 import { evaluateQueuedOptionalComputeClaim, evaluateOptionalAiResultDeadline,
   evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
@@ -20,11 +22,11 @@ const reply=(status,value)=>({status,body:new TextEncoder().encode(JSON.stringif
 const deny=()=>reply(409,{ok:false,code:'MAX3_LAB_COMMAND_AUTHORITY_REFUSED'});
 const validPlan=p=>p?.origin_engine==='MAX3'&&p.schema==='mel.sovereignty.local-command/v1'&&
   p.internal_executor===true&&p.owner_authorized===true&&Array.isArray(p.steps)&&p.steps.length===1&&
-  p.steps[0]?.action==='sovereignty.ai.invoke';
+  ['sovereignty.ai.invoke',GIT_ACTION].includes(p.steps[0]?.action);
 const parse=s=>JSON.parse(s);
 const changes=r=>r?.success!==false&&r?.meta?.changes===1;
 
-export function createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry}={}){
+export function createLabCommandDispatcher({binding,db,configuration,supervisorAdmitted,approvedCommand,supervisorTelemetry,commitTestedTree}={}){
   if(!db||typeof db.prepare!=='function'||typeof supervisorAdmitted!=='function'||!binding||
     !hex(binding.lab_id,64)||!hex(binding.pairing_id,32)||
     typeof binding.device_id!=='string'||LAB_DEVICE_ID.exec(binding.device_id)?.[0]!==binding.device_id||
@@ -85,9 +87,11 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     const row=await select('SELECT * FROM computer_commands WHERE id=? AND device_id=? AND status=?'+liveGate,[id,scope.device_id,status,...values]);
     if(!row||(approvedCommand&&row.plan_json!==approvedCommand.planJson)||!await historicalAllowed(row.id))return null;
     const plan=parse(row.plan_json);
-    // Initial qualification is only the MiMo inference command; the Git
-    // command is not exposed until the signed Git engine is qualified.
     if(!validPlan(plan)||plan.steps[0].payload?.max3_worker_sha!==scope.source_sha)return null;
+    if(plan.steps[0].action===GIT_ACTION&&(!approvedCommand?.isLive?.()||!labGitId(id)||
+       typeof supervisorTelemetry!=='function'||typeof commitTestedTree!=='function'||
+       plan.steps[0].id!=='sovereignty-1'||plan.steps[0].payload.owner_inference_deadline_ms!==approvedCommand.expiresAt||
+       !await validLabGitPayload(plan.steps[0].payload)))return null;
     const fence=await readMax3CommandFence({env,row,plan,mode});
     if(!fence.ok||fence.required!==true||typeof fence.sql!=='string'||!fence.sql.startsWith(' AND ')||!Array.isArray(fence.bindings))return null;
     const device=await select('SELECT id,halted,metadata FROM computer_devices WHERE id=?',[scope.device_id]);
@@ -121,7 +125,14 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     // The full canonical command fence is subsequently evaluated by the
     // normal readiness/claim/control action; telemetry is not admission.
     if(status==='RUNNING'&&(sample.on_battery||sample.cpu_percent>=80))return null;
-    return readRow(c.row.id,status);
+    const refreshed=await readRow(c.row.id,status);
+    if(refreshed?.plan.steps[0].action===GIT_ACTION){
+      const m=parse(refreshed.device.metadata);
+      if(!supportsMax2OwnerProfiles(m)||m.local_compute_profile!=='performance'||m.local_compute_enabled!==true||
+        !evaluateMeasuredOptionalCompute({telemetry:m.local_compute_telemetry,max2Device:m,enabled:true,
+          profile:'performance',online:true}).allowed)return null;
+    }
+    return refreshed;
   }
   // The actual native listener is bound to an independently reserved
   // approval. Readiness is an authenticated observation, not a claim.
@@ -138,7 +149,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     if(!exact||!await isAdmitted()||!approvedCommand.isLive())return deny();
     readyForClaim=true;
     return reply(200,{ok:true,ready:true,command_id:c.row.id,plan_sha256:approvedCommand.planSha256,
-      source_sha:scope.source_sha,model_digest:c.plan.steps[0].payload.model_digest,expires_at:approvedCommand.expiresAt});
+      source_sha:scope.source_sha,model_digest:c.plan.steps[0].action===GIT_ACTION?env.MAX3_MIMO_MODEL_DIGEST:c.plan.steps[0].payload.model_digest,expires_at:approvedCommand.expiresAt});
   }
   async function claim(){
     if(approvedCommand){
@@ -165,25 +176,57 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     const permitted=!!c&&!!await select('SELECT id FROM computer_commands'+fenced(c)+" AND status='RUNNING'",precise(c))&&await isAdmitted();
     return reply(200,{ok:true,permitted,code:permitted?'AUTHORIZED':'MAX3_LAB_COMMAND_AUTHORITY_REFUSED'});
   }
+  let signing=false;
   async function result(body){
+    if(signing)return deny();
     if(!body||typeof body.command_id!=='string'||idPattern.exec(body.command_id)?.[0]!==body.command_id||
       typeof body.ok!=='boolean'||Object.keys(body).some(k=>!['command_id','ok','result','error_code','receipt_recovery'].includes(k))||
       (body.receipt_recovery!==undefined&&body.receipt_recovery!=='quarantine-v1')||
       (body.error_code!=null&&(typeof body.error_code!=='string'||!/^[A-Z0-9_]{1,128}$/.test(body.error_code))))return deny();
-    const c=await readRow(body.command_id,'RUNNING');
+    let c=await readRow(body.command_id,'RUNNING');
     if(!c){
       // A lost verified success response can be acknowledged once again,
       // but never redispatch or rewrite a terminal receipt.
       if(body.ok!==true||body.error_code!=null)return deny();
       const saved=await readRow(body.command_id,'SUCCEEDED','result');
-      if(!saved||saved.row.result_json!==JSON.stringify(body.result??null)||saved.row.error_code!==null||
-        !evaluateOptionalAiResultProof({plan:saved.plan,result:body.result}).ok||!await isAdmitted())return deny();
+      if(!saved||saved.row.error_code!==null||!await isAdmitted())return deny();
+      if(saved.plan.steps[0].action===GIT_ACTION){
+        const p=saved.plan.steps[0].payload,stored=parse(saved.row.result_json);
+        if(!matchesEvidence(body.result,saved.row.id,p)||body.result.outputs[0].tree_sha!==stored.outputs[0].tree_sha)return deny();
+        await commitTestedTree({id:saved.row.id,p,result:stored,verifyOnly:true});
+        if(!await isAdmitted())return deny();
+      }else if(saved.row.result_json!==JSON.stringify(body.result??null)||
+        !evaluateOptionalAiResultProof({plan:saved.plan,result:body.result}).ok)return deny();
       const exact=await select('SELECT id FROM computer_commands'+fenced(saved)+
         " AND status='SUCCEEDED' AND result_json=? AND finished_at=? AND error_code IS NULL",
         [...precise(saved),saved.row.result_json,saved.row.finished_at]);
       return exact?reply(200,{ok:true,already_recorded:true}):deny();
     }
     if(!await isAdmitted())return deny();
+    let terminal=body.result;
+    if(c.plan.steps[0].action===GIT_ACTION&&body.ok){
+      const id=c.row.id,p=c.plan.steps[0].payload;
+      if(signing||body.error_code!=null||!matchesEvidence(body.result,id,p))return deny();
+      signing=true;
+      try{
+        const authorize=async()=>{
+          const live=await measuredRow(await readRow(id,'RUNNING'),'RUNNING');
+          if(!live||!await select('SELECT id FROM computer_commands'+fenced(live)+" AND status='RUNNING'",precise(live))||
+             !await isAdmitted()||!approvedCommand.isLive())return false;
+          c=live;
+          return true;
+        };
+        if(!await authorize())return deny();
+        terminal=await commitTestedTree({id,p,result:body.result,authorize});
+        if(!matchesEvidence(terminal,id,p,terminal?.outputs?.[0]?.commit_sha)||
+           !terminal.outputs[0].commit_sha||terminal.outputs[0].tree_sha!==body.result.outputs[0].tree_sha||
+           !await authorize())return deny();
+        const out=await write("UPDATE computer_commands SET status='SUCCEEDED',finished_at="+nowSql+
+          ",result_json=?,error_code=NULL"+fenced(c)+" AND status='RUNNING'",[JSON.stringify(terminal),...precise(c)]);
+        return changes(out)?reply(200,{ok:true}):deny();
+      }finally{signing=false;}
+    }
+    if(signing)return deny();
     if(body.ok&&(!evaluateOptionalAiResultDeadline({plan:c.plan}).ok||!evaluateOptionalAiResultProof({plan:c.plan,result:body.result}).ok||body.error_code!=null))return deny();
     const out=await write("UPDATE computer_commands SET status=?,finished_at="+nowSql+",result_json=?,error_code=?"+fenced(c)+" AND status='RUNNING'",
       [body.ok?'SUCCEEDED':'FAILED',JSON.stringify(body.result??null),body.error_code??null,...precise(c)]);

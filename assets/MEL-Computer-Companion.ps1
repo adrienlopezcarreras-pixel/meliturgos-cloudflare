@@ -98,7 +98,7 @@ public static class MelNative {
     'Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Get-LocalComputeProfile','Get-LocalGpuConsent',
     'Assert-OllamaCloudDisabled','Get-StrictLocalOllamaJson','Get-SovereigntyLocalAiState','Invoke-OllamaWithCooperativeCancel',
     'Read-Max2CpuCounters','Assert-Max2LightCpuSample','Assert-SovereigntyAiPreflight','Perform-SovereigntyAi',
-    'Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup','Perform-Step',
+    'Invoke-Max3GitProcess','Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup','Perform-Step',
     'Save-CommandResult','Enter-ViaExecutionCycle','Submit-CommandResult')
   foreach ($name in $functions) {
     $definitions=@($ast.EndBlock.Statements | Where-Object {
@@ -3735,8 +3735,33 @@ function Perform-Max3AuditGit($payload,[string]$commandId) {
   [void](Invoke-SovereigntyGit $repo @("diff","--exit-code",$workerSha,"--","scripts/max3-git-companion.mjs","scripts/max3-audit-regression.mjs","src/max3/local-git-executor.mjs"))
   $node = Get-Command node.exe -ErrorAction SilentlyContinue
   if ($null -eq $node) { throw "MAX3_GIT_NODE_MISSING" }
+  return Invoke-Max3GitProcess $payload $commandId $repo $node.Source
+}
+
+function Invoke-Max3GitProcess($payload,[string]$commandId,[string]$repo,[string]$nodePath) {
+  $lab=$script:CompanionContext.IsLaboratory
+  if ($lab) {
+    Assert-ActiveRemoteCommand $commandId
+    if ((Get-LocalComputeProfile) -cne 'performance') { throw 'MAX3_LAB_COMPUTE_DISABLED' }
+    $repo='C:\Program Files\MEL-MAX3\audit-runner'
+    $nodePath='C:\Program Files\nodejs\node.exe'
+    $gitPath='C:\Program Files\Git\cmd\git.exe'
+    $revision=$script:CompanionContext.CommandBinding.source_sha
+    if ($revision -cnotmatch '\A[a-f0-9]{40}\z' -or $payload.max3_worker_sha -cne $revision) { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+    # Verify the trusted, read-only runner before starting Node. Compare
+    # raw blobs without filters, replacement objects or an index shortcut.
+    foreach ($rel in @('package.json','scripts/max3-git-companion.mjs','scripts/max3-audit-regression.mjs',
+        'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js','src/max3/lab-git-contract.js')) {
+      $expected = & $gitPath --no-replace-objects -C $repo rev-parse --verify ($revision+':'+$rel)
+      if ($LASTEXITCODE -ne 0 -or $expected -isnot [string] -or $expected -cnotmatch '\A[a-f0-9]{40}\z') { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+      $actual = & $gitPath --no-replace-objects -C $repo hash-object --no-filters -- $rel
+      if ($LASTEXITCODE -ne 0 -or $actual -isnot [string] -or $actual -cne $expected) { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+    }
+    Assert-ActiveRemoteCommand $commandId
+  }
+  $entry=Join-Path $repo 'scripts\max3-git-companion.mjs'
   $info = [Diagnostics.ProcessStartInfo]::new()
-  $info.FileName = $node.Source
+  $info.FileName = $nodePath
   $info.Arguments = '"' + $entry.Replace('"','\"') + '"'
   $info.WorkingDirectory = $repo
   $info.UseShellExecute = $false
@@ -3744,6 +3769,18 @@ function Perform-Max3AuditGit($payload,[string]$commandId) {
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
+  if ($lab) {
+    $info.Arguments+=' --lab-tests-only'
+    $info.EnvironmentVariables.Clear()
+    $info.EnvironmentVariables['SystemRoot']=$env:SystemRoot
+    $info.EnvironmentVariables['PATH']='C:\Program Files\Git\cmd;C:\Windows\System32'
+    $info.EnvironmentVariables['TEMP']=$env:TEMP
+    $info.EnvironmentVariables['TMP']=$env:TMP
+    $info.EnvironmentVariables['GIT_CONFIG_NOSYSTEM']='1'
+    $info.EnvironmentVariables['GIT_CONFIG_GLOBAL']='/dev/null'
+    $info.EnvironmentVariables['GIT_NO_REPLACE_OBJECTS']='1'
+    $info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+  }
   $process = [Diagnostics.Process]::new()
   $process.StartInfo = $info
   $started = $false
@@ -3752,7 +3789,10 @@ function Perform-Max3AuditGit($payload,[string]$commandId) {
     $started = $true
     $stderr = $process.StandardError.ReadToEndAsync()
     $inputData = @{ repoRoot=$repo; commandId=$commandId; payload=$payload } | ConvertTo-Json -Depth 12 -Compress
-    $process.StandardInput.WriteLine($inputData)
+    if ($lab) {
+      $bytes=[Text.Encoding]::UTF8.GetBytes($inputData+"`n")
+      $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    } else { $process.StandardInput.WriteLine($inputData) }
     $process.StandardInput.Flush()
     $answer = $null
     $next = $process.StandardOutput.ReadLineAsync()
@@ -3763,9 +3803,14 @@ function Perform-Max3AuditGit($payload,[string]$commandId) {
       $message = $line | ConvertFrom-Json
       if ($message.type -ceq "authority") {
         Assert-ActiveRemoteCommand $commandId
+        if ($lab) {
+          if ((Get-LocalComputeProfile) -cne 'performance' -or
+              [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $payload.owner_inference_deadline_ms) { throw 'MAX3_LAB_GIT_REVOKED' }
+        } else {
         $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
         if ($current.dev_executor_enabled -ne $true -or
             (Resolve-DevExecutorRepo ([string]$current.dev_executor_repo)) -ine $repo) { throw "MAX3_DEV_EXECUTOR_DISABLED" }
+        }
         $process.StandardInput.WriteLine("AUTHORIZED")
         $process.StandardInput.Flush()
       } elseif ($message.type -ceq "result" -and $null -eq $answer) { $answer = $message }
@@ -5921,6 +5966,10 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     if ($action.StartsWith("sovereignty.source_control.")) {
       $op = $action.Substring("sovereignty.source_control.".Length)
+      if ($script:CompanionContext.IsLaboratory) {
+        if ($op -cne "max3_audit") { throw "MAX3_LAB_ACTION_NOT_ALLOWED" }
+        return Invoke-Max3GitProcess $step.payload $commandId "" ""
+      }
       return Perform-SovereigntySourceControl $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.ci.")) {

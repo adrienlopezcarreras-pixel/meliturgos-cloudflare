@@ -1,4 +1,4 @@
-// Offline owner-review dossier for one canonical audit inference. This code
+// Offline owner-review dossier for one canonical inference or reviewed Git edit. This code
 // never signs, grants authority, writes a DB, schedules, dispatches or runs MiMo.
 import {execFileSync} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
@@ -10,6 +10,7 @@ import {flattenRoadmap} from '../src/roadmap/master-roadmap.js';
 import {roadmapCodeMissionContext,roadmapCodeMissionGoal} from '../src/evolution/roadmap-code-missions.js';
 import {prepareRoadmapTask} from '../src/max3/roadmap-task.js';
 import {auditContractForTask,buildAuditPrompt} from '../src/max3/audit-edit-contracts.js';
+import {GIT_ACTION,validLabGitPayload} from '../src/max3/lab-git-contract.js';
 import {fitsCoderPrompt} from '../src/max3/context-budget.js';
 import {nativeAdmissionScope} from './max3-native-supervisor-admission.mjs';
 import {LAB_LAUNCH_APPROVAL_SCHEMA,labLaunchApprovalTranscript} from './max3-lab-owner-approval.mjs';
@@ -37,7 +38,8 @@ function pinnedGitBlob(root,sha,path){
 }
 const inputs=['sourceRoot','baseSha','binding','roadmapId','ownerId','repository','baseRef','modelDigest','transportPin','supervisorPin','ownerPin'];
 export async function prepareLabMissionDraft(options){
- if(!exact(options,inputs)||acornVersion!=='8.15.0')fail('INPUT_REFUSED');
+ const git=exact(options,[...inputs,'reviewedProposal','signerFingerprint']);
+ if((!git&&!exact(options,inputs))||acornVersion!=='8.15.0')fail('INPUT_REFUSED');
  const {sourceRoot,baseSha,binding,roadmapId,ownerId,repository,baseRef,modelDigest,transportPin,supervisorPin,ownerPin}=options;
  if(!hex(baseSha,40)||![modelDigest,transportPin,supervisorPin,ownerPin].every(p=>hex(p,64))||
    typeof ownerId!=='string'||!/^max3-lab-[a-z0-9-]{1,60}$/.test(ownerId)||
@@ -67,6 +69,13 @@ export async function prepareLabMissionDraft(options){
    steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload:{max3_job_id:jobId,max3_base_sha:baseSha,max3_worker_sha:binding.source_sha,
      max3_roadmap_id:task.roadmapId,model:'mimo-v2.6:9b-q4_K_M',model_digest:modelDigest,local_only:true,required_compute_profile:'performance',
      messages:[{role:'user',content}],temperature:0,max_tokens:256,owner_inference_deadline_ms:deadline}}]};
+ if(git){
+   const payload={max3_job_id:jobId,max3_base_sha:baseSha,max3_worker_sha:binding.source_sha,
+     max3_roadmap_id:task.roadmapId,repository,branch:baseRef,proposal:options.reviewedProposal,
+     max3_signer_fingerprint:options.signerFingerprint,required_compute_profile:'performance',owner_inference_deadline_ms:deadline};
+   if(!await validLabGitPayload(payload))fail('GIT_PROPOSAL_REFUSED');
+   plan.steps=[{id:'sovereignty-1',action:GIT_ACTION,payload}];
+ }
  const planJson=JSON.stringify(plan);
  const approval={schema:LAB_LAUNCH_APPROVAL_SCHEMA,scope_sha256:scope,supervisor_public_key_sha256:supervisorPin,owner_public_key_sha256:ownerPin,
    owner_id:ownerId,repository,base_ref:baseRef,model_digest:modelDigest,transport_key_sha256:transportPin,command_id:commandId,

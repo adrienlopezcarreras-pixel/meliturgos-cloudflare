@@ -12,20 +12,23 @@ try {
   const { repoRoot, commandId, payload } = JSON.parse(first.value);
   if (!path.isAbsolute(repoRoot || '') ||
       !/^[a-f0-9]{40}$/.test(payload?.max3_worker_sha || '')) throw new Error('MAX3_INPUT_INVALID');
+  const lab=process.argv[2]==='--lab-tests-only';
+  if(lab!==commandId?.startsWith('lab-command-'))throw new Error('MAX3_LAB_MODE_MISMATCH');
   const head = await git('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, windowsHide: true });
   if (head.stdout.trim() !== payload.max3_worker_sha) throw new Error('MAX3_EXECUTOR_SHA_MISMATCH');
   await git('git', ['diff', '--exit-code', payload.max3_worker_sha, '--',
-    'scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs', 'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js'],
+    'scripts/max3-git-companion.mjs', 'scripts/max3-audit-regression.mjs', 'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js',...(lab?['src/max3/lab-git-contract.js','package.json']:[])],
   { cwd: repoRoot, windowsHide: true });
   // Load executable code only after checking the exact committed source of
   // both the adapter and the shared contract registry.
-  const {executeMax3AuditEdit}=await import('../src/max3/local-git-executor.mjs');
+  const {executeMax3AuditEdit,testLabGitEdit}=await import('../src/max3/local-git-executor.mjs');
   const assertAuthority = async () => {
     console.log(JSON.stringify({ type: 'authority' }));
     const reply = await incoming.next();
     return !reply.done && reply.value === 'AUTHORIZED';
   };
-  const result = await executeMax3AuditEdit({ repoRoot, commandId, assertAuthority,
+  const result = lab ? await testLabGitEdit({snapshot:repoRoot,commandId,payload,assertAuthority})
+    : await executeMax3AuditEdit({ repoRoot, commandId, assertAuthority,
     repository: payload.repository, branch: payload.branch, baseSha: payload.max3_base_sha,
     workerSha: payload.max3_worker_sha, proposal: payload.proposal,
     expectedSignerFingerprint:payload.max3_signer_fingerprint, roadmapId:payload.max3_roadmap_id });
