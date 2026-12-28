@@ -160,5 +160,12 @@ try {
     Expect-Failure { Get-FileInventory $stage } 'WINDOWS_DEFENDER_STAGE_NONREGULAR_ENTRY'
 } finally { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
 Expect-Failure { Select-DefenderReviewRoot @() @() $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
-if ($script:passCount -ne 54) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
+# A fresh mounted volume is evaluated by the same conservative exclusion
+# predicate. No broadening of the original path gate or policy mutation.
+Check ((Select-DefenderReviewRoot @('E:\') @('C:\','D:\') $suffix) -ceq ('E:\mel-defender-review-' + $suffix)) 'new virtual volume outside existing exclusions selected'
+Expect-Failure { Select-DefenderReviewRoot @('E:\') @('C:\','D:\','E:\') $suffix } 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
+$mount = $reviewAst.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'New-DefenderReviewScratchVolume'},$false)
+Check (@($mount).Count -eq 1 -and $mount[0].Extent.Text -match 'Get-DiskImage' -and $mount[0].Extent.Text -match 'VHD_DISK_NOT_FRESH' -and $mount[0].Extent.Text -match 'VHD_INITIALIZATION_UNPROVEN') 'scratch volume operations fenced to fresh virtual image'
+Check ($reviewAst.Extent.Text -notmatch '(?im)^\s*(?:Set-MpPreference|Add-MpPreference|Remove-MpPreference|Clear-Disk)\b' -and $reviewAst.Extent.Text -match 'Dismount-DiskImage -ImagePath \$vhdImage') 'no Defender policy mutation or broad disk cleanup'
+if ($script:passCount -ne 58) { throw "DEFENDER_TEST_COUNT_UNEXPECTED:$script:passCount" }
 Write-Output "DEFENDER_CORRELATION_TESTS_PASS=$script:passCount"
