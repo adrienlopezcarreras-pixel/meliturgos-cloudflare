@@ -57,6 +57,7 @@ test('unified router preserves independent device and Windows events and shares 
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true,triad:true,shared_windows:true});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/ViaLocalImmediateConsentStore.cs']),{package:true,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/security/permission-broker.js']),{package:true,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['scripts/windows/qualify-defender-review-package.ps1'],{baseRef:'qualification/fixture'}),{package:true,ui:false,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push'}),{package:true,ui:false,triad:true,shared_windows:true});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push',baseRef:'roadmap/gen2-59-windows-release-test'}),{package:true,ui:false,triad:false,shared_windows:false});
