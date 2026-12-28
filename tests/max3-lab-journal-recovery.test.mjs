@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign,createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -23,7 +23,9 @@ const launch={schema:'mel.max3.lab-launch-approval/v1',scope_sha256:nativeAdmiss
  command_id:'lab-command-fixture',plan_sha256:hash(plan),nonce:'a7'.repeat(32),issued_at:now-121000,expires_at:now-1000};
 launch.signature=sign(null,labLaunchApprovalTranscript(launch),privateKey).toString('hex');
 function withFixture(fn){
- const root=mkdtempSync(join(tmpdir(),'max3-recovery-'));
+ // Windows hosted TEMP can be an 8.3 alias; make the synthetic fixture
+ // canonical rather than weakening the actual evidence path guard.
+ const root=realpathSync.native(mkdtempSync(join(tmpdir(),'max3-recovery-')));
  const dir=join(root,'MEL-Max3-Lab','worker');mkdirSync(dir,{recursive:true});
  const databasePath=join(dir,'max3-lab-command-'+hash(launch.command_id)+'.sqlite');
  const db=new DatabaseSync(databasePath);
