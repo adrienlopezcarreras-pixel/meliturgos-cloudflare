@@ -208,6 +208,40 @@ function Get-Max3LabJournalPin([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
 }
 
+# Preserve authenticated terminal failures in the private lab root. The
+# archive is evidence, never authority to retry a command or recover an old
+# unresolved journal. The live intent remains a veto until readback succeeds.
+function Save-Max3LabAcknowledgedFailure($intent,[string]$resultPin,[string]$intentPin) {
+  $ErrorActionPreference='Stop'
+  $resultBytes=[IO.File]::ReadAllBytes($script:ResultJournal)
+  $intentBytes=[IO.File]::ReadAllBytes($script:ResultJournal+'.lab-intent')
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try {
+    $resultHash=[BitConverter]::ToString($sha.ComputeHash($resultBytes)).Replace('-','')
+    $intentHash=[BitConverter]::ToString($sha.ComputeHash($intentBytes)).Replace('-','')
+    if ($resultHash -cne $resultPin -or $intentHash -cne $intentPin) {
+      throw 'MAX3_LAB_JOURNAL_RECORD_CHANGED'
+    }
+    $archive=Join-Path $script:CompanionContext.DataDirectory ('max3-lab-terminal-failure-'+$resultPin+'.json')
+    $record=[ordered]@{schema='mel.max3.lab-acknowledged-failure.v1';command_id=$intent.command_id;
+      source_sha=$intent.source_sha;plan_sha256=$intent.plan_sha256;model_digest=$intent.model_digest;
+      device_id=$intent.device_id;expires_at=$intent.expires_at;status='FAILED';acknowledged_utc=[DateTime]::UtcNow.ToString('o');
+      result_sha256=$resultPin;intent_sha256=$intentPin;
+      result_ciphertext=[Convert]::ToBase64String($resultBytes);intent_ciphertext=[Convert]::ToBase64String($intentBytes)}
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
+    $archivePin=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')
+    # Never overwrite/reuse an archive, even an identical-looking one.
+    $stream=[IO.File]::Open($archive,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    $info=[IO.FileInfo]::new($archive)
+    if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+        $info.Length -ne $bytes.Length -or
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash -cne $archivePin) {
+      throw 'MAX3_LAB_FAILURE_ARCHIVE_UNCONFIRMED'
+    }
+  } finally { $sha.Dispose() }
+}
+
 function Submit-Max3LabMimoResult($body) {
   $ErrorActionPreference='Stop'
   $intent=$script:Max3LabMimoIntent
@@ -226,15 +260,22 @@ function Submit-Max3LabMimoResult($body) {
   $receipt=Send-CompanionLabHttp '/api/computer/v1/result' 'POST' $body 5
   if ($receipt -isnot [pscustomobject] -or @($receipt.PSObject.Properties).Count -ne 1 -or
       $receipt.ok -isnot [bool] -or !$receipt.ok) { throw 'MAX3_LAB_RESULT_ACK_UNCONFIRMED' }
-  if (!$body.ok) { throw 'MAX3_LAB_MISSION_FAILED' }
   # Remove only this cycle's records, in order. A crash between deletions
   # leaves the intent as a permanent veto against another automatic claim.
   if ((Get-Max3LabJournalPin $script:ResultJournal) -cne $resultPin -or
       (Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')) -cne $script:Max3LabMimoIntentPin) {
     throw 'MAX3_LAB_JOURNAL_RECORD_CHANGED'
   }
+  if (!$body.ok) {
+    Save-Max3LabAcknowledgedFailure $intent $resultPin $script:Max3LabMimoIntentPin
+    if ((Get-Max3LabJournalPin $script:ResultJournal) -cne $resultPin -or
+        (Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')) -cne $script:Max3LabMimoIntentPin) {
+      throw 'MAX3_LAB_JOURNAL_RECORD_CHANGED'
+    }
+  }
   [IO.File]::Delete($script:ResultJournal)
   [IO.File]::Delete($script:ResultJournal+'.lab-intent')
+  if (!$body.ok) { throw 'MAX3_LAB_MISSION_FAILED' }
   $script:Max3LabMimoReceiptConfirmed=$true
   return $true
 }

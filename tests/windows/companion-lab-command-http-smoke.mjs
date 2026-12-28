@@ -82,8 +82,10 @@ test('server cannot be constructed without both independent admission and author
 test('PowerShell lab cycle delivers the pinned MiMo response and refuses a different digest',{skip:!process.argv[2]},async()=>{
  const {withCommandDatabase,configuration,approveFixtureCommand}=await import('../max3-command-fixture.mjs');
  const {createAuthorizedLabCommandListener}=await import('../../scripts/max3-lab-command-server.mjs');
- for(const mode of ['success','mismatch','stale','lost']){
+ for(const mode of ['success','mismatch','stale','lost','failed-ack','failed-lost','failed-collision']){
   const mismatch=mode==='mismatch',stale=mode==='stale',lost=mode==='lost';
+  const failed=mode.startsWith('failed-'),failedLost=mode==='failed-lost',collision=mode==='failed-collision',failedAck=mode==='failed-ack';
+  const unresolved=lost||failedLost||collision;
   await withCommandDatabase(binding,async({db,commandId})=>{
    const approvedCommand=await approveFixtureCommand(db,binding,commandId,secret);
    const listener=createAuthorizedLabCommandListener({binding,secret,db,configuration,approvedCommand,supervisorAdmitted:async()=>true});
@@ -143,7 +145,26 @@ function Invoke-OllamaWithCooperativeCancel($uri,$json,$timeoutSec,$profile,$gpu
  $b=$json|ConvertFrom-Json
  if($uri -cne 'http://127.0.0.1:11434/api/chat' -or !$strictLocal -or $gpuConsent -or $b.options.num_gpu -ne 0 -or
     $b.messages[0].content -cne 'Synthetic local task MEL-LIFE-01' -or $commandId -cne 'lab-command-fixture'){throw 'REQUEST'}
+ if($${failed?'true':'false'}){throw 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED'}
  return [pscustomobject]@{model=$b.model;done=$true;done_reason='stop';message=@{content='Synthetic inference answer.'}}
+}
+# Capture the exact ciphertext pins at the authenticated submit boundary.
+if($${failed?'true':'false'}){
+ $original=${'$'}{function:Send-CompanionLabHttp}
+ function Send-CompanionLabHttp($Path,$Method,$Body,$TimeoutSec){
+   if($Path -ceq '/api/computer/v1/result'){
+     $script:fixtureResultPin=Get-Max3LabJournalPin $script:ResultJournal
+     $script:fixtureIntentPin=Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')
+     $reply=& $original $Path $Method $Body $TimeoutSec
+     if($${failedLost?'true':'false'}){throw 'FIXTURE_LOST_FAILURE_ACK'}
+     if($${collision?'true':'false'}){
+       $collisionPath=Join-Path $root ('max3-lab-terminal-failure-'+$script:fixtureResultPin+'.json')
+       [IO.File]::WriteAllText($collisionPath,'fixture-existing')
+     }
+     return $reply
+   }
+   & $original $Path $Method $Body $TimeoutSec
+ }
 }
 # Fault injection after durable result storage: no actual result POST.
 if($${lost?'true':'false'}){
@@ -157,16 +178,39 @@ if($${stale?'true':'false'}){Save-CommandResult @{schema='fixture-stale'} ($scri
 $denied=$false
 try {
  try { Invoke-Max3LabJournaledMimoCycle } catch {
-   if($_.Exception.Message -cne '${mismatch?'MAX3_LAB_READY_PROOF_REFUSED':stale?'MAX3_LAB_JOURNAL_UNRESOLVED':lost?'FIXTURE_LOST_RESULT':'UNEXPECTED_FAILURE'}'){
+   if(!($${collision?'true':'false'} -and $_.Exception.GetBaseException() -is [IO.IOException]) -and $_.Exception.Message -cne '${mismatch?'MAX3_LAB_READY_PROOF_REFUSED':stale?'MAX3_LAB_JOURNAL_UNRESOLVED':lost?'FIXTURE_LOST_RESULT':failedLost?'FIXTURE_LOST_FAILURE_ACK':failedAck?'MAX3_LAB_MISSION_FAILED':collision?'ARCHIVE_COLLISION':'UNEXPECTED_FAILURE'}'){
      $names=@([IO.Directory]::EnumerateFileSystemEntries($root)|ForEach-Object {[IO.Path]::GetFileName($_)})
      throw ('FIXTURE_MODE_${mode}: '+$_.Exception.Message+'; journal leaves: '+($names -join ','))
    }
    $denied=$true
  }
  if($denied -ne $${mode==='success'?'false':'true'} -or $script:calls -ne ${mismatch||stale?0:1}){throw 'UNEXPECTED_CYCLE'}
- if([IO.File]::Exists($script:ResultJournal+'.lab-intent') -ne $${stale||lost?'true':'false'} -or
-    [IO.File]::Exists($script:ResultJournal) -ne $${lost?'true':'false'}) {throw 'JOURNAL_EVIDENCE_INVALID'}
- if($${stale||lost?'true':'false'}){
+ if([IO.File]::Exists($script:ResultJournal+'.lab-intent') -ne $${stale||unresolved?'true':'false'} -or
+    [IO.File]::Exists($script:ResultJournal) -ne $${unresolved?'true':'false'}) {throw 'JOURNAL_EVIDENCE_INVALID'}
+ if($${failedAck?'true':'false'}){
+   $archives=@(Get-ChildItem -LiteralPath $root -Filter 'max3-lab-terminal-failure-*.json' -File)
+   if($archives.Count -ne 1 -or $script:Max3LabMimoReceiptConfirmed){throw 'FAILED_ACK_ARCHIVE_MISSING'}
+   $record=Get-Content -LiteralPath $archives[0].FullName -Raw|ConvertFrom-Json
+   if($record.schema -cne 'mel.max3.lab-acknowledged-failure.v1' -or $record.status -cne 'FAILED' -or
+      $record.command_id -cne 'lab-command-fixture' -or $record.source_sha -cne ('c3'*20) -or
+      $record.result_sha256 -cne $script:fixtureResultPin -or $record.intent_sha256 -cne $script:fixtureIntentPin){throw 'FAILED_ACK_ARCHIVE_SCOPE'}
+   $h=[Security.Cryptography.SHA256]::Create()
+   try {
+     foreach($part in @('result','intent')){
+       $cipher=[Convert]::FromBase64String($record.PSObject.Properties[($part+'_ciphertext')].Value)
+       if([BitConverter]::ToString($h.ComputeHash($cipher)).Replace('-','') -cne $record.PSObject.Properties[($part+'_sha256')].Value){throw 'FAILED_ACK_ARCHIVE_PIN'}
+     }
+   } finally {$h.Dispose()}
+   Assert-Max3LabMimoJournalClear
+ }
+ if($${failedLost||collision?'true':'false'}){
+   if((Get-Max3LabJournalPin $script:ResultJournal) -cne $script:fixtureResultPin -or
+      (Get-Max3LabJournalPin ($script:ResultJournal+'.lab-intent')) -cne $script:fixtureIntentPin){throw 'FAILED_AMBIGUOUS_EVIDENCE_CHANGED'}
+   $archives=@(Get-ChildItem -LiteralPath $root -Filter 'max3-lab-terminal-failure-*.json' -File)
+   if($archives.Count -ne ${collision?1:0}){throw 'FAILED_AMBIGUOUS_ARCHIVE_INVALID'}
+   if($${collision?'true':'false'} -and (Get-Content -LiteralPath $archives[0].FullName -Raw) -cne 'fixture-existing'){throw 'ARCHIVE_OVERWRITTEN'}
+ }
+ if($${stale||unresolved?'true':'false'}){
    $again=$false
    try {Invoke-Max3LabJournaledMimoCycle} catch {if($_.Exception.Message -cne 'MAX3_LAB_JOURNAL_UNRESOLVED'){throw};$again=$true}
    if(!$again -or $script:calls -ne ${stale?0:1}){throw 'UNSAFE_REPLAY'}
@@ -179,8 +223,9 @@ Write-Output 'MAX3_LAB_MIMO_CYCLE_OK'
       MAX3_LAB_HTTP_FIXTURE:resolve('scripts/max3-lab-command-http.ps1'),MAX3_ENGINE_FIXTURE:resolve('assets/MEL-Computer-Companion.ps1')},timeout:30000});
     assert.match(result.stdout,/MAX3_LAB_MIMO_CYCLE_OK/);
     const row=await db.prepare('SELECT status,result_json FROM computer_commands WHERE id=?').bind(commandId).first();
-    assert.equal(row.status,mismatch||stale?'PENDING':lost?'RUNNING':'SUCCEEDED');
+    assert.equal(row.status,mismatch||stale?'PENDING':lost?'RUNNING':failed?'FAILED':'SUCCEEDED');
     if(mismatch||stale||lost)assert.equal(row.result_json,null);
+    else if(failed)assert.deepEqual(JSON.parse(row.result_json).outputs,[]);
     else assert.equal(JSON.parse(row.result_json).outputs[0].text,'Synthetic inference answer.');
    }finally{await listener.stop();}
   });

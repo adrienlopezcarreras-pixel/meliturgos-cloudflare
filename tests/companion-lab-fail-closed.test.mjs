@@ -498,6 +498,17 @@ test('lab journal locks and persists the approved intent before claim, with no a
   for(const marker of ['FIXTURE_LOST_RESULT','JOURNAL_EVIDENCE_INVALID','UNSAFE_REPLAY','MAX3_LAB_JOURNAL_UNRESOLVED'])assert.ok(fixture.includes(marker),marker);
 });
 
+test('only an authenticated terminal failure can archive the current journal before cleanup',async()=>{
+  const ps=await readFile(new URL('../scripts/max3-lab-command-http.ps1',import.meta.url),'utf8');
+  const helper=ps.slice(ps.indexOf('function Save-Max3LabAcknowledgedFailure'),ps.indexOf('function Submit-Max3LabMimoResult'));
+  const submit=ps.slice(ps.indexOf('function Submit-Max3LabMimoResult'),ps.indexOf('function Invoke-Max3LabJournaledMimoCycle'));
+  for(const marker of ['CreateNew','Flush($true)','Get-FileHash','result_ciphertext','intent_ciphertext','MAX3_LAB_FAILURE_ARCHIVE_UNCONFIRMED'])assert.ok(helper.includes(marker),marker);
+  assert.doesNotMatch(helper,/Delete\(|Remove-Item|Unprotect\(|Send-CompanionLabHttp/);
+  const stages=['MAX3_LAB_RESULT_ACK_UNCONFIRMED','MAX3_LAB_JOURNAL_RECORD_CHANGED','Save-Max3LabAcknowledgedFailure $intent','[IO.File]::Delete($script:ResultJournal)','[IO.File]::Delete($script:ResultJournal+\'.lab-intent\')','MAX3_LAB_MISSION_FAILED','Max3LabMimoReceiptConfirmed=$true'];
+  for(let i=1;i<stages.length;i++)assert.ok(submit.indexOf(stages[i-1])>=0&&submit.indexOf(stages[i-1])<submit.indexOf(stages[i]),stages[i]);
+  assert.match(submit,/if \(!\$body\.ok\) \{\s+Save-Max3LabAcknowledgedFailure/);
+});
+
 test('actual one-shot laboratory engine imports only pinned runtime functions and never reaches production startup',async()=>{
   const ps=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
   const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
