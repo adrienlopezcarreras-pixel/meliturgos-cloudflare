@@ -39,6 +39,7 @@ export const packagePaths = [
   "scripts/companion-local-ai-benchmark.ps1",
   "scripts/windows/register-companion-catalog-app.ps1",
   "scripts/windows/scan-release-defender.ps1",
+  "scripts/windows/qualify-defender-review-package.ps1",
   "scripts/companion-historical-evidence-copy.ps1",
   "scripts/companion-historical-preparation-journal.ps1",
   "scripts/companion-historical-quarantine-assessment.mjs",
