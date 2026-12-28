@@ -120,7 +120,7 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
    assert.equal((await send('commands')).command.id,id);
    assert.equal((await send('commands')).status,409);
  };
- return {options,claim,db,p,id,databasePath,privateGit,testArgs,send,secret:secret.toString('hex')};
+ return {handle,options,claim,db,p,id,databasePath,privateGit,testArgs,send,secret:secret.toString('hex')};
 }
 
 test('Git lab: signed approvals, SQLite claim, actual candidate tests, SSH commit, exact recovery',async t=>{
@@ -272,7 +272,7 @@ for(const suffix of ['AUDIT-03','AUDIT-05','AUDIT-07','AUDIT-04','AUDIT-02','AUD
                      'LIFE-01','MANIFEST-04','MANIFEST-05','MANIFEST-01']){
  const roadmapId='MEL-'+suffix;
  test('Git lab contract through SQLite and signed Git objects: '+roadmapId,async t=>{
-   const {claim,db,p,id,databasePath,privateGit,testArgs,send}=await setup(t,roadmapId);
+   const {handle,options,claim,db,p,id,databasePath,privateGit,testArgs,send}=await setup(t,roadmapId);
    await claim();
    const output=await testLabGitEdit(testArgs);
    assert.deepEqual(output.tests,auditEditContract(roadmapId).tests);
@@ -285,6 +285,28 @@ for(const suffix of ['AUDIT-03','AUDIT-05','AUDIT-07','AUDIT-04','AUDIT-02','AUD
    assert.equal(privateGit('diff','--name-only',sha+'^',sha),p.proposal.path);
    assert.equal(privateGit('rev-parse',sha+'^'),p.max3_base_sha);
    await labCommit({databasePath,id,p,result,verifyOnly:true});
+   await t.test('fresh process verifies persisted evidence and refuses replay',async()=>{
+     const {binding,approvedCommand:proof}=options;
+     handle.close();
+     const before=hash(readFileSync(databasePath));
+     // Pass public identity and approval coordinates only, never the transport
+     // key, a signing key, the plan, or the successful result from memory.
+     const {commandId,nonce,id:approvalId,planSha256,expiresAt}=proof;
+     const child=execFileSync(process.execPath,['tests/helpers/max3-reopen-git-receipt.mjs'],{
+       input:JSON.stringify({databasePath,binding,commandId,nonce,approvalId,planSha256,expiresAt}),
+       encoding:'utf8',timeout:15000,windowsHide:true,
+       env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot||'',TEMP:tmpdir(),TMP:tmpdir()}});
+     assert.equal(child,sha);
+     assert.equal(hash(readFileSync(databasePath)),before);
+     const reopened=await openLabCommandDatabase({databasePath,labId:binding.lab_id,sourceSha:binding.source_sha});
+     try{
+       assert.equal(proof.isLive(),true);
+       assert.equal(await reserveLabLaunchApproval({db:reopened.db,proof,binding,configuration,planJson:proof.planJson}),false);
+       assert.equal(await reopened.db.prepare("SELECT COUNT(*) AS n FROM computer_commands WHERE status='PENDING'").first('n'),0);
+       assert.equal(await reopened.db.prepare("SELECT COUNT(*) AS n FROM max3_lab_launch_approvals").first('n'),1);
+     }finally{reopened.close();}
+     assert.equal(privateGit('rev-parse','refs/max3/'+id),sha);
+   });
  });
 }
 

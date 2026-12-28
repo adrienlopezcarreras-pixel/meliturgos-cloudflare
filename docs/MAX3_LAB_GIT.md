@@ -27,4 +27,6 @@ Exécuter en série sous Bash, port de boucle locale 17693 libre, avec Node 24, 
 MAX3_LAB_HTTP_AUTHORITY_FIXTURE=1 node --test --test-concurrency=1 tests/max3-lab-command-{auth,database,dispatch,worker}.test.mjs tests/max3-lab-{mission-draft,git}.test.mjs tests/domain-audit.test.mjs tests/outcome-loop.test.mjs tests/architecture-audit.test.mjs tests/ui-production-audit.test.mjs tests/development-audit.test.mjs tests/workers-ai-catalog-proposals.test.mjs tests/life-contingency.test.mjs tests/predeploy-d1-restore-proof.test.mjs tests/self-audit-deep.test.mjs tests/autonomy-readiness.test.mjs
 ```
 
+Pour chacun des dix contrats, le test ferme SQLite et lance un second processus Node. Celui-ci relit le plan et le reçu sur disque et vérifie la signature Git. Le test compare les octets de la base avant et après lecture et vérifie que la même approbation encore valide ne peut pas être réservée une seconde fois.
+
 Les identités de test sont éphémères. Les mesures et le superviseur y sont simulés. La vérification Windows des comptes, du job natif, des ACL, de STOP et des dix missions appartient à l’intégrateur.
