@@ -87,6 +87,30 @@ function Invoke-CommandEnrollmentPhase([string]$phase,$account,[Security.SecureS
     return $record
   }finally{if($null -ne $child){if(!$child.HasExited){$child.Kill();$child.WaitForExit()};$child.Dispose()}}
 }
+function Invoke-OfflineRecoveryFixture {
+  foreach($relative in @('scripts/max3-lab-journal-recovery.mjs','scripts/recover-max3-lab-failed-journal.ps1',
+      'tests/windows/max3-lab-journal-recovery-fixture.mjs','tests/windows/max3-lab-journal-recovery-fixture.ps1')){
+    [IO.File]::Copy((Resolve-Path -LiteralPath $relative).ProviderPath,(Join-Path $base ([IO.Path]::GetFileName($relative))),$false)
+  }
+  $psi=[Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+  $psi.Arguments=('-NoLogo -NoProfile -NonInteractive -File "{0}" -LabSid {1} -WorkerSid {2} -ProductionSid {3}' -f
+    (Join-Path $base 'max3-lab-journal-recovery-fixture.ps1'),$lab.SID.Value,$worker.SID.Value,$foreign.SID.Value)
+  $psi.UserName=$lab.Name;$psi.Domain=$env:COMPUTERNAME;$psi.Password=$labPassword;$psi.LoadUserProfile=$true
+  $psi.WorkingDirectory=$base;$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+  $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+  $child=$null
+  try{
+    $child=[Diagnostics.Process]::Start($psi)
+    $outTask=$child.StandardOutput.ReadToEndAsync();$errTask=$child.StandardError.ReadToEndAsync()
+    if(!$child.WaitForExit(90000)){$child.Kill();$child.WaitForExit();throw 'MAX3_LAB_OFFLINE_RECOVERY_FIXTURE_TIMEOUT'}
+    $output=$outTask.GetAwaiter().GetResult();$errorText=$errTask.GetAwaiter().GetResult()
+    if($child.ExitCode -ne 0 -or $output -notmatch '(?m)^MAX3_LAB_OFFLINE_RECOVERY_FIXTURE_OK\s*$'){
+      throw ('MAX3_LAB_OFFLINE_RECOVERY_FIXTURE_FAILED '+$errorText.Substring(0,[Math]::Min(1500,$errorText.Length)))
+    }
+    Write-Output 'MAX3_LAB_OFFLINE_RECOVERY_FIXTURE_OK'
+  }finally{if($null -ne $child){if(!$child.HasExited){$child.Kill();$child.WaitForExit()};$child.Dispose()}}
+}
 function Invoke-CommandEnrollmentFixture {
   foreach($relative in @('scripts/max3-lab-command-auth.ps1','scripts/max3-lab-command-enrollment.ps1','scripts/max3-lab-credential-store.cs',
       'tests/windows/companion-command-enrollment-fixture.ps1')){
@@ -239,6 +263,9 @@ try {
     throw 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_MISSING'
   }
   Write-Output 'MAX3_NATIVE_STORAGE_PRIVILEGED_ADMISSION_REFUSED'
+  & node --test tests/max3-lab-journal-recovery.test.mjs
+  if($LASTEXITCODE -ne 0){throw 'MAX3_LAB_OFFLINE_RECOVERY_EVIDENCE_TEST_FAILED'}
+  Invoke-OfflineRecoveryFixture
   Invoke-CommandEnrollmentFixture
   Invoke-StorageFixture 'child-job' $lab $labPassword 'MAX3_NATIVE_CHILD_NONADMIN_DESCENDANTS_OK'
   Invoke-StorageFixture 'create' $lab $labPassword 'MAX3_NATIVE_STORAGE_LAB_ACCOUNT_OK'
