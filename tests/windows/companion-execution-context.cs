@@ -133,6 +133,7 @@ public static class CompanionExecutionContextSmoke
         foreach (string key in new[] { "MEL_JOB_PROBE_SECRET", "GH_TOKEN", "GITHUB_TOKEN", "GIT_CONFIG_COUNT",
             "HTTP_PROXY", "HTTPS_PROXY", "SSH_AUTH_SOCK", "MEL_VIA_OBSERVATION_ENGINE_PIPE" })
             Check(Environment.GetEnvironmentVariable(key) == null, "ambient variable leaked: " + key);
+        Check(Environment.GetEnvironmentVariable("PATHEXT") == ".EXE", "only native executable extensions");
         Check(Environment.GetEnvironmentVariable("PATH") == Environment.SystemDirectory, "no inherited PATH");
     }
 
@@ -466,6 +467,9 @@ public static class CompanionExecutionContextSmoke
                     "$env:GIT_CONFIG_GLOBAL -cne [IO.Path]::Combine($p,'.gitconfig') -or " +
                     "$env:GIT_CONFIG_NOSYSTEM -cne '1' -or $env:GIT_TERMINAL_PROMPT -cne '0' -or " +
                     "$env:MEL_LAB_MODE -cne '1' -or $env:MEL_JOB_PROBE_SECRET -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){exit 14};" +
+                    // PowerShell can append .CPL at startup. Test native capture here.
+                    "$who=& ([IO.Path]::Combine([Environment]::SystemDirectory,'whoami.exe')) /user /fo csv /nh;" +
+                    "if($LASTEXITCODE -ne 0 -or $who -isnot [string] -or !$who.Contains([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)){exit 18};" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:LOCALAPPDATA,'ps51.profile'),'ps51');" +
                     "[IO.File]::WriteAllText([IO.Path]::Combine($env:TEMP,'ps51.temp'),'ps51');" +
                     "$clock=[Diagnostics.Stopwatch]::StartNew();$release=[IO.Path]::Combine($env:TEMP,'ps51.release');" +

@@ -19,6 +19,12 @@ Le serveur contrôle la connexion HTTP du résultat et sa limite de 20 secondes 
 
 Le worker reconstruit l’arbre autorisé sans checkout. Le reçu Companion authentifié lie les tests au même arbre. La référence privée `refs/max3-pending/<commande>` réserve la signature. Si elle pointe encore sur la base, le résultat de la signature reste incertain et exige une inspection. Ne pas supprimer la réservation ni rejouer le lancement. Un objet signé en attente peut être revérifié sous autorité encore valide. Seule la référence `refs/max3/<commande>` vérifiée avec le reçu SQLite SUCCEEDED confirme la réussite. Un ACK perdu ne permet pas une seconde prise de commande. Après expiration ou arrêt, conserver les journaux et examiner les preuves hors ligne.
 
+## Vérification de Git dans le profil Windows isolé
+
+Le processus PowerShell 5.1 du laboratoire reçoit uniquement `PATHEXT=.EXE` et un `PATH` limité au répertoire système. Vérifier la sortie standard et le code de retour de Git dans cet environnement. Une sortie absente peut déclencher `MAX3_EXECUTOR_SHA_MISMATCH` avant la signature, même si le SHA demandé est correct.
+
+Si Git refuse la propriété du dépôt de tests, vérifier le propriétaire administrateur, les ACL en lecture seule et la révision du dépôt. Déclarer uniquement le chemin exact `C:/Program Files/MEL-MAX3/audit-runner` dans le fichier `profile/.gitconfig` du laboratoire. Le profil Windows ordinaire ne sert pas au moteur. Conserver les contrôles des six fichiers et ne jamais autoriser tous les dépôts.
+
 ## Essais isolés
 
 Exécuter en série sous Bash, port de boucle locale 17693 libre, avec Node 24, Git et OpenSSH.

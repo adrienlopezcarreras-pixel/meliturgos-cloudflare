@@ -5316,4 +5316,19 @@ export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
     quality: 1,
     created_at: 1797764992344
   }),
+  Object.freeze({
+    id: 'codex-max3-powershell-native-pathext-20261228',
+    source: 'codex',
+    domain: 'autonomy',
+    task: 'Exécuter un programme natif depuis Windows PowerShell 5.1 dans un environnement reconstruit.',
+    input: 'Le programme fonctionne en session interactive mais la commande isolée ne renvoie ni sortie standard ni code de retour.',
+    before: 'Supposer que le chemin absolu de l’exécutable suffit et attribuer la sortie vide à un fichier incorrect.',
+    after: 'Reproduire la commande avec la liste exacte des variables autorisées. Fixer PATHEXT à .EXE et vérifier la capture de la sortie et du code de retour sans hériter des extensions du parent.',
+    rationale: 'PowerShell utilise aussi PATHEXT pour reconnaître un programme natif désigné par son chemin complet.',
+    tests: ['tests/companion-lab-fail-closed.test.mjs','tests/windows/companion-execution-context.cs'],
+    tags: ['max3','windows','powershell','isolation'],
+    validated: true,
+    quality: 1,
+    created_at: 1798493930000
+  }),
 ]);

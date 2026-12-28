@@ -633,6 +633,9 @@ internal sealed class CompanionLabChildJob : IDisposable
         env["SystemRoot"] = windows; env["WINDIR"] = windows;
         env["ComSpec"] = Path.Combine(system, "cmd.exe");
         env["PATH"] = system;
+        // Windows PowerShell 5.1 needs PATHEXT even for an absolute git.exe
+        // path to return stdout and LASTEXITCODE. Never inherit script extensions.
+        env["PATHEXT"] = ".EXE";
         env["USERPROFILE"] = profile; env["HOME"] = profile; env["APPDATA"] = roaming;
         // Legacy consumers of LOCALAPPDATA must not resolve the parent
         // profile or its ordinary MEL directory. This is environment

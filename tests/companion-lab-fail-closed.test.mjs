@@ -127,6 +127,8 @@ test('lab child lifetime primitive assigns a suspended process to a bounded job 
   assert.match(start,/if \(!started\)[\s\S]*TerminateProcess\(process, 2\)/);
   const env = job.slice(job.indexOf('internal static SortedDictionary'),job.indexOf('static string QuoteArg'));
   assert.doesNotMatch(env,/GetEnvironmentVariable|GetEnvironmentVariables|EnvironmentVariables\[/);
+  assert.deepEqual(env.split('\n').filter(line => line.includes('env["PATHEXT"]')).map(line => line.trim()),
+    ['env["PATHEXT"] = ".EXE";'], 'Windows PowerShell must capture native Git stdout in the isolated job');
   for (const key of ['TEMP','TMP','HOME','USERPROFILE','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_TERMINAL_PROMPT','MEL_LAB_MODE','MEL_COMPANION_HEADLESS','MEL_COMPANION_NO_TRAY'])
     assert.ok(env.includes('env["'+key+'"]'), key);
   // Only the two reserved lab CLIs may instantiate a native job.
