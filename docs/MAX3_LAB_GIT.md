@@ -15,6 +15,8 @@ Companion demande un rapport TAP pour chaque commande de test. Il refuse un rapp
 
 ## Reprise
 
+Le serveur contrôle la connexion HTTP du résultat et sa limite de 20 secondes en plus des échéances du propriétaire. Une déconnexion constatée avant signature bloque celle-ci. Une interruption pendant la signature peut laisser un objet en attente. Aucun succès SQLite ne doit être déduit de sa présence. La vérification terminale lit les objets existants, compare le changement exact et refuse tout objet manquant sans le recréer.
+
 Le worker reconstruit l’arbre autorisé sans checkout. Le reçu Companion authentifié lie les tests au même arbre. La référence privée `refs/max3-pending/<commande>` réserve la signature. Si elle pointe encore sur la base, le résultat de la signature reste incertain et exige une inspection. Ne pas supprimer la réservation ni rejouer le lancement. Un objet signé en attente peut être revérifié sous autorité encore valide. Seule la référence `refs/max3/<commande>` vérifiée avec le reçu SQLite SUCCEEDED confirme la réussite. Un ACK perdu ne permet pas une seconde prise de commande. Après expiration ou arrêt, conserver les journaux et examiner les preuves hors ligne.
 
 ## Essais isolés

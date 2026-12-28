@@ -177,7 +177,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     return reply(200,{ok:true,permitted,code:permitted?'AUTHORIZED':'MAX3_LAB_COMMAND_AUTHORITY_REFUSED'});
   }
   let signing=false;
-  async function result(body){
+  async function result(body,connected){
     if(signing)return deny();
     if(!body||typeof body.command_id!=='string'||idPattern.exec(body.command_id)?.[0]!==body.command_id||
       typeof body.ok!=='boolean'||Object.keys(body).some(k=>!['command_id','ok','result','error_code','receipt_recovery'].includes(k))||
@@ -207,13 +207,14 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     let terminal=body.result;
     if(c.plan.steps[0].action===GIT_ACTION&&body.ok){
       const id=c.row.id,p=c.plan.steps[0].payload;
-      if(signing||body.error_code!=null||!matchesEvidence(body.result,id,p))return deny();
+      if(signing||connected?.()!==true||body.error_code!=null||!matchesEvidence(body.result,id,p))return deny();
       signing=true;
       try{
         const authorize=async()=>{
+          if(connected()!==true)return false;
           const live=await measuredRow(await readRow(id,'RUNNING'),'RUNNING');
           if(!live||!await select('SELECT id FROM computer_commands'+fenced(live)+" AND status='RUNNING'",precise(live))||
-             !await isAdmitted()||!approvedCommand.isLive())return false;
+             !await isAdmitted()||!approvedCommand.isLive()||connected()!==true)return false;
           c=live;
           return true;
         };
@@ -222,7 +223,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
         if(!matchesEvidence(terminal,id,p,terminal?.outputs?.[0]?.commit_sha)||
            !terminal.outputs[0].commit_sha||terminal.outputs[0].tree_sha!==body.result.outputs[0].tree_sha||
            testTranscript(terminal.outputs[0])!==testTranscript(body.result.outputs[0])||
-           !await authorize())return deny();
+           !await authorize()||connected()!==true)return deny();
         const out=await write("UPDATE computer_commands SET status='SUCCEEDED',finished_at="+nowSql+
           ",result_json=?,error_code=NULL"+fenced(c)+" AND status='RUNNING'",[JSON.stringify(terminal),...precise(c)]);
         return changes(out)?reply(200,{ok:true}):deny();
@@ -247,7 +248,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
     const out=await write("UPDATE computer_devices SET last_seen_at="+nowSql+",metadata=json_set(metadata,'$.engine_heartbeat_at',"+nowSql+") WHERE id=? AND halted=0 AND json_valid(metadata) AND json_extract(metadata,'$.remote_access_enabled')=1"+liveGate,[scope.device_id,...values]);
     return changes(out)?reply(200,{ok:true,server_time:Date.now()}):deny();
   }
-  async function dispatchAuthorized({method,path,body}={}){
+  async function dispatchAuthorized({method,path,body}={},connected){
     try{
       if(!await isAdmitted()||!(body instanceof Uint8Array)||body.byteLength>2097152)return deny();
       if(method==='GET'&&body.byteLength===0){
@@ -260,7 +261,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
         const decoded=parse(new TextDecoder('utf-8',{fatal:true}).decode(body));
         if(!decoded||typeof decoded!=='object'||Array.isArray(decoded))return deny();
         if(path==='/api/computer/v1/heartbeat')return await heartbeat(decoded);
-        if(path==='/api/computer/v1/result')return await result(decoded);
+        if(path==='/api/computer/v1/result')return await result(decoded,connected);
       }
     }catch{}
     return deny();

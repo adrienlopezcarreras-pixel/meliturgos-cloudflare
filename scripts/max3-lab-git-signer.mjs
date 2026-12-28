@@ -43,8 +43,8 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
     (verifyOnly&&!saved)||p.max3_signer_fingerprint!==await labSignerPin(databasePath))refuse();
  const repo=repoFor(databasePath),base=p.max3_base_sha,ref='refs/max3/'+id;
  const c=auditEditContract(p.max3_roadmap_id),tree=result.outputs[0].tree_sha;
- const dir=await mkdtemp(join(dirname(databasePath),'audit-index-'));
- const git=runner(repo,join(dir,'index'));
+ let dir;
+ const git=runner(repo);
  const pending='refs/max3-pending/'+id;
  const readRef=async(name=ref)=>{
    const line=await git(['for-each-ref','--format=%(refname) %(objectname) %(symref)',name]);
@@ -60,18 +60,19 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
  try{
    await check();
    const entry=await git(['ls-tree',base,'--',c.path]);
-   const mode=/^(100644|100755) blob [a-f0-9]{40}\t/.exec(entry)?.[1];
+   const [,mode,originalOid]=/^(100644|100755) blob ([a-f0-9]{40})\t/.exec(entry)||[];
    if(!mode)refuse();
-   // Preserve the last newline by reading the exact object size.
-   const obj=base+':'+c.path;
-   const source=await git(['cat-file','blob',obj]);
-   const size=Number(await git(['cat-file','-s',obj]));
-   const original=source+(size===Buffer.byteLength(source)+1?'\n':'');
-   if(Buffer.byteLength(original)!==size||original.split(c.before).length!==2)refuse();
-   const blob=await git(['hash-object','-w','--stdin'],original.replace(c.before,()=>p.proposal.after));
-   await git(['read-tree',base]);
-   await git(['update-index','--cacheinfo',mode,blob,c.path]);
-   if(await git(['write-tree'])!==tree)refuse();
+   const readBlob=async oid=>{
+     const source=await git(['cat-file','blob',oid]);
+     const size=Number(await git(['cat-file','-s',oid]));
+     const text=source+(size===Buffer.byteLength(source)+1?'\n':'');
+     if(Buffer.byteLength(text)!==size)refuse();
+     return text;
+   };
+   const original=await readBlob(originalOid);
+   if(original.split(c.before).length!==2)refuse();
+   const changed=original.replace(c.before,()=>p.proposal.after);
+   const blob=await git(['hash-object','--stdin'],changed);
    const testsPin=createHash('sha256').update(testTranscript(result.outputs[0])).digest('hex');
    const message=c.commitTitle+'\n\nMAX3-Command: '+id+'\nMAX3-Worker: '+p.max3_worker_sha+'\nMAX3-Tests-SHA256: '+testsPin;
    let sha=await readRef();
@@ -80,6 +81,14 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
    if(!existing)sha=await readRef(pending);
    if(sha===base)refuse(); // uncertain signing outcome: retain the lock for review
    if(!sha){
+     // Only a new edit may create objects. A recovery or terminal check
+     // must never repair missing evidence by writing it back to the repo.
+     dir=await mkdtemp(join(dirname(databasePath),'audit-index-'));
+     const stage=runner(repo,join(dir,'index'));
+     if(await stage(['hash-object','-w','--stdin'],changed)!==blob)refuse();
+     await stage(['read-tree',base]);
+     await stage(['update-index','--cacheinfo',mode,blob,c.path]);
+     if(await stage(['write-tree'])!==tree)refuse();
      const key=normalize(await git(['config','--local','--get-all','user.signingkey']));
      if(!isAbsolute(key)||/[\r\n\0]/.test(key)||await realpath(key)!==key||
         key.startsWith(repo+(windows?'\\':'/'))||!(await lstat(key)).isFile())refuse();
@@ -95,6 +104,8 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
      await git(['update-ref','--no-deref',pending,sha,base]);
    }
    if(!/^[a-f0-9]{40}$/.test(sha)||verifyOnly&&sha!==saved)refuse();
+   const diff=await git(['diff-tree','--no-commit-id','--no-renames','--no-abbrev','--raw','-r',base,sha,'--']);
+   if(diff!==':'+mode+' '+mode+' '+originalOid+' '+blob+' M\t'+c.path||await readBlob(blob)!==changed)refuse();
    await git(['verify-commit',sha]);
    const proof=await git(['show','--no-show-signature','-s','--format=%P%n%T%n%G?%n%GF%n%B',sha]);
    if(proof!==[base,tree,'G',p.max3_signer_fingerprint,message,''].join('\n'))refuse();
@@ -105,5 +116,5 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
    await check();
    return {active_window:null,outputs:[{...result.outputs[0],commit_sha:sha,result_ref:ref,
      signature_verified:true,signer_fingerprint:p.max3_signer_fingerprint}]};
- }finally{await rm(dir,{recursive:true,force:true});}
+ }finally{if(dir)await rm(dir,{recursive:true,force:true});}
 }

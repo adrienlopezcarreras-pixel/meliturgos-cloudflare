@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createInterface} from 'node:readline';
 import {execFileSync,spawn} from 'node:child_process';
 import {generateKeyPairSync,sign,createHash,randomBytes} from 'node:crypto';
-import {cpSync,readFileSync,writeFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {existsSync,renameSync,cpSync,readFileSync,writeFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {auditEditContract} from '../src/max3/audit-edit-contracts.js';
@@ -110,7 +110,7 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
  const {dispatchAuthorized}=createLabCommandDispatcher(options);
  const send=async(path,data)=>{
    const response=await dispatchAuthorized({method:data?'POST':'GET',path:'/api/computer/v1/'+path,
-      body:Buffer.from(data?JSON.stringify(data):'')});
+      body:Buffer.from(data?JSON.stringify(data):'')},()=>true);
    return {status:response.status,...JSON.parse(Buffer.from(response.body))};
  };
  const testArgs={snapshot,commandId:id,payload:p,assertAuthority:async()=>(await send('control-state?command_id='+id)).permitted};
@@ -287,3 +287,49 @@ for(const suffix of ['AUDIT-03','AUDIT-05','AUDIT-07','AUDIT-04','AUDIT-02','AUD
    await labCommit({databasePath,id,p,result,verifyOnly:true});
  });
 }
+
+test('Git lab: losing the authenticated result connection before signing denies publication',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1',timeout:15000},async t=>{
+ const {options,claim,db,id,privateGit,secret,testArgs}=await setup(t);
+ await claim();
+ const output=await testLabGitEdit(testArgs);
+ const path='/api/computer/v1/result',method='POST',body=Buffer.from(JSON.stringify({
+   command_id:id,ok:true,result:{outputs:[output],active_window:null}}));
+ const request=await makeLabCommandRequest({binding:options.binding,secret,nonce:randomBytes(32).toString('hex'),method,path,body});
+ const headers={'x-max3-lab-nonce':request.nonce,'x-max3-lab-issued-at':String(request.issued_at),
+    'x-max3-lab-body-sha256':request.body_sha256,'x-max3-lab-proof':request.proof,'content-type':'application/json; charset=utf-8'};
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),finished=Promise.withResolvers();
+ const listener=createAuthorizedLabCommandListener({...options,secret,commitTestedTree:async args=>{
+   entered.resolve();
+   await release.promise;
+   try{return await options.commitTestedTree(args);}
+   finally{finished.resolve();}
+ }});
+ await listener.start();
+ const controller=new AbortController();
+ try{
+   const response=fetch('http://127.0.0.1:17693'+path,{method,headers,body,signal:controller.signal});
+   await Promise.race([entered.promise,response.then(()=>assert.fail('premature acknowledgement'))]);
+   controller.abort();
+   await assert.rejects(response,{name:'AbortError'});
+   release.resolve();
+   await finished.promise;
+   assert.equal(privateGit('for-each-ref','refs/max3/','refs/max3-pending/'),'');
+   assert.equal(await db.prepare('SELECT status FROM computer_commands').first('status'),'RUNNING');
+ }finally{release.resolve();controller.abort();await listener.stop();}
+});
+
+test('Git lab: checking a receipt never reconstructs a missing signed blob',async t=>{
+ const {claim,db,p,id,databasePath,privateGit,testArgs,send}=await setup(t);
+ await claim();
+ const output=await testLabGitEdit(testArgs);
+ assert.equal((await send('result',{command_id:id,ok:true,result:{outputs:[output],active_window:null}})).status,200);
+ const result=JSON.parse(await db.prepare("SELECT result_json FROM computer_commands WHERE status='SUCCEEDED'").first('result_json'));
+ const oid=privateGit('rev-parse',result.outputs[0].commit_sha+':'+p.proposal.path);
+ const path=join(dirname(databasePath),'audit.git','objects',oid.slice(0,2),oid.slice(2));
+ renameSync(path,path+'.quarantined');
+ await assert.rejects(labCommit({databasePath,id,p,result,verifyOnly:true}));
+ assert.equal(existsSync(path),false);
+ assert.equal((await send('result',{command_id:id,ok:true,result:{outputs:[output],active_window:null}})).status,409);
+ assert.equal(existsSync(path),false);
+});

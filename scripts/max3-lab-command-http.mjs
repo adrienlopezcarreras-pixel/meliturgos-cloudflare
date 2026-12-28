@@ -57,6 +57,11 @@ export function createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatc
   async function handle(req,res){
     try{
       const ctx=context(req);
+      // A server-side capability, never supplied in JSON. Bound by the
+      // Companion result timeout even if the socket stays half open.
+      const deadline=performance.now()+20000;
+      const connected=()=>!res.destroyed&&!res.writableEnded&&!req.socket.destroyed&&
+        req.socket.writable&&performance.now()<deadline;
       if(await isAdmitted()!==true)throw refused();
       const chunks=[];let total=0;
       for await(const chunk of req){
@@ -70,7 +75,7 @@ export function createLabCommandHttpServer({binding,secret,db,isAdmitted,dispatc
         method:req.method,path:req.url,body,claimNonce});
       if(await isAdmitted()!==true||res.destroyed||Date.now()-checked.request.issued_at>30000||Date.now()<checked.request.issued_at)throw refused();
       const outcome=await dispatchAuthorized(Object.freeze({method:checked.request.method,
-        path:checked.request.path,nonce:checked.request.nonce,body:checked.body}));
+        path:checked.request.path,nonce:checked.request.nonce,body:checked.body}),connected);
       // No response is trusted without the real status and exact signed bytes.
       if(!outcome||!(outcome.body instanceof Uint8Array)||outcome.body.byteLength>LIMIT||
         await isAdmitted()!==true||res.destroyed)throw refused();
