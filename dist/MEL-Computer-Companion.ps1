@@ -4566,8 +4566,9 @@ function Get-StrictLocalOllamaJson {
 
 function Get-SovereigntyLocalAiState {
   param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly,
-    [string]$PinnedModel="",[string]$PinnedDigest="")
+    [string]$PinnedModel="",[string]$PinnedDigest="",[switch]$AfterInference)
   $pinned = -not [string]::IsNullOrWhiteSpace($PinnedDigest) -or -not [string]::IsNullOrWhiteSpace($PinnedModel)
+  if ($AfterInference -and -not $pinned) { throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID" }
   if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cnotin @("light","balanced","performance") -or
       $PinnedModel -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$' -or $PinnedModel -match 'cloud' -or
       $PinnedDigest -cnotmatch '^[a-f0-9]{64}$')) {
@@ -4638,11 +4639,13 @@ function Get-SovereigntyLocalAiState {
     if ($eligible.Count -lt 1) { throw "SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED" }
     $model = [string]$eligible[0].name
 
-    # Do not start a large model when the PC has no safe RAM reserve.
+    # Budget one model load before invocation. After completion the model may
+    # still be resident, so check the free reserve without charging it twice.
     try {
       $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
       $freeMb = [double]$os.FreePhysicalMemory / 1024.0
-      $needMb = ([double]$eligible[0].size / (1024.0*1024.0)) + 1024.0
+      $needMb = 1024.0
+      if (-not $AfterInference) { $needMb += [double]$eligible[0].size / (1024.0*1024.0) }
       if ([double]::IsNaN($freeMb) -or [double]::IsInfinity($freeMb) -or $freeMb -lt $needMb) {
         throw "SOVEREIGNTY_AI_LOCAL_INSUFFICIENT_RAM"
       }
@@ -5018,7 +5021,7 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
           throw "SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE"
         }
         Assert-OllamaCloudDisabled
-        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
+        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest -AfterInference
         if ([string]$after.model_digest -cne $pinnedDigest -or (Get-LocalComputeProfile) -cne $profile -or
             (Get-LocalGpuConsent) -ne $gpuConsent) { throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH" }
         Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
