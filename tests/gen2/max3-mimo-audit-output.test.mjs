@@ -118,3 +118,30 @@ for (const id of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT-04','M
     assert.ok(Buffer.byteLength(prompt) < 3500);
   });
 }
+
+// The Windows run rejected a second declaration, a values-first backup
+// check, and a bare persistent identifier. Guard the instruction that
+// addresses each failure while keeping the existing strict AST policy.
+for (const [id, hint, invalid] of [
+  ['MEL-LIFE-01', /facts = facts &&/, 'const due = []; const facts = Object.create(null);'],
+  ['MEL-MANIFEST-04', /dev_jobs'\]\.every\(name =>/, 'const tables = Object.values(restoreProof.tables || {}).map(row => row);'],
+  ['MEL-MANIFEST-05', /auditResult\?\.persistent === true/, 'const rows = persistent ? auditResult.report.capabilities : [];']
+]) {
+  test(id+' anchors the edit at the original variable and refuses the wrong expression',async()=>{
+    const contract=auditEditContract(id);
+    assert.match(contract.instruction,hint);
+    assert.equal(await validAuditReplacement(contract,invalid),false);
+  });
+}
+
+// Pin the remaining accepted inputs and the prompt interrupted by the CPU guard.
+for (const [id,digest] of [
+  ['MEL-AUDIT-02','7afc276718f6a8bc617c8cbb0d1cd455e8184a138c873755116d30508915ad18'],
+  ['MEL-AUDIT-06','51717831b2fd5bfee946d04eeb7eb24fbc6da3d0a3ff3c2068459dcd11ec7b87'],
+  ['MEL-MANIFEST-01','1abffa2730dbeb5e3e76ab200dd743432f024594d7387150aff5532ec994f598']
+]) {
+  test(id+' preserves the previous pinned input',()=>{
+    const contract=auditEditContract(id);
+    assert.equal(createHash('sha256').update(buildAuditPrompt(contract,exactContext(contract))).digest('hex'),digest);
+  });
+}
