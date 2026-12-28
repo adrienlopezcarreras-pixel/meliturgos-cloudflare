@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {parse} from 'acorn';
 import assert from 'node:assert/strict';
 import {createInterface} from 'node:readline';
 import {execFileSync,spawn} from 'node:child_process';
@@ -21,7 +22,7 @@ import {configuration} from './max3-command-fixture.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const baseBinding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-fixture',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
 const repo=configuration.MEL_GITHUB_REPOSITORY,branch=configuration.MEL_GITHUB_BRANCH;
-async function setup(t){
+async function setup(t,roadmapId='MEL-AUDIT-03'){
  const root=mkdtempSync(join(realpathSync(tmpdir()),'lab-git-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const snapshot=join(root,'source'),dir=join(root,'MEL-Max3-Lab','worker'),bare=join(dir,'audit.git');
@@ -30,18 +31,38 @@ async function setup(t){
    env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot||'',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).trim();
  const git=(...args)=>run(snapshot,'git',...args),privateGit=(...args)=>run(bare,'git',...args);
  git('init','-b',branch);
- const c=auditEditContract('MEL-AUDIT-03');
- // Copy only the domain test and its local dependencies to the disposable snapshot.
+ const c=auditEditContract(roadmapId);
+ // Keep disposable candidates small. Follow static local imports only.
+ // Inputs opened by file name and lazy dependencies are explicit below.
  const seen=new Set();
- function copy(file){
+ function copy(file,follow=true){
    if(seen.has(file))return;
    seen.add(file);
    const source=readFileSync(file,'utf8');
    mkdirSync(dirname(join(snapshot,file)),{recursive:true});writeFileSync(join(snapshot,file),source);
-   for(const [,name] of source.matchAll(/(?:from\s*|import\()['"](\.[^'"]+\.m?js)['"]/g))
-     copy(join(dirname(file),name));
+   if(!follow)return;
+   for(const node of parse(source,{ecmaVersion:'latest',sourceType:'module',allowHashBang:true}).body){
+     const name=node.source?.value;
+     if(name?.startsWith('.'))copy(join(dirname(file),name));
+   }
  }
- copy('package.json');copy(c.path);copy(c.testPaths[0]);copy('src/evaluation/capability-watch.js');
+ copy('package.json',false);
+ copy(c.path);
+ for(const file of c.testPaths)copy(file);
+ copy('tests/helpers/sqlite-d1.mjs');
+ if(c.path==='src/diagnostics/domain-audit.js')copy('src/evaluation/capability-watch.js');
+ if(roadmapId==='MEL-AUDIT-07')copy('src/diagnostics/self-audit-supervisor.js',false);
+ if(roadmapId==='MEL-AUDIT-04'){
+   copy('.github/workflows/architecture-audit.yml',false);
+   copy('src/professor-live-learning-entry.js',false);
+   copy('src/diagnostics/domain-audit.js',false);
+   copy('scripts/workers-ai-catalog-diff.mjs');
+ }
+ if(roadmapId==='MEL-MANIFEST-04')copy('release-tools/predeploy-backup-refresh/runner.mjs',false);
+ if(roadmapId==='MEL-MANIFEST-05'){
+   copy('src/capabilities/capability-audit-capability.js');
+   copy('src/diagnostics/persistent-capability-stress.js');
+ }
  git('add','.');git('-c','user.name=fixture','-c','user.email=test@localhost','commit','-m','base');
  const base=git('rev-parse','HEAD');
  git('checkout','-b','runner');
@@ -107,7 +128,8 @@ test('Git lab: signed approvals, SQLite claim, actual candidate tests, SSH commi
  await claim();
  const output=await testLabGitEdit(testArgs);
  const post=o=>send('result',{command_id:id,ok:true,result:{outputs:[o],active_window:null}});
- for(const change of [{tests:[]},{path:'other'},{signature_verified:true},{base_sha:'1'.repeat(40)},{tree_sha:'2'.repeat(40)}])
+ for(const change of [{test_runs:[]},{test_runs:output.test_runs.map(r=>({...r,passed:0}))},
+    {test_runs:output.test_runs.slice().reverse()},{tests:[]},{path:'other'},{signature_verified:true},{base_sha:'1'.repeat(40)},{tree_sha:'2'.repeat(40)}])
    assert.equal((await post({...output,...change})).status,409);
  assert.equal(privateGit('for-each-ref','refs/max3'),'');
  const replies=await Promise.all([post(output),post(output)]);
@@ -119,6 +141,10 @@ test('Git lab: signed approvals, SQLite claim, actual candidate tests, SSH commi
  assert.equal(privateGit('diff','--name-only',sha+'^',sha),p.proposal.path);
  privateGit('verify-commit',sha);
  assert.equal((await post(output)).already_recorded,true);
+ const changed=structuredClone(result);
+ changed.outputs[0].test_runs[0].passed++;
+ await assert.rejects(labCommit({databasePath,id,p,result:changed,verifyOnly:true}));
+ assert.equal((await post({...output,test_runs:changed.outputs[0].test_runs})).status,409);
  assert.equal((await post({...output,tests:[]})).status,409);
  assert.equal((await labCommit({databasePath,id,p,result:{outputs:[output],active_window:null},authorize:async()=>true})).outputs[0].commit_sha,sha);
  assert.equal(privateGit('rev-list','--count',sha), '2');
@@ -239,3 +265,25 @@ test('Git lab: private base drift, missing key and uncertain signing reservation
  await assert.rejects(submit());
  assert.equal(privateGit('for-each-ref','refs/max3/'),'');
 });
+
+
+// Synthetic reviewed edits, never a claim about a model response or Windows.
+for(const suffix of ['AUDIT-03','AUDIT-05','AUDIT-07','AUDIT-04','AUDIT-02','AUDIT-06',
+                     'LIFE-01','MANIFEST-04','MANIFEST-05','MANIFEST-01']){
+ const roadmapId='MEL-'+suffix;
+ test('Git lab contract through SQLite and signed Git objects: '+roadmapId,async t=>{
+   const {claim,db,p,id,databasePath,privateGit,testArgs,send}=await setup(t,roadmapId);
+   await claim();
+   const output=await testLabGitEdit(testArgs);
+   assert.deepEqual(output.tests,auditEditContract(roadmapId).tests);
+   t.diagnostic(roadmapId+' '+output.test_runs.map(r=>r.name+'='+r.passed).join(', '));
+   const receipt=await send('result',{command_id:id,ok:true,result:{outputs:[output],active_window:null}});
+   assert.equal(receipt.status,200);
+   const result=JSON.parse(await db.prepare("SELECT result_json FROM computer_commands WHERE id=? AND status='SUCCEEDED'").bind(id).first('result_json'));
+   const sha=privateGit('rev-parse','refs/max3/'+id);
+   assert.equal(result.outputs[0].commit_sha,sha);
+   assert.equal(privateGit('diff','--name-only',sha+'^',sha),p.proposal.path);
+   assert.equal(privateGit('rev-parse',sha+'^'),p.max3_base_sha);
+   await labCommit({databasePath,id,p,result,verifyOnly:true});
+ });
+}

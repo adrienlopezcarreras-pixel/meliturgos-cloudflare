@@ -1,11 +1,12 @@
 // Private worker account only. Never check out a tree, execute a test,
 // fetch a remote or accept a path, Git argument or key from Companion.
+import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {mkdtemp,rm,realpath,lstat} from 'node:fs/promises';
 import {join,dirname,isAbsolute,normalize} from 'node:path';
 import {auditEditContract} from '../src/max3/audit-edit-contracts.js';
-import {labGitId,validLabGitPayload,matchesEvidence} from '../src/max3/lab-git-contract.js';
+import {labGitId,validLabGitPayload,matchesEvidence,testTranscript} from '../src/max3/lab-git-contract.js';
 
 const refuse=()=>{throw new Error('MAX3_LAB_GIT_REFUSED');};
 const windows=process.platform==='win32';
@@ -71,7 +72,8 @@ export async function labCommit({databasePath,id,p,result,authorize,verifyOnly=f
    await git(['read-tree',base]);
    await git(['update-index','--cacheinfo',mode,blob,c.path]);
    if(await git(['write-tree'])!==tree)refuse();
-   const message=c.commitTitle+'\n\nMAX3-Command: '+id+'\nMAX3-Worker: '+p.max3_worker_sha;
+   const testsPin=createHash('sha256').update(testTranscript(result.outputs[0])).digest('hex');
+   const message=c.commitTitle+'\n\nMAX3-Command: '+id+'\nMAX3-Worker: '+p.max3_worker_sha+'\nMAX3-Tests-SHA256: '+testsPin;
    let sha=await readRef();
    const existing=!!sha;
    if(!existing&&verifyOnly)refuse();

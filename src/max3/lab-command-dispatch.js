@@ -1,7 +1,7 @@
 // Laboratory command authority adapter. No provisioning, no listener startup,
 // no production bearer, no fallback. Only a qualified supervisor may supply
 // an independently admitted database, lab-only configuration and live check.
-import {GIT_ACTION,validLabGitPayload,labGitId,matchesEvidence} from './lab-git-contract.js';
+import {GIT_ACTION,validLabGitPayload,labGitId,matchesEvidence,testTranscript} from './lab-git-contract.js';
 import {evaluateMeasuredOptionalCompute,supportsMax2OwnerProfiles} from '../devices/companion-compute-admission.js';
 import { readMax3CommandFence } from './command-authority.js';
 import { evaluateQueuedOptionalComputeClaim, evaluateOptionalAiResultDeadline,
@@ -192,7 +192,8 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
       if(!saved||saved.row.error_code!==null||!await isAdmitted())return deny();
       if(saved.plan.steps[0].action===GIT_ACTION){
         const p=saved.plan.steps[0].payload,stored=parse(saved.row.result_json);
-        if(!matchesEvidence(body.result,saved.row.id,p)||body.result.outputs[0].tree_sha!==stored.outputs[0].tree_sha)return deny();
+        if(!matchesEvidence(body.result,saved.row.id,p)||body.result.outputs[0].tree_sha!==stored.outputs[0].tree_sha||
+           testTranscript(body.result.outputs[0])!==testTranscript(stored.outputs[0]))return deny();
         await commitTestedTree({id:saved.row.id,p,result:stored,verifyOnly:true});
         if(!await isAdmitted())return deny();
       }else if(saved.row.result_json!==JSON.stringify(body.result??null)||
@@ -220,6 +221,7 @@ export function createLabCommandDispatcher({binding,db,configuration,supervisorA
         terminal=await commitTestedTree({id,p,result:body.result,authorize});
         if(!matchesEvidence(terminal,id,p,terminal?.outputs?.[0]?.commit_sha)||
            !terminal.outputs[0].commit_sha||terminal.outputs[0].tree_sha!==body.result.outputs[0].tree_sha||
+           testTranscript(terminal.outputs[0])!==testTranscript(body.result.outputs[0])||
            !await authorize())return deny();
         const out=await write("UPDATE computer_commands SET status='SUCCEEDED',finished_at="+nowSql+
           ",result_json=?,error_code=NULL"+fenced(c)+" AND status='RUNNING'",[JSON.stringify(terminal),...precise(c)]);

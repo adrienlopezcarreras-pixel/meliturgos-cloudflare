@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -349,17 +350,19 @@ export async function testLabGitEdit({snapshot,commandId,payload:p,assertAuthori
     const tree=await git('write-tree');
     if(await git('diff','--cached','--name-status','--no-renames')!=='M\t'+c.path||
        await git('status','--porcelain=v1','--untracked-files=all')!=='M  '+c.path)fail('MAX3_GIT_SCOPE_CHANGED');
+    const runs=[];
     for(const args of [[referenceTest,c.roadmapId],...c.testPaths.map(file=>['--test',file])]){
       await check();
       const tap=await command(process.execPath,['--test-reporter=tap',...args],work,{testProcess:true});
       const summary=/# tests (\d+)\r?\n# suites \d+\r?\n# pass (\d+)\r?\n# fail 0\r?\n# cancelled 0\r?\n# skipped 0\r?\n# todo 0\r?\n# duration_ms [\d.]+$/.exec(tap);
       if(!summary||Number(summary[1])===0||summary[1]!==summary[2])fail('MAX3_GIT_TEST_PROOF_INVALID');
+      runs.push({name:c.tests[runs.length],passed:Number(summary[2]),tap_sha256:createHash('sha256').update(tap).digest('hex')});
     }
     await check();
     if(await readFile(file,'utf8')!==after||await git('write-tree')!==tree||
        await git('rev-parse','HEAD')!==p.max3_base_sha||
        await git('status','--porcelain=v1','--untracked-files=all')!=='M  '+c.path)fail('MAX3_GIT_SCOPE_CHANGED');
     await check();
-    return testEvidence(commandId,p,tree);
+    return testEvidence(commandId,p,tree,runs);
   }finally{await rm(root,{recursive:true,force:true});}
 }
