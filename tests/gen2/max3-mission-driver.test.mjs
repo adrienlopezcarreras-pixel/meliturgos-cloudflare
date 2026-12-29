@@ -1,3 +1,4 @@
+import { preEditSource } from '../helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
@@ -477,7 +478,7 @@ for (const kind of ['coder','git']) for (const denial of [
         .bind(JSON.stringify({command_id:'fixture-coder',proposal}),job.id).run();
     }
     const contextCase=denial?.startsWith('context proof');
-    const source=await readFile(new URL('../../src/diagnostics/domain-audit.js',import.meta.url),'utf8');
+    const source=preEditSource('src/diagnostics/domain-audit.js');
     let override={};
     if(contextCase){
       const {admitContext}=await import('../../src/max3/context-budget.js');

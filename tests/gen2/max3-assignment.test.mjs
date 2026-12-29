@@ -1,3 +1,4 @@
+import { preEditSource } from '../helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
@@ -389,7 +390,7 @@ test('MAX3 asks MiMo for the scoped audit edit using source pinned to the approv
   const sha = 'a'.repeat(40);
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind(sha).run();
-  const source = (await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8'))
+  const source = (preEditSource('src/diagnostics/domain-audit.js'))
     .replace('const time = value => {', 'const time = value => { /* pinned-source-marker */');
   const fetchImpl = auditSourceFetch(source);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
@@ -434,7 +435,7 @@ async function prepareAuditGit(context, { source, sha, beforeGit, expectNoComman
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
   const contract=auditEditContract(context.item.id);
-  source ||= await readFile(new URL('../../'+contract.path, import.meta.url), 'utf8');
+  source ||= preEditSource(contract.path);
   const fetchImpl = auditSourceFetch(source, sha,contract.path);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   if (contract.roadmapId === 'MEL-AUDIT-06') {
@@ -619,7 +620,7 @@ for (const roadmapId of ['MEL-AUDIT-03','MEL-AUDIT-05','MEL-AUDIT-07','MEL-AUDIT
   await mkdir(path.join(repo, 'src/diagnostics'), { recursive: true });
   await mkdir(path.join(repo, 'tests'));
   const contract=auditEditContract(roadmapId);
-  const source = ['MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01'].includes(roadmapId) ? await readFile(new URL('../../'+contract.path,import.meta.url),'utf8') : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const source = ['MEL-AUDIT-07','MEL-AUDIT-04','MEL-AUDIT-02','MEL-AUDIT-06','MEL-LIFE-01','MEL-MANIFEST-04','MEL-MANIFEST-05','MEL-MANIFEST-01'].includes(roadmapId) ? preEditSource(contract.path) : `const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const time = value => value;
 export function auditChat(events, { now }) {
   const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
@@ -637,7 +638,6 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
 `;
   await writeFile(path.join(repo, 'package.json'), '{"type":"module"}\n');
   await mkdir(path.dirname(path.join(repo,contract.path)),{recursive:true});
-  await writeFile(path.join(repo,contract.path),source);
   if(roadmapId==='MEL-AUDIT-04') await copyArchitectureMissionSources(repo);
   else if(['MEL-AUDIT-02','MEL-AUDIT-06'].includes(roadmapId)) await copyDevelopmentMissionSources(repo);
   else if(roadmapId==='MEL-LIFE-01') await copyLifeMissionSources(repo);
@@ -648,6 +648,7 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
     for(const file of [contract.testPath,'src/diagnostics/self-audit-supervisor.js'])
       await writeFile(path.join(repo,file),await readFile(new URL('../../'+file,import.meta.url),'utf8'));
   } else await writeFile(path.join(repo,contract.testPath),"import test from 'node:test'; test('existing',()=>{});\n");
+  await writeFile(path.join(repo,contract.path), source);
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'fixture');
   const sha = git(repo, 'rev-parse', 'HEAD');
@@ -726,7 +727,7 @@ test('MAX3 rejects a scoped audit command if the approved launch changes before 
   const sha = 'a'.repeat(40);
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind(sha).run();
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = preEditSource('src/diagnostics/domain-audit.js');
   const fetchImpl = auditSourceFetch(source);
   const { tick, deviceRequest } = await startCoder(context, { fetchImpl });
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
@@ -773,7 +774,7 @@ test('MAX3 does not dispatch when the candidate branch advances during source pr
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
   env.MAX3_CODER_ENABLED = 'true';
   env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = preEditSource('src/diagnostics/domain-audit.js');
   const sourceFetch = auditSourceFetch(source);
   let headReads = 0;
   const fetchImpl = async url => {
@@ -795,7 +796,7 @@ test('MAX3 correction loop refuses an override read from an older remote revisio
   env.MAX3_CODER_ENABLED = 'true';
   env.MAX3_ORCHESTRATOR_ENABLED = 'true';
   env.MAX3_MIMO_MODEL_DIGEST = 'a'.repeat(64);
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = preEditSource('src/diagnostics/domain-audit.js');
   let headReads = 0;
   const fetchImpl = async url => {
     const requested = new URL(url);
@@ -819,7 +820,7 @@ test('MAX3 rejects a MiMo edit containing extra code', () => fixture(async conte
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = preEditSource('src/diagnostics/domain-audit.js');
   const fetchImpl = auditSourceFetch(source);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);
@@ -837,7 +838,7 @@ test('MAX3 does not publish an edit after the approved launch changes during inf
   const { db, env, repository } = context;
   await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.launch_approved_sha',?) WHERE bridge_id='mel-autonomy-control'")
     .bind('a'.repeat(40)).run();
-  const source = await readFile(new URL('../../src/diagnostics/domain-audit.js', import.meta.url), 'utf8');
+  const source = preEditSource('src/diagnostics/domain-audit.js');
   const fetchImpl = auditSourceFetch(source);
   const { tick, command, deviceRequest } = await startCoder(context, { fetchImpl });
   assert.equal((await (await maybeHandleComputerApi(deviceRequest('commands'), env)).json()).command?.id, command.id);

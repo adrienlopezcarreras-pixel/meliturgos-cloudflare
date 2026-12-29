@@ -619,7 +619,7 @@ export function riskyChangeBackupGate({ binding = null, restoreProof = null, sha
   if (!Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
   if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');
   if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');
-  const tables = Object.values(restoreProof.tables || {});
+  const tables = ['evolution_ledger','conversations','dev_jobs'].every(name => Object.hasOwn(restoreProof.tables || {}, name)) ? Object.values(restoreProof.tables).map(row => (Number.isSafeInteger(row?.before) && row.before >= 0 && row.before === row.after) ? row : {}) : [];
   if (restoreProof.identical !== true || !tables.length || tables.some(row => row.same !== true || row.fingerprint_match !== true)) return block('RESTORE_COMPARISON_DIVERGENT');
   return { ok: true, promotion_allowed: true, code: null, snapshot_id: binding.snapshot_id };
 }

@@ -1,3 +1,4 @@
+import { preEditSource } from '../helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -72,7 +73,7 @@ const rejectedPhysicalOutputs = [
 ];
 
 function exactContext(contract) {
-  const source=readFileSync(new URL('../../'+contract.path,import.meta.url),'utf8');
+  const source=preEditSource(contract.path);
   assert.equal(source.split(contract.before).length,2);
   const defs=parse(source,{ecmaVersion:'latest',sourceType:'module'}).body
     .map(node=>node.type==='ExportNamedDeclaration'?node.declaration:node)

@@ -1,3 +1,4 @@
+import { preEditSource } from './helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -14,7 +15,7 @@ const ids=["MEL-AUDIT-03","MEL-AUDIT-05","MEL-AUDIT-07","MEL-AUDIT-04","MEL-AUDI
 function fixture(roadmapId=ids[0],change=()=>{}){
   const c=auditEditContract(roadmapId),now=Date.now(),id='lab-command-review',supervisorPin='f'.repeat(64);
   const model='mimo-v2.6:9b-q4_K_M',model_digest=configuration.MAX3_MIMO_MODEL_DIGEST;
-  const sourceBytes=readFileSync(new URL('../'+c.path,import.meta.url));
+  const sourceBytes=Buffer.from(preEditSource(c.path));
   const source={base_sha:'b'.repeat(40),path:c.path,sha256:hash(sourceBytes),
     blob_sha:hash(Buffer.concat([Buffer.from('blob '+sourceBytes.length+'\0'),sourceBytes]),'sha1')};
   const payload={local_only:true,model,model_digest,max3_roadmap_id:roadmapId,max3_base_sha:source.base_sha,

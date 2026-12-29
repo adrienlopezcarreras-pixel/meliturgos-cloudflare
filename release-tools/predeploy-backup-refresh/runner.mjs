@@ -1,3 +1,4 @@
+import { riskyChangeBackupGate } from '../../src/backup/system-backup-runtime.js';
 import { verifyR2Roundtrip } from './r2-roundtrip.mjs';
 import { copyR2Inventory } from './r2-copy.mjs';
 import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -374,6 +375,7 @@ async function createBackup() {
         reportProgress('metadata-registration:complete');
         persisted = {
           id: snapshot.id,
+          createdAt: snapshot.createdAt,
           objectKey,
           restoreProof,
           sqliteRestoreProof,
@@ -403,6 +405,20 @@ async function createBackup() {
     if (String(persisted.restoreProof?.runtime?.deployedGitSha || '').toLowerCase() !== sourceSha) {
       throw new Error('BACKUP_RESTORE_SHA_MISMATCH');
     }
+
+    // Check this persisted snapshot before returning a successful refresh.
+    // The release workflow must still obtain its separate release binding.
+    const gate = riskyChangeBackupGate({
+      sha: sourceSha,
+      binding: {
+        ok: persisted.id === created.id,
+        snapshot_id: persisted.id,
+        snapshot_created_at: persisted.createdAt,
+        deployed_sha: persisted.restoreProof.runtime.deployedGitSha.toLowerCase(),
+      },
+      restoreProof: persisted.sqliteRestoreProof,
+    });
+    if (!gate.promotion_allowed) throw new Error(gate.code);
 
     return {
       ok: true,

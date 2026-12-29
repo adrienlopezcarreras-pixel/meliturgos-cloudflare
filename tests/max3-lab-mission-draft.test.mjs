@@ -1,3 +1,4 @@
+import { preEditSource } from './helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
@@ -15,7 +16,7 @@ function setup(t){
  git('init','-q');git('config','user.name','Draft fixture');git('config','user.email','draft@example.invalid');
  const file='src/diagnostics/domain-audit.js';
  mkdirSync(join(root,'src','diagnostics'),{recursive:true});
- const source=readFileSync(new URL('../'+file,import.meta.url));
+ const source=Buffer.from(preEditSource(file));
  writeFileSync(join(root,file),source);
  git('add',file);git('commit','-qm','Exact fixture source');
  const baseSha=git('rev-parse','HEAD');
@@ -126,7 +127,7 @@ test('ten independent signed fixture missions preserve every create-once DB; rep
  const paths=['src/diagnostics/outcome-loop.js','src/diagnostics/architecture-audit-store.js','src/diagnostics/development-audit.js','scripts/workers-ai-catalog-diff.mjs','src/continuity/life-contingency.js','src/backup/system-backup-runtime.js','src/capabilities/self-audit-capability.js','src/roadmap/manifest-01-acceptance.js'];
  for(const file of paths){
   mkdirSync(join(f.root,file,'..'),{recursive:true});
-  writeFileSync(join(f.root,file),readFileSync(new URL('../'+file,import.meta.url)));
+  writeFileSync(join(f.root,file),Buffer.from(preEditSource(file)));
   f.git('add',file);
  }
  f.git('commit','-qm','All ten fixture audit contracts');

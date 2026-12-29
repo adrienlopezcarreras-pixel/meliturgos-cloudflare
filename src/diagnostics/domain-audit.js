@@ -27,7 +27,7 @@ const withDomainEvidence = (finding, table, rows) => {
 
 /** Chat: high-severity quality issues and tool calls leaked to the owner. */
 export function auditChat(events = [], { now = Date.now() } = {}) {
-  const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS);
+  const week = events.filter(row => time(row?.created_at) >= now - WEEK_MS && time(row?.created_at) <= now);
   const findings = [];
   const issues = row => { try { const list = JSON.parse(String(row?.issues_json || '[]')); return Array.isArray(list) ? list : []; } catch { return []; } };
   const high = week.filter(row => issues(row).some(issue => issue?.severity === 'high'));
@@ -88,7 +88,7 @@ export function auditCore({ errors = [], memory = {}, sessions = {}, lastBackupA
     findings.push({ code: 'MEMORY_UNCONSOLIDATED', detail: memory.pending_old + ' souvenirs candidats en attente depuis plus de 7 jours (' + (Number(memory.pending) || 0) + ' en attente au total)' });
   }
   if (Number(sessions.expired) > 0) findings.push({ code: 'SECURITY_EXPIRED_SESSIONS_KEPT', detail: sessions.expired + ' sessions web expirées encore stockées' });
-  const backup = time(lastBackupAt);
+  const backup = time(lastBackupAt) <= now ? time(lastBackupAt) : 0;
   if (lastBackupAt === undefined) return findings;
   if (!backup || now - backup > 3 * DAY_MS) {
     findings.push({ code: 'BACKUP_STALE', detail: backup ? 'dernière sauvegarde il y a ' + Math.round((now - backup) / 3_600_000) + ' h' : 'aucune sauvegarde enregistrée' });

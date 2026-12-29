@@ -19,7 +19,7 @@ export function manifest01FoundationPrerequisites(roadmap = flattenRoadmap(), { 
   const items = new Map((Array.isArray(roadmap) ? roadmap : []).map(item => [item?.id, item]));
   const priorities = MANIFEST_01_FOUNDATION.map(requirement => {
     const found = items.get(requirement.roadmap_id);
-    const status = String((requirement.priority === 4 ? found?.external_acceptance?.status : null) || found?.status || 'NOT_FOUND').trim().toUpperCase();
+    const status = String((requirement.priority === 4 ? found?.external_acceptance?.status || (found ? ROADMAP_STATUSES.BLOCKED_HUMAN : 'NOT_FOUND') : found?.status) || 'NOT_FOUND').trim().toUpperCase();
     // Physical acceptance (P4) is never satisfied by a software receipt.
     const verified = status === ROADMAP_STATUSES.VERIFIED || (requirement.priority !== 4 && proven.has(requirement.roadmap_id));
     return {

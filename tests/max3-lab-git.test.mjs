@@ -1,3 +1,4 @@
+import { preEditSource } from './helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import {parse} from 'acorn';
 import assert from 'node:assert/strict';
@@ -39,7 +40,7 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
  function copy(file,follow=true){
    if(seen.has(file))return;
    seen.add(file);
-   const source=readFileSync(file,'utf8');
+   const source=file===c.path ? preEditSource(file) : readFileSync(file,'utf8');
    mkdirSync(dirname(join(snapshot,file)),{recursive:true});writeFileSync(join(snapshot,file),source);
    if(!follow)return;
    for(const node of parse(source,{ecmaVersion:'latest',sourceType:'module',allowHashBang:true}).body){

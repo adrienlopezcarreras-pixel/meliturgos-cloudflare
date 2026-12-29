@@ -1,3 +1,4 @@
+import { preEditSource } from '../helpers/max3-pre-edit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -60,6 +61,14 @@ export function auditCore({lastBackupAt}={}, {now=Date.now()}={}) {
   if(deepAuditSource) await copyDeepAuditMissionSources(repo);
   if(manifestReadinessSource) await copyManifestReadinessMissionSources(repo);
   if(domainSource) await copyDomainAuditMissionSources(repo);
+  const task = outcomeSource ? 'MEL-AUDIT-07' : architectureSource ? 'MEL-AUDIT-04'
+    : lifeSource ? 'MEL-LIFE-01' : backupProofSource ? 'MEL-MANIFEST-04'
+    : deepAuditSource ? 'MEL-MANIFEST-05' : manifestReadinessSource ? 'MEL-MANIFEST-01'
+    : domainSource ? 'MEL-AUDIT-03' : null;
+  for (const id of developmentSource ? ['MEL-AUDIT-02', 'MEL-AUDIT-06'] : task ? [task] : []) {
+    const file = auditEditContract(id).path;
+    await writeFile(path.join(repo, file), preEditSource(file));
+  }
   run(repo, 'add', '.');
   run(repo, 'commit', '-m', 'fixture');
   const baseSha = run(repo, 'rev-parse', 'HEAD');

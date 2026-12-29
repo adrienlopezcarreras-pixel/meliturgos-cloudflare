@@ -43,6 +43,20 @@ test('predeploy restores a real SQLite export, executes generated columns, and r
   assert.equal(JSON.stringify(snapshot), before, 'the captured production export is not mutated');
   assert.equal(proof.ok, true);
   assert.equal(proof.engine, 'sqlite');
+  const { riskyChangeBackupGate } = await import('../src/backup/system-backup-runtime.js');
+  const sha = 'a'.repeat(40);
+  const binding = { ok: true, deployed_sha: sha, snapshot_id: 'sqlite-test', snapshot_created_at: new Date().toISOString() };
+  const check = restoreProof => riskyChangeBackupGate({ binding, sha, restoreProof });
+  assert.equal(check(proof).promotion_allowed, true);
+  for (const name of ['evolution_ledger', 'conversations', 'dev_jobs']) {
+    const tables = { ...proof.tables };
+    delete tables[name];
+    assert.equal(check({ ...proof, tables }).promotion_allowed, false);
+    for (const change of [{ after: 2 }, { fingerprint_match: false }]) {
+      tables[name] = { ...proof.tables[name], ...change };
+      assert.equal(check({ ...proof, tables }).promotion_allowed, false);
+    }
+  }
   assert.equal(proof.table_count, 4);
   assert.equal(proof.row_count, 4);
   assert.equal(proof.patrimony_identical, true);

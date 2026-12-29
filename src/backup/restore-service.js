@@ -141,6 +141,14 @@ export async function verifyIsolatedRestore(exported, target) {
   const source = validatePatrimonyExport(exported);
   if (!source.ok) return { ...source, identical: false, side: 'before', production_written: false };
   const restored = await target.restore(structuredClone(exported));
+  const result = await compareRestoredPatrimony(exported, restored);
+  return result.ok ? { ...result, isolated: true } : result;
+}
+
+// Compare the actual re-export from SQLite without cloning the entire D1
+// database again. Only the restoring caller can attest to isolation.
+export async function compareRestoredPatrimony(exported, restored) {
+  const source = validatePatrimonyExport(exported);
   const comparison = comparePatrimonyExports(exported, restored);
   if (!comparison.ok) return comparison;
   const after = validatePatrimonyExport(restored);
@@ -150,7 +158,7 @@ export async function verifyIsolatedRestore(exported, target) {
     fingerprints[name] = { before: previous ? await tableFingerprint(previous) : null, after: next ? await tableFingerprint(next) : null };
     comparison.tables[name].fingerprint_match = Boolean(previous && next && fingerprints[name].before === fingerprints[name].after);
   }
-  return { ...comparison, fingerprints, isolated: true, production_written: false };
+  return { ...comparison, fingerprints, production_written: false };
 }
 
 export function registerPatrimonyCompareCapability(bus) {
