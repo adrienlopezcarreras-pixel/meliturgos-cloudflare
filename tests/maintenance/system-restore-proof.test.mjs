@@ -177,3 +177,37 @@ test('registered fallback authenticates expected digest before isolated SQLite a
   assert.equal(reads,1);assert.deepEqual(stages,['DOWNLOAD','DECRYPT','PARSE','FRESHNESS']);
  }
 });
+
+test('opt-in streaming recovery covers the observed 9517-object inventory and preserves the default caps', async()=>{
+ const {validateR2CopyInventory,RECOVERY_BYTES,RECOVERY_OBJECT_BYTES}=await import('../../release-tools/predeploy-backup-refresh/r2-copy.mjs');
+ const snapshotId='system-20261229210646299';
+ const objects=Array.from({length:9517},(_,i)=>({key:String(i),etag:'v',size:460000}));
+ objects[0].size=42988386;
+ objects[1].size+=4426289464-objects.reduce((sum,o)=>sum+o.size,0);
+ const input={inventory:{objects,objectCount:objects.length},snapshotId};
+ assert.throws(()=>validateR2CopyInventory(input),/OBJECT_BYTE_LIMIT/);
+ assert.equal(validateR2CopyInventory({...input,recovery:true}).total,4426289464);
+ objects[0].size=RECOVERY_OBJECT_BYTES+1;
+ assert.throws(()=>validateR2CopyInventory({...input,recovery:true}),/OBJECT_BYTE_LIMIT/);
+ for(const o of objects)o.size=Math.ceil(RECOVERY_BYTES/objects.length)+1;
+ assert.throws(()=>validateR2CopyInventory({...input,recovery:true}),/BUDGET_EXCEEDED/);
+});
+
+test('stream recovery drains concurrent copies on failure and refuses partial evidence',async()=>{
+ const {copyR2Inventory}=await import('../../release-tools/predeploy-backup-refresh/r2-copy.mjs');
+ const snapshotId='system-20261229210646299';
+ const objects=Array.from({length:9},(_,i)=>({key:String(i),etag:'v',size:8}));
+ let active=0,peak=0,calls=0;
+ const options={snapshotId,recovery:true,inventory:{objectCount:9,objects},async copyObject(item){
+   active++;calls++;peak=Math.max(peak,active);
+   await new Promise(resolve=>setTimeout(resolve,2));active--;
+   return {ok:true,manifest:{snapshot_id:snapshotId,objectCount:1,totalBytes:8,objects:[{...item,
+     backup_key:'backups/system/r2-bytes/'+snapshotId+'/'+item.key,sha256:'b'.repeat(64)}]}};
+ }};
+ const receipt=await copyR2Inventory(options);
+ assert.equal(peak,4);assert.equal(receipt.totalBytes,72);
+ assert.deepEqual(receipt.objects.map(o=>o.key),objects.map(o=>o.key));
+ calls=0;
+ await assert.rejects(copyR2Inventory({...options,copyObject:async item=>item.key==='0'?{}:options.copyObject(item)}),/COPY_NOT_VERIFIED/);
+ assert.equal(active,0);assert.ok(calls<=3);
+});
