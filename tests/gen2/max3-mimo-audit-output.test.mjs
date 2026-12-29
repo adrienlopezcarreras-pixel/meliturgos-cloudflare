@@ -134,14 +134,39 @@ for (const [id, hint, invalid] of [
   });
 }
 
-// Pin the remaining accepted inputs and the prompt interrupted by the CPU guard.
+// Preserve qualified prompts across changes to the other tasks.
 for (const [id,digest] of [
   ['MEL-AUDIT-02','7afc276718f6a8bc617c8cbb0d1cd455e8184a138c873755116d30508915ad18'],
   ['MEL-AUDIT-06','51717831b2fd5bfee946d04eeb7eb24fbc6da3d0a3ff3c2068459dcd11ec7b87'],
-  ['MEL-MANIFEST-01','1abffa2730dbeb5e3e76ab200dd743432f024594d7387150aff5532ec994f598']
+  ['MEL-MANIFEST-04','dcbedb8df707ee56c6b7991569e54fdc25f8bc016fe090552c260f2ffcb8e1af']
 ]) {
   test(id+' preserves the previous pinned input',()=>{
     const contract=auditEditContract(id);
     assert.equal(createHash('sha256').update(buildAuditPrompt(contract,exactContext(contract))).digest('hex'),digest);
   });
 }
+
+test('MEL-MANIFEST-01 keeps the external status fallback inside the P4 branch', async()=>{
+  const c=auditEditContract('MEL-MANIFEST-01');
+  assert.match(c.instruction,/found\?\.external_acceptance\?\.status \|\| \(found \?/);
+  const unsafe=c.expected.replace('found?.external_acceptance?.status || ', '');
+  assert.notEqual(unsafe,c.expected);
+  assert.equal(await validAuditReplacement(c,unsafe),false);
+  assert.equal(await validAuditReplacement(c,c.before),false);
+});
+test('MEL-MANIFEST-05 requires an array of statuses and a compact throw', async()=>{
+  const c=auditEditContract('MEL-MANIFEST-05');
+  assert.match(c.instruction,/\['COMPLETE','COMPLETE_WITH_FAILURES'\]\.includes/);
+  const invalid=c.expected.replace("['COMPLETE','COMPLETE_WITH_FAILURES']", "['COMPLETE','COMPLETE_WITH_FAILURES'");
+  assert.notEqual(invalid,c.expected);
+  for(const candidate of [invalid, c.expected.padEnd(501), c.expected.split(';')[0]])
+    assert.equal(await validAuditReplacement(c,candidate),false);
+});
+
+test('MEL-LIFE-01 limits the replacement to a short reassignment of facts', async()=>{
+  const c=auditEditContract('MEL-LIFE-01');
+  assert.match(c.instruction,/160 caractères/);
+  assert.ok(c.instruction.length < 340);
+  assert.ok(c.expected.length <= 160);
+  assert.equal(await validAuditReplacement(c,c.expected.replace('facts = facts', 'const facts = facts')),false);
+});
