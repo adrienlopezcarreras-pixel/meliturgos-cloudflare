@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: max2-cutover-readonly-evidence
+  group: ${{ github.event_name == 'pull_request' && format('max2-cutover-contract-{0}', github.event.pull_request.number) || 'max2-cutover-readonly-evidence' }}
   cancel-in-progress: false
 
 jobs:
