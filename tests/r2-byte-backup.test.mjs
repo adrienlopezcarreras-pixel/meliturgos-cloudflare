@@ -152,3 +152,93 @@ test('backup removes the attempted destination even when put writes then rejects
  await assert.rejects(backupR2ObjectBytes(bucket,{snapshotId:'partial-write'}),/SYNTHETIC_WRITE_RESPONSE_LOST/);
  assert.deepEqual([...bucket.objects.keys()],['a']);
 });
+
+test('backup does not alias long R2 keys with the same prefix and identical contents',async()=>{
+ const prefix='media/'+('x'.repeat(100))+'/';
+ const keys=[prefix+'alpha.json',prefix+'beta.json'];
+ const bucket=new FakeBucket(Object.fromEntries(keys.map(key=>[key,'identical'])));
+ const manifest=await backupR2ObjectBytes(bucket,{snapshotId:'long-key-collision'});
+ assert.equal(manifest.objectCount,keys.length);
+ assert.equal(new Set(manifest.objects.map(row=>row.backup_key)).size,keys.length);
+ assert.equal(new Set(manifest.objects.map(row=>row.sha256)).size,1);
+ const target=new FakeBucket();
+ const restored=await restoreR2ObjectBytes(bucket,target,manifest,{concurrency:2});
+ assert.equal(restored.objectCount,keys.length);
+ assert.equal(restored.totalBytes,18);
+ for(const key of keys)assert.deepEqual(target.objects.get(key).bytes,bucket.objects.get(key).bytes);
+});
+
+test('recovery sidecar copies distinct long keys concurrently, keeps refusal on reuse, and restores them',async()=>{
+ const {default:sidecar}=await import('../release-tools/predeploy-backup-refresh/worker.js');
+ const {copyR2Inventory}=await import('../release-tools/predeploy-backup-refresh/r2-copy.mjs');
+ const {createHash}=await import('node:crypto');
+ const hash=value=>createHash('sha256').update(value).digest('hex');
+ const prefix='media/'+('x'.repeat(100))+'/';
+ const keys=['alpha','beta','gamma','delta'].map(name=>prefix+name+'.json');
+ const bucket=new FakeBucket(Object.fromEntries(keys.map(key=>[key,'identical'])));
+ const underlyingGet=bucket.get.bind(bucket);
+ bucket.get=async key=>{
+  const object=await underlyingGet(key);
+  return object?{...object,etag:'etag-'+key,size:bucket.objects.get(key).bytes.byteLength}:null;
+ };
+ const token='local-fixture-not-a-real-token-000000000000';
+ const env={MEDIA_BUCKET:bucket,MEL_PREDEPLOY_BACKUP_REFRESH_TOKEN:token};
+ const snapshotId='system-20261229230000000';
+ const objects=keys.map(key=>({key,size:9,etag:'etag-'+key}));
+ const inventory={objectCount:objects.length,objects};
+ const request=async(input,supplied=token)=>{
+  const response=await sidecar.fetch(new Request('https://fixture.invalid/r2-copy',{
+   method:'POST',headers:{'content-type':'application/json','x-mel-predeploy-backup-refresh':supplied},
+   body:JSON.stringify(input),
+  }),env);
+  return {status:response.status,body:await response.json()};
+ };
+ const first={snapshot_id:snapshotId,...objects[0]};
+ assert.equal((await request(first,'invalid')).status,401);
+ const manifest=await copyR2Inventory({
+  inventory,snapshotId,recovery:true,
+  copyObject:async input=>{
+   const result=await request(input);
+   assert.equal(result.status,200,result.body.status);
+   return result.body;
+  },
+ });
+ assert.equal(new Set(manifest.objects.map(row=>row.backup_key)).size,4);
+ for(const row of manifest.objects)assert.equal(bucket.objects.get(row.backup_key).customMetadata.mel_source_key_sha256,hash(row.key));
+ const saved=manifest.objects.map(row=>new Uint8Array(bucket.objects.get(row.backup_key).bytes));
+ const repeated=await request(first);
+ assert.equal(repeated.status,409);
+ assert.equal(repeated.body.status,'BACKUP_R2_COPY_TARGET_NOT_EMPTY');
+ manifest.objects.forEach((row,index)=>assert.deepEqual(bucket.objects.get(row.backup_key).bytes,saved[index]));
+ const target=new FakeBucket();
+ const restoration=await restoreR2ObjectBytes(bucket,target,manifest,{concurrency:4});
+ assert.equal(restoration.objectCount,4);
+ assert.equal(restoration.totalBytes,36);
+ for(const key of keys)assert.deepEqual(target.objects.get(key).bytes,bucket.objects.get(key).bytes);
+});
+
+test('restore continues to read the opaque destination key recorded by older manifests',async()=>{
+ const {createHash}=await import('node:crypto');
+ const oldKey='backups/system/r2-bytes/legacy/0123456789abcdef01234567-bWVkaWEvYS50eHQ.bin';
+ const source=new FakeBucket({[oldKey]:'historical'});
+ const target=new FakeBucket();
+ const manifest={type:R2_BYTE_BACKUP_SCHEMA,objects:[{
+  key:'media/a.txt',backup_key:oldKey,size:10,sha256:createHash('sha256').update('historical').digest('hex'),
+ }]};
+ const result=await restoreR2ObjectBytes(source,target,manifest);
+ assert.equal(result.objectCount,1);
+ assert.equal(new TextDecoder().decode(target.objects.get('media/a.txt').bytes),'historical');
+});
+
+test('backup preserves exact R2 key bytes, including boundary spaces and Unicode forms',async()=>{
+ const keys=['media/a',' media/a','media/a ',' ','media/é','media/e\u0301',' backups/system/legitimate'];
+ const bucket=new FakeBucket(Object.fromEntries(keys.map(key=>[key,'identical'])));
+ const manifest=await backupR2ObjectBytes(bucket,{snapshotId:'lossless-key'});
+ assert.equal(manifest.objectCount,keys.length);
+ assert.deepEqual(new Set(manifest.objects.map(row=>row.key)),new Set(keys));
+ assert.equal(new Set(manifest.objects.map(row=>row.backup_key)).size,keys.length);
+ const target=new FakeBucket();
+ const restored=await restoreR2ObjectBytes(bucket,target,manifest,{concurrency:4});
+ assert.equal(restored.objectCount,keys.length);
+ for(const key of keys)assert.deepEqual(target.objects.get(key).bytes,bucket.objects.get(key).bytes);
+});
