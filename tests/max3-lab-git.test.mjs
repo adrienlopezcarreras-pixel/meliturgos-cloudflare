@@ -38,6 +38,8 @@ async function setup(t,roadmapId='MEL-AUDIT-03'){
  // Inputs opened by file name and lazy dependencies are explicit below.
  const seen=new Set();
  function copy(file,follow=true){
+   // Static imports resolved by path.join use backslashes on Windows.
+   file=file.replaceAll('\\','/');
    if(seen.has(file))return;
    seen.add(file);
    const source=file===c.path ? preEditSource(file) : readFileSync(file,'utf8');
