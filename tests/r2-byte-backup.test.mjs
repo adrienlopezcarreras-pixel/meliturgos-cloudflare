@@ -229,3 +229,16 @@ test('restore continues to read the opaque destination key recorded by older man
  assert.equal(result.objectCount,1);
  assert.equal(new TextDecoder().decode(target.objects.get('media/a.txt').bytes),'historical');
 });
+
+test('backup preserves exact R2 key bytes, including boundary spaces and Unicode forms',async()=>{
+ const keys=['media/a',' media/a','media/a ',' ','media/é','media/e\u0301',' backups/system/legitimate'];
+ const bucket=new FakeBucket(Object.fromEntries(keys.map(key=>[key,'identical'])));
+ const manifest=await backupR2ObjectBytes(bucket,{snapshotId:'lossless-key'});
+ assert.equal(manifest.objectCount,keys.length);
+ assert.deepEqual(new Set(manifest.objects.map(row=>row.key)),new Set(keys));
+ assert.equal(new Set(manifest.objects.map(row=>row.backup_key)).size,keys.length);
+ const target=new FakeBucket();
+ const restored=await restoreR2ObjectBytes(bucket,target,manifest,{concurrency:4});
+ assert.equal(restored.objectCount,keys.length);
+ for(const key of keys)assert.deepEqual(target.objects.get(key).bytes,bucket.objects.get(key).bytes);
+});

@@ -89,7 +89,8 @@ export async function backupR2ObjectBytes(bucket, {
   do {
     const page = await bucket.list({ prefix: sourcePrefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const object of page?.objects || []) {
-      const key = text(object?.key);
+      // R2 keys are opaque: whitespace and Unicode forms are identity, not formatting.
+      const key = typeof object?.key === 'string' ? object.key : '';
       if (!key || key.startsWith(excludedPrefix)) continue;
       descriptors.push({
         key,
