@@ -40,6 +40,57 @@ function Select-DefenderReviewRoot([string[]]$DriveRoots, [string[]]$ExcludedPat
     throw 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME'
 }
 
+# Only if every built-in fixed volume is excluded: create one new VHDX
+# in the hosted runner's scratch directory. DiskPart is used ONLY to create
+# the backing file. Initialization/formatting is fenced to the disk derived
+# from that exact newly mounted image; never select an existing physical disk.
+# The path exclusion predicate and actual two Defender scans remain unchanged.
+function New-DefenderReviewScratchVolume([string]$ImagePath,[string]$DiskPartScript) {
+    if (!$reviewPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+        (Test-Path -LiteralPath $ImagePath) -or (Test-Path -LiteralPath $DiskPartScript) -or
+        $ImagePath -notmatch '^[A-Za-z]:\\[^"\r\n]+\.vhdx$') {
+        throw 'DEFENDER_REVIEW_VHD_CREATE_REFUSED'
+    }
+    # Neither a partition, disk number nor a format command is given to DiskPart.
+    [IO.File]::WriteAllText($DiskPartScript,('create vdisk file="' + $ImagePath + '" maximum=1024 type=expandable' + "`r`n"),[Text.Encoding]::ASCII)
+    $null = & (Join-Path $env:SystemRoot 'System32\diskpart.exe') /s $DiskPartScript
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $ImagePath -PathType Leaf)) {
+        throw 'DEFENDER_REVIEW_VHD_CREATE_FAILED'
+    }
+    $imageFile = Get-Item -LiteralPath $ImagePath -Force
+    if ($imageFile.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'DEFENDER_REVIEW_VHD_PATH_REFUSED' }
+    $image = Mount-DiskImage -ImagePath $ImagePath -NoDriveLetter -PassThru -ErrorAction Stop
+    if (!$image.Attached -or $image.ImagePath -ine $ImagePath) { throw 'DEFENDER_REVIEW_VHD_MOUNT_UNPROVEN' }
+    $disks = @(Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+    if ($disks.Count -ne 1) { throw 'DEFENDER_REVIEW_VHD_DISK_AMBIGUOUS' }
+    $disk = $disks[0]
+    if ($disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or $disk.IsOffline -ne $false -or $disk.IsReadOnly -ne $false -or
+        [string]::IsNullOrWhiteSpace([string]$disk.UniqueId) -or $disk.PartitionStyle -ne 'RAW' -or [string]$disk.BusType -notin @('File Backed Virtual','FileBackedVirtual') -or
+        $disk.Size -lt 1000MB -or $disk.Size -gt 1025MB) { throw 'DEFENDER_REVIEW_VHD_DISK_NOT_FRESH' }
+    # Re-resolve the exact mounted image, not a numerically guessed disk.
+    $again = @(Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+    if ($again.Count -ne 1 -or $again[0].Number -ne $disk.Number -or $again[0].UniqueId -ne $disk.UniqueId) {
+        throw 'DEFENDER_REVIEW_VHD_DISK_CHANGED'
+    }
+    Initialize-Disk -InputObject $again[0] -PartitionStyle GPT -Confirm:$false -ErrorAction Stop | Out-Null
+    $initialized = @(Get-DiskImage -ImagePath $ImagePath -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+    if ($initialized.Count -ne 1 -or $initialized[0].Number -ne $disk.Number -or $initialized[0].UniqueId -ne $disk.UniqueId -or
+        $initialized[0].IsBoot -ne $false -or $initialized[0].IsSystem -ne $false -or $initialized[0].PartitionStyle -ne 'GPT') {
+        throw 'DEFENDER_REVIEW_VHD_INITIALIZATION_UNPROVEN'
+    }
+    $partition = New-Partition -InputObject $initialized[0] -UseMaximumSize -AssignDriveLetter -ErrorAction Stop
+    if ($partition.DriveLetter -notmatch '^[A-Za-z]$' -or $partition.DiskNumber -ne $disk.Number) {
+        throw 'DEFENDER_REVIEW_VHD_PARTITION_UNPROVEN'
+    }
+    # Format only the partition object returned from this fresh virtual disk.
+    $volume = Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel 'MEL-Defender-CI' -Confirm:$false -ErrorAction Stop
+    if ($volume.FileSystem -ne 'NTFS' -or $volume.DriveLetter -ne $partition.DriveLetter -or
+        $volume.HealthStatus -ne 'Healthy') { throw 'DEFENDER_REVIEW_VHD_FORMAT_UNPROVEN' }
+    $drive = [IO.DriveInfo]::new(([string]$volume.DriveLetter + ':\'))
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or !$drive.IsReady) { throw 'DEFENDER_REVIEW_VHD_NOT_FIXED_READY' }
+    return $drive.RootDirectory.FullName
+}
+
 # Choose a fresh directory on a fixed, ready local volume; hosted runners may
 # exclude C:\ entirely. Never remove an exclusion or use an excluded volume.
 # The scanner independently rechecks exclusions immediately before its scans.
@@ -53,8 +104,35 @@ $reviewPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Prin
 Write-Host ('DEFENDER_REVIEW_PREFLIGHT_ADMIN=' + $reviewPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 Write-Host ('DEFENDER_REVIEW_READY_FIXED_ROOT_COUNT=' + @($driveRoots).Count)
 Write-Host ('DEFENDER_REVIEW_PATH_EXCLUSION_ENTRY_COUNT=' + @($excludedPaths).Count)
-$root = Select-DefenderReviewRoot $driveRoots $excludedPaths ([guid]::NewGuid().ToString('N'))
-Write-Host "DEFENDER_REVIEW_SELECTED_VOLUME=$([IO.Path]::GetPathRoot($root))"
+$root = $null
+$rootCreated = $false
+$vhdFolder = $null
+$vhdImage = $null
+$vhdFolderCreated = $false
+try {
+    try {
+        $root = Select-DefenderReviewRoot $driveRoots $excludedPaths ([guid]::NewGuid().ToString('N'))
+    } catch {
+        if ($_.Exception.Message -cne 'DEFENDER_REVIEW_NO_NONEXCLUDED_FIXED_VOLUME') { throw }
+        $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+        if ($tempRoot -notmatch '^[A-Za-z]:\\' -or !(Test-Path -LiteralPath $tempRoot -PathType Container)) {
+            throw 'DEFENDER_REVIEW_VHD_RUNNER_TEMP_INVALID'
+        }
+        $vhdFolder = Join-Path $tempRoot ('mel-defender-vhd-' + [guid]::NewGuid().ToString('N'))
+        if (Test-Path -LiteralPath $vhdFolder) { throw 'DEFENDER_REVIEW_VHD_FOLDER_EXISTS' }
+        New-Item -ItemType Directory -Path $vhdFolder -ErrorAction Stop | Out-Null
+        $vhdFolderCreated = $true
+        $vhdImage = Join-Path $vhdFolder 'scan.vhdx'
+        $reviewDrive = New-DefenderReviewScratchVolume $vhdImage (Join-Path $vhdFolder 'create-vhd.txt')
+        # Re-read Defender preferences after mounting and select only the
+        # exact fixed virtual volume. If it is excluded, refuse the scan.
+        $preferencesAfterMount = Get-MpPreference -ErrorAction Stop
+        $excludedAfterMount = @($preferencesAfterMount.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        $root = Select-DefenderReviewRoot @($reviewDrive) $excludedAfterMount ([guid]::NewGuid().ToString('N'))
+        Write-Host 'DEFENDER_REVIEW_NEW_VIRTUAL_VOLUME_READY'
+    }
+    Write-Host "DEFENDER_REVIEW_SELECTED_VOLUME=$([IO.Path]::GetPathRoot($root))"
+
 
 function Get-ActionsJson([string]$Endpoint) {
     $raw = & gh api $Endpoint
@@ -91,8 +169,8 @@ Write-Host "DEFENDER_REVIEW_SOURCE=$sourceSha"
 
 # The selected fresh root is independently rechecked by the scanner.
 if (Test-Path -LiteralPath $root) { throw 'DEFENDER_REVIEW_ROOT_EXISTS' }
-New-Item -ItemType Directory -Path $root | Out-Null
-try {
+New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+$rootCreated = $true
     $packageDir = Join-Path $root 'download'
     $stage = Join-Path $root 'stage'
     New-Item -ItemType Directory -Path $packageDir | Out-Null
@@ -135,5 +213,18 @@ try {
 } finally {
     Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
     # Created exclusively in this isolated job, never a preexisting path.
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+    try {
+        if ($rootCreated) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+    } finally {
+        if ($vhdFolderCreated) {
+            # Detach only our exact VHD image and only then remove the
+            # create-once backing directory. No existing disk is detached.
+            if ($null -ne $vhdImage -and (Test-Path -LiteralPath $vhdImage -PathType Leaf)) {
+                $mounted = Get-DiskImage -ImagePath $vhdImage -ErrorAction Stop
+                if ($mounted.Attached) { Dismount-DiskImage -ImagePath $vhdImage -ErrorAction Stop | Out-Null }
+                if ((Get-DiskImage -ImagePath $vhdImage -ErrorAction Stop).Attached) { throw 'DEFENDER_REVIEW_VHD_DETACH_UNPROVEN' }
+            }
+            Remove-Item -LiteralPath $vhdFolder -Recurse -Force -ErrorAction Stop
+        }
+    }
 }

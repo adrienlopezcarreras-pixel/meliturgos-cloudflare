@@ -53,14 +53,34 @@ function Wait-DefenderProtectionRecovery {
     throw 'WINDOWS_DEFENDER_PROTECTION_NOT_FULLY_ENABLED_AFTER_RPC'
 }
 
-# Retry only known transient Defender provider/RPC failures. An unknown
+# Retry only known transient Defender provider/RPC failures and installer contention. An unknown
 # update error is not retried; the caller still enforces the <=24h signature
 # freshness rule before allowing either scan.
 function Update-DefenderSignatures {
+    $busyCount = 0
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Update-MpSignature -ErrorAction Stop | Out-Null
-            return $true
+            # Count installer contention separately across all RPC attempts.
+            # CIM can wrap the installer HRESULT in FullyQualifiedErrorId.
+            while ($true) {
+                try {
+                    Update-MpSignature -ErrorAction Stop | Out-Null
+                    return $true
+                } catch {
+                    $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
+                    if ($detail -notmatch '(?i)0x80070652(?![0-9a-f])' -and
+                        $_.Exception.HResult -ne -2147023278) { throw }
+                    if ($busyCount -ge 5) {
+                        Write-Warning 'WINDOWS_DEFENDER_INSTALL_BUSY_EXHAUSTED'
+                        return $false
+                    }
+                    $delay = @(10, 20, 30, 45, 60)[$busyCount]
+                    $busyCount++
+                    Write-Warning "WINDOWS_DEFENDER_INSTALL_BUSY_RETRY:$busyCount"
+                    Start-Sleep -Seconds $delay
+                    $null = Wait-DefenderProtectionRecovery
+                }
+            }
         } catch {
             $detail = ([string]$_.Exception.Message) + ' ' + ([string]$_.FullyQualifiedErrorId)
             $transient = $detail -match '(?i)provider load failure|RPC server is unavailable|0x80041013|0x800706ba|0x800706be'
