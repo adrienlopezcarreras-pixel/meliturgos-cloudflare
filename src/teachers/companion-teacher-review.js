@@ -108,11 +108,12 @@ export function createCompanionTeacherReviewer({env={},now=()=>Date.now(),timeou
       if(r.issued_at<(phase==='complete'?claimedAt:started))fail('COMPANION_TEACHER_PROOF_STALE');
       await verifyIndependentSignature({jwk,expectedKeySha256:key,tuple:companionTeacherSigningTuple(r),signature:r.signature});
       guard();
+      checkReceiptLifetime(r.issued_at,r.expires_at,now(),60_000);
       // Persist the signed relay assertion in the outer independent ledger,
       // not merely its feedback. Escape overhead may exceed the outer limit.
       const evidence=JSON.stringify(r);
       if(enc.encode(evidence).length>64*1024)fail('COMPANION_TEACHER_RESPONSE_SIZE');
-      return {verdict:r.verdict,feedback:r.feedback,evidence};
+      return {verdict:r.verdict,feedback:r.feedback,evidence,relay_issued_at:r.issued_at,relay_expires_at:r.expires_at};
     };
     try { return await Promise.race([run(),veto]); }
     finally { signal.removeEventListener('abort',abort); }

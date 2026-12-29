@@ -95,3 +95,20 @@ test('actual global STOP service mandatory; global rearm cannot transfer old gra
   f.append();assert.equal(await peer.authority.getTeacherEpoch(),'teacher_preview_2');
   delete f.env.MEL_TEACHER_AUTHORITY_GLOBAL_STOP;assert.equal(await auth(f.authority),false);
 });
+
+test('append-only authority rejects replacement of STOP and nonmonotone sequence even without recursive triggers',async t=>{
+  const f=fixture(t),peer=f.make();
+  f.writer.exec('PRAGMA recursive_triggers=OFF');
+  f.append();f.stop();
+  assert.equal(await peer.authority.getTeacherEpoch(),null);
+  const insert=f.writer.prepare("INSERT OR REPLACE INTO teacher_preview_authority_event(seq,state,repository,branch,target_sha,request_id,request_sha256,admitted_at,expires_at,owner_control_version,owner_control_revision) VALUES(?,'ACTIVE',?,?,?,?,?,?,?,?,?)");
+  const args=[repository,branch,target_sha,request_id,request_sha256,start,start+60_000,1,'e'.repeat(64)];
+  assert.throws(()=>insert.run(2,...args),/TEACHER_AUTHORITY_APPEND_ONLY/);
+  assert.throws(()=>insert.run(1,...args),/TEACHER_AUTHORITY_APPEND_ONLY/);
+  assert.throws(()=>insert.run(0,...args),/TEACHER_AUTHORITY_APPEND_ONLY/);
+  assert.throws(()=>insert.run(-1,...args),/TEACHER_AUTHORITY_APPEND_ONLY/);
+  assert.equal(await peer.authority.getTeacherEpoch(),null);
+  assert.equal(await auth(peer.authority,'complete'),false);
+  assert.deepEqual(f.writer.prepare('SELECT seq,state FROM teacher_preview_authority_event ORDER BY seq').all().map(row=>[row.seq,row.state]),[[1,'ACTIVE'],[2,'STOPPED']]);
+  f.append();assert.equal(await peer.authority.getTeacherEpoch(),'teacher_preview_3');
+});

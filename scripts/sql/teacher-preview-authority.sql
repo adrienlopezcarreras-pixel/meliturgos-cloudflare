@@ -29,3 +29,15 @@ BEGIN SELECT RAISE(ABORT, 'TEACHER_AUTHORITY_APPEND_ONLY'); END;
 CREATE TRIGGER IF NOT EXISTS teacher_preview_authority_fixed_history_delete
 BEFORE DELETE ON teacher_preview_authority_event
 BEGIN SELECT RAISE(ABORT, 'TEACHER_AUTHORITY_APPEND_ONLY'); END;
+-- REPLACE can delete an existing row without invoking DELETE triggers when
+-- recursive_triggers is OFF. Refuse duplicate sequences before insertion,
+-- independently of that connection setting, and enforce append ordering on
+-- the final assigned sequence (including an explicitly supplied rowid).
+CREATE TRIGGER IF NOT EXISTS teacher_preview_authority_no_replace
+BEFORE INSERT ON teacher_preview_authority_event
+WHEN EXISTS (SELECT 1 FROM teacher_preview_authority_event WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'TEACHER_AUTHORITY_APPEND_ONLY'); END;
+CREATE TRIGGER IF NOT EXISTS teacher_preview_authority_monotonic_sequence
+AFTER INSERT ON teacher_preview_authority_event
+WHEN NEW.seq <= 0 OR EXISTS (SELECT 1 FROM teacher_preview_authority_event WHERE seq > NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'TEACHER_AUTHORITY_APPEND_ONLY'); END;
