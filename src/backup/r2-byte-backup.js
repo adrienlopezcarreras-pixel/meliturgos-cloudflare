@@ -14,14 +14,6 @@ function safePositiveInt(value, fallback, max) {
   return Math.min(max, Math.trunc(n));
 }
 
-function bytesToBase64Url(bytes) {
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 0x8000)));
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -72,10 +64,11 @@ async function cleanup(bucket, keys) {
   }
 }
 
-function backupObjectKey(snapshotId, originalKey, digest) {
-  const keyBytes = new TextEncoder().encode(originalKey);
-  const keyToken = bytesToBase64Url(keyBytes).slice(0, 120);
-  return `backups/system/r2-bytes/${snapshotId}/${digest.slice(0,24)}-${keyToken || 'object'}.bin`;
+function backupObjectKey(snapshotId, keyDigest, contentDigest) {
+  // Long keys with identical contents may share arbitrary prefixes. Use the
+  // complete hashes rather than truncating the key or content identity.
+  // Restores keep using the opaque backup_key from each (including old) manifest.
+  return `backups/system/r2-bytes/${snapshotId}/${contentDigest}-${keyDigest}.bin`;
 }
 
 export async function backupR2ObjectBytes(bucket, {
@@ -132,7 +125,8 @@ export async function backupR2ObjectBytes(bucket, {
         bytes = await readObjectBytes(source, descriptor.size, descriptor.key);
       }
       const digest = streaming ? await hashObjectStream(source, descriptor.size) : await sha256Hex(bytes);
-      const destination = backupObjectKey(id, descriptor.key, digest);
+      const keyDigest = await sha256Hex(new TextEncoder().encode(descriptor.key));
+      const destination = backupObjectKey(id, keyDigest, digest);
       requireValue(!(await bucket.get(destination)), 'BACKUP_R2_COPY_TARGET_NOT_EMPTY', 409);
       let body = bytes;
       if (streaming) {
@@ -148,7 +142,7 @@ export async function backupR2ObjectBytes(bucket, {
         ...(source?.httpMetadata ? { httpMetadata: source.httpMetadata } : {}),
         customMetadata: {
           mel_backup_schema: R2_BYTE_BACKUP_SCHEMA,
-          mel_source_key_sha256: await sha256Hex(new TextEncoder().encode(descriptor.key)),
+          mel_source_key_sha256: keyDigest,
           mel_content_sha256: digest,
         },
       });
