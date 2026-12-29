@@ -170,3 +170,42 @@ test('MEL-LIFE-01 limits the replacement to a short reassignment of facts', asyn
   assert.ok(c.expected.length <= 160);
   assert.equal(await validAuditReplacement(c,c.expected.replace('facts = facts', 'const facts = facts')),false);
 });
+
+// These are the normalized responses to 67200bd5, never executable input.
+// A successful worker receipt by itself says nothing about the proposed edit.
+const rejectedDecember29 = [
+  {
+    id: 'MEL-MANIFEST-01',
+    answer: "const status = String((requirement.priority === 4 ? found?.external_acceptance?.status || (found ? found?.external_acceptance?.status : found?.status) : found?.status) || 'NOT_FOUND').trim().toUpperCase();",
+    anchors: ["found?.external_acceptance?.status || (found ? ROADMAP_STATUSES.BLOCKED_HUMAN : 'NOT_FOUND')", 'une seule fois'],
+  },
+  {
+    id: 'MEL-MANIFEST-05',
+    answer: "const rows = auditResult?.persistent === true ? (['COMPLETE','COMPLETE_WITH_FAILURES'].includes(auditResult.status) && auditResult.report?.partial===false ? auditResult.report.capabilities : null) : (auditResult?.range?.complete===false ? null : auditResult?.capabilities??auditResult?.rows); if(typeof rows!=='object'||Array.isArray(rows)?false:Array.isArray(rows)&&rows.length!==auditResult.progress?.total)throw Object.assign(new Error('SELF_AUDIT_RESULT_INCOMPLETE'),{code:'SELF_AUDIT_RESULT_INCOMPLETE'}); if(!Array.isArray(rows)||rows.length!==auditResult.progress?.total)throw Object.assign(new Error('SELF_AUDIT_RESULT_INCOMPLETE'),{code:'SELF_AUDIT_RESULT_INCOMPLETE'});",
+    anchors: ['un seul if', '!Array.isArray(rows)', 'rows.length!==auditResult.progress?.total', 'un seul throw'],
+  },
+  {
+    id: 'MEL-LIFE-01',
+    answer: "const due = [];\nconst facts = facts && typeof facts === 'object' && !Array.isArray(facts) ? Object.assign(Object.create(null), Object.fromEntries(Object.entries(facts).filter(([k, v]) => typeof v !== 'symbol' && v !== undefined))) : {};",
+    anchors: ['; facts = facts &&', 'paramètre existant', 'sans filtrer', 'Object.create(null)'],
+  },
+];
+for (const {id, answer, anchors} of rejectedDecember29) {
+  test(id + ' rejects the observed answer and constrains the next local prompt', async () => {
+    const contract = auditEditContract(id);
+    const prompt = buildAuditPrompt(contract, exactContext(contract));
+    assert.equal(await validAuditReplacement(contract, answer), false);
+    assert.equal(await validAuditReplacement(contract, contract.expected), true);
+    for (const fragment of anchors) assert.ok(contract.instruction.includes(fragment), fragment);
+    assert.ok(!prompt.includes(answer));
+    assert.ok(!prompt.replace(/\s/g, '').includes(contract.expected.replace(/\s/g, '')));
+  });
+}
+
+test('MEL-MANIFEST-05 rejects an unguarded length check even below the output limit', async () => {
+  const c = auditEditContract('MEL-MANIFEST-05');
+  const unsafe = c.expected.replace('auditResult?.persistent===true&&rows.length', 'rows.length');
+  assert.notEqual(unsafe, c.expected);
+  assert.ok(unsafe.length < 500);
+  assert.equal(await validAuditReplacement(c, unsafe), false);
+});
