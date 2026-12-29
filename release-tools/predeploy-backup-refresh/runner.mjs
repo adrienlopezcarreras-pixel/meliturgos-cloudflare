@@ -305,6 +305,7 @@ async function createBackup() {
   if (process.env.MEL_SYSTEM_BACKUP_COPY_R2_BYTES === 'true') {
     sources.r2_objects = async () => copyR2Inventory({
       inventory:await inventory(),snapshotId:id,
+      recovery:process.env.MEL_R2_STREAM_RECOVERY === 'true',
       copyObject:input=>sidecarJson(sidecar,'/r2-copy',{
         method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input),
       },{attempts:1}),
