@@ -138,6 +138,8 @@ for (const [id, hint, invalid] of [
 for (const [id,digest] of [
   ['MEL-AUDIT-02','7afc276718f6a8bc617c8cbb0d1cd455e8184a138c873755116d30508915ad18'],
   ['MEL-AUDIT-06','51717831b2fd5bfee946d04eeb7eb24fbc6da3d0a3ff3c2068459dcd11ec7b87'],
+  ['MEL-MANIFEST-01','84da25b518479b0716ae45f91c1e568b67cdcfa17055593c5ff258deb3a78580'],
+  ['MEL-MANIFEST-05','4a54de8c15628e439ff66c668c4345a071ef076777d098b137f60521f5098f89'],
   ['MEL-MANIFEST-04','dcbedb8df707ee56c6b7991569e54fdc25f8bc016fe090552c260f2ffcb8e1af']
 ]) {
   test(id+' preserves the previous pinned input',()=>{
@@ -208,4 +210,25 @@ test('MEL-MANIFEST-05 rejects an unguarded length check even below the output li
   assert.notEqual(unsafe, c.expected);
   assert.ok(unsafe.length < 500);
   assert.equal(await validAuditReplacement(c, unsafe), false);
+});
+
+// Physical output from 1bcbe5dd. The isolated fragment parses, but the
+// declaration would redeclare an existing parameter in the same function.
+test('MEL-LIFE-01 requires a single-line assignment and refuses the captured redeclaration', async () => {
+  const c = auditEditContract('MEL-LIFE-01');
+  const actual = "const due = [];\nconst facts = facts && typeof facts === 'object' && !Array.isArray(facts) ? Object.assign(Object.create(null), facts) : Object.create(null);";
+  assert.equal(createHash('sha256').update(actual).digest('hex'),
+    '52f7fdf670d2a191c75f3c8e9eb3f528f1331ffb7f99b547e084db6ae9c5e256');
+  const context = exactContext(c);
+  const parseWith = line => parse(context.replace(c.before, line), {ecmaVersion:'latest',sourceType:'module'});
+  for (const bad of [actual, actual.replace('\n',' '), actual.replace('const facts', 'let facts')]) {
+    assert.equal(await validAuditReplacement(c,bad), false);
+    assert.throws(() => parseWith(bad), SyntaxError);
+  }
+  assert.doesNotThrow(() => parseWith(c.expected));
+  const prompt = buildAuditPrompt(c,context);
+  assert.match(prompt, /const due=\[\]; facts = facts &&/);
+  assert.match(c.instruction, /sans retour à la ligne/);
+  assert.match(c.instruction, /un seul `const`/);
+  assert.ok(!prompt.includes(actual));
 });
