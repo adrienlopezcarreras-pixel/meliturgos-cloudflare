@@ -232,6 +232,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     if (!ai) return localEnv;
     const run = async (model, inputs = {}, options) => {
       options?.signal?.throwIfAborted();
+      assertActiveWorkersAIModel(model);
       if (!pcCanHandle(model, inputs)) denyRemoteInference();
       const result = await localRun(localEnv, inputs);
       options?.signal?.throwIfAborted();
