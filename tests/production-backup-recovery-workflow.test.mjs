@@ -41,3 +41,16 @@ test('backup-only recovery delegates to the sole canonical release workflow with
   assert.equal((r.match(/wrangler deploy/g)||[]).length,1);
   assert.match(r,/wrangler deploy --config "\$\{REFRESH_CONFIG\}"/);
 });
+
+test('R2 streaming is opt-in and limited to the owner recovery job',async()=>{
+ const dir=new URL('../.github/workflows/',import.meta.url);
+ const wrapper=await readFile(new URL('mel-production-backup-recovery.yml',dir),'utf8');
+ const workflow=await readFile(new URL('deploy-cloudflare-release.yml',dir),'utf8');
+ const [release,recovery]=workflow.split('\n  backup-recovery:\n');
+ assert.match(wrapper,/include_r2_bytes:[\s\S]*?default: false/);
+ assert.match(wrapper,/include_r2_bytes: \$\{\{ inputs.include_r2_bytes \}\}/);
+ assert.doesNotMatch(release,/MEL_R2_STREAM_RECOVERY/);
+ assert.match(recovery,/MEL_SYSTEM_BACKUP_COPY_R2_BYTES: \$\{\{ inputs.include_r2_bytes/);
+ assert.match(recovery,/MEL_R2_STREAM_RECOVERY: \$\{\{ inputs.include_r2_bytes/);
+ assert.match(recovery,/RUNNER_SECONDS=1200/);
+});

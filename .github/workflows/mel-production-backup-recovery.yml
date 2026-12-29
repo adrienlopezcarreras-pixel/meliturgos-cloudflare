@@ -3,6 +3,10 @@ name: MEL production backup recovery
 on:
   workflow_dispatch:
     inputs:
+      include_r2_bytes:
+        description: Copy and verify private R2 objects (up to 5 GiB, incurs storage and request usage)
+        type: boolean
+        default: false
       expected_production_sha:
         description: Exact SHA currently serving production (not the next release)
         required: true
@@ -19,6 +23,7 @@ jobs:
   recover:
     uses: ./.github/workflows/deploy-cloudflare-release.yml
     with:
+      include_r2_bytes: ${{ inputs.include_r2_bytes }}
       approval: BACKUP_RECOVERY_APPROVED
       release_branch: release/mel-hardware-v0.1.0
       expected_sha: ${{ inputs.expected_production_sha }}

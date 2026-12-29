@@ -1,4 +1,4 @@
-import { validateR2CopyInventory, MAX_R2_SNAPSHOT_OBJECTS, MAX_R2_SNAPSHOT_BYTES, MAX_R2_SNAPSHOT_OBJECT_BYTES } from './r2-copy.mjs';
+import { RECOVERY_PROFILE, RECOVERY_OBJECT_BYTES, RECOVERY_BYTES, validateR2CopyInventory, MAX_R2_SNAPSHOT_OBJECTS, MAX_R2_SNAPSHOT_BYTES, MAX_R2_SNAPSHOT_OBJECT_BYTES } from './r2-copy.mjs';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { proveD1SnapshotRestore } from './d1-restore-proof.mjs';
 const fail=(code,diagnostic)=>{throw Object.assign(new Error(code),{code,...(diagnostic?{diagnostic}:{})});};
 // Source exposes GET only. Target paths are generated locally, never supplied by
 // a snapshot. No Cloudflare target, activation, SQL remote execution or deletion.
-export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes=MAX_R2_SNAPSHOT_BYTES,maxObjects=MAX_R2_SNAPSHOT_OBJECTS}={}) {
+export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes,maxObjects=MAX_R2_SNAPSHOT_OBJECTS}={}) {
   const integrity=await verifySnapshot(snapshot,{canonicalDigest:digestCanonicalSnapshot});
   if (integrity.ok!==true) fail('ISOLATED_SNAPSHOT_INTEGRITY_FAILED');
   if (inspectRestoreCandidate(snapshot,{integrity}).ok!==true) fail('ISOLATED_SNAPSHOT_INVALID');
@@ -25,20 +25,25 @@ export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes=MAX
     }catch(error){diagnostic={...diagnostic,...error.diagnostic,preflight_code:error.code};}
     fail('ISOLATED_R2_BYTES_MANIFEST_REQUIRED',diagnostic);
   }
+  const extended=manifest.profile===RECOVERY_PROFILE;
+  const budget=extended?RECOVERY_BYTES:MAX_R2_SNAPSHOT_BYTES;
+  if(maxBytes===undefined)maxBytes=budget;
+  if(extended && manifest.snapshot_id!==snapshot.id)fail('ISOLATED_R2_MANIFEST_INVALID');
   const inventory=snapshot.exports.r2_inventory.objects;
   const descriptors=new Map();
   let bytes=0;
   for(const object of manifest.objects) {
     if(typeof object.key!=='string'||descriptors.has(object.key)||!Number.isSafeInteger(object.size)||object.size<0||
        !/^[a-f0-9]{64}$/.test(object.sha256||'')||!String(object.backup_key||'').startsWith('backups/system/r2-bytes/')) fail('ISOLATED_R2_MANIFEST_INVALID');
-    if(object.size>MAX_R2_SNAPSHOT_OBJECT_BYTES)fail('ISOLATED_RESTORE_BUDGET_EXCEEDED');
+    if(extended && !object.backup_key.startsWith('backups/system/r2-bytes/'+snapshot.id+'/'))fail('ISOLATED_R2_MANIFEST_INVALID');
+    if(object.size>(extended?RECOVERY_OBJECT_BYTES:MAX_R2_SNAPSHOT_OBJECT_BYTES))fail('ISOLATED_RESTORE_BUDGET_EXCEEDED');
     descriptors.set(object.key,object); bytes+=object.size;
   }
   if(manifest.objectCount!==descriptors.size||manifest.totalBytes!==bytes) fail('ISOLATED_R2_MANIFEST_INVALID');
   // No excluded prefix can silently become "full R2 restored".
   if(inventory.length!==descriptors.size||new Set(inventory.map(x=>x.key)).size!==inventory.length||
-     inventory.some(x=>!descriptors.has(x.key)||descriptors.get(x.key).size!==x.size)) fail('ISOLATED_R2_COVERAGE_INCOMPLETE');
-  if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>MAX_R2_SNAPSHOT_BYTES||!Number.isSafeInteger(maxObjects)||maxObjects<0||maxObjects>MAX_R2_SNAPSHOT_OBJECTS||bytes>maxBytes||descriptors.size>maxObjects) fail('ISOLATED_RESTORE_BUDGET_EXCEEDED');
+     inventory.some(x=>!descriptors.has(x.key)||descriptors.get(x.key).size!==x.size||(extended&&descriptors.get(x.key).etag!==x.etag))) fail('ISOLATED_R2_COVERAGE_INCOMPLETE');
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>budget||!Number.isSafeInteger(maxObjects)||maxObjects<0||maxObjects>MAX_R2_SNAPSHOT_OBJECTS||bytes>maxBytes||descriptors.size>maxObjects) fail('ISOLATED_RESTORE_BUDGET_EXCEEDED');
   if(typeof source?.get!=='function') fail('ISOLATED_R2_SOURCE_REQUIRED');
   const database=await proveD1SnapshotRestore(snapshot.exports.database);
   const directory=await mkdtemp(join(tmpdir(),'mel-isolated-restore-'));
@@ -49,7 +54,7 @@ export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes=MAX
     async delete(key){await rm(pathFor(key),{force:true});},
   };
   try {
-    const r2=await restoreR2ObjectBytes({get:key=>source.get(key)},target,manifest,{concurrency:4});
+    const r2=await restoreR2ObjectBytes({get:key=>source.get(key)},target,manifest,{concurrency:extended?2:4});
     return {ok:true,status:'ISOLATED_RESTORE_VERIFIED',snapshot_id:snapshot.id,integrity_sha256:snapshot.integritySha256,
       database,r2:{object_count:r2.objectCount,total_bytes:r2.totalBytes,target:'ISOLATED_FILESYSTEM'},production_written:false,
       cleanup_authorized:false};

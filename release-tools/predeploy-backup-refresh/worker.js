@@ -1,3 +1,4 @@
+import { RECOVERY_OBJECT_BYTES, MAX_R2_SNAPSHOT_OBJECT_BYTES } from './r2-copy.mjs';
 import { backupR2ObjectBytes } from '../../src/backup/r2-byte-backup.js';
 const SYSTEM_BACKUP_PREFIX = 'backups/system/';
 const INVENTORY_PATH = '/inventory';
@@ -253,9 +254,11 @@ export async function registerBackupMetadata(env, input) {
 
 // Reuse the canonical byte-copy proof, bounded to one original per request.
 export async function copyBackupR2Object(env, input) {
+  const extended=env?.MEL_R2_STREAM_RECOVERY==='true' && typeof crypto.DigestStream==='function';
+  const limit=extended?RECOVERY_OBJECT_BYTES:MAX_R2_SNAPSHOT_OBJECT_BYTES;
   const id=String(input?.snapshot_id||''), key=String(input?.key||'');
   if(!/^system-[0-9]{17}$/.test(id)||!key||key.length>1024||key.startsWith(SYSTEM_BACKUP_PREFIX)||
-     !Number.isSafeInteger(input?.size)||input.size<0||input.size>32*1024*1024||typeof input.etag!=='string'||!input.etag)
+     !Number.isSafeInteger(input?.size)||input.size<0||input.size>limit||typeof input.etag!=='string'||!input.etag)
     return {ok:false,status:'BACKUP_R2_COPY_INPUT_INVALID'};
   const bucket=env?.MEDIA_BUCKET,prefix=`backups/system/r2-bytes/${id}/`;
   if(!bucket?.get||!bucket?.put||!bucket?.delete)return {ok:false,status:'R2_BINDING_REQUIRED'};
@@ -266,13 +269,14 @@ export async function copyBackupR2Object(env, input) {
       async get(k){
         if(k!==key)target(k);
         const object=await bucket.get(k);
+        if(k===key&&input.size>MAX_R2_SNAPSHOT_OBJECT_BYTES&&!object?.body?.getReader)throw Error('BACKUP_R2_STREAM_REQUIRED');
         if(k===key&&(!object||object.etag!==input.etag))throw Error('BACKUP_R2_SOURCE_CHANGED');
         return object;
       },
       async put(k,value,options){target(k);return bucket.put(k,value,options);},
       async delete(k){target(k);return bucket.delete(k);},
     };
-    const manifest=await backupR2ObjectBytes(adapter,{snapshotId:id,maxObjects:1,maxObjectBytes:32*1024*1024});
+    const manifest=await backupR2ObjectBytes(adapter,{snapshotId:id,maxObjects:1,maxObjectBytes:limit});
     return {ok:true,status:'BACKUP_R2_OBJECT_COPIED',manifest};
   }catch(error){return {ok:false,status:/^BACKUP_[A-Z0-9_]+$/.test(error.code||error.message||'')?error.code||error.message:'BACKUP_R2_COPY_FAILED'};}
 }
