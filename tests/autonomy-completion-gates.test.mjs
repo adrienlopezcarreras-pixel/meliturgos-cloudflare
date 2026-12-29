@@ -303,7 +303,14 @@ test('manifest acceptance never treats paused hardware as a blocker or as verifi
   const { MANIFEST_01_FOUNDATION, manifest01FoundationPrerequisites } = await import('../src/roadmap/manifest-01-acceptance.js');
   assert.equal(MANIFEST_01_FOUNDATION.length, 4);
   const synthetic = MANIFEST_01_FOUNDATION.map(row => ({ id: row.roadmap_id, status: 'DONE_VERIFIED' }));
-  const ready = manifest01FoundationPrerequisites(synthetic);
+  const softwareOnly = manifest01FoundationPrerequisites(synthetic, { verifiedIds: ['MEL-FOUNDER-06'] });
+  assert.equal(softwareOnly.ready, true);
+  assert.equal(softwareOnly.all_verified, false);
+  assert.equal(softwareOnly.verified_count, 3);
+  assert.deepEqual(softwareOnly.nonblocking_pending.map(row => row.priority), [4]);
+  const withExternalProof = synthetic.map(row => row.id === 'MEL-FOUNDER-06'
+    ? { ...row, external_acceptance: { status: 'DONE_VERIFIED' } } : row);
+  const ready = manifest01FoundationPrerequisites(withExternalProof);
   assert.equal(ready.ready, true);
   assert.equal(ready.all_verified, true);
   assert.equal(ready.reportable, true);
