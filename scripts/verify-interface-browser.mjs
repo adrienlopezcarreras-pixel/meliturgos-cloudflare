@@ -1157,6 +1157,22 @@ try{
    const noThemePost=requests.filter(r=>r.method==='POST').length===beforeTheme;
    record(path,'theme:keyboard-dismissal','open and press Escape','Disclosure closes and returns focus without mutation',escapeTheme,openTheme&&escapeTheme&&noThemePost?'PASS':'FAIL','browser-results.json');
    linkLocalReceipt(snapshot.controls.find(c=>c.id==='themeTrigger'),openTheme&&escapeTheme&&noThemePost,'Open and dismiss local theme menu',String(escapeTheme));
+   const reopened=await pointerClick('#themeTrigger');
+   const lastChoiceFocused=await evaluate(`(()=>{
+    const option=[...document.querySelectorAll('#themePanelV3 [data-mel-theme-choice]')].at(-1);
+    option?.focus();
+    return !!option&&document.activeElement===option&&document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='true';
+   })()`);
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+   const tabExit=await evaluate(`({
+    focus:document.activeElement?.id,
+    closed:document.querySelector('#themeTrigger').getAttribute('aria-expanded')==='false'&&!document.querySelector('#themePanelV3').classList.contains('open'),
+    theme:document.documentElement.dataset.theme
+   })`);
+   const tabPassed=reopened&&lastChoiceFocused&&tabExit.closed&&tabExit.focus==='melAvatar'&&
+     tabExit.theme===choices.at(-1)?.theme&&requests.filter(r=>r.method==='POST').length===beforeTheme;
+   record(path,'theme:tab-exit','Tab from the last theme','Close the menu and move focus to the avatar without changing the theme or posting a request',JSON.stringify(tabExit),tabPassed?'PASS':'FAIL','browser-results.json');
    const last=await evaluate('document.documentElement.dataset.theme');
    await navigateAuditDocument({send,evaluate,pause});
    const restored=await evaluate('document.documentElement.dataset.theme');

@@ -12,6 +12,7 @@ const files = [
   'wrangler.jsonc',
   'src/evolution/turn-intent.js',
   'src/api/plain-text.js',
+  'src/api/negative-feedback-recovery.js',
   'tests/mel-core-isolation-preflight.test.mjs',
   'tests/mel-core-offline-routing.test.mjs',
   'src/capabilities/chatgpt-consultation.js',

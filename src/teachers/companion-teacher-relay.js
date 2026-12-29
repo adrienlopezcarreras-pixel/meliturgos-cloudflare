@@ -56,6 +56,10 @@ export function createCompanionTeacherRelay({env={},authorizePrivate,getOperatio
     const assertGrant=async(row)=>{await current();const p=await auth.validateTeacherGrant(row.subject,row.grant_id,row.token_id);guard();
       if(!principalOk(p)||p.grantId!==row.grant_id||p.tokenId!==row.token_id||p.expiresAt!==row.token_expires_at||row.token_expires_at<=Math.floor(Date.now()/1000))fail(403);};
     const run=async()=>{
+      // Advertise the existing public OAuth metadata even before a review
+      // is admitted. Every authenticated call still requires a live epoch.
+      const match=phase==='mcp'&&/^Bearer ([A-Za-z0-9._~+/%:-]+=*)$/i.exec(request.headers.get('authorization')||'');
+      if(phase==='mcp'&&(!match||match[1].length>4096))fail(401);
       await current();
       const jwk=JSON.parse(env.MEL_COMPANION_TEACHER_PUBLIC_JWK);
       if(await independentKeyIdentity(jwk)!==key)fail(503);
@@ -117,8 +121,6 @@ export function createCompanionTeacherRelay({env={},authorizePrivate,getOperatio
         await assertGrant(row);if(await authorizePrivate({request,phase,signal,identity:{request_id:r.request_id,target_sha:r.target_sha,request_sha256:r.request_sha256}})!==true)fail(403);guard();
         return json(reply);
       }
-      const match=/^Bearer ([A-Za-z0-9._~+/%:-]+=*)$/i.exec(request.headers.get('authorization')||'');
-      if(!match||match[1].length>4096)fail(401);
       const authenticate=async()=>{await current();const p=await auth.validateTeacherToken(match[1]);guard();
         if(!principalOk(p)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=Math.floor(Date.now()/1000))fail(401);return p;};
       const principal=await authenticate(), rpc=await body(request,signal);

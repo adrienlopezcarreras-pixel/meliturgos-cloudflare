@@ -98,3 +98,43 @@ test('persistent STOP and Git head drift block relay continuation',async t=>{
 test('private authority absent, no dispatch admission',async t=>{
   const f=fixture(t);f.deny();await assert.rejects(f.exchange('dispatch'));assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM companion_teacher_relay').get().n,0);
 });
+
+test('OAuth discovery gives an anonymous client the challenge while STOP still blocks every authenticated call',async t=>{
+  const f=fixture(t);
+  f.stop();
+  const validate=t.mock.method(f.env.AUTH_SERVER,'validateTeacherToken');
+  const grant=t.mock.method(f.env.AUTH_SERVER,'validateTeacherGrant');
+  const queries=t.mock.method(f.env.MEL_COMPANION_TEACHER_RELAY_DB,'prepare');
+  const metadata=new URL('/.well-known/oauth-protected-resource/mcp/teacher',audience).href;
+  const post=headers=>new Request(audience,{method:'POST',headers,body:'{}'});
+  const request=post({});
+  const challenge=await f.relay.fetch(request);
+  assert.equal(challenge.status,401);
+  assert.equal(challenge.headers.get('www-authenticate'),'Bearer resource_metadata="'+metadata+'", scope="'+scope+'"');
+  assert.equal(challenge.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await challenge.json(),{error:'TEACHER_RELAY_REFUSED'});
+  assert.equal(request.bodyUsed,false);
+  for(const authorization of ['Basic invalid','Bearer '+'x'.repeat(4097)]){
+    assert.equal((await f.relay.fetch(post({authorization}))).status,401);
+  }
+  const info=await f.relay.fetch(new Request(metadata));
+  assert.equal(info.status,200);
+  assert.deepEqual(await info.json(),{resource:audience,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
+  assert.equal((await f.rpc('initialize',{})).status,403);
+  assert.equal((await f.rpc('tools/list',{})).status,403);
+  assert.equal((await claim(f)).status,403);
+  assert.equal((await read(f)).status,403);
+  assert.equal((await answer(f)).status,403);
+  await assert.rejects(f.exchange('dispatch'));
+  await assert.rejects(f.exchange('complete'));
+  assert.equal(validate.mock.callCount(),0);
+  assert.equal(grant.mock.callCount(),0);
+  assert.equal(queries.mock.callCount(),0);
+  assert.equal(f.signatures(),0);
+  assert.equal(f.database.prepare('SELECT COUNT(*) AS n FROM companion_teacher_relay').get().n,0);
+  f.env.MEL_COMPANION_TEACHER_RELAY_ENABLED='false';
+  assert.equal((await f.relay.fetch(post({}))).status,503);
+  f.env.MEL_COMPANION_TEACHER_RELAY_ENABLED='true';
+  delete f.env.MEL_COMPANION_TEACHER_OAUTH_AUDIENCE;
+  assert.equal((await f.relay.fetch(post({}))).status,503);
+});

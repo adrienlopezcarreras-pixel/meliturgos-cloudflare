@@ -1,5 +1,6 @@
 import { receiptSha256 } from '../security/independent-signed-receipt.js';
 import { requestIndependentTeacherReview } from './independent-teacher-exchange.js';
+import { captureIndependentInspectionTrust } from './independent-review-inspection.js';
 const ID=/^[A-Za-z0-9_-]{1,120}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const AGE=30*60_000, MAX=96*1024;
@@ -27,6 +28,7 @@ function capture(env,job){
   const jobId=job?.id, branch=job?.candidate_branch, target=job?.optional_context?.target_sha;
   if(flag!=='true'||!db?.prepare||!service?.fetch||!HEX.test(signer||'')||!ID.test(jobId||'')||
     typeof branch!=='string'||!branch.startsWith('candidate/')||typeof target!=='string'||! /^[a-f0-9]{40}$/.test(target))fail();
+  const checkInspection=isTeacherPreviewBranch(branch)?captureIndependentInspectionTrust(env):null;
   const guard=()=>{
     if(env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB!==db||env.MEL_INDEPENDENT_TEACHER_SERVICE!==service||
       env.MEL_INDEPENDENT_TEACHER_KEY_SHA256!==signer||env.MEL_INDEPENDENT_TEACHER_ASYNC_ENABLED!==flag||
@@ -34,6 +36,7 @@ function capture(env,job){
       (isTeacherPreviewBranch(branch)&&(env.MEL_GITHUB_REPOSITORY!==repo||env.MEL_GITHUB_BRANCH!==githubBranch||
         env.MEL_INDEPENDENT_TEACHER_EXCHANGE_ENABLED!==exchange||env.MEL_INDEPENDENT_TEACHER_PUBLIC_JWK!==publicKey))||
       job.id!==jobId||job.candidate_branch!==branch||job.optional_context?.target_sha!==target)fail();
+    checkInspection?.();
   };
   return {db,signer,jobId,branch,target,repo,guard};
 }
@@ -49,6 +52,18 @@ export function createIndependentTeacherAsyncJobStore({env={},job,now=()=>Date.n
       signal?.throwIfAborted();guard();
       const request=JSON.parse(requestBody);check(request,requestBody);
       const digest=await receiptSha256(enc.encode(requestBody));if(digest!==requestSha256)fail();
+      if(isTeacherPreviewBranch(branch)){
+        signal?.throwIfAborted();guard();requireTeacherPreviewStaged(env,job);
+        // Check the separately migrated marker before reserving an immutable
+        // job. Once persisted, even a failed marker write must not be retried.
+        const schema=await db.prepare(`SELECT COUNT(*) AS required_columns
+          FROM pragma_table_info('independent_teacher_preview_dispatch')
+          WHERE name IN ('job_id','request_id','request_sha256','claimed_at')
+            AND EXISTS (SELECT 1 FROM sqlite_master
+              WHERE type='table' AND name='independent_teacher_preview_dispatch')`).first();
+        signal?.throwIfAborted();guard();
+        if(schema?.required_columns!==4)fail();
+      }
       const created=now();if(!Number.isSafeInteger(created)||created<=0)fail();
       signal?.throwIfAborted();guard();
       const result=await db.prepare(`INSERT INTO independent_teacher_async_request

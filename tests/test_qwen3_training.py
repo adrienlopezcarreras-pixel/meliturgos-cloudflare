@@ -190,6 +190,25 @@ class TestQwen3Training(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MIMO_TRAIN_EVAL_PROMPT_OVERLAP"):
             MOD.run(args)
 
+    def test_mimo_checks_each_user_turn_across_train_and_evaluation(self):
+        args = self.mimo_args()
+        train = json.loads(self.data.read_text(encoding="utf-8").splitlines()[0])
+        prompt = train["messages"][0]["content"].upper().replace(" ", "   ")
+        repeated = [{"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "Autre réponse"}]
+        fresh = [{"role": "user", "content": "Question nouvelle"},
+                 {"role": "assistant", "content": "Réponse nouvelle"}]
+        original = self.eval.read_text(encoding="utf-8")
+        for turns in (fresh + repeated, repeated + fresh):
+            with self.subTest(first=turns[0]["content"]):
+                self.eval.write_text(original + json.dumps({"messages": turns}) + "\n", encoding="utf-8")
+                manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+                manifest["eval_dataset_sha256"] = MOD.sha256(self.eval)
+                self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "MIMO_TRAIN_EVAL_PROMPT_OVERLAP"):
+                    MOD.run(args)
+                self.assertFalse(self.output.exists())
+
     def test_mimo_target_modules_exclude_vision_or_linear_attention(self):
         q = "model.language_model.layers.3.self_attn.q_proj"
         v = "model.language_model.layers.3.self_attn.v_proj"

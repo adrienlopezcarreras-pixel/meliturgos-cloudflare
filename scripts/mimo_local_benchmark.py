@@ -103,6 +103,7 @@ def checked_inputs(args):
             and train.sha256(Path(args.mimo_train_dataset))==plan["dataset_sha256"]
             and train.sha256(Path(args.mimo_eval_dataset))==plan["eval_dataset_sha256"],
             "MIMO_BENCHMARK_DATASET_CHANGED")
+    train.verify_mimo_prompt_separation(rows, eval_rows)
     verify_separation(holdout,rows,eval_rows)
     require(args.mimo_snapshot_manifest_sha256==plan["snapshot_manifest_sha256"],
             "MIMO_BENCHMARK_SNAPSHOT_PLAN_MISMATCH")

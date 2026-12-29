@@ -128,8 +128,24 @@ class MiMoBenchmarkTests(unittest.TestCase):
         with patch.object(B,"HOLDOUT_SHA",self.digest), redirect_stdout(stdout):
             self.assertEqual(B.run_mimo(args),0)
             self.assertFalse(output.exists())
+            original_weights = (snapshot/"model.safetensors").read_bytes()
             (snapshot/"model.safetensors").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError,"MIMO_SNAPSHOT_FILE_DIGEST_MISMATCH"):
+                B.run_mimo(args)
+            (snapshot/"model.safetensors").write_bytes(original_weights)
+            # Even consistent plan and receipt digests cannot certify that the
+            # training questions are absent from multi-turn evaluation rows.
+            evaluation = Path(args.mimo_eval_dataset)
+            rows = [json.loads(line) for line in evaluation.read_text().splitlines()]
+            rows[0]["messages"] += [{"role": "user", "content": "Train Fixture 0"},
+                                    {"role": "assistant", "content": "Different answer"}]
+            evaluation.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            plan["eval_dataset_sha256"] = B.sha_bytes(evaluation.read_bytes())
+            fixture.plan_path.write_text(json.dumps(plan))
+            args.mimo_expected_plan_sha256 = B.sha_bytes(fixture.plan_path.read_bytes())
+            fixture.proof.update(eval_dataset_sha256=plan["eval_dataset_sha256"])
+            fixture.write()
+            with self.assertRaisesRegex(ValueError, "MIMO_TRAIN_EVAL_PROMPT_OVERLAP"):
                 B.run_mimo(args)
         result=json.loads(stdout.getvalue())
         self.assertEqual(result["status"],"MIMO_BENCHMARK_INPUTS_VALIDATED_UNRUN")

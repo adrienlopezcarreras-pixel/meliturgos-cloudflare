@@ -224,7 +224,7 @@ test('provider-specific veto overrides every automatic advisory trigger and cont
   assert.equal(shouldRequestChatGPTConsultation({...ordinary,question:'Je ne comprends pas le résultat.',uncertain:true}),true);
 });
 
-import {inferNegativeFeedbackCouncilRecovery} from '../src/api/native-chat-intents.js';
+import {inferNegativeFeedbackCouncilRecovery} from '../src/api/negative-feedback-recovery.js';
 import {isExplicitChatGPTConsultRequest} from '../src/evolution/turn-intent.js';
 
 test('a current feedback veto prevents consultation of a previous task, including explicit requests', async t=>{

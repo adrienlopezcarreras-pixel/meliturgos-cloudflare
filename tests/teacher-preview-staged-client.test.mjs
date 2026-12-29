@@ -80,3 +80,69 @@ test('missing marker, wrong repository and corrupt payload fail before transport
   f.sql.prepare('DELETE FROM independent_teacher_preview_dispatch').run();
   await assert.rejects(f.dispatch());assert.equal(f.count(),0);
 });
+
+test('Preview checks the marker table and all four columns before consuming a job',async t=>{
+  for(const column of [null,'view','job_id','request_id','request_sha256','claimed_at']){
+    const f=fixture(t);
+    if(column==='view')f.sql.exec(`ALTER TABLE independent_teacher_preview_dispatch RENAME TO old_dispatch;
+      CREATE VIEW independent_teacher_preview_dispatch AS SELECT * FROM old_dispatch`);
+    else if(column)f.sql.exec('ALTER TABLE independent_teacher_preview_dispatch RENAME COLUMN '+column+' TO obsolete');
+    else f.sql.exec('DROP TABLE independent_teacher_preview_dispatch');
+    const prepared=t.mock.method(f.env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB,'prepare');
+    await assert.rejects(f.prepare(),{message:'TEACHER_ASYNC_JOB_REQUEST_REFUSED',status:409});
+    assert.equal(prepared.mock.callCount(),1);
+    assert.match(prepared.mock.calls[0].arguments[0],/^SELECT\b/i);
+    assert.equal(f.count(),0);
+    assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM independent_teacher_async_request').get().n,0);
+    if(!column){
+      assert.equal(f.sql.prepare("SELECT name FROM sqlite_master WHERE name='independent_teacher_preview_dispatch'").get(),undefined);
+      f.sql.exec(schema);
+      assert.equal((await f.prepare()).status,'PREPARED_AWAITING_OWNER_ADMISSION');
+      assert.equal(f.count(),0);
+    }
+  }
+});
+
+test('Preview refuses incomplete or unavailable schema checks, cancellation and trust drift before any write',async t=>{
+  for(const mode of ['unavailable','malformed','cancel','drift','git']){
+    const f=fixture(t),controller=new AbortController(),statements=[];
+    f.params.signal=controller.signal;
+    f.env.MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB={prepare(sql){
+      statements.push(sql);
+      return {bind(){return this;},async first(){
+        if(mode==='unavailable')throw Error('D1 unavailable');
+        if(mode==='malformed')return {required_columns:'4'};
+        if(mode==='cancel')controller.abort();
+        if(mode==='drift')f.env.MEL_GITHUB_BRANCH='candidate/teacher-preview-other';
+        if(mode==='git')f.env.MEL_TEACHER_BRANCH='candidate/teacher-preview-other';
+        return {required_columns:4};
+      }};
+    }};
+    await assert.rejects(f.prepare());
+    assert.equal(statements.length,1);
+    assert.match(statements[0],/^SELECT\b/i);
+    assert.equal(f.count(),0);
+  }
+});
+
+test('failure writing a marker after persistence cannot retry, backfill or dispatch',async t=>{
+  const f=fixture(t);
+  f.sql.exec("CREATE TRIGGER refuse_marker BEFORE INSERT ON independent_teacher_preview_dispatch BEGIN SELECT RAISE(ABORT,'marker failed'); END");
+  await assert.rejects(f.prepare(),/marker failed/);
+  const original=f.sql.prepare('SELECT * FROM independent_teacher_async_request').get();
+  assert.ok(original);
+  f.sql.exec('DROP TRIGGER refuse_marker');
+  await assert.rejects(f.prepare());await assert.rejects(f.dispatch());await assert.rejects(f.complete());
+  assert.deepEqual(f.sql.prepare('SELECT * FROM independent_teacher_async_request').get(),original);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM independent_teacher_preview_dispatch').get().n,0);
+  assert.equal(f.count(),0);
+});
+
+test('legacy async qualification does not need the Preview marker table',async t=>{
+  const f=fixture(t);
+  f.sql.exec('DROP TABLE independent_teacher_preview_dispatch');
+  f.params.job.candidate_branch=f.params.candidate.branch=f.env.MEL_GITHUB_BRANCH='candidate/legacy';
+  f.env.MEL_INDEPENDENT_TEACHER_PREVIEW_STAGED_ENABLED='false';
+  const response=await qualifyIndependentTeacher({...f.params,phase:'dispatch'});
+  assert.equal(response.status,'PENDING');assert.equal(f.count(),1);
+});

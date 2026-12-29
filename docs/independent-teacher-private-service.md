@@ -113,10 +113,30 @@ server-only D1-compatible client request store
 `MEL_INDEPENDENT_TEACHER_ASYNC_REQUEST_DB` migrated with
 `scripts/sql/independent-teacher-async-client.sql`. A server job must have
 an immutable ID, candidate branch and exact `optional_context.target_sha`.
-Call `qualifyIndependentTeacher({...,phase:'dispatch'})` once. The request
-bytes, SHA-256, signer pin, job ID and expiry are stored before external
-dispatch; repeat dispatch for the same job is refused even after a lost
-response. No raw request body is returned in a public response.
+The client stores the request bytes, SHA-256, signer pin, job ID and expiry
+before any dispatch. Public responses omit the raw request body.
+
+For ordinary asynchronous jobs outside Teacher Preview, call
+`qualifyIndependentTeacher({...params,phase:'dispatch'})` once.
+
+For `candidate/teacher-preview-…`, direct dispatch and synchronous review are
+refused. Stop if the staged client or the dedicated Preview schema is absent.
+Follow the [private authority procedure](teacher-preview-operational-authority.md).
+
+1. With the reviewed Preview configuration, matching repository and branch,
+   and `MEL_INDEPENDENT_TEACHER_PREVIEW_STAGED_ENABLED=true`, call
+   `qualifyIndependentTeacher({...params,phase:'prepare'})`. The client
+   persists a new request and returns `PREPARED_AWAITING_OWNER_ADMISSION`.
+   This receipt grants no permission and sends nothing to the reviewer.
+2. Wait for explicit owner admission of the exact `request_id`,
+   `request_sha256` and `target_sha` under the current canonical STOP
+   version and revision. Admission lasts at most 15 minutes. A STOP or
+   revision change invalidates it even after resume.
+3. While both request and admission are valid, call
+   `dispatchPreparedIndependentTeacherQualification({env,job,signal})` once.
+   Only a matching `PENDING` acknowledgement permits the completion flow
+   described below. Never repeat dispatch after a refusal or an ambiguous
+   response. Reconcile the original job before considering a new admission.
 
 The independent service explicitly opts in with
 `MEL_COMPANION_TEACHER_ASYNC_ENABLED=true` and migrates its own isolated

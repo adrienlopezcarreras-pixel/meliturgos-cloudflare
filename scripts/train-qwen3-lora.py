@@ -40,11 +40,17 @@ def mimo_target_modules(names):
     return targets
 
 
-def prompt_fingerprint(row):
-    # Detect repeated user requests even if the answer/system prompt differs.
-    normalized = [unicodedata.normalize("NFKC", m["content"]).casefold().split()
-                  for m in row["messages"] if m["role"] == "user"]
-    return json.dumps(normalized, ensure_ascii=False)
+def verify_mimo_prompt_separation(train_rows, eval_rows):
+    # A user request can appear in a different turn or conversation context.
+    # Keep exact numbers, as distinct examples may vary only by their inputs.
+    def prompts(rows):
+        for row in rows:
+            for message in row["messages"]:
+                if message["role"] == "user":
+                    yield " ".join(unicodedata.normalize("NFKC", message["content"]).casefold().split())
+
+    if not set(prompts(eval_rows)).isdisjoint(prompts(train_rows)):
+        raise ValueError("MIMO_TRAIN_EVAL_PROMPT_OVERLAP")
 
 
 def encode_mimo_example(tokenizer, item, max_length):
@@ -486,8 +492,7 @@ def run(argv=None):
             raise ValueError("MIMO_EVALUATION_SOURCE_PROVENANCE_REQUIRED")
         eval_rows = read_corpus(eval_path, minimum=5)
         train_rows = rows
-        if {prompt_fingerprint(r) for r in train_rows} & {prompt_fingerprint(r) for r in eval_rows}:
-            raise ValueError("MIMO_TRAIN_EVAL_PROMPT_OVERLAP")
+        verify_mimo_prompt_separation(train_rows, eval_rows)
         for r in train_rows + eval_rows:
             if r["messages"][-1]["role"] != "assistant" or r["messages"][-2]["role"] != "user":
                 raise ValueError("MIMO_FINAL_USER_ASSISTANT_PAIR_REQUIRED")
