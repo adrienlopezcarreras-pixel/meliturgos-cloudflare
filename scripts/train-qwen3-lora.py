@@ -298,14 +298,17 @@ def require_kaggle_multistep_workspace(args):
         staging = resolved
     corpus_roots = (input_root,) + ((staging,) if staging else ())
     model_roots = (input_root, working_root) + ((staging,) if staging else ())
+    output = Path(args.output).resolve()
+    snapshot = Path(args.mimo_local_snapshot).resolve() if args.mimo_local_snapshot else None
     if (os.name != "posix" or not input_root.is_dir() or not working_root.is_dir()
             or input_root.is_symlink() or working_root.is_symlink()
             or any(not value or not any(Path(value).resolve().is_relative_to(root) for root in corpus_roots)
                    for value in (args.dataset, args.eval_dataset, args.manifest))
-            or any(not value or not any(Path(value).resolve().is_relative_to(root) for root in model_roots)
-                   for value in (args.mimo_snapshot_manifest, args.mimo_local_snapshot))
-            or not Path(args.output).resolve().is_relative_to(working_root)
-            or Path(args.output).resolve() == working_root):
+            or not args.mimo_snapshot_manifest
+            or not any(Path(args.mimo_snapshot_manifest).resolve().is_relative_to(root) for root in model_roots)
+            or not snapshot or not any(snapshot.is_relative_to(root) for root in model_roots)
+            or not output.is_relative_to(working_root) or output == working_root
+            or output.is_relative_to(snapshot) or snapshot.is_relative_to(output)):
         raise RuntimeError("MIMO_KAGGLE_MULTISTEP_WORKSPACE_REQUIRED")
 
 

@@ -273,6 +273,41 @@ class TestQwen3Training(unittest.TestCase):
             MOD.require_kaggle_multistep_workspace(MOD.parse_args(args+[
                 "--mimo-kaggle-private-staging",str(self.output)]))
 
+    def test_kaggle_output_and_pinned_snapshot_must_be_disjoint(self):
+        from unittest.mock import patch
+        roots = {name: self.root / name for name in ('input', 'working')}
+        for folder in roots.values():
+            folder.mkdir()
+        snapshot = roots['working'] / 'models' / MOD.MIMO_REVISION
+        snapshot.mkdir(parents=True)
+        args = MOD.parse_args(self.mimo_args() + [
+            '--mimo-compute-profile', 't4-fp16-experimental', '--max-steps', '2',
+            '--mimo-kaggle-multistep-consent', MOD.KAGGLE_MULTISTEP_CONSENT,
+            '--dataset', str(roots['input'] / 'train'), '--eval-dataset', str(roots['input'] / 'eval'),
+            '--manifest', str(roots['input'] / 'manifest'),
+            '--mimo-snapshot-manifest', str(roots['input'] / 'inventory'),
+            '--mimo-local-snapshot', str(snapshot), '--output', str(roots['working'] / 'candidate'),
+        ])
+        def local_path(value):
+            if value in ('/kaggle/input', '/kaggle/working'):
+                return roots[Path(value).name]
+            return Path(value)
+        with patch.object(MOD, 'Path', local_path), patch.object(MOD, 'os', types.SimpleNamespace(name='posix')):
+            MOD.require_kaggle_multistep_workspace(args)
+            indirect = roots['working'] / 'indirect'
+            indirect.mkdir()
+            outputs = [snapshot / 'new-output', snapshot, snapshot.parent,
+                       indirect / '..' / 'models' / snapshot.name / 'nested']
+            if os.name == 'posix':
+                alias = roots['working'] / 'linked-model'
+                alias.symlink_to(snapshot, target_is_directory=True)
+                outputs.append(alias / 'nested')
+            for output in outputs:
+                with self.subTest(output=output):
+                    args.output = str(output)
+                    with self.assertRaisesRegex(RuntimeError, 'MULTISTEP_WORKSPACE_REQUIRED'):
+                        MOD.require_kaggle_multistep_workspace(args)
+
     def test_t4_step_chain_requires_every_contiguous_changed_update(self):
         a,b,c = ["sha256:"+x*64 for x in "abc"]
         chain = MOD.T4StepChain(a,2)

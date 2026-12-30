@@ -1,5 +1,7 @@
 # MEL — Index d’expérience développement
 
+- `codex-mimo-sortie-hors-modele-20261230` — Refuser tout chevauchement entre le modèle vérifié et la sortie après résolution des liens.
+- `codex-companion-boucle-isolee-20261230` — Charger le contrôle réel de la boucle isolée et distinguer l’arrêt demandé d’une exception capturée.
 - `codex-mimo-observation-contexte-20261230` — Exclure les observations avant de limiter les leçons et garder les lectures sans migration.
 - `codex-via-companion-profil-hote-20261230` — Vérifier le profil et l’identité de l’appareil derrière un signal de disponibilité du moteur.
 - `codex-teacher-decouverte-sous-stop-20261229` — Permettre au client MCP de découvrir le fournisseur avant le consentement.

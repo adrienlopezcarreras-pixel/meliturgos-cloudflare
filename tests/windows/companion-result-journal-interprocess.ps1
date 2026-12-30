@@ -1047,6 +1047,15 @@ try {
     },$true)
     if (-not $recoveryAst) { throw 'DEMAND_RECOVERY_FUNCTION_MISSING' }
     . ([scriptblock]::Create($recoveryAst.Extent.Text))
+    # The isolated loop also calls the VIA gate before each claim path.
+    # Load the actual guard so a missing helper cannot masquerade as a retry.
+    $script:CompanionContext = [pscustomobject]@{ IsLaboratory=$false; IsVia=$true }
+    $claimGateAst = @($ast.FindAll({param($n)
+      $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+      $n.Name -ceq 'Test-ViaCompanionClaimBlocked'
+    },$true))
+    if ($claimGateAst.Count -ne 1) { throw 'DEMAND_CLAIM_GATE_NOT_UNIQUE' }
+    . ([scriptblock]::Create($claimGateAst[0].Extent.Text))
     function Update-CompanionSupervision {}
     function Release-CompanionQueueBlockers {} # No live UI/queue blocker is present in this isolated loop fixture.
     function Invoke-ViaEnginePreviewOnce {} # No live peer in isolated loop fixtures.
@@ -1136,7 +1145,14 @@ try {
       $script:CompanionAccessRecoveryAt = [DateTime]::MinValue
       $script:DemandReleased = $false
       $script:MelExitRequested = $false
+      # The synthetic journal flush can veto these cases before the loop tests the gate.
+      if ((Test-ViaCompanionClaimBlocked) -ne ($scenario -in @('intent','quarantine'))) {
+        throw "DEMAND_CLAIM_GATE_FAILED:$scenario"
+      }
       & $loopScript
+      if ($scenario -eq 'halted' -and $script:CommandQueueState -cne 'halted') {
+        throw "DEMAND_HALTED_STATE_FAILED:$script:CommandQueueState"
+      }
       if ($scenario -eq 'busy' -and
           ($script:CommandQueueState -cne 'execution_cycle_contention_retry_exhausted' -or
            $script:LastExecutionCycleAcquisition.code -cne 'MAX2_CONTENTION_RETRY_EXHAUSTED' -or
