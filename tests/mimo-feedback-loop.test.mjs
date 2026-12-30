@@ -2,7 +2,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {
-  mimoFeedbackEnabled, buildMimoChatFeedback, buildMimoGptAdviceFeedback,
+  mimoFeedbackEnabled, buildMimoChatFeedback, buildMimoGptAdviceFeedback, buildMimoCostReport,
   buildMimoMax3Feedback, persistMimoFeedback, captureMimoMax3Feedback,
   decideMimoKaggleCycle, readMimoFeedbackQueue, MIMO_FEEDBACK_KIND,
 } from '../src/learning/mimo-feedback-loop.js';
@@ -164,4 +164,15 @@ test('real SQLite ledger deduplicates and owner queue projects only bounded meta
     assert.equal(JSON.stringify(queue).includes('private_token'),false);
     assert.equal(JSON.stringify(queue).includes('fingerprints'),false);
   } finally { sqlite.close(); }
+});
+
+test('monetary block produces a scoped owner report with no invented price or payment authorization',()=>{
+  const cost=buildMimoCostReport([{status:'FAILED',capability:'media.generate',error:'PAID_PROVIDER_DISABLED'}, {status:'SUCCEEDED',capability:'files.read'}]);
+  assert.equal(cost.status,'WAIT_OWNER_COST_REPORT');
+  assert.deepEqual(cost.blocked_capabilities,['media.generate']);
+  assert.equal(cost.estimated_amount,null);
+  assert.equal(cost.expense_authorized,false);
+  assert.equal(cost.other_tasks_blocked,false);
+  assert.equal(buildMimoCostReport([{status:'FAILED',error:'TOKEN_BUDGET_EXCEEDED'}]),null);
+  assert.equal(buildMimoCostReport([{status:'SUCCEEDED',error:'PAYMENT_REQUIRED'}]),null);
 });

@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { buildMimoChatFeedback,persistMimoFeedback, readMimoFeedbackQueue } from '../src/learning/mimo-feedback-loop.js';
+import { ingestMimoFeedbackReview, exportMimoFeedbackReviews, MIMO_REVIEW_KIND } from '../src/learning/mimo-feedback-review.js';
+
+function canonical(v) {
+  if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+  return v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);
+}
+async function fixture(t) {
+  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+  sqlite.exec('CREATE TABLE mentor_lessons(id TEXT PRIMARY KEY, job_id TEXT, goal TEXT, kind TEXT, lesson TEXT, evidence_json TEXT, outcome TEXT, score REAL, tags_json TEXT, created_at INTEGER)');
+  const db={prepare(sql){const stmt=sqlite.prepare(sql);return {bind(...args){return {
+    async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};},
+    async first(){return stmt.get(...args);},async all(){return {results:stmt.all(...args)}}};
+  }};}};
+  const key=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  const pub=new Uint8Array(await crypto.subtle.exportKey('spki',key.publicKey));
+  const pin='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',pub)),n=>n.toString(16).padStart(2,'0')).join('');
+  const env={DB:db,MEL_LORA_TRAINING_PROFILE:'mimo',MELITURGOS_USER:'owner',
+   MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_B64:Buffer.from(pub).toString('base64'),
+   MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:pin};
+  const opts={initialize:async()=>{}};
+  const receipt=buildMimoChatFeedback({conversationId:'c-1',requestId:'q-1',input:'Private original input',response:'Failed',uncertain:true});
+  await persistMimoFeedback(env,receipt,opts);
+  const queue=await readMimoFeedbackQueue(env,opts);
+  const evidence=queue.records[0].evidence_sha256;
+  const payload={schema:'mel.mimo-feedback-review/v1',owner:'owner',feedback_id:receipt.id,evidence_sha256:evidence,
+    scope:{proof_reviewed:true,synthetic_privacy_reviewed:true,license_reviewed:true,private_corpus_only:true},
+    lesson:{schema:'mel.mimo-synthetic-feedback-lesson/v1',feedback_id:receipt.id,source_sha:evidence,review_id:'review-1',
+      proof_sha256:'sha256:'+'1'.repeat(64),synthetic:true,domain:'operations',messages:[
+        {role:'system',content:'Synthetic exercise'}, {role:'user',content:'How to recover from an unverified result?'}, {role:'assistant',content:'Check exact evidence before reporting completion.'}]}};
+  async function sign(value=payload,signer=key.privateKey) {
+    const raw=canonical(value);
+    const sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},signer,new TextEncoder().encode(raw));
+    return {payload:raw,signature_b64:Buffer.from(sig).toString('base64')};
+  }
+  return {sqlite,env,opts,receipt,payload,sign};
+}
+test('real SQLite: valid pinned Teacher signature stages one synthetic lesson for private draft, never training',async t=>{
+  const f=await fixture(t);const e=await f.sign();
+  const result=await ingestMimoFeedbackReview(f.env,e,f.opts);
+  assert.equal(result.accepted,true);assert.equal(result.training_authorized,false);
+  assert.equal((await ingestMimoFeedbackReview(f.env,e,f.opts)).status,'MIMO_REVIEW_ALREADY_EXISTS');
+  const exported=await exportMimoFeedbackReviews(f.env,f.opts);
+  assert.equal(exported.count,1);assert.deepEqual(JSON.parse(exported.lessons_jsonl),f.payload.lesson);
+  assert.equal(exported.training_authorized,false);
+  assert.ok(!exported.lessons_jsonl.includes('Private original input'));
+  const saved=f.sqlite.prepare('SELECT * FROM mentor_lessons WHERE kind=?').get(MIMO_REVIEW_KIND);
+  assert.equal(JSON.parse(saved.evidence_json).validation.validated,false);
+});
+test('wrong/missing pinned key, forged signature, modified byte and cross-owner receipt are refused',async t=>{
+  const f=await fixture(t);const e=await f.sign();
+  for(const env of [{...f.env,MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:'sha256:'+'2'.repeat(64)},{...f.env,MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_B64:''},{...f.env,MELITURGOS_USER:'other'}])
+    assert.equal((await ingestMimoFeedbackReview(env,e,f.opts)).accepted,false);
+  const bogus=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(f.payload,bogus.privateKey),f.opts)).accepted,false);
+  assert.equal((await ingestMimoFeedbackReview(f.env,{...e,payload:e.payload.replace('Synthetic exercise','Altered exercise')},f.opts)).accepted,false);
+});
+test('signed but non-synthetic, secret-bearing, wrong incident evidence and incomplete scope refused',async t=>{
+  const f=await fixture(t);
+  for(const mutate of [p=>p.lesson.synthetic=false,p=>p.lesson.messages[2].content='token: private-token-value',
+    p=>p.evidence_sha256='sha256:'+'b'.repeat(64),p=>p.scope.proof_reviewed=false,
+    p=>p.lesson.source_sha='f'.repeat(40),p=>p.lesson.proof_sha256='unverified']){
+    const p=structuredClone(f.payload);mutate(p);
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(p),f.opts)).accepted,false);
+  }
+  assert.equal((await exportMimoFeedbackReviews(f.env,f.opts)).count,0);
+});
+test('export revalidates signature and exact original observation, never exports tampered rows',async t=>{
+  const f=await fixture(t);assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,true);
+  f.sqlite.prepare('UPDATE mentor_lessons SET evidence_json=? WHERE id=?').run('{}',f.receipt.id);
+  const r=await exportMimoFeedbackReviews(f.env,f.opts);
+  assert.equal(r.count,0);assert.equal(r.rejected,1);assert.equal(r.lessons_jsonl,'');
+});
+test('replay under preview or a rotated key cannot create or export trusted data',async t=>{
+  const f=await fixture(t);const e=await f.sign();
+  assert.equal((await ingestMimoFeedbackReview({...f.env,MEL_RUNTIME_ENV:'preview'},e,f.opts)).accepted,false);
+  assert.equal((await ingestMimoFeedbackReview(f.env,e,f.opts)).accepted,true);
+  assert.equal((await exportMimoFeedbackReviews({...f.env,MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:'sha256:'+'0'.repeat(64)},f.opts)).count,0);
+});

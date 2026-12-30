@@ -2449,6 +2449,14 @@ export async function handleNativeChat(request, env, options = {}) {
       ...(delivered ? { result: { prepared: true, delivered: false, confirmation: 'BROWSER_REQUIRED' } } : { error: 'IMAGE_NOT_DELIVERED' }),
     });
   }
+  let mimoCostReport = null;
+  if (!releaseSmoke && !approvalReplay && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+    try {
+      const { buildMimoCostReport } = await import('../learning/mimo-feedback-loop.js');
+      mimoCostReport = buildMimoCostReport(toolResults);
+      if (mimoCostReport) responseText += '\n\n' + mimoCostReport.text;
+    } catch { /* Cost reporting is advisory and does not change action authority. */ }
+  }
   const responseMedia=collectChatMedia(toolResults,new URL(request.url).origin);
   const responseGuarded = responseText !== qualityCandidateText;
   const qualityEventSaved = releaseSmoke ? false : await persistResponseQualityEvent(env, {
@@ -2507,6 +2515,7 @@ export async function handleNativeChat(request, env, options = {}) {
         uncertain: responseAdmitsUncertainty(evidenceAlignedResponseText),
         inferenceUnavailable: ai.inference_unavailable === true,
         negativeFeedback: Boolean(negativeFeedbackRecovery),
+        costRequiresOwner: Boolean(mimoCostReport),
         privateData: privateConnectedDataRequest(activeTaskText),
       });
       if (incident) mimoFeedback = await persistMimoFeedback(env, incident);
@@ -2603,6 +2612,7 @@ export async function handleNativeChat(request, env, options = {}) {
     } : null,
     archive_saved: archiveSaved,
     ...(mimoFeedback ? { mimo_learning_feedback: mimoFeedback } : {}),
+    ...(mimoCostReport ? { mimo_cost_report: mimoCostReport } : {}),
     release_smoke: releaseSmoke === true
   }, { headers: { 'cache-control': 'no-store' } });
 }

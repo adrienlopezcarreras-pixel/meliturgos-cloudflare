@@ -40,6 +40,7 @@ on:
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
       - 'tests/mimo-feedback-loop.test.mjs'
+      - 'tests/mimo-feedback-review.test.mjs'
       - 'tests/test_mimo_feedback_bundle.py'
       - 'scripts/build-mimo-feedback-bundle.py'
       - 'tests/test_mimo_local_artifacts.py'
@@ -111,6 +112,7 @@ on:
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
       - 'tests/mimo-feedback-loop.test.mjs'
+      - 'tests/mimo-feedback-review.test.mjs'
       - 'tests/test_mimo_feedback_bundle.py'
       - 'scripts/build-mimo-feedback-bundle.py'
       - 'tests/test_mimo_local_artifacts.py'
@@ -200,7 +202,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_qwen_gpu_evidence.py' -v
 
       - name: MiMo feedback queue and zero-cost cadence
-        run: node --test tests/mimo-feedback-loop.test.mjs
+        run: node --test tests/mimo-feedback-loop.test.mjs tests/mimo-feedback-review.test.mjs
 
       - name: MiMo synthetic feedback bundle independent signed review (offline)
         run: python -m unittest discover -s tests -p 'test_mimo_feedback_bundle.py' -v

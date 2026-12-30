@@ -64,6 +64,18 @@ export function buildMimoChatFeedback({ conversationId, requestId, input, respon
   });
 }
 
+// A monetary block gets its own report, never a global mission stop.
+// Do not confuse time/token budgets with actual financial requests.
+export function buildMimoCostReport(toolResults = []) {
+  const monetary = /(?:^|_)(?:PAID|PAYMENT|BILLING|MONETARY|MONEY|PRICE|FINANCIAL|PURCHASE)(?:_|$)/;
+  const rows = toolResults.filter(r=>r?.status==='FAILED' && monetary.test(code(r.error||r.code)||''));
+  if (!rows.length) return null;
+  const blocked = [...new Set(rows.map(r=>ref(r.capability)).filter(Boolean))].sort().slice(0,10);
+  return {status:'WAIT_OWNER_COST_REPORT',blocked_capabilities:blocked,estimated_amount:null,currency:null,
+    cost_verified:false,expense_authorized:false,other_tasks_blocked:false,
+    text:'Une action nécessitant potentiellement un paiement n’a pas été exécutée. Le coût exact reste à vérifier. Je peux préparer un devis et chercher une solution gratuite avant de te demander une autorisation distincte. Les autres actions autorisées restent indépendantes.'};
+}
+
 export function buildMimoGptAdviceFeedback({ conversationId, consultationId, answer, at } = {}) {
   const conversation = ref(conversationId), consultation = ref(consultationId);
   if (!conversation || !consultation || typeof answer !== 'string' || !answer.trim()) return null;
@@ -172,6 +184,7 @@ export async function readMimoFeedbackQueue(env, { limit = 50, initialize = null
         if (Number.isSafeInteger(d.source_ref?.attempt) && d.source_ref.attempt>=1 && d.source_ref.attempt<=4)
           pointers.attempt=d.source_ref.attempt;
         return [{ id:d.id, source:d.source, source_ref:pointers, state:d.state,
+          evidence_sha256:digest(row.evidence_json),
           reasons:(Array.isArray(d.reasons)?d.reasons:[]).map(code).filter(Boolean).slice(0,24),
           created_at:timestamp(row.created_at), private_data:d.private_data===true, training_authorized:false }];
       } catch { return []; }

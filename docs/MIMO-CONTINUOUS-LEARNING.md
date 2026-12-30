@@ -13,13 +13,20 @@ correction in #4426. It is not a production activation or a GPU scheduler.
 - Read queue: authenticated GET /api/learning/lora/mimo/feedback?limit=50.
   The original private archive is the evidence source, not this queue.
 - Learning cannot grant authority, remove STOP, authorize purchases, or make
-  an otherwise approved task fail. Cost-related incidents are classified
-  WAIT_OWNER_COST_REPORT: the existing authority system continues to own any
-  cost decision. This change does not add a new payment or consultation path.
+  an otherwise approved task fail. Monetary tool blocks produce a scoped cost report with an explicitly unknown
+  amount, no expense authority and no global stop; the existing authority system
+  continues to own any cost decision. No new payment or consultation path.
 
 ## Corpus and daily eligibility
 - Review each incident independently, using verified before/after evidence and
-  synthetic original examples only; no raw chats or logs.
+  synthetic original examples only; no raw chats or logs. Authenticated POST
+  /api/learning/lora/mimo/review accepts only exact evidence-bound P-256 Teacher
+  signatures pinned via MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_B64 and
+  MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256 (SHA-256 of DER SPKI). The canonical
+  JSON payload plus raw 64-byte ECDSA signature are recorded append-only.
+  Authenticated GET /api/learning/lora/mimo/reviewed re-verifies signature and
+  source, returns bounded private-draft JSONL for the offline packager. This
+  separate receipt does not authorize corpus transfer or training.
 - The historical index is a metadata-only inventory: 1,552 PRs and 30 issues,
   not a labeled or exhaustive training corpus.
 - build-mimo-feedback-bundle.py prepare pins the existing reviewed seed, eval,
@@ -38,7 +45,7 @@ correction in #4426. It is not a production activation or a GPU scheduler.
 
 ## Integration gates before autonomous training can be claimed
 1. Exact integrated candidate CI and runtime/authority smoke.
-2. Independent Teacher signer configured and review/approval ingestion tested.
+2. Independent Teacher signer configured and actual review/approval ingestion qualified (synthetic SQLite/WebCrypto tests pass).
 3. Private Kaggle version upload with exact scoped authorization and verified
    free quota, a dedicated idempotent scheduler and observed launch/stop.
 4. Qualified multi-step training and independent blind held-out comparison;

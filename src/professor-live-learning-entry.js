@@ -605,6 +605,36 @@ export default {
       const result = await readMimoFeedbackQueue(env, { limit: Number(url.searchParams.get('limit') || 50) });
       return json(result, result.status === 'MIMO_FEEDBACK_QUEUE' ? 200 : 503);
     }
+    if (url.pathname === '/api/learning/lora/mimo/review' && request.method === 'POST') {
+      const auth = requireAuth(request, env);
+      if (!auth.ok) return auth.response;
+      const { ingestMimoFeedbackReview } = await import('./learning/mimo-feedback-review.js');
+      try {
+        if (Number(request.headers.get('content-length') || 0) > 65536) return json({error:'MIMO_REVIEW_TOO_LARGE'},413);
+        const reader = request.body?.getReader();
+        if (!reader) return json({error:'MIMO_REVIEW_REQUIRED'},400);
+        let total=0; const decoder=new TextDecoder('utf-8',{fatal:true});let raw='';
+        try {
+          while (true) {
+            const {done,value}=await reader.read();
+            if(done) break;
+            total+=value.byteLength;
+            if(total>65536) { await reader.cancel(); return json({error:'MIMO_REVIEW_TOO_LARGE'},413); }
+            raw+=decoder.decode(value,{stream:true});
+          }
+          raw+=decoder.decode();
+        } finally { reader.releaseLock(); }
+        const result=await ingestMimoFeedbackReview(env,JSON.parse(raw));
+        return json(result,result.accepted?201:422);
+      } catch { return json({error:'MIMO_REVIEW_INVALID'},400); }
+    }
+    if (url.pathname === '/api/learning/lora/mimo/reviewed' && request.method === 'GET') {
+      const auth=requireAuth(request,env);
+      if (!auth.ok) return auth.response;
+      const { exportMimoFeedbackReviews } = await import('./learning/mimo-feedback-review.js');
+      const result=await exportMimoFeedbackReviews(env,{after:url.searchParams.get('after')||'',limit:Number(url.searchParams.get('limit')||50)});
+      return json(result,result.status==='MIMO_REVIEW_EXPORT_PRIVATE_DRAFT'?200:503);
+    }
     if (request.method === 'GET' && url.pathname === '/api/learning/lora/free-status') {
       return freeLoraStatusResponse(request, env);
     }
