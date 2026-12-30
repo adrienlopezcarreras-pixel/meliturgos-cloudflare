@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, linkSync } from 'node:fs';
+import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { issueApproval, consumeApproval, issueOwnerApproval, publicKeyFingerprint, publisherRotationFingerprint } from '../scripts/ci/windows-signing-approval.mjs';
+import { issueApproval, consumeApproval, issueOwnerApproval, publicKeyFingerprint, publisherRotationFingerprint, VIA_HOST_STAGE_SHA256, MAX_APPROVAL_TTL_MS } from '../scripts/ci/windows-signing-approval.mjs';
+import { consumeApprovalPersistent, revokeApproval, verifyLedger } from '../scripts/ci/windows-signing-ledger.mjs';
 
 const key = Buffer.alloc(32, 7);
 const base = { artifactSha256: 'a'.repeat(64), signerThumbprint: 'C'.repeat(40), sourceSha: 'b'.repeat(40), nonce: 'f'.repeat(32), now: 1_000_000 };
@@ -174,4 +175,141 @@ test('publisher rotation is scoped to the exact previous signer and host and can
   ]){const denied=run(args);assert.equal(denied.status,1,denied.stdout);assert.equal(existsSync(ledger),false);}
   const ok=run(rotationArgs);assert.equal(ok.status,0,ok.stderr);assert.match(ok.stdout.trim(),/^[0-9a-f]{64}$/);
   assert.match(run(rotationArgs).stderr,/SIGNING_APPROVAL_REPLAYED/);
+});
+
+// Inert test fixtures: only repository metadata, no executable. Every window
+// ended in 2000, every owner key is ephemeral, and the CLI can only reject them.
+const viaTime=Date.UTC(2000,0,1);
+const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+const viaManifest=readFileSync(new URL('../tools/via-one/evidence/via-host-6.0.13-stage.json',import.meta.url));
+const stage=JSON.parse(viaManifest);
+function viaFixture(){
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const pin=publicKeyFingerprint(publicKey);
+  const review={
+    schema:'via.one.host-only-review.v1',operation:'VIA_HOST_ONLY',via_version:'6.0.13',
+    stage_manifest_sha256:sha256(viaManifest),source_sha:stage.source_sha,host_sha256:stage.files[0].sha256,
+    signed_engine_sha256:stage.signed_engine_sha256,signer_thumbprint:stage.signer_thumbprint,
+    owner_public_key_sha256:pin,nonce:'0'.repeat(32),review_reference:'TEST-ONLY-EXPIRED',
+    independent_security_approved:true,source_provenance_approved:true,no_replay_approved:true,
+    release_approved:false,activation_approved:false,issued_at:new Date(viaTime).toISOString(),
+    expires_at:new Date(viaTime+60000).toISOString(),
+  };
+  const bind=text=>({viaHostReview:text,reviewApprovalSha256:sha256(text)});
+  const scope={operation:review.operation,artifactSha256:review.stage_manifest_sha256,
+    sourceSha:review.source_sha,signedEngineSha256:review.signed_engine_sha256,
+    signerThumbprint:review.signer_thumbprint,...bind(JSON.stringify(review))};
+  const issue=(overrides={})=>issueOwnerApproval({...scope,nonce:review.nonce,now:viaTime,ttlMs:30000,...overrides},privateKey);
+  const expected={...scope,ownerPublicKey:publicKey,ownerPublicKeySha256:pin,now:viaTime+1};
+  return {review,bind,issue,expected};
+}
+
+test('VIA host scope covers one exact review manifest with all 33 resources',()=>{
+  assert.equal(sha256(viaManifest),VIA_HOST_STAGE_SHA256);
+  assert.equal(stage.operation,'VIA_HOST_ONLY');
+  assert.equal(stage.files.length,1);
+  assert.equal(stage.files[0].name,'VIA-6.0.13-signed-engine-unsigned-host.exe');
+  assert.equal(stage.resources.length,33);
+  assert.equal(new Set(stage.resources.map(r=>r.resource)).size,33);
+  assert.equal(stage.resources.find(r=>r.resource==='via.MEL-Computer-Companion.ps1').sha256,stage.signed_engine_sha256);
+  const {issue,expected}=viaFixture();
+  for(const field of ['artifactSha256','signedEngineSha256','sourceSha','signerThumbprint']){
+    const omitted=field==='signedEngineSha256'?/VIA_SCOPE_INVALID/:/OWNER_SHAPE_INVALID/;
+    assert.throws(()=>issue({[field]:undefined}),omitted);
+    assert.throws(()=>issue({[field]:'0'.repeat(expected[field].length)}),/VIA_SCOPE_INVALID/);
+  }
+  assert.throws(()=>issue({reviewApprovalSha256:undefined}),/OWNER_OPERATION_INVALID/);
+  assert.throws(()=>issue({viaHostReview:undefined}),/VIA_REVIEW_HASH/);
+  assert.throws(()=>issue({nonce:'f'.repeat(32)}),/VIA_REVIEW_INVALID/);
+  assert.throws(()=>issue({ttlMs:MAX_APPROVAL_TTL_MS+1}),/TTL_INVALID/);
+});
+
+test('VIA independent review must match its exact bytes, scope, decision and time even after recomputing the hash',()=>{
+  const {review,bind,issue,expected}=viaFixture();
+  const text=expected.viaHostReview;
+  assert.throws(()=>issue({viaHostReview:text+' '}),/VIA_REVIEW_HASH/);
+  for(const raw of [text+' ','{',text.replace('{','{"operation":"ENGINE_ONLY",')])
+    assert.throws(()=>issue(bind(raw)),/VIA_REVIEW_INVALID/);
+  for(const field of Object.keys(review)){
+    const value=review[field];
+    const changed=typeof value==='boolean'?!value:field==='review_reference'?'invalid reference':'x';
+    for(const mutation of [undefined,changed]){
+      const raw=JSON.stringify({...review,[field]:mutation});
+      assert.throws(()=>issue(bind(raw)),/VIA_REVIEW_(INVALID|TIME)/,field);
+    }
+  }
+  assert.throws(()=>issue(bind(JSON.stringify({...review,extra:true}))),/VIA_REVIEW_INVALID/);
+  assert.throws(()=>issue({now:viaTime-1}),/VIA_REVIEW_TIME/);
+  assert.throws(()=>issue({ttlMs:60001}),/VIA_REVIEW_TIME/);
+});
+
+test('VIA owner token cannot authorize a different operation, key, review or time window',()=>{
+  const {issue,expected}=viaFixture(),approval=issue(),consumed=new Set();
+  const consume=overrides=>consumeApproval(approval,{...expected,consumed,...overrides});
+  for(const operation of ['ENGINE_ONLY','PRESERVE_SIGNED_ENGINE','VIA_INITIAL_ENGINE','ROTATE_ENGINE_ONLY']){
+    assert.throws(()=>issue({operation}),/OWNER_OPERATION_INVALID/);
+    assert.throws(()=>consume({operation}),/OWNER_OPERATION_MISMATCH/);
+  }
+  assert.throws(()=>consume({ownerPublicKeySha256:'0'.repeat(64)}),/OWNER_PIN_MISMATCH/);
+  assert.throws(()=>consume({viaHostReview:undefined}),/VIA_REVIEW_HASH/);
+  assert.throws(()=>consume({reviewApprovalSha256:'0'.repeat(64)}),/OWNER_OPERATION_MISMATCH/);
+  assert.throws(()=>consume({viaHostReview:expected.viaHostReview+' '}),/VIA_REVIEW_HASH/);
+  assert.throws(()=>consume({now:viaTime-1}),/APPROVAL_EXPIRED/);
+  assert.throws(()=>consume({now:viaTime+30000}),/APPROVAL_EXPIRED/);
+  assert.equal(consumed.size,0);
+  consume({now:viaTime+29999});
+  assert.throws(()=>consume({}),/APPROVAL_REPLAYED/);
+});
+
+test('VIA ledger respects revocation and prevents a second owner token from reusing one review',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'via-ledger-test-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const {issue,expected}=viaFixture(),approval=issue();
+  const ledgerDir=join(dir,'used'),revoked=join(dir,'revoked');
+  const consume=(token,options={})=>consumeApprovalPersistent(token,{...expected,ledgerDir,...options});
+  assert.throws(()=>consume(approval,{viaHostReview:undefined}),/VIA_REVIEW_HASH/);
+  assert.equal(existsSync(ledgerDir),false);
+  revokeApproval(approval.nonce,{ledgerDir:revoked,now:viaTime});
+  assert.throws(()=>consume(approval,{ledgerDir:revoked}),/APPROVAL_REVOKED/);
+  assert.deepEqual(verifyLedger(revoked),{consumed:0,revoked:1,corrupt:[],interrupted:[]});
+  consume(approval);
+  assert.throws(()=>consume(issue({ttlMs:15000})),/APPROVAL_REPLAYED/);
+  assert.deepEqual(verifyLedger(ledgerDir),{consumed:1,revoked:0,corrupt:[],interrupted:[]});
+});
+
+test('VIA CLI refuses missing, mixed, aliased or altered review inputs before reserving a decision',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'via-gate-test-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const {issue,expected:e}=viaFixture();
+  const ledger=join(dir,'ledger'),review=join(dir,'review.json'),key=join(dir,'test.pem'),token=join(dir,'expired.json');
+  writeFileSync(key,e.ownerPublicKey.export({format:'pem',type:'spki'}));
+  writeFileSync(token,JSON.stringify(issue()));
+  const gate=fileURLToPath(new URL('../scripts/ci/windows-signing-gate.mjs',import.meta.url));
+  const args={'--approval':token,'--key-file':key,'--ledger-dir':ledger,'--artifact-sha256':e.artifactSha256,
+    '--source-sha':e.sourceSha,'--thumbprint':e.signerThumbprint,'--owner-public-key-sha256':e.ownerPublicKeySha256,
+    '--operation':e.operation,'--signed-engine-sha256':e.signedEngineSha256,
+    '--review-approval-sha256':e.reviewApprovalSha256,'--via-host-review':review};
+  const deny=(overrides,reason)=>{
+    const argv=Object.entries({...args,...overrides}).filter(([,v])=>v!==undefined).flat();
+    const result=spawnSync(process.execPath,[gate,...argv],{encoding:'utf8',timeout:10000});
+    assert.equal(result.status,1);
+    assert.equal(result.stdout.length,0);
+    assert.equal(result.stderr.trim(),reason);
+    assert.equal(existsSync(ledger),false);
+  };
+  deny({'--via-host-review':undefined},'SIGNING_GATE_ARGS_INVALID');
+  deny({'--operation':'VIA_INITIAL_ENGINE'},'SIGNING_GATE_ARGS_INVALID');
+  deny({},'SIGNING_GATE_VIA_REVIEW_INVALID');
+  writeFileSync(review,'x'.repeat(4097));
+  deny({},'SIGNING_GATE_VIA_REVIEW_INVALID');
+  writeFileSync(review,e.viaHostReview+' ');
+  deny({},'SIGNING_APPROVAL_VIA_REVIEW_HASH');
+  writeFileSync(review,e.viaHostReview);
+  const alias=join(dir,'alias');
+  linkSync(review,alias);
+  deny({},'SIGNING_GATE_VIA_REVIEW_INVALID');
+  rmSync(alias);
+  deny({'--signed-engine-sha256':undefined},'SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH');
+  deny({'--review-approval-sha256':undefined},'SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH');
+  deny({},'SIGNING_APPROVAL_EXPIRED');
 });
