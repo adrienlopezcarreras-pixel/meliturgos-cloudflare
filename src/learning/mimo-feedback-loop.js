@@ -12,7 +12,13 @@ const digest = value => 'sha256:' + sha256Hex(String(value ?? ''));
 const ref = value => typeof value === 'string' && SAFE_ID.test(value) ? value : null;
 const code = value => typeof value === 'string' && CODE.test(value) ? value : null;
 const json = value => JSON.stringify(value);
-const costCode = value => /(?:^|_)(?:PAID|COST|PAYMENT|BILLING|BUDGET)(?:_|$)/.test(value);
+// Bare budget codes also describe time, tokens, neurons and retry limits.
+// Classify only explicit monetary signals, including a missing zero-cost proof.
+const costCode = value => /(?:^|_)(?:PAID|COST|PAYMENT|BILLING|MONETARY|MONEY|PRICE|PRICING|FINANCIAL|PURCHASE|EURO_BUDGET)(?:_|$)/.test(value || '');
+const toolCode = row => {
+  const error = code(row?.error), reason = code(row?.code);
+  return costCode(reason) && !costCode(error) ? reason : error || reason;
+};
 const STOP = /(?:^|_)(?:STOPPED|REVOKED|PAUSED|EXPIRED)(?:_|$)/;
 const timestamp = value => Number.isSafeInteger(value) && value > 0 ? value : Date.now();
 
@@ -40,7 +46,7 @@ export function buildMimoChatFeedback({ conversationId, requestId, input, respon
   costRequiresOwner = false, at } = {}) {
   const conversation = ref(conversationId);
   if (!conversation || typeof input !== 'string' || !input.trim()) return null;
-  const toolCodes = failedTools.map(row => code(row?.error || row?.code)).filter(Boolean);
+  const toolCodes = failedTools.map(toolCode).filter(Boolean);
   const issueCodes = (Array.isArray(quality?.issues) ? quality.issues : [])
     .map(row => code(row?.code)).filter(Boolean);
   const advice = [...new Set(consultations.map(row => ref(row?.id)).filter(Boolean))].sort().slice(0, 10);
@@ -54,7 +60,8 @@ export function buildMimoChatFeedback({ conversationId, requestId, input, respon
     ...(costRequiresOwner ? ['OWNER_COST_DECISION_REQUIRED'] : []),
   ])].sort().slice(0, 24);
   if (!reasons.length) return null;
-  const cost = costRequiresOwner || reasons.some(costCode);
+  // The bounded display list can omit the monetary code after sorting.
+  const cost = costRequiresOwner || toolCodes.some(costCode) || (quality?.ok === false && issueCodes.some(costCode));
   return incident({
     source: 'CHAT', source_ref: { conversation_id: conversation, request_id: ref(requestId) },
     reasons, fingerprints: { input_sha256: digest(input), response_sha256: digest(response) },
@@ -67,8 +74,7 @@ export function buildMimoChatFeedback({ conversationId, requestId, input, respon
 // A monetary block gets its own report, never a global mission stop.
 // Do not confuse time/token budgets with actual financial requests.
 export function buildMimoCostReport(toolResults = []) {
-  const monetary = /(?:^|_)(?:PAID|PAYMENT|BILLING|MONETARY|MONEY|PRICE|FINANCIAL|PURCHASE)(?:_|$)/;
-  const rows = toolResults.filter(r=>r?.status==='FAILED' && monetary.test(code(r.error||r.code)||''));
+  const rows = toolResults.filter(r=>r?.status==='FAILED' && costCode(toolCode(r)));
   if (!rows.length) return null;
   const blocked = [...new Set(rows.map(r=>ref(r.capability)).filter(Boolean))].sort().slice(0,10);
   return {status:'WAIT_OWNER_COST_REPORT',blocked_capabilities:blocked,estimated_amount:null,currency:null,
