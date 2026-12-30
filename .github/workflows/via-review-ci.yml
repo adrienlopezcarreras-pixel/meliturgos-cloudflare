@@ -1,0 +1,53 @@
+name: VIA review under STOP
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/via-review-ci.yml'
+      - 'tools/via-one/via-review*.mjs'
+      - 'tools/via-one/Test-ViaReviewPrerequisites.ps1'
+      - 'tests/via-review.test.mjs'
+permissions:
+  contents: read
+
+jobs:
+  review:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Review protocol and unchanged signing contracts
+        run: |
+          git rev-parse HEAD
+          node --test --test-reporter=tap tests/via-review.test.mjs tests/windows-signing-approval.test.mjs tests/windows-signing-signer-contract.test.mjs
+      - name: Observe Windows policy names and check public module bytes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = (Resolve-Path 'tools/via-one/Test-ViaReviewPrerequisites.ps1').Path
+          $module = Join-Path $env:RUNNER_TEMP 'review-public.mjs'
+          node -e "require('fs').writeFileSync(process.argv[1], require('child_process').execFileSync('git',['show','HEAD:scripts/ci/windows-signing-approval.mjs']),{flag:'wx'})" "$module"
+          if ($LASTEXITCODE -ne 0) { throw 'PUBLIC_BYTES_UNAVAILABLE' }
+          foreach ($shell in 'powershell.exe','pwsh.exe') {
+            $r = & $shell -NoProfile -NonInteractive -File $probe -ApprovalModulePath $module | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $r.scope -ne 'OBSERVATION_ONLY' -or
+                $r.policy64.state -ne 'ABSENT' -or $r.approval_module -ne 'HASH_MATCH' -or
+                $r.engine -ne 'NOT_CHECKED') { throw 'OBSERVATION_FAILED' }
+            $bad = & $shell -NoProfile -NonInteractive -File $probe -EnginePath $probe | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 2 -or $bad.engine -ne 'HASH_MISMATCH') { throw 'MISMATCH_NOT_REJECTED' }
+            $rel = & $shell -NoProfile -NonInteractive -File $probe -EnginePath '.\untrusted.ps1' | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 2 -or $rel.engine -ne 'INVALID_PATH') { throw 'RELATIVE_PATH_NOT_REJECTED' }
+            Write-Output "$shell OBSERVATION_ONLY OK - module, absence, mismatch, relative path"
+          }
+          Write-Output 'All expected outcomes checked'
+          exit 0
