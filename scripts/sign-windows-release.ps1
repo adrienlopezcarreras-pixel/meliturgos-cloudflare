@@ -30,11 +30,14 @@ Set-StrictMode -Version Latest
 
 # Never accept a generic executable, an alternative signer, or a mixed mode.
 # This stage is the immutable VIA ONE 6.0.13 review inventory from run 52820016418.
+# Assert-ViaHostPolicy and the signing gate below still require these inputs.
+# Reject incomplete host requests before reading the stage or accessing the key.
 if ($ViaHostOnly) {
   if (-not $UseCurrentUserCertificate -or $EngineOnly -or $PreserveSignedEngine -or
       $ViaInitialPackageEngine -or $RotatePublisher -or $PreviousSignerThumbprint -or
       $ExpectedPreviousHostSha256 -or $PfxBase64 -or $PfxPassword -or $ViaSignedReviewHost -or $InstalledExe -or
-      -not $ViaHostEngineFile) {
+      -not $ViaHostEngineFile -or -not $ViaIndependentApproval -or
+      $ExpectedViaApprovalSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
     throw 'WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'
   }
   if ($ExpectedStageProofSha256 -cne '3a94c3ca00499bece9e945bcdcd40a1f1dcaafe7cdb1df861b9473963c7c06a7') {
