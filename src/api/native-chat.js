@@ -2449,6 +2449,14 @@ export async function handleNativeChat(request, env, options = {}) {
       ...(delivered ? { result: { prepared: true, delivered: false, confirmation: 'BROWSER_REQUIRED' } } : { error: 'IMAGE_NOT_DELIVERED' }),
     });
   }
+  let mimoCostReport = null;
+  if (!releaseSmoke && !approvalReplay && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+    try {
+      const { buildMimoCostReport } = await import('../learning/mimo-feedback-loop.js');
+      mimoCostReport = buildMimoCostReport(toolResults);
+      if (mimoCostReport) responseText += '\n\n' + mimoCostReport.text;
+    } catch { /* Cost reporting is advisory and does not change action authority. */ }
+  }
   const responseMedia=collectChatMedia(toolResults,new URL(request.url).origin);
   const responseGuarded = responseText !== qualityCandidateText;
   const qualityEventSaved = releaseSmoke ? false : await persistResponseQualityEvent(env, {
@@ -2492,10 +2500,40 @@ export async function handleNativeChat(request, env, options = {}) {
     } catch { archiveSaved = false; }
   }
 
+  // MiMo learning capture is opt-in via the MiMo profile, metadata-only,
+  // and never an admission gate for a normal response or an external action.
+  let mimoFeedback = null;
+  if (archiveSaved && !approvalReplay && !releaseSmoke && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+    try {
+      const { buildMimoChatFeedback, persistMimoFeedback } = await import('../learning/mimo-feedback-loop.js');
+      const incident = buildMimoChatFeedback({
+        conversationId,
+        requestId: String(body.client_message_id ?? body.message_id ?? body.request_id ?? ''),
+        input: activeTaskText, response: responseText, quality: effectiveQualityAssessment,
+        failedTools: toolResults.filter(row => row?.status === 'FAILED'),
+        consultations: toolResults.filter(row => row?.capability === 'chatgpt.consult.request' && row?.status === 'SUCCEEDED').map(row => row.result),
+        uncertain: responseAdmitsUncertainty(evidenceAlignedResponseText),
+        inferenceUnavailable: ai.inference_unavailable === true,
+        negativeFeedback: Boolean(negativeFeedbackRecovery),
+        costRequiresOwner: Boolean(mimoCostReport),
+        privateData: privateConnectedDataRequest(activeTaskText),
+      });
+      if (incident) mimoFeedback = await persistMimoFeedback(env, incident);
+    } catch { mimoFeedback = { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', recorded: false }; }
+  }
   if (archiveSaved && !approvalReplay && env.MELITURGOS_USER) {
     try {
       const advice = await createChatGPTConsultationService({db:env.DB,owner:String(env.MELITURGOS_USER)}).archiveAnswered({conversationId});
       responseText += advice.map(item => '\n\n'+item.text).join('');
+      if (!releaseSmoke && env.MEL_LORA_TRAINING_PROFILE === 'mimo' && advice.length) {
+        try {
+          const { buildMimoGptAdviceFeedback, persistMimoFeedback } = await import('../learning/mimo-feedback-loop.js');
+          for (const item of advice) {
+            const receipt = buildMimoGptAdviceFeedback({ conversationId, consultationId: item.id, answer: item.text });
+            await persistMimoFeedback(env, receipt);
+          }
+        } catch { /* advisory delivery remains independent of learning capture */ }
+      }
     } catch {}
   }
   return chatResult({
@@ -2573,6 +2611,9 @@ export async function handleNativeChat(request, env, options = {}) {
       teacher_request_id: developmentQueued.teacher?.request_id || null,
     } : null,
     archive_saved: archiveSaved,
+    ...(mimoFeedback ? { mimo_learning_feedback: mimoFeedback } : {}),
+    ...(mimoCostReport ? { mimo_cost_report: mimoCostReport } : {}),
     release_smoke: releaseSmoke === true
   }, { headers: { 'cache-control': 'no-store' } });
 }
+
