@@ -99,3 +99,20 @@ test('a code receipt does not prove a mapped objective; runtime evidence still h
  };
  assert.equal(assessRoadmapResponse(body,sha).code,'ROADMAP_PRODUCTION_RECEIPT_SOURCE_MISMATCH');
 });
+
+test('GEN2-22 requires the voice diagnostic, transcription and synthesis together',()=>{
+ const body=response();
+ const proofs=['media.local-voice-roundtrip.verify','media.audio.transcribe','media.audio.synthesize']
+   .map(id=>({kind:'capability',id,ok:1}));
+ const voice={truth:'VERIFIED_LIVE',last_proof_at:new Date().toISOString(),proofs:[]};
+ body.truth.items['GEN2-22']=voice;
+ for(const partial of [[proofs[0]],proofs.slice(1),[proofs[0],proofs[2]],proofs.slice(0,2),
+     [proofs[0],proofs[1],proofs[1]],[...proofs,{kind:'capability',id:'unrelated',ok:1}]]){
+   voice.proofs=partial;
+   assert.equal(assessRoadmapResponse(body,sha).code,'ROADMAP_PRODUCTION_RECEIPT_SOURCE_MISMATCH');
+ }
+ voice.proofs=[...proofs].reverse();
+ assert.equal(assessRoadmapResponse(body,sha).ok,true);
+ voice.proofs[0]={...voice.proofs[0],ok:0};
+ assert.equal(assessRoadmapResponse(body,sha).code,'ROADMAP_PRODUCTION_VERIFIED_WITHOUT_RECEIPT');
+});

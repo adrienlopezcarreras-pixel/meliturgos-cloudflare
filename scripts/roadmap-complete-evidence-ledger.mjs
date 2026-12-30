@@ -12,7 +12,8 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
     seen.add(item.id);
     const mapped = Object.hasOwn(sources, item.id);
     const source = mapped ? sources[item.id] : null;
-    const hasRuntimeMapping = Boolean(source && ((source.capabilities?.length || 0) + (source.computerActions?.length || 0)) > 0);
+    const capabilities = [...(source?.capabilities || []), ...(source?.requiredCapabilities || [])];
+    const hasRuntimeMapping = capabilities.length > 0 || (source?.computerActions?.length || 0) > 0;
     const runtime = runtimeAvailable ? runtimeTruth.items?.[item.id] : null;
     if (runtimeAvailable && !runtime) throw new Error('ROADMAP_RUNTIME_ITEM_MISSING: '+item.id);
     if (runtime?.truth === 'VERIFIED_LIVE') {
@@ -33,7 +34,7 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
           throw new Error('ROADMAP_DELIVERY_RECEIPT_INVALID: '+item.id);
         }
       } else {
-        const expected = [...(source?.capabilities || []).map(id => 'capability:'+id),
+        const expected = [...capabilities.map(id => 'capability:'+id),
           ...(source?.computerActions || []).map(id => 'computer:'+id)];
         const observed = proofs.map(p => p.kind+':'+p.id);
         if (!expected.length || observed.length !== expected.length ||
@@ -49,7 +50,7 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
       declared_status: item.status,
       priority: item.priority,
       source_mapping: hasRuntimeMapping ? 'MAPPED_NOT_CERTIFIED' : 'NO_SOURCE',
-      required_runtime_capabilities: [...(source?.capabilities || [])],
+      required_runtime_capabilities: capabilities,
       required_computer_actions: [...(source?.computerActions || [])],
       production_verification: runtime?.truth || 'NOT_EVALUATED',
       production_receipt: runtime?.truth === 'VERIFIED_LIVE' ? { last_proof_at:runtime.last_proof_at || null, proofs:runtime.proofs || [] } : null,

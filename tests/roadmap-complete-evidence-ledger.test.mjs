@@ -87,3 +87,20 @@ test('MAX receipt requires exact CI run, full SHA and job identifier',()=>{
  const mapped=[{id:'x',title:'X',status:'DONE_VERIFIED',priority:'P1'}];
  assert.throws(()=>createCompleteEvidenceLedger(mapped,{x:{capabilities:['code.read']}},wrap({kind:'max-delivery',id:'full-candidate-ci#42',ok:1,candidate_sha:'f'.repeat(40),job_id:'job'})),/ROADMAP_RECEIPT_SOURCE_MISMATCH/);
 });
+
+test('GEN2-22 lists and checks both original capabilities alongside its diagnostic',()=>{
+  const items=flattenRoadmap().filter(row=>row.id==='GEN2-22');
+  const capabilities=['media.local-voice-roundtrip.verify','media.audio.transcribe','media.audio.synthesize'];
+  const build=proofs=>createCompleteEvidenceLedger(items,ROADMAP_PROOF_SOURCES,{
+    available:true,total:1,items:{'GEN2-22':{truth:'VERIFIED_LIVE',last_proof_at:new Date().toISOString(),proofs}},
+  });
+  const proofs=capabilities.map(id=>({kind:'capability',id,ok:1}));
+  assert.throws(()=>build(proofs.slice(0,1)),/ROADMAP_RECEIPT_SOURCE_MISMATCH/);
+  for(const proof of proofs){
+    assert.throws(()=>build(proofs.filter(p=>p!==proof)),/ROADMAP_RECEIPT_SOURCE_MISMATCH/);
+  }
+  assert.throws(()=>build([proofs[0],proofs[1],proofs[1]]),/ROADMAP_RECEIPT_SOURCE_MISMATCH/);
+  const result=build([...proofs].reverse());
+  assert.deepEqual(result.items[0].required_runtime_capabilities,capabilities);
+  assert.equal(result.summary.verified_live,1);
+});

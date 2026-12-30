@@ -42,7 +42,8 @@ export function assessRoadmapResponse(body,expectedSha,{now=Date.now()}={}) {
           return {ok:false,code:'ROADMAP_PRODUCTION_RECEIPT_SOURCE_MISMATCH'};
       }else{
         const expected=ROADMAP_PROOF_SOURCES[id];
-        const expectedPairs=[...(expected?.capabilities||[]).map(key=>'capability:'+key),
+        const capabilities=[...(expected?.capabilities||[]),...(expected?.requiredCapabilities||[])];
+        const expectedPairs=[...capabilities.map(key=>'capability:'+key),
           ...(expected?.computerActions||[]).map(key=>'computer:'+key)];
         const observedPairs=result.proofs.map(p=>p.kind+':'+p.id);
         if(!expectedPairs.length || new Set(observedPairs).size!==observedPairs.length ||
