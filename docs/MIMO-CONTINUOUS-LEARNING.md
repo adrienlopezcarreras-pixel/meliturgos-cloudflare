@@ -99,6 +99,11 @@ MEL requests and the Teacher queue available.
    on an uncertain acknowledgement. COMPLETE records a provider observation
    only. Independently check the training artifacts, holdout, runtime and
    cost before considering a separate promotion or activation.
+   Retain the numeric kernel ID and version from the push receipt. Poll
+   that version and check the metadata of the private kernel before
+   recording a terminal state. These two reads are separate. Missing or
+   conflicting evidence keeps the reservation locked for reconciliation.
+   Never push again to resolve an ambiguous acknowledgement.
 
 ## Integration gates
 

@@ -136,6 +136,14 @@ class _SDK:
                 raise ProviderError("MIMO_KAGGLE_KERNEL_LOOKUP_UNCERTAIN") from None
         raise ProviderError("MIMO_KAGGLE_KERNEL_EXISTS")
 
+    def kernel_metadata(self, kernel_id, version):
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+        request = ApiGetKernelRequest()
+        request.user_name, request.kernel_slug = kernel_id.split("/")
+        request.version_label = f"v{version}"
+        with self.api.build_kaggle_client() as client:
+            return client.kernels.kernels_api_client.get_kernel(request).metadata
+
 
 def _remote(sdk, slug, version):
     _check(sdk.owner == slug.split("/")[0], "ACCOUNT_MISMATCH")
@@ -178,25 +186,35 @@ def _metadata(folder, expected_id, slug, approval):
            and all(meta[k] is True for k in ("is_private", "enable_gpu", "enable_internet")), "KERNEL_METADATA")
 
 
+def _positive_id(obj, snake, camel):
+    value = getattr(obj, snake, getattr(obj, camel, None))
+    alias = getattr(obj, camel, value)
+    _check(type(value) is int and value > 0 and type(alias) is int and alias == value, "KERNEL_IDENTITY")
+    return value
+
+
 def _result(result, expected_id):
     _check(result is not None and not result.error, "PUSH_ERROR")
     for field in ("invalidTags", "invalidDatasetSources", "invalidCompetitionSources",
                   "invalidKernelSources", "invalidModelSources", "invalid_tags", "invalid_dataset_sources",
                   "invalid_competition_sources", "invalid_kernel_sources", "invalid_model_sources"):
         _check(not getattr(result, field, None), "PUSH_INVALID_SOURCES")
-    version = getattr(result, "versionNumber", getattr(result, "version_number", None))
-    _check(type(version) is int and version == 1 and result.ref == expected_id
+    version = _positive_id(result, "version_number", "versionNumber")
+    numeric_id = _positive_id(result, "kernel_id", "kernelId")
+    _check(version == 1 and result.ref == expected_id
            and result.url in ("https://www.kaggle.com/code/" + expected_id,
                               "https://www.kaggle.com/" + expected_id), "PUSH_RECEIPT")
-    return {"kernel_id": expected_id, "version": version}
+    return expected_id, version, numeric_id
 
 
 class KaggleProvider:
     def __init__(self):
         self._ready = None
+        self._submitted = None
 
     def preflight(self, receipt):
         self._ready = None
+        self._submitted = None
         try:
             slug, version = _identity(receipt)
             sdk = _SDK()
@@ -224,7 +242,8 @@ class KaggleProvider:
             # Kaggle's save API has no atomic create-only parameter. Never
             # retry this call or infer non-execution from a timeout.
             result = sdk.api.kernels_push(str(folder), timeout="3600", acc="NvidiaTeslaT4")
-            return _result(result, expected_id)
+            self._submitted = _result(result, expected_id)
+            return {"kernel_id": expected_id, "version": self._submitted[1]}
         except ProviderError:
             raise
         except (Exception, SystemExit):
@@ -232,16 +251,34 @@ class KaggleProvider:
 
     def status(self, kernel_id):
         try:
-            if not isinstance(kernel_id, str) or not SLUG.fullmatch(kernel_id):
+            if (not isinstance(kernel_id, str) or not SLUG.fullmatch(kernel_id)
+                    or not self._submitted or kernel_id != self._submitted[0]):
                 return "UNKNOWN"
+            _, version, numeric_id = self._submitted
             sdk = _SDK()
             if sdk.owner != kernel_id.split("/")[0]:
                 return "UNKNOWN"
-            state = sdk.api.kernels_status(kernel_id).status
+            # CLI 2.2.6 translates /1 to version_label=v1. Never poll latest.
+            response = sdk.api.kernels_status(f"{kernel_id}/{version}")
+            state = response.status
             name = getattr(state, "name", state)
             if isinstance(name, str):
                 name = name.upper().removeprefix("KERNELWORKERSTATUS.").removeprefix("KERNEL_WORKER_STATUS_")
                 if name in {"COMPLETE", "ERROR", "CANCELLED"}:
+                    # The SDK's status normally contains only status and failure_message.
+                    # Reject any conflicting hints and require independent metadata.
+                    if hasattr(response, "ref") and response.ref != kernel_id:
+                        return "UNKNOWN"
+                    for snake, camel, expected in (("kernel_id", "kernelId", numeric_id),
+                                                   ("version_number", "versionNumber", version)):
+                        if ((hasattr(response, snake) or hasattr(response, camel))
+                                and _positive_id(response, snake, camel) != expected):
+                            return "UNKNOWN"
+                    meta = sdk.kernel_metadata(kernel_id, version)
+                    if (meta.ref != kernel_id or meta.is_private is not True
+                            or type(meta.id) is not int or meta.id != numeric_id
+                            or _positive_id(meta, "current_version_number", "currentVersionNumber") != version):
+                        return "UNKNOWN"
                     return name
                 if name in {"PENDING", "QUEUED", "RUNNING", "STARTING", "INITIALIZING", "CANCEL_REQUESTED"}:
                     return "ACTIVE"

@@ -38,10 +38,15 @@ async function reviewerKey(env) {
     return await crypto.subtle.importKey('spki',raw,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
   } catch { return null; }
 }
-function lessonValid(lesson, feedbackId, evidenceSha, commitSha) {
+function lessonValid(lesson, feedbackId, evidenceSha, evidence) {
+  // Match the offline reviewer's source selection on both ingest and export.
+  const correction=evidence.source==='MAX3_CORRECTION_CANDIDATE';
+  const expected=correction ? evidence.source_ref?.commit_sha : evidenceSha;
+  if (correction && (typeof expected!=='string' || !GIT.test(expected))) return false;
+  if (!correction && !['CHAT','GPT_ADVICE','MAX3'].includes(evidence.source)) return false;
   return keys(lesson,'schema,feedback_id,source_sha,review_id,proof_sha256,synthetic,domain,messages')
     && lesson.schema==='mel.mimo-synthetic-feedback-lesson/v1' && lesson.feedback_id===feedbackId
-    && (lesson.source_sha===evidenceSha || (GIT.test(commitSha||'') && lesson.source_sha===commitSha))
+    && lesson.source_sha===expected
     && ID.test(lesson.review_id||'') && SHA.test(lesson.proof_sha256||'') && lesson.synthetic===true
     && ID.test(lesson.domain||'') && Array.isArray(lesson.messages) && lesson.messages.length===3
     && lesson.messages.every((m,i)=>keys(m,'role,content') && m.role===['system','user','assistant'][i] && textOk(m.content));
@@ -59,7 +64,7 @@ async function verifyEnvelope(env,envelope,source,publicKey) {
     if (evidence.id!==source.id || evidence.schema!=='mel.mimo-feedback/v1' || evidence.validation?.validated!==false
       || evidence.training_authorized!==false || !keys(payload.scope,'proof_reviewed,synthetic_privacy_reviewed,license_reviewed,private_corpus_only')
       || Object.values(payload.scope).some(v=>v!==true)
-      || !lessonValid(payload.lesson,source.id,payload.evidence_sha256,evidence.source_ref?.commit_sha)) return null;
+      || !lessonValid(payload.lesson,source.id,payload.evidence_sha256,evidence)) return null;
     const sig=decode(envelope.signature_b64,128);
     if(sig.length!==64 || !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicKey,sig,bytes(envelope.payload))) return null;
     return payload;

@@ -50,9 +50,11 @@ class TestProvider(unittest.TestCase):
         self.quota = NS(gpu_quota=self.gpu, quota_refresh_time=datetime.now(timezone.utc) + timedelta(days=1))
         self.api.quota_view.return_value = self.quota
         self.api.kernels_push.return_value = NS(ref=KERNEL, url="https://www.kaggle.com/code/" + KERNEL,
-                                               versionNumber=1, error="", invalidDatasetSources=[])
+                                               kernel_id=417, versionNumber=1, error="", invalidDatasetSources=[])
         self.sdk = NS(owner="owner", api=self.api, dataset=Mock(return_value=(True,2)),
-                      archive=Mock(return_value=archive()), require_absent=Mock())
+                      archive=Mock(return_value=archive()), require_absent=Mock(),
+                      kernel_metadata=Mock(return_value=NS(id=417, ref=KERNEL,
+                                                          current_version_number=1, is_private=True)))
         self.factory = patch.object(P, "_SDK", return_value=self.sdk)
         self.factory.start()
         self.addCleanup(self.factory.stop)
@@ -145,6 +147,8 @@ class TestProvider(unittest.TestCase):
     def test_bad_reply_or_uncertain_transport_is_never_retried(self):
         good = vars(self.api.kernels_push.return_value)
         for change in ({"ref":"owner/other"},{"versionNumber":2},{"versionNumber":True},
+                       {"kernel_id":None},{"kernel_id":0},{"kernel_id":-1},{"kernel_id":True},
+                       {"kernel_id":"417"},{"kernelId":418},{"version_number":2},
                        {"url":"https://other.invalid/"+KERNEL},{"error":"not accepted"},
                        {"invalidDatasetSources":[SLUG]}, {"invalidModelSources":["model"]}, None):
             self.api.kernels_push.reset_mock()
@@ -161,14 +165,44 @@ class TestProvider(unittest.TestCase):
             self.api.kernels_push.assert_called_once()
 
     def test_status_returns_only_known_states_and_no_untrusted_message(self):
+        self.assertEqual(self.provider.status(KERNEL), "UNKNOWN")
+        self.api.kernels_status.assert_not_called()
+        self.provider.preflight(self.receipt)
+        self.provider.push(self.folder, KERNEL, before_push=lambda: True)
         for raw, expected in [("complete","COMPLETE"),("CANCELLED","CANCELLED"),("ERROR","ERROR"),
                     (NS(name="RUNNING"),"ACTIVE"),("KernelWorkerStatus.QUEUED","ACTIVE"),
                     ("KERNEL_WORKER_STATUS_COMPLETE","COMPLETE"),("idle","UNKNOWN"),(None,"UNKNOWN")]:
             self.api.kernels_status.return_value = NS(status=raw)
             self.assertEqual(self.provider.status(KERNEL),expected)
+            self.api.kernels_status.assert_called_with(KERNEL + "/1")
+        self.sdk.kernel_metadata.assert_called_with(KERNEL, 1)
         self.api.kernels_status.side_effect = TimeoutError("private")
         self.assertEqual(self.provider.status(KERNEL),"UNKNOWN")
         self.assertEqual(self.provider.status("someone/other"),"UNKNOWN")
+
+    def test_terminal_status_requires_the_same_private_kernel_and_version(self):
+        self.provider.preflight(self.receipt)
+        self.provider.push(self.folder, KERNEL, before_push=lambda: True)
+        self.assertEqual(self.provider.status("owner/other"), "UNKNOWN")
+        self.api.kernels_status.assert_not_called()
+        good = vars(self.sdk.kernel_metadata.return_value)
+        for state in ("COMPLETE", "ERROR", "CANCELLED"):
+            self.api.kernels_status.return_value = NS(status=state)
+            for change in (None, {}, {"id":418}, {"id":True}, {"id":417.0}, {"ref":"owner/other"},
+                           {"id":None}, {"ref":None}, {"current_version_number":None}, {"currentVersionNumber":2},
+                           {"current_version_number":2}, {"current_version_number":True},
+                           {"current_version_number":0}, {"is_private":False}, {"is_private":1}):
+                with self.subTest(state=state, change=change):
+                    self.sdk.kernel_metadata.return_value = NS(**{**good, **change}) if change else change
+                    self.assertEqual(self.provider.status(KERNEL), "UNKNOWN")
+        self.sdk.kernel_metadata.return_value = NS(**good)
+        for change in ({"versionNumber":2},{"version_number":True},{"ref":"owner/other"},{"kernel_id":418}):
+            self.api.kernels_status.return_value = NS(status="COMPLETE", **change)
+            self.assertEqual(self.provider.status(KERNEL), "UNKNOWN")
+        self.api.kernels_status.return_value = NS(status="COMPLETE")
+        self.sdk.kernel_metadata.side_effect = TimeoutError("private")
+        self.assertEqual(self.provider.status(KERNEL), "UNKNOWN")
+        self.api.kernels_push.assert_called_once()
 
 
 class TestSdkContract(unittest.TestCase):
@@ -211,6 +245,15 @@ class TestSdkContract(unittest.TestCase):
         lookup.side_effect = self.http(404)
         self.sdk.require_absent(KERNEL)
         self.assertEqual(lookup.call_args.args[0].user_name,"owner")
+
+    def test_sdk_pins_metadata_lookup_to_the_submitted_version(self):
+        lookup = self.client.kernels.kernels_api_client.get_kernel
+        meta = NS(id=417, ref=KERNEL, current_version_number=1, is_private=True)
+        lookup.return_value = NS(metadata=meta)
+        self.assertIs(self.sdk.kernel_metadata(KERNEL, 1), meta)
+        req = lookup.call_args.args[0]
+        self.assertEqual((req.user_name, req.kernel_slug, req.version_label),
+                         ("owner", KERNEL.split("/")[1], "v1"))
 
     def test_sdk_pins_archive_request_version_and_closes_response(self):
         api = self.client.datasets.dataset_api_client

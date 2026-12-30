@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { buildMimoChatFeedback,persistMimoFeedback, readMimoFeedbackQueue } from '../src/learning/mimo-feedback-loop.js';
+import { createHash } from 'node:crypto';
+import { buildMimoChatFeedback, buildMimoMax3Feedback, persistMimoFeedback, readMimoFeedbackQueue } from '../src/learning/mimo-feedback-loop.js';
 import { ingestMimoFeedbackReview, exportMimoFeedbackReviews, MIMO_REVIEW_KIND, stageDailyMimoReviewDraft, readDailyMimoReviewDraft, MIMO_BATCH_KIND } from '../src/learning/mimo-feedback-review.js';
 
 function canonical(v) {
   if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
   return v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);
 }
-async function fixture(t) {
+async function fixture(t, incident) {
   const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
   sqlite.exec('CREATE TABLE mentor_lessons(id TEXT PRIMARY KEY, job_id TEXT, goal TEXT, kind TEXT, lesson TEXT, evidence_json TEXT, outcome TEXT, score REAL, tags_json TEXT, created_at INTEGER)');
   const db={prepare(sql){const stmt=sqlite.prepare(sql);return {bind(...args){return {
@@ -22,7 +23,7 @@ async function fixture(t) {
    MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_B64:Buffer.from(pub).toString('base64'),
    MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:pin};
   const opts={initialize:async()=>{}};
-  const receipt=buildMimoChatFeedback({conversationId:'c-1',requestId:'q-1',input:'Private original input',response:'Failed',uncertain:true});
+  const receipt=incident ?? buildMimoChatFeedback({conversationId:'c-1',requestId:'q-1',input:'Private original input',response:'Failed',uncertain:true});
   await persistMimoFeedback(env,receipt,opts);
   const queue=await readMimoFeedbackQueue(env,opts);
   const evidence=queue.records[0].evidence_sha256;
@@ -38,6 +39,55 @@ async function fixture(t) {
   }
   return {sqlite,env,opts,receipt,payload,sign};
 }
+
+const commit='a'.repeat(40);
+const [failedAttempt,correction]=buildMimoMax3Feedback({id:'job-review',result_json:{
+  max3_checkpoint:{attempts:[{result:'FAILED',failure_kind:'ASSERTION'},{result:'COMMITTED',tests_ok:true}]},
+  max3_git_result:{command_id:'git1',commit_sha:commit},max3_coder:{command_id:'coder1'},
+  max3_coder_result:{command_id:'coder1',text:'Synthetic correction'},
+  max3_ci_observation:{status:'MAX3_CI_OBSERVED',verified:true,commit_sha:commit,command_id:'git1'},
+}});
+test('MAX3 correction requires the exact observed commit on ingest and export',async t=>{
+  assert.equal(correction.source,'MAX3_CORRECTION_CANDIDATE');
+  const f=await fixture(t,correction);
+  const digestOnly=await f.sign();
+  for(const source_sha of [f.payload.evidence_sha256,'b'.repeat(40),undefined]){
+    if(source_sha===undefined)delete f.payload.lesson.source_sha;
+    else f.payload.lesson.source_sha=source_sha;
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,false);
+  }
+  f.payload.lesson.source_sha=commit;
+  assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,true);
+  assert.equal(JSON.parse((await exportMimoFeedbackReviews(f.env)).lessons_jsonl).source_sha,commit);
+  f.sqlite.prepare('UPDATE mentor_lessons SET evidence_json=? WHERE kind=?').run(JSON.stringify({envelope:digestOnly}),MIMO_REVIEW_KIND);
+  const old=await exportMimoFeedbackReviews(f.env);
+  assert.equal(old.count,0); assert.equal(old.rejected,1);
+});
+test('missing or malformed MAX3 correction source cannot fall back to the incident digest',async t=>{
+  for(const source_ref of [undefined,{}, {commit_sha:'invalid'}, {commit_sha:[commit]}]){
+    const f=await fixture(t,{...correction,source_ref});
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,false);
+  }
+});
+test('a signed digest cannot stand in for a missing or unknown source type',async t=>{
+  const f=await fixture(t);
+  for(const source of [undefined,'UNKNOWN']){
+    const raw=JSON.stringify({...f.receipt,source});
+    f.sqlite.prepare('UPDATE mentor_lessons SET evidence_json=? WHERE id=?').run(raw,f.receipt.id);
+    f.payload.lesson.source_sha=f.payload.evidence_sha256='sha256:'+createHash('sha256').update(raw).digest('hex');
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,false);
+  }
+});
+test('a failed attempt or chat requires the incident digest even with an unrelated commit',async t=>{
+  const chat=buildMimoChatFeedback({conversationId:'c-1',input:'Synthetic',uncertain:true});
+  for(const incident of [failedAttempt,chat]){
+    const f=await fixture(t,{...incident,source_ref:{...incident.source_ref,commit_sha:commit}});
+    f.payload.lesson.source_sha=commit;
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,false);
+    f.payload.lesson.source_sha=f.payload.evidence_sha256;
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(),f.opts)).accepted,true);
+  }
+});
 test('real SQLite: valid pinned Teacher signature stages one synthetic lesson for private draft, never training',async t=>{
   const f=await fixture(t);const e=await f.sign();
   const result=await ingestMimoFeedbackReview(f.env,e,f.opts);

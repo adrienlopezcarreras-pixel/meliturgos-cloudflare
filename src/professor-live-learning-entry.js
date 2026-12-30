@@ -638,6 +638,7 @@ export default {
       if (!auth.ok) return auth.response;
       const { exportMimoFeedbackReviews } = await import('./learning/mimo-feedback-review.js');
       const result=await exportMimoFeedbackReviews(env,{after:url.searchParams.get('after')||'',limit:Number(url.searchParams.get('limit')||50)});
+      if (result.status==='MIMO_REVIEW_CURSOR_INVALID') return json(result,400);
       return json(result,result.status==='MIMO_REVIEW_EXPORT_PRIVATE_DRAFT'?200:503);
     }
     if (url.pathname === '/api/learning/lora/mimo/daily-draft' && request.method === 'GET') {

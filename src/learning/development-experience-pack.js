@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: "codex-mimo-verdict-version-20261230",
+    source: "codex",
+    domain: "learning",
+    task: "Rattacher la décision externe à la révision effectivement soumise.",
+    input: "Une correction peut correspondre à un incident et à un commit. Une même adresse Kaggle peut désigner plusieurs versions.",
+    before: "Le serveur acceptait le condensat de l’incident pour une correction liée à un commit. Le suivi du notebook consultait le dernier statut disponible à cette adresse.",
+    after: "Appliquer la même règle de provenance à la préparation, à l’import et à l’export. Interroger la version du reçu et rapprocher son identifiant numérique des métadonnées privées avant de libérer la réservation.",
+    rationale: "Un verdict authentique peut porter sur un autre objet. Si les identifiants manquent ou divergent, conserver la réservation et rapprocher les preuves avant toute nouvelle tentative.",
+    tests: ["tests/mimo-feedback-review.test.mjs", "tests/test_mimo_kaggle_provider.py"],
+    tags: ["mimo", "teacher", "kaggle", "provenance"],
+    validated: true,
+    quality: 1,
+    created_at: 1798630555000,
+  }),
+  Object.freeze({
     id: "codex-mimo-sortie-hors-modele-20261230",
     source: "codex",
     domain: "learning",

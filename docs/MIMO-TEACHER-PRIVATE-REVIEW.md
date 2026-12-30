@@ -7,7 +7,16 @@ For older incidents use the same endpoint with `&after=` and the previous
 page's URL-encoded `next_cursor`. Continue until that field is null, even
 if one page is empty after validation. Keep pages separate and point the
 tool at the page containing the chosen incident. Start a fresh scan for
-new arrivals. A malformed cursor returns HTTP 400.
+new arrivals. A malformed cursor returns HTTP 400 on both the feedback
+and reviewed endpoints.
+
+For `MAX3_CORRECTION_CANDIDATE`, `lesson.source_sha` must match the exact
+40-character Git commit in `source_ref.commit_sha`. Keep the incident
+digest in `evidence_sha256`. For `CHAT`, `GPT_ADVICE` and failed `MAX3`
+attempts use the incident digest as the source. Import and export enforce
+the same rules. If a previous review fails, check the source and request a
+new independent review before using the lesson. Never edit signed bytes.
+
 The reviewer must already have permission to inspect the relevant evidence.
 Use a trusted copy of the tool on the independent reviewer's system. The
 existing Teacher plan verdict, an answer from GPT and an observed CI success
