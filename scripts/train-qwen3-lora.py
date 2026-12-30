@@ -283,12 +283,26 @@ def require_kaggle_multistep_workspace(args):
     # Accident-prevention scope guard, NOT a provider attestation or cost receipt.
     # No live use on the owner PC. The launcher must separately prove free quota.
     input_root, working_root = Path("/kaggle/input"), Path("/kaggle/working")
+    # The existing private dataset contains a notebook packaging reviewed JSONL.
+    # An owner-only temporary staging directory permits extracting exact pinned
+    # bytes without placing corpus or full checkpoint in saved notebook outputs.
+    staging = getattr(args, "mimo_kaggle_private_staging", None)
+    if staging:
+        path = Path(staging)
+        tmp = Path("/tmp").resolve()
+        resolved = path.resolve()
+        if (os.name != "posix" or path.is_symlink() or not path.is_dir()
+                or resolved.parent != tmp or not resolved.name.startswith("mel-mimo-")
+                or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077):
+            raise RuntimeError("MIMO_KAGGLE_PRIVATE_STAGING_REQUIRED")
+        staging = resolved
+    corpus_roots = (input_root,) + ((staging,) if staging else ())
+    model_roots = (input_root, working_root) + ((staging,) if staging else ())
     if (os.name != "posix" or not input_root.is_dir() or not working_root.is_dir()
             or input_root.is_symlink() or working_root.is_symlink()
-            or any(not value or not Path(value).resolve().is_relative_to(input_root)
+            or any(not value or not any(Path(value).resolve().is_relative_to(root) for root in corpus_roots)
                    for value in (args.dataset, args.eval_dataset, args.manifest))
-            or any(not value or not any(Path(value).resolve().is_relative_to(root)
-                                       for root in (input_root, working_root))
+            or any(not value or not any(Path(value).resolve().is_relative_to(root) for root in model_roots)
                    for value in (args.mimo_snapshot_manifest, args.mimo_local_snapshot))
             or not Path(args.output).resolve().is_relative_to(working_root)
             or Path(args.output).resolve() == working_root):
@@ -511,6 +525,7 @@ def parse_args(argv=None):
     ap.add_argument("--mimo-gpu-preflight-only", action="store_true", help="Synthetic NF4 GPU kernel probe; no model or training")
     ap.add_argument("--mimo-gpu-consent", help="Explicit consent for isolated GPU probe only")
     ap.add_argument("--mimo-kaggle-multistep-consent", help="Separate bounded Kaggle experiment; never a deployment authorization")
+    ap.add_argument("--mimo-kaggle-private-staging", help="Optional owner-only /tmp/mel-mimo-* staging for pinned inputs; no saved corpus")
     ap.add_argument("--dry-run", action="store_true", help="Validate only, no model download or GPU")
     ap.add_argument("--max-steps", type=int, default=50)
     ap.add_argument("--max-length", type=int, default=512)
@@ -519,6 +534,8 @@ def parse_args(argv=None):
     ap.add_argument("--learning-rate", type=float, default=2e-4)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args(argv)
+    if args.mimo_kaggle_private_staging and not args.mimo_kaggle_multistep_consent:
+        ap.error("private staging is scoped to the Kaggle multi-step experiment")
     if not args.mimo_gpu_preflight_only and (not all((args.dataset, args.manifest, args.output)) or args.mimo_gpu_consent):
         ap.error("training/dry-run requires --dataset, --manifest, --output and no standalone GPU consent")
     return args

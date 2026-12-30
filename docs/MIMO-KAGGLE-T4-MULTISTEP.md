@@ -4,9 +4,12 @@ The existing one-step T4 pilot remains the default. A separate experimental
 argument `--mimo-kaggle-multistep-consent ISOLATED_KAGGLE_T4_EXPERIMENT_ONLY`
 allows 2–32 optimizer steps at rank <=16 and length <=512 only for the T4
 FP16 experimental profile. The trainer requires real Kaggle-style mounted
-inputs (corpus, eval, reviewed manifest), a pinned checkpoint inventory and
-snapshot under /kaggle/input or /kaggle/working, and a separate output
-under /kaggle/working before model loading.
+inputs (corpus, eval, reviewed manifest) or their pinned exact bytes staged
+in an owner-only /tmp/mel-mimo-* directory explicitly selected by the operator.
+The checkpoint inventory and snapshot reside under /kaggle/input,
+/kaggle/working or the private staging directory. A separate output under
+/kaggle/working is required. The private staging path avoids retaining
+corpus/full checkpoint as notebook outputs.
 This path check is accident prevention: it does not attest platform,
 privacy, provider quota, owner authorization or cost.
 

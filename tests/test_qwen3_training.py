@@ -269,6 +269,9 @@ class TestQwen3Training(unittest.TestCase):
             MOD.run(args+["--mimo-compute-profile","bf16"])
         with self.assertRaisesRegex(RuntimeError,"MULTISTEP_WORKSPACE_REQUIRED"):
             MOD.require_kaggle_multistep_workspace(MOD.parse_args(args))
+        with self.assertRaisesRegex(RuntimeError,"PRIVATE_STAGING_REQUIRED"):
+            MOD.require_kaggle_multistep_workspace(MOD.parse_args(args+[
+                "--mimo-kaggle-private-staging",str(self.output)]))
 
     def test_t4_step_chain_requires_every_contiguous_changed_update(self):
         a,b,c = ["sha256:"+x*64 for x in "abc"]
