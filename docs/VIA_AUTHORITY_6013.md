@@ -42,6 +42,23 @@ Le [registre](../tools/via-one/via-decision-register.mjs) fixe les champs, la re
 
 Un annuaire hors période bloque la lecture avec `VIA_AUTHORITY_EXPIRED`. Une décision ajournée ou refusée ne peut pas être écrasée. Toute nouvelle instruction est un nouveau dossier dont l’autorité contrôle la filiation. En cas d’indisponibilité ou de retrait, l’opérateur bloque l’utilisation des avis et révoque séparément toute attestation Windows concernée. Les accès au stockage et la détection d’une restauration d’un ancien journal relèvent du système de l’opérateur. SQLite seul ne prouve pas ces propriétés.
 
+## Annuaire externe sur volume protégé
+
+Le [lecteur d’annuaire](../tools/via-one/via-decision-directory.mjs) fournit une implémentation du lecteur `currentPolicy` pour un opérateur disposant d’un volume privé administré séparément. Le service appelle `openViaOperator(chemins, racine)`. Il fixe tous les chemins lui-même. Le journal et les entrées restent dans des répertoires disjoints de la racine de confiance. La fonction déduit l’empreinte du dossier des pièces relues. Elle ignore toute propriété `currentPolicy` passée avec les chemins. Elle ne modifie aucun fichier d’annuaire.
+
+L’opérateur contrôle les droits, la protection contre la restauration d’une ancienne version, la révocation et la prise en compte immédiate des retraits. Il confronte les rôles, les trois empreintes de clés publiques et le contenu du document aux enregistrements de son organisation avant de publier une révision. La vérification logicielle ne démontre ni l’indépendance des administrateurs ni la fraîcheur d’un volume restauré. Une branche administrée par le préparateur ne peut pas servir de référence de confiance.
+
+### Format lu
+
+Le volume contient une révision courante par dossier. Les deux fichiers sont des objets JSON compacts en UTF-8, sans BOM ni fin de ligne, de 8 192 octets maximum. L’ordre des champs est fixé par les listes suivantes. Les empreintes SHA-256 sont en hexadécimal minuscule.
+
+- `current.json` contient dans l’ordre `schema` (`via.authority.head.v1`), `case_sha256`, `revision`, `document_sha256`, `issuer_sha256`, `reviewer_sha256`, `owner_sha256`, `separationVerified`, `revoked`. Ce fichier est la référence protégée, indépendante des données que soumet le demandeur.
+- `<document_sha256>.json` contient dans l’ordre `schema` (`via.authority.directory.v1`), `scope`, `case_sha256`, `revision`, `validFrom`, `validUntil`, `issuerId`, `issuerSpki`, `reviewerId`, `reviewerSpki`, `reviewerKind`, `preparerId`, `signerId`, `ownerId`, `ownerKeySha256`, `documentaryWorkerId`, `signature`. Les deux clés Ed25519 sont publiques, au format SPKI DER encodé en base64 standard avec padding. Leurs empreintes portent sur le DER brut. La signature de l’autorité de mandat, en hexadécimal minuscule, porte sur les octets UTF-8 de `JSON.stringify` de l’objet sans le champ final `signature`. L’empreinte du document couvre le fichier entier avec cette signature.
+
+L’opérateur expose le document avant de remplacer atomiquement la référence protégée. La valeur JSON littérale `null` dans `current.json` ou l’absence explicite d’opérateur (`racine === null`) conserve l’état `AWAITING_AUTHORITY`. Une panne de lecture, un document non conforme ou un retrait entraîne un arrêt. Le registre contrôle les périodes, les rôles et les événements, puis relit la politique avant de valider la transaction. Un changement de politique ne transfère aucun mandat antérieur.
+
+Un annuaire vérifié sans mandat donne `PENDING`. Il ne permet aucune signature. Le contrat de Windows et la responsabilité d’attester la décision restent ceux de #4431.
+
 ## Limites de l’intégration
 
 Le registre ne possède aucune clé privée. Il ne produit pas de reçu `via.one.host-only-review.v1`, ne change pas HKLM et n’active aucun exécutable. L’autorité habilitée contrôle séparément le document original du réviseur et son attestation protégée conformément à #4431. Aucun hash de dossier, d’événement ou de rapport ne doit être utilisé à la place de celui de l’avis original. La décision, la signature à usage unique du propriétaire, la signature Authenticode de l’hôte, les contrôles du fichier définitif et la publication restent des opérations distinctes.
