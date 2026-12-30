@@ -62,7 +62,7 @@ export function registerMentorCapabilities(bus, env = {}) {
     category: 'learning',
     version: '1.0.0',
     provider: 'mel',
-    description: 'Uses the zero-added-cost Mentor Council to generate a bounded candidate implementation or repair proposal from inspected repository files.',
+    description: 'Uses a sequential zero-added-cost Mentor coder to generate a bounded candidate implementation or repair proposal from inspected repository files.',
     input_schema: proposeSchema,
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'MEDIUM',

@@ -45,19 +45,20 @@ test('/api/gen2/autonomy/status is an authenticated alias with evidence-based re
   assert.equal(body.ok, true);
   assert.equal(body.readiness.self_development_ready, false);
   assert.equal(body.readiness.status, 'BUILDING_AUTONOMY');
-  assert.ok(body.readiness.blockers.includes('LIVE_COUNCIL_ZERO_COST_NOT_PROVEN'));
+  assert.ok(body.readiness.blockers.includes('GENERAL_WORK_DAG_RESUME_NOT_VERIFIED'));
   assert.equal(body.readiness.manifest_01?.ready, false);
-  assert.equal(body.readiness.manifest_01?.required_count, 5);
-  assert.deepEqual(body.readiness.manifest_01.priorities.map(row => row.priority), [0, 1, 2, 3, 4]);
-  assert.equal(body.readiness.manifest_01.priorities[4].reason, 'PHYSICAL_DEVICE_PROOF_REQUIRED');
-  assert.equal(body.readiness.manifest_01.priorities[4].blocking, false);
+  assert.equal(body.readiness.manifest_01?.required_count, 4);
+  assert.deepEqual(body.readiness.manifest_01.priorities.map(row => row.priority), [0, 1, 2, 4]);
+  assert.equal(body.readiness.manifest_01.priorities.find(row => row.priority === 4).reason, 'PHYSICAL_DEVICE_PROOF_REQUIRED');
+  assert.equal(body.readiness.manifest_01.priorities.find(row => row.priority === 4).blocking, false);
   assert.equal(body.readiness.manifest_01.nonblocking_pending.length, 1);
   assert.equal(body.readiness.manifest_01.nonblocking_pending[0].roadmap_id, 'MEL-FOUNDER-06');
   assert.equal(body.readiness.manifest_01.blocking_pending.some(row => row.roadmap_id === 'MEL-FOUNDER-06'), false);
 });
 
-test('manual tick without independently verified live Council remains unverified', async () => {
+test('manual tick remains fail-closed after Council removal', async () => {
   const f = fixture();
+  delete f.env.AI;
   const response = await maybeHandleAutonomyApi(
     new Request('http://mel/api/gen2/autonomy/tick', { method: 'POST', headers: { authorization: auth } }),
     f.env,
@@ -65,16 +66,8 @@ test('manual tick without independently verified live Council remains unverified
   );
   assert.equal(response.status, 200);
   const body = await response.json();
-  // The full npm test runner deliberately grants signed zero-cost
-  // provenance to Node-only mocked Workers AI; standalone CI does not.
-  // Neither mode is evidence of real paid inference or self-development.
-  const nodeMockGovernor = process.env.MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS === '1';
-  assert.ok(['VERIFIED','NOT_VERIFIED'].includes(body.tick.runtime_proof.status));
-  assert.equal(body.state.readiness.gates.live_council_zero_cost, nodeMockGovernor);
-  // The public API intentionally exposes gate booleans and blockers, but
-  // not detailed internal proof records; repository-level tests exercise
-  // mandatory Council role/synthesis/identity evidence separately.
-  assert.equal(body.state.readiness.blockers.includes('LIVE_COUNCIL_ZERO_COST_NOT_PROVEN'), !nodeMockGovernor);
+  assert.equal(body.tick.runtime_proof?.status, 'NOT_VERIFIED');
+  assert.equal(body.tick.runtime_proof?.code, 'AI_BINDING_MISSING');
   assert.equal(body.state.readiness.gates.runtime_teacher_round_trip, false);
   assert.equal(body.state.readiness.self_development_ready, false);
 });

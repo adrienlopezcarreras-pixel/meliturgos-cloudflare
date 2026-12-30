@@ -9,6 +9,7 @@ export const LOCAL_SOVEREIGNTY_ACTIONS=Object.freeze([
   "sovereignty.source_control.update_ref",
   "sovereignty.source_control.compare_refs",
   "sovereignty.source_control.write_file",
+  "sovereignty.source_control.max3_audit",
   "sovereignty.ci.health",
   "sovereignty.ci.dispatch",
   "sovereignty.ci.get_run",

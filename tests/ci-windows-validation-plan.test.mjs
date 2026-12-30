@@ -57,6 +57,7 @@ test('unified router preserves independent device and Windows events and shares 
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true,triad:true,shared_windows:true});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/ViaLocalImmediateConsentStore.cs']),{package:true,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/security/permission-broker.js']),{package:true,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['scripts/windows/qualify-defender-review-package.ps1'],{baseRef:'qualification/fixture'}),{package:true,ui:false,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true,triad:false,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push'}),{package:true,ui:false,triad:true,shared_windows:true});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push',baseRef:'roadmap/gen2-59-windows-release-test'}),{package:true,ui:false,triad:false,shared_windows:false});
@@ -134,12 +135,17 @@ test('parser and routing assertion only PRs never rebuild Windows, but native an
 
 
 test('isolated local signing fixture selects Windows package qualification without UI or triad',()=>{
- const fixture='tests/windows/local-store-signing.ps1';
- for(const event of ['pull_request','push'])assert.deepEqual(selectUnifiedPlan([fixture],{event}),{package:true,ui:false,triad:false,shared_windows:false});
+ const fixtures=['tests/windows/local-store-signing.ps1','tests/windows/local-signing-key-isolation.ps1','tests/windows-signing-key-isolation.test.mjs','scripts/ci/windows-signing-approval.mjs','scripts/ci/windows-signing-ledger.mjs','scripts/ci/windows-signing-gate.mjs','tests/windows-signing-approval.test.mjs','tests/windows-signing-ledger.test.mjs'];
  const workflow=read('.github/workflows/windows-release-build.yml');
  const trigger=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
- assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
- assert.ok(workflow.includes('-File "'+fixture+'"'));
+ for(const fixture of fixtures){
+  for(const event of ['pull_request','push'])assert.deepEqual(selectUnifiedPlan([fixture],{event}),{package:true,ui:false,triad:false,shared_windows:false});
+  assert.ok(mainQualificationPaths.windows.includes(fixture),fixture);
+  assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
+ }
+ assert.ok(workflow.includes('-File "'+fixtures[0]+'"'));
+ assert.ok(workflow.includes('WINDOWS_SIGN_APPROVAL_LEDGER_RACE=PASS'));
+ assert.ok(workflow.includes('node --test tests/windows-signing-approval.test.mjs tests/windows-signing-ledger.test.mjs'));
 });
 
  test('portable registration changes run the native package tests on integration branches and main',()=>{

@@ -1,6 +1,252 @@
 ﻿param(
-  [switch]$Run
+  [switch]$Run,
+  [switch]$Max3Lab,
+  [switch]$LabValidateOnly,
+  [switch]$LabRunOnce,
+  [string]$LabBootstrapSha256,
+  [string]$LabAuthModuleSha256,
+  [string]$LabHttpModuleSha256,
+  [string]$LabProductionSid
 )
+
+# The same engine ships with two launchers. Only the signed VIA component
+# may use the VIA pairing, permissions and receipt directory.
+function Assert-ViaCompanionProcess([string]$EnginePath, [int]$LauncherId, [int]$SessionId, [string]$Created, [string]$ImageHash) {
+  $parent = [Diagnostics.Process]::GetProcessById($LauncherId)
+  try {
+    if ($parent.HasExited -or $SessionId -le 0 -or $parent.SessionId -ne $SessionId -or
+        $parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) -cne $Created) { throw 'Session' }
+    $hostPath = $parent.MainModule.FileName
+    if ($ImageHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+        (Get-FileHash -LiteralPath $hostPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -cne $ImageHash) { throw 'Image' }
+    $hostSig = Get-AuthenticodeSignature -LiteralPath $hostPath -ErrorAction Stop
+    $engineSig = Get-AuthenticodeSignature -LiteralPath $EnginePath -ErrorAction Stop
+    if ($hostSig.Status -ne 'Valid' -or $engineSig.Status -ne 'Valid' -or !$hostSig.SignerCertificate -or
+        $hostSig.SignerCertificate.Thumbprint -cne $engineSig.SignerCertificate.Thumbprint -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($hostPath).ProductName -cne 'VIA ONE' -or $parent.HasExited) { throw 'Publisher' }
+  } finally { $parent.Dispose() }
+}
+
+function Assert-ViaCompanionParent([string]$EnginePath, [string]$LocalRoot) {
+  try {
+    if ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) -ine $LocalRoot -or
+        [string]$env:MEL_COMPANION_PARENT_PID -notmatch '\A[1-9][0-9]*\z' -or
+        $env:MEL_COMPANION_NO_TRAY -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '0') { throw 'Launcher' }
+    $self = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $PID) -ErrorAction Stop
+    if (!$self -or $self.ParentProcessId -ne [int]$env:MEL_COMPANION_PARENT_PID) { throw 'Parent' }
+    Assert-ViaCompanionProcess $EnginePath $self.ParentProcessId $self.SessionId $env:MEL_VIA_OBSERVATION_PARENT_CREATED $env:MEL_VIA_OBSERVATION_PARENT_HASH
+  } catch { throw 'VIA_PARENT_UNVERIFIED' }
+}
+
+function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData, [string]$EnginePath) {
+  if ([string]::IsNullOrWhiteSpace($LocalAppData) -or -not [IO.Path]::IsPathRooted($LocalAppData)) {
+    throw "COMPANION_LOCAL_APPDATA_INVALID"
+  }
+  $via = $false
+  if (!$Laboratory -and $EnginePath) {
+    $viaRoot = [IO.Path]::GetFullPath((Join-Path $LocalAppData 'VIA ONE')) + '\'
+    $path = [IO.Path]::GetFullPath($EnginePath)
+    $underVia = $path.StartsWith($viaRoot, [StringComparison]::OrdinalIgnoreCase)
+    if ($underVia -or $EnginePath -match '[\\/]VIA ONE[\\/]Composants[\\/]') {
+      if (!$underVia -or $path -ine $EnginePath -or
+          $path.Substring($viaRoot.Length) -cnotmatch '\AComposants\\[a-f0-9]{16}\\MEL-Computer-Companion\.ps1\z') {
+        throw 'VIA_COMPONENT_PATH_INVALID'
+      }
+      Assert-ViaCompanionParent $path $LocalAppData
+      $via = $true
+    }
+  }
+  $directory = if ($Laboratory) { "MEL-Max3-Lab" } elseif ($via) { "VIA ONE\Companion" } else { "MEL" }
+  [pscustomobject]@{
+    IsLaboratory = $Laboratory
+    IsVia = $via
+    DataDirectory = Join-Path $LocalAppData $directory
+    RequiredServer = if ($Laboratory) { "http://127.0.0.1:17693" } else { $null }
+    RequiredComputerIdPrefix = if ($Laboratory) { "max3-lab-" } else { $null }
+  }
+}
+
+function Test-CompanionContextConfiguration($Context, [string]$Server, [string]$ComputerId) {
+  if (-not $Context.IsLaboratory) { return $true }
+  return ($Server -ceq $Context.RequiredServer -and
+    $ComputerId.Length -le 80 -and $ComputerId -cmatch '^max3-lab-[a-z0-9-]+$')
+}
+
+# Exact live consent read for both initial validation and each inference guard.
+# This file may revoke permission but cannot introduce a new device or endpoint.
+function Read-CompanionLabConsent([string]$Root,$context,[string]$DeviceId) {
+  $ErrorActionPreference='Stop'
+  # Local consent is deliberately mutable; it is NOT a source of keys,
+  # endpoints or authority. Require a small, unlinked-looking snapshot.
+  $configPath=Join-Path $Root 'computer.json'
+  $info=[IO.FileInfo]::new($configPath)
+  if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  $configLease=[IO.File]::Open($configPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($configLease.Length -lt 1 -or $configLease.Length -gt 8192) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+    $reader=[IO.StreamReader]::new($configLease,[Text.UTF8Encoding]::new($false,$true),$false,1024,$true)
+    try { $cfg=ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -ErrorAction Stop } finally { $reader.Dispose() }
+  } finally { $configLease.Dispose() }
+  $names=@('server_url','computer_id','remote_access_enabled','local_compute_enabled','local_compute_profile','local_compute_gpu_enabled')
+  if ($cfg -isnot [PSCustomObject] -or @($cfg.PSObject.Properties).Count -ne $names.Count) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' }
+  foreach ($name in $names) { if (@($cfg.PSObject.Properties.Name) -cnotcontains $name) { throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED' } }
+  if ($cfg.server_url -isnot [string] -or $cfg.computer_id -isnot [string] -or
+      -not (Test-CompanionContextConfiguration $context $cfg.server_url $cfg.computer_id) -or
+      $cfg.computer_id -cne $DeviceId -or
+      $cfg.remote_access_enabled -isnot [bool] -or $cfg.local_compute_enabled -isnot [bool] -or
+      $cfg.local_compute_gpu_enabled -isnot [bool] -or $cfg.local_compute_profile -isnot [string] -or
+      $cfg.local_compute_profile -cnotin @('light','balanced','performance')) {
+    throw 'MAX3_LAB_STARTUP_CONFIG_REFUSED'
+  }
+  return $cfg
+}
+
+# Deliberately load only the reviewed functions of the pinned engine script.
+# No production top-level statements, native UI bindings or background loops.
+function Invoke-CompanionLabRuntime([string]$Root,$context,$opened) {
+  $ErrorActionPreference='Stop'
+  $script:CompanionContext=$context
+  $context | Add-Member -NotePropertyName CommandBinding -NotePropertyValue $opened.CommandBinding
+  $context | Add-Member -NotePropertyName CommandKey -NotePropertyValue $opened.CommandKey
+  $context | Add-Member -NotePropertyName MimoDigest -NotePropertyValue $opened.MimoDigest
+  $Server=$context.RequiredServer
+  $ComputerId=$opened.CommandBinding.device_id
+  $ConfigPath=Join-Path $Root 'computer.json'
+  $script:ResultJournal=Join-Path $Root 'max3-lab-mimo-result.bin'
+  $script:MelExitRequested=$false
+  $script:CommandAppCleanup=$null
+  # Consent refuses before compiler, listener connection or durable intent.
+  $cfg=Read-CompanionLabConsent $Root $context $ComputerId
+  if (!$cfg.remote_access_enabled -or !$cfg.local_compute_enabled) { throw 'MAX3_LAB_STARTUP_CONSENT_REFUSED' }
+  Add-Type -AssemblyName System.Security
+  Add-Type -AssemblyName System.Net.Http
+  # Only the read-only CPU sampler is required in this process, not the
+  # production MelNative class with desktop input and control APIs.
+  Add-Type -Language CSharp -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class MelNative {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    public static long[] ReadMax2CpuCounters() {
+        long idle, kernel, user;
+        return GetSystemTimes(out idle, out kernel, out user) ? new long[] { idle, kernel, user } : null;
+    }
+}
+'@
+  $tokens=$null; $errors=$null
+  $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $Root 'MEL-Computer-Companion.ps1'),[ref]$tokens,[ref]$errors)
+  if ($errors.Count -ne 0) { throw 'MAX3_LAB_ENGINE_PARSE_REFUSED' }
+  $functions=@('Assert-CompanionLabRequest','Convert-CompanionLabResponse','Send-CompanionLabHttp','Invoke-MelJson',
+    'Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Get-LocalComputeProfile','Get-LocalGpuConsent',
+    'Assert-OllamaCloudDisabled','Get-StrictLocalOllamaJson','Get-SovereigntyLocalAiState','Invoke-OllamaWithCooperativeCancel',
+    'Read-Max2CpuCounters','Assert-Max2LightCpuSample','Assert-SovereigntyAiPreflight','Perform-SovereigntyAi',
+    'Invoke-Max3GitProcess','Assert-CompanionLabPlan','Process-Command','Complete-CommandAppCleanup','Perform-Step',
+    'Save-CommandResult','Enter-ViaExecutionCycle','Submit-CommandResult')
+  foreach ($name in $functions) {
+    $definitions=@($ast.EndBlock.Statements | Where-Object {
+      $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name
+    })
+    if ($definitions.Count -ne 1) { throw 'MAX3_LAB_ENGINE_FUNCTION_REFUSED' }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+  }
+  # The journaled cycle obtains an independently authenticated, exact approval
+  # before its single claim. No automatic retry or ordinary startup is possible.
+  Invoke-Max3LabJournaledMimoCycle
+  Write-Output 'MAX3_LAB_ENGINE_MISSION_RECEIPT_OK'
+}
+
+# Read-only actual-engine entry. The native job independently pins all three
+# files and provides the isolated environment. Preflight never claims work;
+# run-once is separate and cannot load a production token or tray.
+function Invoke-CompanionLabStartupPreflight([string]$Root,[string]$BootstrapPin,[string]$AuthPin,[string]$HttpPin,[string]$ProductionSid,[switch]$RunOnce) {
+  $ErrorActionPreference='Stop'
+  if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
+      $env:MEL_LAB_MODE -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '1' -or
+      $env:MEL_COMPANION_NO_TRAY -cne '1' -or
+      [IO.Path]::GetFileName($Root) -cne 'MEL-Max3-Lab' -or
+      $PWD.Path -ine $Root -or $env:LOCALAPPDATA -ine (Join-Path $Root 'profile\Local') -or
+      $env:APPDATA -ine (Join-Path $Root 'profile\Roaming') -or
+      $env:USERPROFILE -ine (Join-Path $Root 'profile') -or
+      $env:TEMP -ine (Join-Path $Root 'tmp') -or $env:TMP -ine $env:TEMP) {
+    throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED'
+  }
+  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    if ($identity.User.Value -ceq $ProductionSid -or
+        @($identity.Groups | ForEach-Object {$_.Value}) -contains 'S-1-5-32-544') {
+      throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED'
+    }
+  } finally { $identity.Dispose() }
+  foreach ($pin in @($BootstrapPin,$AuthPin,$HttpPin)) {
+    if ($pin -inotmatch '\A[a-f0-9]{64}\z' -or $pin -match '\A0+\z') {
+      throw 'MAX3_LAB_STARTUP_PIN_REQUIRED'
+    }
+  }
+  $leases=@();$opened=$null
+  try {
+    foreach ($inputFile in @(
+        @{Name='max3-lab-command-auth.ps1';Pin=$AuthPin;Limit=1048576},
+        @{Name='max3-lab-command-http.ps1';Pin=$HttpPin;Limit=1048576},
+        @{Name='lab-command-bootstrap-v1.json';Pin=$BootstrapPin;Limit=8192})) {
+      $path=Join-Path $Root $inputFile.Name
+      $info=[IO.FileInfo]::new($path)
+      if (!$info.Exists -or ($info.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
+        throw 'MAX3_LAB_STARTUP_INPUT_REFUSED'
+      }
+      $lease=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      $leases+=,$lease
+      if ($lease.Length -lt 1 -or $lease.Length -gt $inputFile.Limit -or
+          (Get-FileHash -InputStream $lease -Algorithm SHA256).Hash -ine $inputFile.Pin) {
+        throw 'MAX3_LAB_STARTUP_INPUT_SHA_MISMATCH'
+      }
+    }
+    # The handles remain open during module loading and bootstrap decoding.
+    . (Join-Path $Root 'max3-lab-command-auth.ps1')
+    . (Join-Path $Root 'max3-lab-command-http.ps1')
+    $opened=Read-Max3LabCommandBootstrap ([IO.File]::ReadAllBytes((Join-Path $Root 'lab-command-bootstrap-v1.json'))) $BootstrapPin
+    if ($opened.ProductionSid -cne $ProductionSid) { throw 'MAX3_LAB_STARTUP_IDENTITY_REFUSED' }
+    $context=New-CompanionExecutionContext $true ([IO.Path]::GetDirectoryName($Root))
+    if ($context.DataDirectory -ine $Root) { throw 'MAX3_LAB_STARTUP_CONTEXT_REFUSED' }
+    $null=Read-CompanionLabConsent $Root $context $opened.CommandBinding.device_id
+    if ($RunOnce) {
+      Invoke-CompanionLabRuntime $Root $context $opened
+    } else {
+      Write-Output 'MAX3_LAB_ENGINE_STARTUP_PREFLIGHT_OK'
+    }
+  } finally {
+    if ($null -ne $opened) { [Array]::Clear($opened.CommandKey,0,$opened.CommandKey.Length) }
+    foreach ($lease in $leases) { $lease.Dispose() }
+  }
+}
+
+if ($Max3Lab -or $env:MEL_LAB_MODE -eq "1" -or $LabValidateOnly -or $LabRunOnce -or
+    $LabBootstrapSha256 -or $LabAuthModuleSha256 -or $LabHttpModuleSha256 -or $LabProductionSid) {
+  if ($Max3Lab -and $LabValidateOnly -and -not $Run -and -not $LabRunOnce -and $env:MEL_LAB_MODE -ceq '1') {
+    Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid
+    exit 0
+  }
+  if ($Max3Lab -and $LabRunOnce -and $Run -and -not $LabValidateOnly -and $env:MEL_LAB_MODE -ceq '1') {
+    try {
+      Invoke-CompanionLabStartupPreflight $PSScriptRoot $LabBootstrapSha256 $LabAuthModuleSha256 $LabHttpModuleSha256 $LabProductionSid -RunOnce
+      exit 0
+    } catch {
+      # The native job has no inherited console handles. Expose a bounded
+      # diagnostic class without printing arbitrary messages or secrets.
+      $reason=[string]$_.Exception.Message
+      if ($reason -cmatch '^MAX3_LAB_STARTUP_') { exit 21 }
+      if ($reason -cmatch '^MAX3_LAB_JOURNAL_') { exit 22 }
+      if ($reason -cmatch '^MAX3_LAB_READY_') { exit 23 }
+      if ($reason -cmatch '^MAX3_LAB_WORKER_') { exit 24 }
+      if ($reason -cmatch '^MAX3_LAB_(COMMAND|MIMO|CYCLE)_') { exit 25 }
+      if ($reason -cmatch '^MAX3_LAB_(RESULT|MISSION|RECEIPT)_') { exit 26 }
+      if ($reason -cmatch '^(SOVEREIGNTY_AI_|LOCAL_COMPUTE_|REMOTE_ACCESS_)') { exit 27 }
+      exit 29
+    }
+  }
+  throw "MAX3_LAB_ISOLATION_NOT_IMPLEMENTED"
+}
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
@@ -8,15 +254,29 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Net.Http
 
-$MelDir = Join-Path $env:LOCALAPPDATA "MEL"
+$script:CompanionContext = New-CompanionExecutionContext $false $env:LOCALAPPDATA $PSCommandPath
+$MelDir = $script:CompanionContext.DataDirectory
 $ConfigPath = Join-Path $MelDir "computer.json"
 
-if (-not (Test-Path $ConfigPath)) {
+if ($script:CompanionContext.IsVia) {
+  # Refuse redirected or missing VIA configuration. Never try the standalone profile.
+  $component = Split-Path -Parent $PSCommandPath
+  foreach ($item in @($env:LOCALAPPDATA, (Split-Path -Parent $MelDir), (Split-Path -Parent $component), $component, $PSCommandPath, $MelDir, $ConfigPath)) {
+    $entry = Get-Item -LiteralPath $item -Force -ErrorAction Stop
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.LinkType) {
+      throw 'VIA_PROFILE_REDIRECTED'
+    }
+  }
+}
+if (-not (Test-Path -LiteralPath $ConfigPath)) {
   Write-Error "Configuration MEL absente. Lancez d'abord MEL-Computer-Setup.ps1."
   exit 2
 }
 
-$config = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
+$config = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+if (-not (Test-CompanionContextConfiguration $script:CompanionContext ([string]$config.server_url) ([string]$config.computer_id))) {
+  throw "MAX3_LAB_CONFIGURATION_INVALID"
+}
 
 function Unprotect-Text([string]$value) {
   $cipher = [Convert]::FromBase64String($value)
@@ -31,7 +291,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.51"
+$Version = "1.5.53"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -494,6 +754,7 @@ function Get-ProposalWakeFailure([System.Exception]$ErrorObject,[string]$Phase) 
 }
 
 function Wait-ProposalWake([int]$DelayMs) {
+  if ($script:CompanionContext.IsLaboratory) { Start-Sleep -Milliseconds ([Math]::Max(0,$DelayMs)); return }
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
   do {
     try {
@@ -545,6 +806,69 @@ function Wait-ProposalWake([int]$DelayMs) {
   } while ($clock.ElapsedMilliseconds -lt $DelayMs -and -not $script:MelExitRequested)
 }
 
+function Assert-CompanionLabRequest([string]$Path, [string]$Method, $Body) {
+  # Do not trust a caller-modified context or a system proxy to select the
+  # peer. This is the only supported worker address for the lab.
+  if (-not $script:CompanionContext.IsLaboratory -or
+      $script:CompanionContext.RequiredServer -cne 'http://127.0.0.1:17693' -or
+      $Server -cne 'http://127.0.0.1:17693' -or
+      ($Path -cnotmatch '\A/api/computer/v1/(heartbeat|commands|result|lab-ready)\z' -and
+       $Path -cnotmatch '\A/api/computer/v1/control-state\?command_id=[A-Za-z0-9._~-]{1,128}\z')) {
+    throw "MAX3_LAB_WORKER_ENDPOINT_INVALID"
+  }
+  $write = $Path -cin @('/api/computer/v1/heartbeat','/api/computer/v1/result')
+  if (($write -and ($Method -cne 'POST' -or $null -eq $Body)) -or
+      (-not $write -and ($Method -cne 'GET' -or $null -ne $Body))) {
+    throw "MAX3_LAB_WORKER_METHOD_INVALID"
+  }
+  if ($ComputerId -isnot [string] -or $ComputerId -cnotmatch '\Amax3-lab-[a-z0-9-]{1,71}\z' -or
+      $script:CompanionContext.CommandBinding -isnot [System.Collections.IDictionary] -or
+      $script:CompanionContext.CommandBinding.device_id -cne $ComputerId -or
+      $script:CompanionContext.CommandKey -isnot [byte[]] -or $script:CompanionContext.CommandKey.Length -ne 32) {
+    throw "MAX3_LAB_WORKER_IDENTITY_INVALID"
+  }
+  # The qualified supervisor must independently pin/load the authentication
+  # modules and supply this in-memory key. Missing modules never fall back to
+  # the production token, disk configuration or an unauthenticated listener.
+  try { Assert-Max3LabCommandBinding $script:CompanionContext.CommandBinding }
+  catch { throw "MAX3_LAB_WORKER_IDENTITY_INVALID" }
+  if (-not (Get-Command Invoke-Max3LabAuthenticatedHttp -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "MAX3_LAB_WORKER_TRANSPORT_UNAVAILABLE"
+  }
+}
+
+function Convert-CompanionLabResponse([string]$Path, [string]$Content) {
+  # PowerShell function output can enumerate a one-element JSON array into
+  # its sole object. Check the authority envelope before parsing or returning it.
+  if ($Path -ceq '/api/computer/v1/lab-ready' -or $Path -cmatch '\A/api/computer/v1/control-state\?command_id=') {
+    if ([string]::IsNullOrWhiteSpace($Content) -or
+        -not $Content.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) {
+      throw "MAX3_LAB_WORKER_JSON_INVALID"
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($Content)) { return $null }
+  try { return ($Content | ConvertFrom-Json -ErrorAction Stop) }
+  catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
+}
+
+function Send-CompanionLabHttp([string]$Path, [string]$Method, $Body, [int]$TimeoutSec) {
+  Assert-CompanionLabRequest $Path $Method $Body
+  if ($TimeoutSec -lt 1 -or $TimeoutSec -gt 20) { throw "MAX3_LAB_WORKER_TIMEOUT_INVALID" }
+  [byte[]]$payload = @()
+  try {
+    if ($null -ne $Body) { $payload = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 12 -Compress)) }
+    try {
+      $reply = Invoke-Max3LabAuthenticatedHttp $script:CompanionContext.CommandBinding $script:CompanionContext.CommandKey $Method $Path $payload $TimeoutSec
+    } catch { throw "MAX3_LAB_WORKER_TRANSPORT_FAILED" }
+    if ($null -eq $reply -or $reply.Status -isnot [int] -or $reply.Status -lt 200 -or $reply.Status -ge 300 -or $reply.Body -isnot [byte[]]) {
+      throw "MAX3_LAB_WORKER_HTTP_STATUS_INVALID"
+    }
+    try { $content = [Text.UTF8Encoding]::new($false,$true).GetString($reply.Body) }
+    catch { throw "MAX3_LAB_WORKER_JSON_INVALID" }
+    return (Convert-CompanionLabResponse $Path $content)
+  } finally { [Array]::Clear($payload,0,$payload.Length) }
+}
+
 function Invoke-MelJson {
   param(
     [Parameter(Mandatory=$true)][string]$Path,
@@ -553,6 +877,10 @@ function Invoke-MelJson {
     [ValidateRange(1,20)][int]$TimeoutSec = 20
   )
   $uri = "$Server$Path"
+  if ($script:CompanionContext.IsLaboratory) {
+    Assert-CompanionLabRequest $Path $Method $Body
+    return (Send-CompanionLabHttp $Path $Method $Body $TimeoutSec)
+  }
   $h = Headers
   if ($null -eq $Body) {
     return Invoke-RestMethod -Uri $uri -Method $Method -Headers $h -TimeoutSec $TimeoutSec
@@ -2065,6 +2393,7 @@ function Read-ViaAcknowledgedSignedReceipt([string]$RequestId,[byte[]]$ReceiptKe
 }
 
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
+  if ($script:CompanionContext.IsLaboratory) { return }
   try {
     if (-not (Flush-SignedProposalReceipt)) { return }
     if (Test-ViaLocalSlotQuarantined) { return }
@@ -2232,6 +2561,7 @@ function Stop-DevExecutor {
 }
 
 function Ensure-DevExecutor {
+  if ($script:CompanionContext.IsLaboratory) { $script:DevExecutorCode = "DISABLED_LAB"; return }
   $enabled = $false
   $repo = ""
   try {
@@ -2312,6 +2642,7 @@ function Invoke-DevExecutorControl([ValidateSet('Start','Stop','Restart')][strin
 # window may submit only a local allowlisted action, not shell or cloud code.
 $script:DevExecutorLastRequest = ''
 function Receive-DevExecutorControl {
+  if ($script:CompanionContext.IsLaboratory) { return }
   $requestFile = Join-Path $MelDir 'dev-executor-request.json'
   if (-not [IO.File]::Exists($requestFile)) { return }
   $processing = $requestFile + '.' + [Guid]::NewGuid().ToString('N')
@@ -2896,8 +3227,12 @@ function Invoke-ShutdownCommand([string]$action) {
 
 
 function Sovereignty-Root {
-  $base = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:USERPROFILE "AppData\Local" } else { $env:LOCALAPPDATA }
-  $root = Join-Path $base "MEL\Sovereignty"
+  if ($script:CompanionContext.IsLaboratory -or $script:CompanionContext.IsVia) {
+    $root = Join-Path $MelDir "Sovereignty"
+  } else {
+    $base = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:USERPROFILE "AppData\Local" } else { $env:LOCALAPPDATA }
+    $root = Join-Path $base "MEL\Sovereignty"
+  }
   [IO.Directory]::CreateDirectory($root) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $root "repos")) | Out-Null
   [IO.Directory]::CreateDirectory((Join-Path $root "worktrees")) | Out-Null
@@ -3441,8 +3776,123 @@ function Perform-SovereigntyStorage([string]$operation,$payload) {
   }
 }
 
-function Perform-SovereigntySourceControl([string]$operation,$payload) {
+function Perform-Max3AuditGit($payload,[string]$commandId) {
+  Assert-ActiveRemoteCommand $commandId
+  $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+  if ($saved.dev_executor_enabled -ne $true) { throw "MAX3_DEV_EXECUTOR_DISABLED" }
+  $repo = Resolve-DevExecutorRepo ([string]$saved.dev_executor_repo)
+  $entry = Join-Path $repo "scripts\max3-git-companion.mjs"
+  if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "MAX3_GIT_EXECUTOR_MISSING" }
+  $workerSha = [string]$payload.max3_worker_sha
+  if ($workerSha -cnotmatch '^[a-f0-9]{40}$' -or
+      (Invoke-SovereigntyGit $repo @("rev-parse","HEAD")) -cne $workerSha) { throw "MAX3_EXECUTOR_SHA_MISMATCH" }
+  [void](Invoke-SovereigntyGit $repo @("diff","--exit-code",$workerSha,"--","scripts/max3-git-companion.mjs","scripts/max3-audit-regression.mjs","src/max3/local-git-executor.mjs"))
+  $node = Get-Command node.exe -ErrorAction SilentlyContinue
+  if ($null -eq $node) { throw "MAX3_GIT_NODE_MISSING" }
+  return Invoke-Max3GitProcess $payload $commandId $repo $node.Source
+}
+
+function Invoke-Max3GitProcess($payload,[string]$commandId,[string]$repo,[string]$nodePath) {
+  $lab=$script:CompanionContext.IsLaboratory
+  if ($lab) {
+    Assert-ActiveRemoteCommand $commandId
+    if ((Get-LocalComputeProfile) -cne 'performance') { throw 'MAX3_LAB_COMPUTE_DISABLED' }
+    $repo='C:\Program Files\MEL-MAX3\audit-runner'
+    $nodePath='C:\Program Files\nodejs\node.exe'
+    $gitPath='C:\Program Files\Git\cmd\git.exe'
+    $revision=$script:CompanionContext.CommandBinding.source_sha
+    if ($revision -cnotmatch '\A[a-f0-9]{40}\z' -or $payload.max3_worker_sha -cne $revision) { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+    # Verify the trusted, read-only runner before starting Node. Compare
+    # raw blobs without filters, replacement objects or an index shortcut.
+    foreach ($rel in @('package.json','scripts/max3-git-companion.mjs','scripts/max3-audit-regression.mjs',
+        'src/max3/local-git-executor.mjs','src/max3/audit-edit-contracts.js','src/max3/lab-git-contract.js')) {
+      $expected = & $gitPath --no-replace-objects -C $repo rev-parse --verify ($revision+':'+$rel)
+      if ($LASTEXITCODE -ne 0 -or $expected -isnot [string] -or $expected -cnotmatch '\A[a-f0-9]{40}\z') { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+      $actual = & $gitPath --no-replace-objects -C $repo hash-object --no-filters -- $rel
+      if ($LASTEXITCODE -ne 0 -or $actual -isnot [string] -or $actual -cne $expected) { throw 'MAX3_EXECUTOR_SHA_MISMATCH' }
+    }
+    Assert-ActiveRemoteCommand $commandId
+  }
+  $entry=Join-Path $repo 'scripts\max3-git-companion.mjs'
+  $info = [Diagnostics.ProcessStartInfo]::new()
+  $info.FileName = $nodePath
+  $info.Arguments = '"' + $entry.Replace('"','\"') + '"'
+  $info.WorkingDirectory = $repo
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  if ($lab) {
+    $info.Arguments+=' --lab-tests-only'
+    $info.EnvironmentVariables.Clear()
+    $info.EnvironmentVariables['SystemRoot']=$env:SystemRoot
+    $info.EnvironmentVariables['PATH']='C:\Program Files\Git\cmd;C:\Windows\System32'
+    $info.EnvironmentVariables['TEMP']=$env:TEMP
+    $info.EnvironmentVariables['TMP']=$env:TMP
+    $info.EnvironmentVariables['GIT_CONFIG_NOSYSTEM']='1'
+    $info.EnvironmentVariables['GIT_CONFIG_GLOBAL']='/dev/null'
+    $info.EnvironmentVariables['GIT_NO_REPLACE_OBJECTS']='1'
+    $info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+  }
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $info
+  $started = $false
+  try {
+    if (-not $process.Start()) { throw "MAX3_GIT_START_FAILED" }
+    $started = $true
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $inputData = @{ repoRoot=$repo; commandId=$commandId; payload=$payload } | ConvertTo-Json -Depth 12 -Compress
+    if ($lab) {
+      $bytes=[Text.Encoding]::UTF8.GetBytes($inputData+"`n")
+      $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    } else { $process.StandardInput.WriteLine($inputData) }
+    $process.StandardInput.Flush()
+    $answer = $null
+    $next = $process.StandardOutput.ReadLineAsync()
+    while ($true) {
+      if (-not $next.Wait(2000)) { Assert-ActiveRemoteCommand $commandId; continue }
+      $line = $next.GetAwaiter().GetResult()
+      if ($null -eq $line) { break }
+      $message = $line | ConvertFrom-Json
+      if ($message.type -ceq "authority") {
+        Assert-ActiveRemoteCommand $commandId
+        if ($lab) {
+          if ((Get-LocalComputeProfile) -cne 'performance' -or
+              [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $payload.owner_inference_deadline_ms) { throw 'MAX3_LAB_GIT_REVOKED' }
+        } else {
+        $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+        if ($current.dev_executor_enabled -ne $true -or
+            (Resolve-DevExecutorRepo ([string]$current.dev_executor_repo)) -ine $repo) { throw "MAX3_DEV_EXECUTOR_DISABLED" }
+        }
+        $process.StandardInput.WriteLine("AUTHORIZED")
+        $process.StandardInput.Flush()
+      } elseif ($message.type -ceq "result" -and $null -eq $answer) { $answer = $message }
+      else { throw "MAX3_GIT_PROTOCOL_INVALID" }
+      $next = $process.StandardOutput.ReadLineAsync()
+    }
+    $process.StandardInput.Close()
+    $process.WaitForExit()
+    Assert-ActiveRemoteCommand $commandId
+    if ($process.ExitCode -ne 0) {
+      $detail = $stderr.GetAwaiter().GetResult()
+      if ($detail -match '(MAX3_[A-Z0-9_]+)') { throw $Matches[1] }
+      throw "MAX3_GIT_EXECUTION_FAILED"
+    }
+    if ($null -eq $answer -or $answer.action -cne "sovereignty.source_control.max3_audit") { throw "MAX3_GIT_RESULT_INVALID" }
+    return $answer
+  } finally {
+    if ($started -and -not $process.HasExited) {
+      & "$env:SystemRoot\System32\taskkill.exe" /PID $process.Id /T /F | Out-Null
+      [void]$process.WaitForExit(5000)
+    }
+    $process.Dispose()
+  }
+}
+
+function Perform-SovereigntySourceControl([string]$operation,$payload,[string]$commandId="") {
   $repository = [string]$payload.repository
+  if ($operation -eq "max3_audit") { return Perform-Max3AuditGit $payload $commandId }
   if ($operation -eq "seed") { return Seed-SovereigntyGitRepo $repository ([string]$payload.expected_sha) }
 
   $repo = Require-SovereigntyGitRepo $repository
@@ -4215,8 +4665,9 @@ function Get-StrictLocalOllamaJson {
 
 function Get-SovereigntyLocalAiState {
   param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly,
-    [string]$PinnedModel="",[string]$PinnedDigest="")
+    [string]$PinnedModel="",[string]$PinnedDigest="",[switch]$AfterInference)
   $pinned = -not [string]::IsNullOrWhiteSpace($PinnedDigest) -or -not [string]::IsNullOrWhiteSpace($PinnedModel)
+  if ($AfterInference -and -not $pinned) { throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID" }
   if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cnotin @("light","balanced","performance") -or
       $PinnedModel -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$' -or $PinnedModel -match 'cloud' -or
       $PinnedDigest -cnotmatch '^[a-f0-9]{64}$')) {
@@ -4287,11 +4738,13 @@ function Get-SovereigntyLocalAiState {
     if ($eligible.Count -lt 1) { throw "SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED" }
     $model = [string]$eligible[0].name
 
-    # Do not start a large model when the PC has no safe RAM reserve.
+    # Budget one model load before invocation. After completion the model may
+    # still be resident, so check the free reserve without charging it twice.
     try {
       $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
       $freeMb = [double]$os.FreePhysicalMemory / 1024.0
-      $needMb = ([double]$eligible[0].size / (1024.0*1024.0)) + 1024.0
+      $needMb = 1024.0
+      if (-not $AfterInference) { $needMb += [double]$eligible[0].size / (1024.0*1024.0) }
       if ([double]::IsNaN($freeMb) -or [double]::IsInfinity($freeMb) -or $freeMb -lt $needMb) {
         throw "SOVEREIGNTY_AI_LOCAL_INSUFFICIENT_RAM"
       }
@@ -4316,6 +4769,11 @@ function Get-SovereigntyLocalAiState {
 
 
 function Get-LocalComputeProfile {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_profile
+  }
   # Re-read the atomic owner config before each local inference. An outdated
   # process snapshot or remote-control permission cannot enable CPU/GPU work.
   try {
@@ -4329,6 +4787,11 @@ function Get-LocalComputeProfile {
 }
 
 function Get-LocalGpuConsent {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'LOCAL_COMPUTE_DISABLED' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'LOCAL_COMPUTE_DISABLED' }
+    return $live.local_compute_gpu_enabled
+  }
   try {
     $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     return ($saved.local_compute_enabled -eq $true -and $saved.local_compute_gpu_enabled -eq $true)
@@ -4621,6 +5084,13 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
         keep_alive=$idleRetention
         options=@{ temperature=$temperature; num_predict=$maxTokens; num_thread=$threads; num_ctx=$contextTokens; num_gpu=$gpuLayers }
       }
+      # MAX3 admits one bounded code replacement, not a reasoning transcript.
+      # MiMo's default reasoning can exhaust num_predict before message.content.
+      if ($strictLocal -and $pinnedDigest -and $pinnedModel -ceq 'mimo-v2.6:9b-q4_K_M' -and
+          $null -ne $payload.PSObject.Properties['max3_job_id'] -and
+          -not [string]::IsNullOrWhiteSpace([string]$payload.max3_job_id)) {
+        $body.think = $false
+      }
       if ($max2Format.Count -gt 0) { $body.format=$max2Format }
       $body=$body | ConvertTo-Json -Depth 10 -Compress
       # The owner may have revoked consent while we prepared the request.
@@ -4650,7 +5120,7 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
           throw "SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE"
         }
         Assert-OllamaCloudDisabled
-        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
+        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest -AfterInference
         if ([string]$after.model_digest -cne $pinnedDigest -or (Get-LocalComputeProfile) -cne $profile -or
             (Get-LocalGpuConsent) -ne $gpuConsent) { throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH" }
         Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
@@ -5174,23 +5644,36 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   Assert-LocalRemoteAccess
   if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
   try {
-    $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
-    $state = Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+    $path = "/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
+    if ($script:CompanionContext.IsLaboratory) {
+      $state = Invoke-MelJson -Path $path -Method GET -TimeoutSec 5
+    } else {
+      $uri = "$Server$path"
+      $state = Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+    }
   } catch {
     throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
   }
   if ($null -ne $state -and $null -ne $state.PSObject.Properties["code"] -and $state.code -eq "MAX2_LOCAL_COMMAND_AUTHORITY_CHECK_UNAVAILABLE") { throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE" }
-  if ($state.ok -ne $true -or $state.permitted -ne $true) {
+  if ($null -eq $state -or $state -is [array] -or
+      $state.ok -isnot [bool] -or -not $state.ok -or
+      $state.permitted -isnot [bool] -or -not $state.permitted) {
     throw "COMPUTER_REMOTE_COMMAND_REVOKED"
   }
 }
 
 function Assert-LocalRemoteAccess {
+  if ($script:CompanionContext.IsLaboratory) {
+    try { $live=Read-CompanionLabConsent $script:CompanionContext.DataDirectory $script:CompanionContext $script:CompanionContext.CommandBinding.device_id } catch { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
+    if (!$live.remote_access_enabled -or !$live.local_compute_enabled) { throw 'REMOTE_ACCESS_DISABLED_LOCALLY' }
+    return
+  }
   # Never rely on a process-start snapshot: the owner may revoke access at any time.
   try {
     if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
     $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
-    if ($current.remote_access_enabled -ne $true) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
+    if ($null -eq $current -or $current -is [array] -or
+        $current.remote_access_enabled -isnot [bool] -or -not $current.remote_access_enabled) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
   } catch {
     throw "REMOTE_ACCESS_DISABLED_LOCALLY"
   }
@@ -5515,6 +5998,11 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
 
 function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   $action = [string]$step.action
+  if ($script:CompanionContext.IsLaboratory -and
+      ($planSchema -cne "mel.sovereignty.local-command/v1" -or
+       $action -cnotin @("sovereignty.ai.invoke","sovereignty.source_control.max3_audit"))) {
+    throw "MAX3_LAB_ACTION_NOT_ALLOWED"
+  }
   if ($planSchema -eq "mel.devices.pc-control.v1") {
     Assert-LocalRemoteAccess
     if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
@@ -5532,7 +6020,11 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     if ($action.StartsWith("sovereignty.source_control.")) {
       $op = $action.Substring("sovereignty.source_control.".Length)
-      return Perform-SovereigntySourceControl $op $step.payload
+      if ($script:CompanionContext.IsLaboratory) {
+        if ($op -cne "max3_audit") { throw "MAX3_LAB_ACTION_NOT_ALLOWED" }
+        return Invoke-Max3GitProcess $step.payload $commandId "" ""
+      }
+      return Perform-SovereigntySourceControl $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.ci.")) {
       $op = $action.Substring("sovereignty.ci.".Length)
@@ -6180,7 +6672,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 
 # One command is executed at a time. Keep its terminal outcome until MEL confirms it.
 # DPAPI protects the local record for the signed-in Windows user.
-$script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
+$script:ResultJournal = Join-Path $MelDir ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
 $script:CommandQueueState = "starting"
 $script:LocalStatusRemoteHalted = $null
@@ -6576,6 +7068,7 @@ function Test-ViaEnginePreviewLocalSafety {
   } catch { return $false }
 }
 function Invoke-ViaEnginePreviewOnce {
+  if ($script:CompanionContext.IsLaboratory) { return }
   $name=[string]$env:MEL_VIA_OBSERVATION_ENGINE_PIPE
   if ($name -cnotmatch '\AVIA\.Companion\.EnginePreview\.[0-9a-f]{32}\z' -or $ParentPid -le 0 -or
       $script:MelExitRequested -or $Headless -or $script:LocalStatusRemoteHalted -ne $false) { return }
@@ -7217,7 +7710,13 @@ function Complete-ViaExecutionIntent {
 $script:OwnedExecutionIntent = $null
 $script:LastGenericReceiptAckId = $null
 $script:LastSignedReceiptAckId = $null
+function Test-ViaCompanionClaimBlocked {
+  return ($script:CompanionContext.IsVia -and ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)))
+}
+
 function Release-CompanionQueueBlockers {
+  # Only the normal receipt reconciliation can retire evidence in a VIA profile.
+  if ($script:CompanionContext.IsVia) { return }
   # Leftover intent, quarantine siblings and the native slot marker are evidence.
   # They must not stop the claim. Move them aside. Do not upload or replay them.
   $stamp = [Guid]::NewGuid().ToString("N")
@@ -7267,6 +7766,7 @@ function Test-CompanionVersionNewer([string]$Current, [string]$Candidate) {
 }
 $script:CompanionAccessRecoveryAt = [datetime]::MinValue
 function Invoke-CompanionAccessRecovery {
+  if ($script:CompanionContext.IsLaboratory) { return }
   # Authenticated rescue for the existing PC connection. It never claims a
   # command and it never runs a shell. It moves the local blockers aside and,
   # when this server has a newer engine, installs that exact served script.
@@ -7277,6 +7777,8 @@ function Invoke-CompanionAccessRecovery {
     $reply = Invoke-MelJson -Path "/api/computer/v1/access-recovery" -Method "POST" -Body @{ engine_version = $Version } -TimeoutSec 15
     if ($null -eq $reply -or $reply -is [array] -or $reply.ok -ne $true -or [string]$reply.schema -cne "mel.companion.access-recovery.v1") { return }
     if ($reply.release_blockers -eq $true) { Release-CompanionQueueBlockers }
+    # VIA only runs the engine in its signed component inventory.
+    if ($script:CompanionContext.IsVia) { return }
     if ($reply.engine_update_required -ne $true) { return }
     $offered = [string]$reply.engine_version
     if (-not (Test-CompanionVersionNewer $Version $offered)) { return }
@@ -7668,6 +8170,7 @@ function Flush-CommandResult {
   }
 }
 function Submit-CommandResult($body) {
+  if ($script:CompanionContext.IsLaboratory) { return (Submit-Max3LabMimoResult $body) }
   Save-CommandResult $body
   return Flush-CommandResult
 }
@@ -7820,6 +8323,19 @@ function Complete-CommandAppCleanup([string]$commandId) {
 
 $script:CommandAppCleanup = $null
 
+function Assert-CompanionLabPlan($plan) {
+  if ($null -eq $plan -or $plan -is [array] -or
+      $plan.schema -cne "mel.sovereignty.local-command/v1" -or
+      $plan.origin_engine -cne "MAX3" -or
+      $plan.internal_executor -isnot [bool] -or -not $plan.internal_executor -or
+      $plan.owner_authorized -isnot [bool] -or -not $plan.owner_authorized -or
+      $plan.steps -isnot [array] -or $plan.steps.Count -ne 1 -or
+      $null -eq $plan.steps[0] -or
+      [string]$plan.steps[0].action -cnotin @("sovereignty.ai.invoke","sovereignty.source_control.max3_audit")) {
+    throw "MAX3_LAB_PLAN_INVALID"
+  }
+}
+
 function Process-Command($command) {
   $outputs = @()
   $resultSubmissionStarted = $false
@@ -7827,6 +8343,7 @@ function Process-Command($command) {
   $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if ($script:CompanionContext.IsLaboratory) { Assert-CompanionLabPlan $command.plan }
     if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
       if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
         throw "CLEANUP_SESSION_MISMATCH"
@@ -7866,7 +8383,8 @@ function Process-Command($command) {
     }
     if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
     $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
-    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    $activeWindow = if ($script:CompanionContext.IsLaboratory) { $null } else { Active-Window }
+    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=$activeWindow } }
     if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
     $resultSubmissionStarted = $true
     [void](Submit-CommandResult $body)
@@ -7887,6 +8405,7 @@ function Process-Command($command) {
 $trayResources = $null
 
 function Start-HiddenImageEngine {
+  if ($script:CompanionContext.IsLaboratory) { return }
   try {
     try {
       Invoke-WebRequest 'http://127.0.0.1:7860/sdapi/v1/sd-models' -UseBasicParsing -TimeoutSec 2 | Out-Null
@@ -7959,7 +8478,7 @@ while (-not $script:MelExitRequested) {
     $script:LastGenericReceiptAckId = $null
     $script:LastSignedReceiptAckId = $null
     $genericReceiptReady = Flush-CommandResult
-    $signedReceiptReady = Flush-SignedProposalReceipt
+    $signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }
     Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
       # Flush-CommandResult already sets a precise bounded failure state.
@@ -7968,15 +8487,25 @@ while (-not $script:MelExitRequested) {
       $retryDelayMs = 2000
       continue
     }
+    if (Test-ViaCompanionClaimBlocked) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
     Poll-SignedProposalOnce $proposalWait
     # A signed action may have produced a new unacknowledged receipt.
-    if (-not (Flush-SignedProposalReceipt)) {
+    if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt)) {
       $script:CommandQueueState = "receipt_pending"
       $retryDelayMs = 2000
       continue
     }
     if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
     Complete-ViaExecutionIntent
+    if (Test-ViaCompanionClaimBlocked) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }

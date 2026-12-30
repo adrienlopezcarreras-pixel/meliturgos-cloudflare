@@ -44,6 +44,7 @@ import { runGoogleDriveBackupRestorePrevalidationRuntime } from '../portability/
 import { authorizeGitHubActionsOidcRequest } from '../security/github-actions-oidc.js';
 import { runMelMedia02LiveProof } from '../media/media-roadmap-proof.js';
 import { readSurvivalState, releaseAutonomyPatch } from '../legacy/survival-mode.js';
+import { max2ProductionRetired, max2LegacyExecutionRetired, MAX2_RETIRED } from './max2-retirement.js';
 
 const PATH = '/api/internal/release-launch-bootstrap';
 const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
@@ -479,6 +480,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
 
   if (phase === 'max2-rollback-resume') {
     if (!rollbackAuthorized) return Response.json({ok:false,code:'ROLLBACK_OIDC_REQUIRED'}, {status:401});
+    if (max2LegacyExecutionRetired(env))
+      return Response.json({ok:false,code:MAX2_RETIRED,phase,autonomy_started:false}, {status:409});
     const deployedSha=exactDeployedSha(env);
     const expectedSha=String(url.searchParams.get('expected_sha')||'').trim().toLowerCase();
     const expectedOwnerVersion=Number(url.searchParams.get('owner_control_version'));
@@ -530,6 +533,9 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     }
     const restorePaused = pausedRaw === 'true';
     const restoreMax = maxRaw === 'true';
+    if (max2ProductionRetired(env) && (!restorePaused || restoreMax))
+      return Response.json({ok:false,code:MAX2_RETIRED,phase,autonomy_started:false},
+        {status:409,headers:{'cache-control':'no-store'}});
     const restoreSha = restoreShaRaw || expectedSha;
     if (restorePaused && restoreMax) {
       return Response.json({ ok: false, code: 'ROLLBACK_RESTORE_STATE_INVALID', phase }, { status: 400, headers: { 'cache-control': 'no-store' } });
@@ -978,6 +984,9 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   }
 
   if (phase === 'gen2-42-owner-max') {
+    if (max2LegacyExecutionRetired(env))
+      return Response.json({ok:false,code:MAX2_RETIRED,phase,autonomy_started:false},
+        {status:409,headers:{'cache-control':'no-store'}});
     // Only the existing official release restores MAX. A later owner/safety
     // pause wins, including an owner action while readiness is being checked.
     const releaseRestore = url.searchParams.get('release_restore') === 'true';

@@ -85,14 +85,14 @@ test('missing authentication or atomic storage fails closed without dispatch',as
 test('real WORK button clears only an acknowledged unchanged goal and cannot create a second job',async()=>{
   const source=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
   const start=source.indexOf("qs('#workCreate').onclick="),end=source.indexOf('function setLoraTag',start);
-  const nodes=new Map(),qs=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false});return nodes.get(id);};
+  const nodes=new Map(),qs=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,focus(){this.focused=true;}});return nodes.get(id);};
   qs('#workGoal').value='Deliver the requested report';
   let calls=0;
   const ui=await browser(async()=>{calls++;return Response.json({ok:true,id:'actual-work-job',status:'PREPARED'});});
-  new Function('qs','jfetch','selectedWorkComputer','workComputerLastView','workComputerInterpretation',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),()=>null,null,null);
+  new Function('qs','jfetch','selectedWorkComputer','workComputerLastView','workComputerInterpretation','workComputerContextEpoch',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),()=>null,null,null,0);
   await Promise.all([qs('#workCreate').onclick(),qs('#workCreate').onclick()]);
   assert.equal(calls,1);assert.equal(qs('#workGoal').value,'');
-  ui.expire();await qs('#workCreate').onclick();assert.equal(calls,1);
+  ui.expire();await qs('#workCreate').onclick();assert.equal(calls,1);assert.equal(qs('#workGoal').focused,true);assert.match(qs('#workGoalFeedback').textContent,/objectif/);
   assert.match(qs('#workOut').textContent,/actual-work-job/);
 });
 test('real LoRA button double click shares the launch acknowledgement',async()=>{
@@ -101,7 +101,7 @@ test('real LoRA button double click shares the launch acknowledgement',async()=>
   const nodes=new Map(),qs=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);};
   let calls=0;
   const ui=await browser(async()=>{calls++;return Response.json({ok:true,dispatched:true,status:'DISPATCH_ACCEPTED'});});
-  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),new Map(),async()=>{});
+  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus','legacyLoraProfileObserved',source.slice(start,end))(qs,(url,opts)=>ui.send(url,opts.body),new Map(),async()=>{},true);
   await Promise.all([qs('#freeLoraTrain').onclick(),qs('#freeLoraTrain').onclick()]);
   assert.equal(calls,1);assert.match(qs('#freeLoraTrainResult').textContent,/Entraînement demandé/);assert.match(ui.text(),/DISPATCH_ACCEPTED/);
 });

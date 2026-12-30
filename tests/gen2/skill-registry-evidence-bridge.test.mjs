@@ -5,7 +5,7 @@ import {
   MemorySkillRegistryStore,
   SkillRegistry,
 } from '../../src/evolution/skill-registry.js';
-import { SkillRegistryEvidenceBridge } from '../../src/evolution/skill-registry-evidence-bridge.js';
+import { SkillRegistryEvidenceBridge, inspectHistoricalModuleCandidate } from '../../src/evolution/skill-registry-evidence-bridge.js';
 
 function candidatePipeline() {
   return {
@@ -58,70 +58,26 @@ function activeAdapter() {
   };
 }
 
-test('Module Lab candidate becomes a candidate skill but cannot activate', async () => {
-  const registry = new SkillRegistry();
+test('direct Module Lab bridge refuses even complete historic reports without touching registry or store', async () => {
+  const store = new MemorySkillRegistryStore();
+  const registry = new SkillRegistry({store});
   const bridge = new SkillRegistryEvidenceBridge(registry);
-
-  const record = await bridge.registerModuleCandidate({
-    skillId: 'skill.fixture',
-    name: 'Fixture skill',
-    version: '1.0.0-candidate.1',
-    capabilities: ['fixture.run'],
-    pipeline: candidatePipeline(),
-  });
-
-  assert.equal(record.state, 'candidate');
-  assert.equal(record.metadata.release_gate_required, true);
-  assert.ok(record.evidence.some(row => row.id === 'module-lab:security_review' && row.status === 'pass'));
-  assert.throws(
-    () => registry.activate('skill.fixture', '1.0.0-candidate.1'),
-    /SKILL_REGISTRY_VERSION_NOT_VERIFIED/,
-  );
-});
-
-test('verified release requires independent proof and a distinct immutable version', async () => {
-  const registry = new SkillRegistry();
-  const bridge = new SkillRegistryEvidenceBridge(registry);
-
-  await bridge.registerModuleCandidate({
-    skillId: 'skill.fixture',
-    name: 'Fixture skill',
-    version: '1.0.0-candidate.1',
-    capabilities: ['fixture.run'],
-    pipeline: candidatePipeline(),
-  });
-
-  await assert.rejects(
-    () => bridge.verifyModuleRelease({
-      skillId: 'skill.fixture',
-      candidateVersion: '1.0.0-candidate.1',
-      verifiedVersion: '1.0.0',
-      releaseEvidence: { ...releaseEvidence, approved: false },
-    }),
-    /SKILL_BRIDGE_RELEASE_APPROVAL_REQUIRED/,
-  );
-
-  await assert.rejects(
-    () => bridge.verifyModuleRelease({
-      skillId: 'skill.fixture',
-      candidateVersion: '1.0.0-candidate.1',
-      verifiedVersion: '1.0.0-candidate.1',
-      releaseEvidence,
-    }),
-    /SKILL_BRIDGE_VERIFIED_VERSION_MUST_DIFFER/,
-  );
-
-  const result = await bridge.verifyModuleRelease({
-    skillId: 'skill.fixture',
-    candidateVersion: '1.0.0-candidate.1',
-    verifiedVersion: '1.0.0',
-    releaseEvidence,
-  });
-
-  assert.equal(result.record.state, 'verified');
-  assert.equal(result.activation.active, '1.0.0');
-  assert.equal(registry.resolve('skill.fixture').version, '1.0.0');
-  assert.equal(registry.history('skill.fixture').length, 2);
+  const input = {skillId:'skill.fixture',name:'Fixture',version:'candidate-1',capabilities:['fixture.run'],
+    pipeline:candidatePipeline(),persist:true};
+  await assert.rejects(bridge.registerModuleCandidate(input),{code:'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED'});
+  assert.equal(registry.list().length,0);
+  assert.equal(await store.load(),null);
+  // A prior historical candidate may exist, but caller evidence cannot verify or activate it.
+  registry.register({skillId:'skill.fixture',name:'Fixture',version:'candidate-1',capabilities:['fixture.run'],
+    state:'candidate',metadata:{source:'module-lab'}});
+  const before=registry.exportSnapshot();
+  for(const activate of [true,false]) {
+    await assert.rejects(bridge.verifyModuleRelease({skillId:'skill.fixture',candidateVersion:'candidate-1',
+      verifiedVersion:'1',releaseEvidence,activate,persist:true}),{code:'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED'});
+  }
+  assert.deepEqual(registry.exportSnapshot(),before);
+  assert.equal(await store.load(),null);
+  assert.throws(()=>registry.resolve('skill.fixture'),/SKILL_REGISTRY_NO_ACTIVE_VERSION/);
 });
 
 test('LearningEngine adapter can enter the registry only with real activation evidence', async () => {
@@ -199,26 +155,16 @@ test('GEN2-16 contradictory, repeated or out-of-order stages are refused before 
    stages=>{stages[0].stage=['AI_STATE_OF_PLAY'];},
    stages=>{stages[3].status=['PASS'];}
  ]){
-   let registered=0;
-   const registry=new SkillRegistry();
-   const bridge=new SkillRegistryEvidenceBridge(registry);
-   registry.register=()=>{registered++;};
    const pipeline=candidatePipeline();
    change(pipeline.stages);
-   await assert.rejects(bridge.registerModuleCandidate({
-     skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',capabilities:['fixture.run'],pipeline
-   }),/SKILL_BRIDGE_MODULE_STAGE/);
-   assert.equal(registered,0);
+   assert.throws(()=>inspectHistoricalModuleCandidate(pipeline),/SKILL_BRIDGE_MODULE_STAGE/);
  }
 });
 
-test('a historical stage summary stays a candidate and cannot label itself as detailed evidence',async()=>{
-  const registry=new SkillRegistry();
-  const record=await new SkillRegistryEvidenceBridge(registry).registerModuleCandidate({
-    skillId:'skill.fixture',name:'Fixture',version:'1.0.0-candidate.1',capabilities:['fixture.run'],
-    pipeline:candidatePipeline(),metadata:{pipeline_evidence:'checked'}
-  });
-  assert.equal(record.metadata.pipeline_evidence,'summary');
-  assert.equal(record.state,'candidate');
-  assert.throws(()=>registry.activate('skill.fixture',record.version));
+test('historical stage summary stays a read-only shape inspection, never proof', async()=>{
+  const result=inspectHistoricalModuleCandidate(candidatePipeline());
+  assert.equal(result.pipeline_evidence,'summary');
+  assert.equal(result.status,'HISTORICAL_REPORT_SHAPE_ONLY');
+  assert.equal(result.registry_write_allowed,false);
+  assert.equal(result.activation_allowed,false);
 });

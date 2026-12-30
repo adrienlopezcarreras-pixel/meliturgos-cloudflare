@@ -25,7 +25,7 @@ Je sais notamment, lorsque les capabilities correspondantes sont disponibles :
 - lire, rechercher et contrôler le code MEL ;
 - lire la roadmap et les diagnostics ;
 - consulter l’état des capacités ;
-- utiliser le Council / .augmentio pour comparer plusieurs IA ;
+- consulter manuellement plusieurs IA via .augmentio lorsque disponible, sans valeur d’autorisation ;
 - préparer et suivre des travaux via Work / Dev Bridge ;
 - utiliser la boucle d’évolution et l’autonomie supervisée ;
 - effectuer des recherches web, imports, synchronisations et autres actions exposées par le CapabilityBus ;

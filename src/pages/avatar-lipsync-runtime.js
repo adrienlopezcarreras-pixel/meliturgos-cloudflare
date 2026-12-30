@@ -32,7 +32,7 @@ function melFallbackLipSync(){
   const pattern=[1,3,2,3,1,2];
   let index=0;
   const tick=()=>{
-    if(generation!==melLipSyncGeneration||melAvatarMotionState!=='speaking')return melSetLipSyncLevel(0,'fallback-idle');
+    if(generation!==melLipSyncGeneration||melAvatarMotionState!=='speaking')return;
     melSetLipSyncLevel(pattern[index%pattern.length],'zero-cost-fallback');
     index+=1;
     melLipSyncTimer=setTimeout(tick,95);
@@ -41,14 +41,22 @@ function melFallbackLipSync(){
 }
 async function melStartLipSync(context={}){
   melStopLipSync();
-  if(melLipSyncProvider?.start){
+  const generation=melLipSyncGeneration;
+  const provider=melLipSyncProvider;
+  const current=()=>generation===melLipSyncGeneration&&melAvatarMotionState==='speaking'&&provider===melLipSyncProvider;
+  const cancelled=()=>({provider:provider?.id||null,fallback:false,cancelled:true});
+  if(!current())return cancelled();
+  if(provider?.start){
     try{
-      await melLipSyncProvider.start({
+      await provider.start({
         ...context,
-        onLevel:value=>melSetLipSyncLevel(value,melLipSyncProvider.id||'provider'),
+        onLevel:value=>current()?melSetLipSyncLevel(value,provider.id||'provider'):undefined,
       });
-      return {provider:melLipSyncProvider.id||'provider',fallback:false};
-    }catch{}
+      if(!current())return cancelled();
+      return {provider:provider.id||'provider',fallback:false};
+    }catch{
+      if(!current())return cancelled();
+    }
   }
   melFallbackLipSync();
   return {provider:'zero-cost-fallback',fallback:true};
@@ -61,7 +69,7 @@ function melAttachLipSyncProvider(provider){
 }
 window.addEventListener('mel-avatar-statechange',event=>{
   const state=String(event.detail?.state||'');
-  if(state==='speaking')melStartLipSync({state,source:event.detail?.source||''}).catch(()=>melFallbackLipSync());
+  if(state==='speaking')melStartLipSync({state,source:event.detail?.source||''});
   else melStopLipSync();
 });
 window.melAvatarLipSync=Object.freeze({

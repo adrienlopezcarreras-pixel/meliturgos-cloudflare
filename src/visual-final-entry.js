@@ -138,3 +138,5 @@ export default {
 export { CompanionProposalWake } from "./devices/companion-proposal-wake.js";
 // Export only; registry provisioning and bindings require a separate release decision.
 export { CompanionHistoricalFenceRegistry } from "./devices/companion-historical-fence-registry.js";
+// Private read-only owner STOP projection; no production deployment or binding here.
+export { TeacherGlobalStop } from "./evolution/teacher-global-stop-worker.js";

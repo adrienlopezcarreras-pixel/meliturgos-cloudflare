@@ -8,7 +8,7 @@ for(const path of ['../assets/MEL-Computer-Companion.ps1','../dist/MEL-Computer-
   const guard=code.slice(code.indexOf('function Assert-LocalRemoteAccess {'),code.indexOf('function Perform-Step('));
   const handler=code.slice(code.indexOf('function Process-Command($command) {'),code.indexOf('$trayResources = $null'));
   assert.match(guard,/Get-Content -Raw -Encoding UTF8 -LiteralPath \$ConfigPath/);
-  assert.match(guard,/remote_access_enabled -ne \$true/);
+  assert.match(guard,/\$current\.remote_access_enabled -isnot \[bool\] -or -not \$current\.remote_access_enabled/);
   assert.match(guard,/SCREENSHOT_LOCAL_STOP_ACTIVE/);
   assert.match(handler,/DESKTOP_VIEW_PLAN_INVALID/);
   assert.match(handler,/Assert-UnattendedCapturePermission/);

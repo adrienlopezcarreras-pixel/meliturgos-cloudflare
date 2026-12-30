@@ -160,7 +160,9 @@ test('MAX2 and Worker transport lessons load once and only qualify for training 
     const lesson=DEVELOPMENT_EXPERIENCE_PACK.find(item=>item.id===id);
     assert.equal(validateAgentExperience(lesson).ok,true);
     assert.equal(corrections.filter(item=>item.id===id).length,1);
-    assert.equal(bundle.preference.some(item=>item.id===id),lesson.validated);
+    const archived = ['codex-max2-cycle-reel-priorite-et-livraison-20261221','codex-max2-validation-puis-conseil-20261221'].includes(id);
+    assert.equal(bundle.preference.some(item=>item.id===id),lesson.validated && !archived);
+    if (archived) assert.ok(bundle.rejected_records.some(row => row.id === id && row.reason === 'RETIRED_COUNCIL_EXPERIENCE'));
   }
 });
 
@@ -190,6 +192,11 @@ test('public FIDES meter and answer-ceiling lessons are validated for MEL', asyn
     assert.equal(BOOTSTRAP_CORRECTIONS.filter(item => item.id === id).length, 1);
     assert.ok(corrections.some(item => item.id === id));
     const pair = bundle.preference.find(item => item.id === id);
+    if (['grok-fides-502-is-internal-neuron-meter-20261112','grok-use-verified-software-roadmap-20261112'].includes(id)) {
+      assert.equal(pair, undefined);
+      assert.ok(bundle.rejected_records.some(item => item.id === id && item.reason === 'RETIRED_COUNCIL_EXPERIENCE'));
+      continue;
+    }
     assert.equal(pair.chosen, row.after);
     assert.equal(pair.rejected, row.before);
   }
@@ -218,4 +225,14 @@ for(const id of ['codex-max2-preserve-tests-during-planning-20261218',
   const pair=bundle.preference.find(item=>item.id===id);
   assert.equal(pair.chosen,records[0].after);
   assert.equal(pair.rejected,records[0].before);
+});
+
+test('integrated Code, bridge, Teacher and MAX3 experiences are indexed and loaded exactly once',async()=>{
+ const index=await readFile(new URL('../.agents/DEVELOPMENT_EXPERIENCE_INDEX.md',import.meta.url),'utf8');
+ for(const id of ['codex-code-turn-admission-before-inference-20261230','codex-dev-bridge-child-test-proof-20261230',
+   'codex-teacher-double-controle-stores-independants-20261230','codex-max3-fixture-recu-apres-stop-20261230']){
+  const rows=DEVELOPMENT_EXPERIENCE_PACK.filter(row=>row.id===id);
+  assert.equal(rows.length,1);assert.equal(validateAgentExperience(rows[0]).ok,true);assert.equal(rows[0].validated,true);
+  assert.equal(BOOTSTRAP_CORRECTIONS.filter(row=>row.id===id).length,1);assert.ok(index.includes(id));
+ }
 });

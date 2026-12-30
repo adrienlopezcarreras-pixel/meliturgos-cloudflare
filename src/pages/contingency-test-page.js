@@ -129,10 +129,10 @@ export function renderContingencyTestPage() {
     </section>
     <section class="panel wide" aria-labelledby="proof-title">
       <h2 id="proof-title">4. Ce qui reste à prouver en exploitation</h2>
-      <p class="subtle">La couverture de code ci-dessus n'est pas une certification opérationnelle. Cette page n'accède ni à la base D1, ni aux secrets R2, ni aux décisions du Council.</p>
+      <p class="subtle">La couverture de code ci-dessus n'est pas une certification opérationnelle. Cette page n'accède ni à la base D1, ni aux secrets R2, ni aux preuves opérationnelles de revue.</p>
       <div class="gates">
         <div class="gate"><b>Restaurer D1/R2</b><span>Exiger un exercice réel de restauration isolée et une preuve d'intégrité.</span></div>
-        <div class="gate"><b>Revue Council</b><span>Exiger les votes indépendants sur le SHA complet, sans diff tronqué.</span></div>
+        <div class="gate"><b>Revue indépendante</b><span>Exiger les preuves de revue sur le SHA complet, sans diff tronqué, et les contrôles CI du SHA exact.</span></div>
         <div class="gate"><b>ShardVault 7/7</b><span>Exiger les fragments réels, leurs empreintes et un exercice de reconstruction.</span></div>
         <div class="gate"><b>Relais et remplacement</b><span>Exiger des sondes signées, le test du relais et l'approbation du propriétaire avant activation.</span></div>
       </div>

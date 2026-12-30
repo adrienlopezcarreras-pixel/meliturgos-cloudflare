@@ -4,7 +4,6 @@ import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 const objectiveRuntime = fs.readFileSync(new URL('../src/pages/objective-panel-runtime.js', import.meta.url), 'utf8');
-const max2MandateRuntime = fs.readFileSync(new URL('../src/pages/max2-owner-mandate-ui.js', import.meta.url), 'utf8');
 
 function buttons() {
   return [...source.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map((match, index) => ({
@@ -27,11 +26,14 @@ test('full control surface stays bounded and free of retired Vercel controls', (
   }
   assert.ok(rows.filter(row => !missionControls.has(attr(row.attrs, 'id'))).length <= 102,
     'existing control surface budget unchanged');
-  assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax'&&row.label==='Lancer MAX2').length,1);
-  assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax2Mandate'&&row.label==='Mandat local Teacher MAX2').length,1);
-  assert.ok(!rows.some(row=>['mobileMax2Mandate','mobileMaxAutonomy'].includes(attr(row.attrs,'id'))));
-  assert.ok(max2MandateRuntime.includes("if(el('melFullMax2Mandate'))document.getElementById('melFullMax2Mandate').onclick=open"),
-    'the single advanced MAX2 mandate control must open the guarded local Teacher dialogue');
+  for(const id of ['melFullMax','mobileMax']){
+    const matches=rows.filter(row=>attr(row.attrs,'id')===id);
+    assert.equal(matches.length,1,id+' must be unique');
+    assert.match(matches[0].attrs,/\bdisabled\b/,'MAX must start disabled');
+  }
+  assert.ok(!rows.some(row=>/Max2Mandate/.test(attr(row.attrs,'id')||'')));
+  assert.match(source,/expected_engine:'MAX3_ONLY'/);
+  assert.doesNotMatch(source,/view=launch/);
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'pcMode').length, 1, 'one PC mode light');
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'chatLoraMode').length, 1, 'one canonical LoRA mode button');
   assert.equal(rows.filter(row => /id="melRole(?:Assistant|Code)"/.test(row.attrs)).length, 2, 'exactly two role controls in Professor');
@@ -75,9 +77,7 @@ test('every id-bearing button is uniquely declared and wired outside its markup 
     const objectiveWired = objectiveControls.has(id)
       && objectiveRuntime.includes("document.getElementById('" + id + "')")
       && objectiveRuntime.includes(id + ".addEventListener('click'");
-    const max2MandateWired = id === 'melFullMax2Mandate'
-      && max2MandateRuntime.includes("document.getElementById('melFullMax2Mandate').onclick=open");
-    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired || max2MandateWired,
+    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired,
       'orphan button without runtime wiring: ' + id);
   }
 });
@@ -115,8 +115,8 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
   const normalized = buttons().map(row => row.label.toLowerCase());
   const duplicates = [...new Set(normalized.filter((label, index) => normalized.indexOf(label) !== index))];
   const allowed = new Set([
-    'max 100%',
-    '▶ démarrer cycle mel',
+    'démarrer mel',
+    'lancer max',
     'mettre mel en pause',
     'activité',
     'annuler les travaux ouverts', // Desktop and mobile both confirm the same cancellation.
@@ -195,35 +195,51 @@ test('cloud quota banner does not describe a pause of local MAX', async () => {
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
   assert.equal(chip.textContent, 'Neurones cloud : 7000 / 9000');
   assert.equal(add.hidden, true);
-  data = null;
+  // A transient failure after a genuinely low quota must hide the bonus
+  // action and clear stale evidence rather than leave an actionable button.
+  data = { paused: false, remaining: 100, cap: 9000 };
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
-  assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+  assert.equal(add.hidden, false);
+  for (const invalid of [null, {}, {paused:false,remaining:100,cap:0},
+    {paused:true,remaining:0,cap:9000,reset_at:'unavailable'}]) {
+    data = invalid;
+    await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+    assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+    assert.equal(add.hidden, true);
+    assert.equal(ctx.window.__melBudget, null);
+  }
 });
 
 test('cycle feedback separates runtime veto, no progress and reported progress', async () => {
   const { runInNewContext } = await import('node:vm');
-  const start = source.indexOf('function autonomyCycleFeedback(');
-  const end = source.indexOf('async function autonomyAction(', start);
-  assert.ok(start >= 0 && end > start);
-  const feedback = runInNewContext(source.slice(start, end) + '\nautonomyCycleFeedback');
+  const start = source.indexOf('function autonomyReasonText(');
+  const reasonEnd = source.indexOf('function renderAutonomy(', start);
+  const cycleStart = source.indexOf('function autonomyCycleFeedback(');
+  const cycleEnd = source.indexOf('// Pause, cancellation and heartbeat', cycleStart);
+  assert.ok(start >= 0 && reasonEnd > start && cycleStart > reasonEnd && cycleEnd > cycleStart);
+  const feedback = runInNewContext(
+    source.slice(start, reasonEnd) + source.slice(cycleStart, cycleEnd) + '\nautonomyCycleFeedback',
+  );
   const label = 'Cycle MEL';
   assert.equal(feedback(label, {ok:true,status:'MAX2_RUNTIME_DISABLED',advanced:false,progress:{block_reason:'MAX2_RUNTIME_DISABLED'}}),
-    'Cycle MEL : bloqué / en attente (MAX2_RUNTIME_DISABLED)');
+    'Cycle MEL : bloqué / en attente (moteur indisponible)');
   assert.equal(feedback(label, {status:'MAX2_LOCAL_RUNTIME_DISABLED',max2:{kind:'WAIT'}}),
-    'Cycle MEL : bloqué / en attente (MAX2_LOCAL_RUNTIME_DISABLED)');
+    'Cycle MEL : bloqué / en attente (moteur indisponible)');
   assert.equal(feedback(label, {status:'OK',advanced:false}), 'Cycle MEL : aucune progression confirmée (OK)');
   assert.equal(feedback(label, {advanced:true,status:'RUNNING'}), 'Cycle MEL : progression signalée (RUNNING)');
   assert.equal(feedback(label, {advanced:true,max2:{kind:'WAIT',code:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'},progress:{block_reason:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'}}),
-    'Cycle MEL : progression signalée ; attente signalée (MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED)');
+    'Cycle MEL : progression signalée ; attente signalée (moteur indisponible)');
   assert.equal(feedback(label, {advanced:true,max2:{kind:'TEACHER_REQUEST_QUEUED',code:'REQUEST_RECORDED'}}),
-    'Cycle MEL : progression signalée (REQUEST_RECORDED)');
+    'Cycle MEL : progression signalée');
   assert.equal(feedback(label, undefined), 'Cycle MEL : aucune progression confirmée');
   assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
   assert.ok(source.includes("d?.mission_request==='RUNTIME_TICK'"), 'manual mission requests show the real cycle result');
-  assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
+  assert.match(source,/function autonomyReasonText\(reason\)/);
+  assert.doesNotMatch(source,/Ollama|1\.5\.50|local_coder_reason/);
 });
 
-test('MAX2 CPU busy copy identifies the Companion threshold without conflating the strict local guard', () => {
-  assert.match(source, /PC_CPU_BUSY:\[70,80\]\.includes\(admission\.reason_detail\?\.threshold_percent\)/);
-  assert.doesNotMatch(source, /PC_CPU_BUSY:'[^']*strictement inférieur à 15 %'/);
+test('retired local-engine admission settings are absent while Companion status remains', () => {
+  assert.doesNotMatch(source, /LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE|MAX2_LOCAL_CANONICAL_DB_REQUIRED|admission\.reason_detail/);
+  assert.match(source, /Companion : connecté/);
+  assert.match(source, /\/api\/gen2\/autonomy\/activity/);
 });

@@ -14,7 +14,8 @@ for (const path of ['../assets/MEL-Computer-Companion.ps1','../dist/MEL-Computer
   assert.doesNotMatch(authorize,/MessageBox/);
   const localCheck=code.slice(code.indexOf('function Assert-LocalRemoteAccess {'),start);
   assert.match(localCheck,/Get-Content -Raw -Encoding UTF8 -LiteralPath \$ConfigPath/);
-  assert.match(localCheck,/\$current.remote_access_enabled -ne \$true/);
+  assert.match(localCheck,/\$current\.remote_access_enabled -isnot \[bool\] -or -not \$current\.remote_access_enabled/);
+  assert.match(localCheck,/\$null -eq \$current -or \$current -is \[array\]/);
 
   const step=code.slice(end,code.indexOf('function Process-Command(',end));
   const capture=step.slice(step.indexOf('"screen.capture" {'),step.indexOf('"cursor.move" {'));

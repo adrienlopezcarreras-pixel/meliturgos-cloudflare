@@ -1,8 +1,8 @@
 import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-qualification-router.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {readFileSync,readdirSync} from 'node:fs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2InventoryExactPaths,labWorkerInventoryExactPaths,labMissionDraftExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 import {authenticatedProofPaths,authenticatedProofOrchestration} from '../scripts/ci/main-authenticated-proof-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
@@ -341,13 +341,24 @@ test('Professor audits use one merged Linux installation and regression with ori
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
 
+test('UI coverage and MAX3 launch binding are explicit targeted tests and trigger paths',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const expected=['tests/ui-release-coverage.test.mjs','tests/max3-browser-launch-binding.test.mjs'];
+ for(const path of ['src/evolution/autonomy-api.js', 'src/evolution/max3-browser-launch-binding.js', 'src/pages/max-launch-presentation.js', 'scripts/ui-browser-checks.mjs', 'scripts/ui-production-audit.mjs', 'tests/ui-release-coverage.test.mjs', 'tests/max3-browser-launch-binding.test.mjs']){
+  const p=select([path]);
+  assert.ok(p.families.includes('professor-ui-audit-ci'),path);
+  for(const name of expected)assert.ok(p.tests.includes(name),path+' -> '+name);
+  assert.equal((workflow.split('      - '+JSON.stringify(path).replace(/"/g,"'")).length-1),1,path);
+ }
+});
+
 test('Evolution and Linux share one automatic campaign but retain separate exact commits',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const legacy=read('evolution-inbox-ci'),entry=read('linux-contracts-ci');
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...max2MandateExactPaths,...max2InventoryExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...max2InventoryExactPaths,...labWorkerInventoryExactPaths,...labMissionDraftExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -460,11 +471,11 @@ test('GitHub relay PR checks cannot queue behind the live production watcher',()
  assert.ok(!select([f.paths[0]],{baseRef:'other'}).families.includes(f.name));
 });
 
-test('runtime tick and Teacher handoff PR tests share Linux without touching autonomous execution',()=>{
+test('runtime tick PR tests share Linux without touching autonomous execution',()=>{
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=read('linux-contracts-ci');
- const tick=read('gen2-42-runtime-tick'),teacher=read('mel-council-03-teacher-handoff-ci');
- for(const [name,count] of [['gen2-42-runtime-tick',3],['mel-council-03-teacher-handoff-ci',4]]){
+ const tick=read('gen2-42-runtime-tick');
+ for(const [name,count] of [['gen2-42-runtime-tick',3]]){
   const f=families.find(x=>x.name===name),legacy=read(name);assert.ok(f);
   assert.equal(f.paths.length,count);
   assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
@@ -486,10 +497,7 @@ test('runtime tick and Teacher handoff PR tests share Linux without touching aut
  assert.match(tick,/run: node scripts\/mel-release-reconcile-needed\.mjs/);
  assert.doesNotMatch(entry,/id-token:\s*write|actions:\s*write/);
  assert.ok(!select(['src/dev/runtime-api.js'],{baseRef:'other'}).families.includes('gen2-42-runtime-tick'));
- assert.ok(select(['src/teachers/example.js'],{baseRef:'other'}).families.includes('mel-council-03-teacher-handoff-ci'));
- const both=select(['src/dev/runtime-api.js','src/teachers/runtime-teacher-bridge.js']);
- assert.ok(both.families.includes('gen2-42-runtime-tick')&&both.families.includes('mel-council-03-teacher-handoff-ci'));
- assert.equal(both.tests.length,new Set(both.tests).size);
+ assert.ok(!select(['src/teachers/example.js'],{baseRef:'other'}).families.includes('mel-council-03-teacher-handoff-ci'));
 });
 
 test('candidate synchronization edits have a focused read-only PR gate',()=>{
@@ -574,7 +582,6 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).max2Lab,false);
  assert.equal(select([],{manual:true}).max2Lab,false);
  assert.equal(select(['src/evolution/max2-canonical-mission.js'],{manual:true}).max2Lab,true);
- assert.equal(select(['src/pages/max2-owner-mandate-ui.js'],{manual:true}).max2Lab,true);
  assert.ok(entry.includes('git worktree add --detach "$LAB" "$CI_HEAD"'));
  assert.ok(entry.includes('bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"'));
  assert.ok(legacy.includes('bash scripts/ci/run-max2-receipt-lab.sh "$GITHUB_SHA"'));
@@ -702,21 +709,24 @@ test('MAX2 receipt lab always executes the autonomy API contract changed by MAX2
  assert.ok(select(['tests/autonomy-api.test.mjs']).max2Lab);
 });
 
-test('MAX2 owner mandate UI triggers exact Linux qualification and remains included in mixed changes',()=>{
+test('retired MAX2 mandate UI is absent from Linux routing while generic UI and backend retirement gates remain',()=>{
+ const plan=readFileSync(new URL('../scripts/ci/linux-contracts-plan.mjs',import.meta.url),'utf8').replace(/\r\n/g,'\n');
  const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
- for(const path of max2MandateExactPaths){
-  assert.ok(entry.includes("      - '"+path+"'"));
-  assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
-  const p=select([path]);
-  assert.deepEqual(p.families,['exact-max2-owner-mandate']);
-  assert.deepEqual(p.tests,[max2MandateExactPaths[1]]);
-  assert.deepEqual(p.syntax,[max2MandateExactPaths[0]]);
-  assert.equal(p.install,true);assert.equal(p.security,true);
- }
- const combined=select([...max2MandateExactPaths,...bridgeExactPaths]);
- assert.ok(combined.tests.includes(max2MandateExactPaths[1]));
- assert.ok(combined.syntax.includes(max2MandateExactPaths[0]));
- assert.ok(combined.tests.includes('tests/exact-candidate-snapshot.test.mjs'));
+ const workflows=readdirSync(new URL('../.github/workflows/',import.meta.url))
+  .filter(name=>/\.ya?ml$/.test(name))
+  .map(name=>readFileSync(new URL('../.github/workflows/'+name,import.meta.url),'utf8')).join('\n');
+ const retiredUiPaths=['src/pages/max2-owner-mandate-ui.js','tests/max2-owner-mandate-ui.test.mjs',
+  'tests/autonomy-ui-control.test.mjs','tests/full-interface-max2-feedback.test.mjs','tests/max-button-launch-timeout.test.mjs'];
+ assert.doesNotMatch(plan,/max2MandateExactPaths|exact-max2-owner-mandate|src\/pages\/max2-owner-mandate-ui\.js|tests\/max2-owner-mandate-ui\.test\.mjs/);
+ for(const path of retiredUiPaths)assert.equal(workflows.includes(path),false,path);
+ assert.ok(entry.includes("      - 'src/pages/full-interface-v2.js'"));
+ const uiPlan=select(['src/pages/full-interface-v2.js']);
+ assert.equal(uiPlan.full,true);
+ assert.equal(uiPlan.max2Lab,false);
+ assert.deepEqual(selectCampaigns(['src/pages/full-interface-v2.js']),{linux:true,evolution:false});
+ const receiptLab=families.find(f=>f.name==='max2-receipt-lab-contracts');
+ assert.ok(receiptLab?.paths.includes('tests/autonomy-api.test.mjs'));
+ assert.ok(entry.includes("      - 'tests/autonomy-api.test.mjs'"));
 });
 
 
@@ -851,5 +861,33 @@ test('autonomous learning changes select the MAX2 receipt lab',()=>{
   const plan=select([path]);
   assert.ok(plan.families.includes('max2-receipt-lab-contracts'),path);
   assert.equal(plan.max2Lab,true,path);
+ }
+});
+
+
+test('offline MAX3 worker inventory triggers its exact installed Linux test, including mixed changes',()=>{
+ for(const path of labWorkerInventoryExactPaths){
+  assert.equal(selectCampaigns([path]).linux,true);
+  const p=select([path]);
+  assert.deepEqual(p.tests,[labWorkerInventoryExactPaths[1]]);
+  assert.deepEqual(p.syntax,[labWorkerInventoryExactPaths[0]]);
+  assert.equal(p.install,true);assert.equal(p.ignoreScripts,true);assert.equal(p.full,false);
+  const mixed=select([path,'src/core/config.js']);
+  assert.ok(mixed.tests.includes(labWorkerInventoryExactPaths[1]));
+  assert.ok(mixed.syntax.includes(labWorkerInventoryExactPaths[0]));
+ }
+});
+
+
+test('offline MAX3 mission draft has its own Linux contract, also retained in mixed changes',()=>{
+ for(const path of labMissionDraftExactPaths){
+  assert.equal(selectCampaigns([path]).linux,true);
+  const p=select([path]);
+  assert.deepEqual(p.tests,[labMissionDraftExactPaths[1]]);
+  assert.deepEqual(p.syntax,[labMissionDraftExactPaths[0],labMissionDraftExactPaths[2]]);
+  assert.equal(p.install,true);assert.equal(p.ignoreScripts,true);assert.equal(p.full,false);
+  const mixed=select([path,'src/core/config.js']);
+  assert.ok(mixed.tests.includes(labMissionDraftExactPaths[1]));
+  assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[0]));assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[2]));
  }
 });

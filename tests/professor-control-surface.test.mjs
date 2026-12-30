@@ -100,21 +100,26 @@ test('Professor Work routes remain usable with owner auth while privileged bridg
   assert.ok(index.includes("'/api/work/health'"), 'owner Work health route must use /api/work namespace');
   assert.ok(index.includes("'/api/work/jobs'"), 'owner Work jobs route must use /api/work namespace');
   assert.ok(index.includes("mode: 'preflight-only'"), 'owner Work route must remain preflight-only');
+  assert.ok(index.includes("rule: 'INDEPENDENT_DEVELOPMENT_AUTHORIZATION'"), 'Work health and preflight must declare the independent gate');
+  assert.ok(index.includes('...verified.preflightContext'), 'only the redacted context may reach preflight');
+  assert.ok(!index.includes('verified.councilContext'), 'no active Council context remains');
   assert.ok(index.includes('requireAuth(request, env)'), 'owner Work route must retain owner authentication');
 });
 
-test('manual autonomy control is canonical in Professor and uses real authenticated endpoints', async () => {
+test('MEL cycle and pause controls are canonical in Professor and use authenticated endpoints', async () => {
   const [page, index, autonomy] = await Promise.all([
     read('src/pages/full-interface-v2.js'),
     read('src/index.js'),
     read('src/evolution/autonomy-api.js'),
   ]);
-  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/max','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) {
+  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) {
     assert.ok(page.includes(path), `canonical Professor missing ${path}`);
   }
-  for (const id of ['melFullMax','melFullCycle','melFullStop','melFullActivity']) {
+  for (const id of ['melFullCycle','melFullMax','melFullStop','melFullActivity']) {
     assert.ok(sourceHasHtmlId(page,id), `canonical top control missing ${id}`);
   }
+  assert.match(page,/expected_engine:'MAX3_ONLY'/);
+  assert.ok(autonomy.includes('/api/gen2/autonomy/max'));
   assert.ok(!index.includes('mvp-behavior-enhancer'), 'hot path must not inject a second Professor controller');
   for (const path of ['/api/gen2/autonomy/state', '/api/gen2/autonomy/tick']) {
     assert.ok(autonomy.includes(path), `autonomy backend missing ${path}`);
@@ -188,7 +193,7 @@ test('MEL Work keeps verified screenshot analysis inside Work behind explicit co
 
 test('MEL Work is wired to the authorized Windows Companion view-only channel', async () => {
   const page = await read('src/pages/full-interface-v2.js');
-  for (const id of ['workComputerCard','workComputerState','workComputerSelect','workComputerPermission','workComputerWindow','workComputerView','workComputerOpen','workComputerInterpretConsent','workComputerShareText','workComputerAnalysis','workComputerScreen','workComputerScreenState','workComputerOut']) {
+  for (const id of ['workComputerCard','workComputerState','workComputerSelect','workComputerPermission','workComputerWindow','workComputerView','workComputerOpen','workComputerInterpretConsent','workComputerAnalysis','workComputerScreen','workComputerScreenState','workComputerOut']) {
     assert.ok(sourceHasHtmlId(page,id), `MEL Work missing Companion control #${id}`);
   }
   assert.ok(page.includes("qs('#workComputerState').onclick=()=>loadWorkComputer().catch(()=>{})"), 'Work must refresh the Companion state without adding a redundant button');
@@ -205,7 +210,9 @@ test('MEL Work is wired to the authorized Windows Companion view-only channel', 
   assert.ok(page.includes("'/api/work/screen-interpretation'"), 'Work uses the server-verified vision route');
   assert.ok(page.includes("qs('#workComputerInterpretConsent')?.checked===true"), 'Work-job screen interpretation requires opt-in');
   assert.ok(!page.includes('id=\\"workComputerInterpretConsent\\" type=\\"checkbox\\" checked'), 'screen interpretation consent must default off');
-  assert.ok(page.includes("share_screen_interpretation_with_council:qs('#workComputerShareText')?.checked===true"), 'Council sharing requires separate opt-in');
+  assert.ok(!sourceHasHtmlId(page,'workComputerShareText'), 'retired Council consent must not be offered');
+  assert.ok(!page.includes('share_screen_interpretation_with_council'), 'Work never sends Council sharing permission');
+  assert.ok(!page.includes('<h2>Cycle d’évolution</h2>'), 'static progress labels must not masquerade as real state');
   assert.ok(page.includes('await loadWorkComputer()'), 'refreshing the Work view must load Companion state');
 });
 

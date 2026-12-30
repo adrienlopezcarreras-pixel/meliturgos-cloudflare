@@ -25,7 +25,7 @@ test('full interface emits parseable browser runtime and keeps core navigation b
   assert.doesNotThrow(() => new Function(match[1]), 'generated browser runtime must parse');
   assert.match(match[1], /qsa\('#nav button\[data-view\]'\)\.forEach/, 'sidebar navigation must be bound');
   assert.match(match[1], /qsa\('\[data-jump\]'\)\.forEach/, 'overview action buttons must be bound');
-  assert.match(match[1], /Sauvegardes réelles[\s\S]*\\n/, 'ShardVault status output newline must remain escaped in browser JS');
+  assert.match(match[1], /qs\('#shardVaultOut'\)\.textContent='Cibles sélectionnées : '[^\n]*\\nExploration Internet[^\n]*\\n/, 'ShardVault status output newline must remain escaped in browser JS');
 });
 
 test('canonical Full chat ships and uses the shared safe rich renderer', async () => {
@@ -115,9 +115,9 @@ test('capability health UI uses real refreshes instead of presenting startup def
   const runtime = match[1];
   assert.match(html, /Une santé OK n’est pas une exécution de chaque compétence/);
   assert.match(runtime, /skills:\(\)=>loadSkills\(true\)/);
-  assert.match(runtime, /chat:\(\)=>loadChatCapabilities\(force\)/);
-  assert.match(runtime, /await loadChatCapabilities\(true\)/, 'manual request still refreshes real health');
-  assert.match(runtime, /renderChatCapabilities\(d\.chat_health,true\)/, 'use the dashboard refresh on normal startup');
+  assert.doesNotMatch(runtime, /loadChatCapabilities|renderChatCapabilities/, 'the removed chat card must not poll');
+  assert.match(runtime, /const data=await loadCapabilitiesData\(force\)/);
+  assert.match(runtime, /qs\('#refreshSkills'\)\.onclick=\(\)=>\{panelLoadedAt\.delete\('skills'\);loadSkills\(true\)/, 'manual request still refreshes real health');
   assert.match(runtime, /\/api\/gen2\/capabilities\?refresh=1/);
   assert.match(runtime, /loadDashboardSummary\(true\)/);
 });

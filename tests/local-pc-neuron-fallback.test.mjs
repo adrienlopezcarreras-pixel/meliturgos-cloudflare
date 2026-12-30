@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { bindLocalPcWorkersAi, chooseLocalModel, localPcCommand, localPcModelReady, ONLINE_CODER_MODEL } from '../src/models/local-pc-model.js';
+import { bindLocalPcWorkersAi, chooseLocalModel, localPcCommand, localPcModelReady, ONLINE_CODER_MODEL, LOCAL_PC_CHAT_MODEL, LOCAL_PC_MODEL, LOCAL_PC_CODER_MODEL } from '../src/models/local-pc-model.js';
 
 async function device(db, metadata, now) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS computer_devices (
@@ -38,7 +38,7 @@ test('a coding question the PC cannot answer is asked to the online coder', asyn
   const seen = [];
   const env = { DB: {}, AI: { run: async model => { seen.push(model); return { response: 'function patch(){return 1}' }; } } };
   bindLocalPcWorkersAi(env, async (call) => {
-    assert.equal(call.model, 'qwen2.5-coder:7b');
+    assert.equal(call.model, 'mimo-v2.6:9b-q4_K_M');
     return { ok: false, code: 'LOCAL_MODEL_EMPTY' };
   });
   const answer = await env.AI.run('@cf/meta/llama', { messages: [{ role: 'user', content: 'écris la fonction patch' }] });
@@ -47,11 +47,15 @@ test('a coding question the PC cannot answer is asked to the online coder', asyn
   assert.deepEqual(seen, [ONLINE_CODER_MODEL]);
 });
 
-test('a coding command reads the coder file, not the chat model', () => {
-  assert.equal(chooseLocalModel([{ role: 'user', content: 'bonjour' }]), 'qwen3:8b');
-  const command = localPcCommand({ model: 'qwen2.5-coder:7b', messages: [{ role: 'user', content: 'function add' }] }).command;
-  assert.match(command, /local-coder\.txt/);
-  assert.doesNotMatch(command, /local-model\.txt/);
+test('one local MiMo model serves chat and coding; pinned coding cannot read machine preferences', () => {
+  const model='mimo-v2.6:9b-q4_K_M';
+  assert.equal(chooseLocalModel([{ role: 'user', content: 'bonjour' }]),model);
+  assert.equal(chooseLocalModel([{ role: 'user', content: 'écris la fonction patch' }]),model);
+  const command = localPcCommand({ model, pinCoder:true, messages: [{ role: 'user', content: 'function add' }] }).command;
+  assert.doesNotMatch(command, /local-(?:coder|model)\.txt/);
+  const body=JSON.parse(Buffer.from(command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1],'base64'));
+  assert.equal(body.model,model);
+  assert.throws(()=>localPcCommand({model:'qwen2.5-coder:7b',pinCoder:true,messages:[{role:'user',content:'function add'}]}),/LOCAL_CODE_MODEL_MISMATCH/);
 });
 
 test('an exhausted neuron share continues on the PC instead of stopping MAX', async () => {
@@ -74,4 +78,13 @@ test('Companion readiness diagnoses stale heartbeat and disabled remote authoriz
   await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
     .bind(JSON.stringify({ remote_access_enabled: true, engine_heartbeat_at: now, local_compute_enabled: true }), 'pc-1').run();
   assert.equal((await diagnoseAgentDevice(db, now)).code, 'READY');
+});
+
+
+test('local chat default does not collapse the legacy MAX2 evidence identities',()=>{
+  assert.equal(LOCAL_PC_CHAT_MODEL,'mimo-v2.6:9b-q4_K_M');
+  assert.equal(LOCAL_PC_CODER_MODEL,LOCAL_PC_CHAT_MODEL);
+  assert.notEqual(LOCAL_PC_MODEL,LOCAL_PC_CODER_MODEL);
+  assert.equal(chooseLocalModel([{role:'user',content:'bonjour'}]),LOCAL_PC_CHAT_MODEL);
+  assert.equal(chooseLocalModel([{role:'user',content:'écrire une fonction'}]),LOCAL_PC_CHAT_MODEL);
 });

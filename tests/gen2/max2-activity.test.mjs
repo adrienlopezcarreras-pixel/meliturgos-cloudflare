@@ -97,6 +97,9 @@ test('two activity panels share a bounded poll and recover after an outage witho
  const page=await (await onRequestGet()).text();
  const start=page.indexOf('let activityTimer=');
  const code=page.slice(start,page.indexOf('const mobilePause=',start));
+ const sharedStart=page.indexOf('let pcActivityFlight=null;');
+ const shared=page.slice(sharedStart,page.indexOf('function activityTime(',sharedStart));
+ assert.ok(sharedStart>=0&&shared.includes('function readPcActivitySnapshot'));
  const timers=new Set(),requests=[];
  function panel(){
   return {hidden:false,innerHTML:'',stale:0,
@@ -109,27 +112,28 @@ test('two activity panels share a bounded poll and recover after an outage witho
   renderPcMode(){},activityMarkup(d){desktop.stale=mobile.stale=0;return d.step;},
   fetchJsonWithTimeout:(url,options,ms)=>new Promise((resolve,reject)=>requests.push({url,ms,resolve,reject})),
   setInterval:(fn,ms)=>{assert.equal(ms,15000);timers.add(fn);return fn},clearInterval:fn=>timers.delete(fn)};
- const show=runInNewContext(code+'\nshowActivity',context);
+ const show=runInNewContext(shared+'\n'+code+'\nshowActivity',context);
  const open=show(desktop),newer=show(mobile);
- assert.equal(requests[1].url,'/api/gen2/autonomy/activity');
- assert.equal(requests[1].ms,12000);
- requests[1].resolve({ok:true,step:'identified'});await newer;
- requests[0].resolve({ok:true,step:'obsolete'});await open;
+ assert.equal(requests.length,1,'both open panels use the same in-flight observation');
+ assert.equal(requests[0].url,'/api/gen2/autonomy/activity');
+ assert.equal(requests[0].ms,12000);
+ requests[0].resolve({ok:true,step:'identified'});await Promise.all([newer,open]);
+ for(const p of [desktop,mobile])assert.equal(p.innerHTML,'identified');
  assert.equal(timers.size,1);
  const poll=[...timers][0];
  const flush=()=>new Promise(resolve=>setImmediate(resolve));
- doc.hidden=true;poll();assert.equal(requests.length,2);
- doc.hidden=false;poll();poll();assert.equal(requests.length,3);
- requests[2].reject(Error('HTTP 503'));await flush();
- poll();requests[3].resolve({ok:false});await flush();
+ doc.hidden=true;poll();assert.equal(requests.length,1);
+ doc.hidden=false;poll();poll();assert.equal(requests.length,2);
+ requests[1].reject(Error('HTTP 503'));await flush();
+ poll();requests[2].resolve({ok:false});await flush();
  for(const p of [desktop,mobile]){
   assert.equal(p.stale,1);
   assert.equal(p.innerHTML,'identified');
  }
- poll();requests[4].resolve({ok:true,step:'receipt'});await flush();
+ poll();requests[3].resolve({ok:true,step:'receipt'});await flush();
  for(const p of [desktop,mobile])assert.equal(p.innerHTML,'receipt');
  shell.hidden=mobile.hidden=true;
- poll();assert.equal(timers.size,0);assert.equal(requests.length,5);
+ poll();assert.equal(timers.size,0);assert.equal(requests.length,4);
 });
 
 test('MAX2 activity explains fresh CPU and RAM refusals without publishing device metadata',async t=>{
@@ -187,43 +191,34 @@ test('MAX2 chat keeps measured PC conditions separate from a past or paused miss
  }
 });
 
-test('the PC indicator needs both a connected executor and a ready local coder',async()=>{
+test('the Companion indicator reflects connection state, not retired local-coder settings',async()=>{
  const {onRequestGet}=await import('../../src/pages/full-interface-v2.js');
  const {runInNewContext}=await import('node:vm');
  const page=await (await onRequestGet()).text();
  const start=page.indexOf('function renderPcMode(');
  const button={classList:{toggle(){}},setAttribute(k,v){this[k]=v;}};
  const label={};
- const render=runInNewContext('('+page.slice(start,page.indexOf('async function refreshPcMode',start))+')',
+ const render=runInNewContext('('+page.slice(start,page.indexOf('\n// The global Companion indicator',start))+')',
    {qs:k=>k==='#pcMode'?button:k==='#pcModeLabel'?label:null});
  for(const online of [true,false])for(const local_coder of [true,false]){
   render({online,local_coder,role:'local_inference'});
-  assert.equal(button['aria-pressed'],String(online&&local_coder));
-  if(!online&&local_coder)assert.match(button.title,/pont d’exécution à confirmer/);
+  assert.equal(button['aria-pressed'],String(online));
+  assert.equal(label.textContent,online?'Companion : connecté':'Companion : hors ligne');
  }
- render({online:true,local_coder:true,max2_profile:'balanced'});
- assert.match(button.title,/Équilibré 35 %/);
- render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY'});
- assert.match(label.textContent,/en attente/);
- render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY',max2_resource_notice:'CPU à 82 %'});
- assert.match(button.title,/82 %/);
- render({online:true,local_coder:false,local_coder_reason:'INSUFFICIENT_FREE_RAM',max2_resource_notice:'1200 Mio libres'});
- assert.match(label.textContent,/en attente/);
- assert.match(button.title,/1200 Mio/);
- assert.equal(button['aria-pressed'],'false');
- render({online:true,local_coder:false,max2_profile_update:true});
- assert.match(button.title,/1\.5\.50/);
- assert.match(label.textContent,/1\.5\.50/);
- assert.equal(button['aria-pressed'],'false');
- assert.match(button.title,/35 %.*60 %/);
- render({online:false,local_coder:false,max2_profile_update:true});
- assert.doesNotMatch(label.textContent,/1\.5\.50/);
- assert.match(button.title,/hors ligne/);
- render({online:true,local_coder:false,local_coder_reason:'COMPUTE_BUSY',max2_profile_update:true});
- assert.match(label.textContent,/en attente/);
- render(null);
- assert.match(label.textContent,/en attente/);
- assert.equal(button['aria-pressed'],'false');
+ render({online:true,local_coder:false,local_coder_reason:'PC_CPU_BUSY',
+  max2_profile:'balanced',max2_resource_notice:'CPU à 82 %',max2_profile_update:true});
+ assert.equal(button['aria-pressed'],'true');
+ assert.equal(label.textContent,'Companion : connecté');
+ assert.equal(button.title,'État du PC communiqué par Companion.');
+ assert.doesNotMatch(`${label.textContent} ${button.title}`,/MAX2|1\.5\.50|82 %/);
+ render({online:false,local_coder:true,max2_profile_update:true});
+ assert.equal(label.textContent,'Companion : hors ligne');
+ assert.match(button.title,/Companion hors ligne/);
+ for(const invalid of [null,{}, {online:'false'},{online:1}]){
+  render(invalid);
+  assert.match(label.textContent,/vérification en cours/);
+  assert.equal(button['aria-pressed'],'false');
+ }
 });
 
 test('a current Teacher device mismatch is readable in activity and never follows the next job',()=>{
@@ -304,53 +299,35 @@ test('Activity prioritizes an owner pause and never blames the current mission f
  const {runInNewContext}=await import('node:vm');
  const page=await (await onRequestGet()).text();
  const start=page.indexOf('function activityTime(');
- const render=runInNewContext(page.slice(start,page.indexOf('let activityTimer',start))+';activityMarkup',
+ const reasonStart=page.indexOf('function autonomyReasonText(');
+ const reasonEnd=page.indexOf('function renderAutonomy(',reasonStart);
+ const render=runInNewContext(page.slice(reasonStart,reasonEnd)+
+  page.slice(start,page.indexOf('let activityTimer',start))+';activityMarkup',
   {esc:v=>String(v??''),finiteMetric:n=>Number.isFinite(n)?n:null});
  const f=state();
- const activity={ok:true,jobs:[{...f.job,max2_stage:'EVIDENCE',max2_blocked:true,status_text:'Planification terminée.'}],
-  control:{paused:false,max_autonomy:true},max2:{runtime_enabled:true,package_enabled:false},
+ const activity={ok:true,jobs:[{...f.job,status_text:'Planification terminée.'}],
+  control:{paused:false,max_autonomy:true},
   watchdog:{last_job_id:f.job.id,last_job_status:f.job.status,last_tick_at:new Date(f.now).toISOString(),
    status:'WAITING_EXTERNAL',last_block_reason:'MAX2_LOCAL_PLANNING_ONLY_COMPLETE'}};
  const ready={...activity.watchdog,last_block_reason:'MAX2_LOCAL_TEACHER_RETRY_READY'};
  const pending=render({...activity,watchdog:ready});
- assert.match(pending,/Nouvelle revue Teacher prévue au prochain cycle · MAX2_LOCAL_TEACHER_RETRY_READY/);
+ assert.match(pending,/MAX · en attente/);
+ assert.match(pending,/En attente · moteur indisponible/);
+ assert.doesNotMatch(pending,/MAX2|MAX3/);
  assert.doesNotMatch(pending,/Raison du blocage/);
- assert.match(render({...activity,watchdog:{...ready,status:'BLOCKED',last_block_reason:'MAX2_LOCAL_TERMINAL_FAILURE'}}),
-   /Raison du blocage · MAX2_LOCAL_TERMINAL_FAILURE/);
- const {formatVerifiedAutonomyRuntimeResponse:answer}=await import('../../src/api/response-grounding.js');
- for(const [scope,visible,reply] of [['CANDIDATE_PENDING',/attente de Teacher/,/revue Teacher/],
-   ['PLAN',/plan en cours de contrôle/,/plan est en cours de contrôle/],['OBSERVE',/démarrage du codeur à vérifier/,/confirmer le démarrage du codeur/]]){
-  const control={...activity.control,max2_scope:scope};
-  const text=render({...activity,control});
-  assert.match(text,visible);
-  const chat=answer({control,work:{max2:activity.max2,access:{scope}}},{operation:'status'});
-  assert.match(chat,reply);
-  for(const output of [text,chat])assert.doesNotMatch(output,/préparation (du|de) code (est )?désactivée|mandat limité|mandat distinct|code livré/i);
-  const pause=render({...activity,control:{...control,paused:true}});
-  assert.match(pause,/préparation du code en pause/);
-  assert.doesNotMatch(pause,visible);
- }
+ const blocked=render({...activity,watchdog:{...ready,status:'BLOCKED',last_block_reason:'MAX2_LOCAL_TERMINAL_FAILURE'}});
+ assert.match(blocked,/Raison du blocage · moteur indisponible/);
+ assert.doesNotMatch(blocked,/MAX2|MAX3/);
  const current=render(activity);
- const pressure=render({...activity,pc_executor:{max2_resource_notice:'Charge totale du PC à 82 %.'}});
- assert.match(pressure,/Charge totale du PC à 82 %/);
- assert.match(current,/MAX2 local · en attente/i);
+ assert.match(current,/MAX · en attente/i);
  assert.doesNotMatch(current,/progression et autorisation à vérifier/);
  assert.match(current,/Planification terminée/);
  const stale=render({...activity,watchdog:{...activity.watchdog,last_job_id:'other'}});
- assert.doesNotMatch(stale,/MAX2_LOCAL_PLANNING_ONLY_COMPLETE/);
+ assert.doesNotMatch(stale,/moteur indisponible/);
  const paused=render({...activity,control:{paused:true,reason:'OWNER_STOP'},survival:{active:true}});
  assert.match(paused,/En pause/);
- for(const status of ['LEASE_BUSY','BLOCKED','WAITING_EXTERNAL']){
-  const watchdog={...activity.watchdog,status,tripped:true,consecutive_stalls:53,counters:{blocked_ticks:53}};
-  const stopped=render({...activity,control:{paused:true,reason:'owner-stop'},watchdog});
-  assert.match(stopped,/PAUSED/);
-  assert.match(stopped,/53 cycles bloqués/);
-  assert.doesNotMatch(stopped,/LEASE_BUSY|BLOCKED|WAITING_EXTERNAL|bloqué après|Le bail|rendu le bail|MAX2_LOCAL_PLANNING/);
-  const cancelled=render({...activity,activity_list_epoch:f.now+1,watchdog,jobs:[]});
-  assert.match(cancelled,/prochain cycle/);
-  assert.doesNotMatch(cancelled,/LEASE_BUSY|BLOCKED|WAITING_EXTERNAL|bloqué après|Le bail|rendu le bail|MAX2_LOCAL_PLANNING/);
- }
- assert.doesNotMatch(paused,/elle décide tout|MAX2_LOCAL_PLANNING_ONLY_COMPLETE|MAX2 local · en attente/);
+ assert.match(paused,/PAUSED/);
+ assert.doesNotMatch(paused,/MAX2|MAX3/);
  const release=render({...activity,control:{paused:true,reason:'predeploy-release-safety',max_remembered:true}});
  assert.doesNotMatch(release,/puis MAX reprend|levée automatiquement/);
 });

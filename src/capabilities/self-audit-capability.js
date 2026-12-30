@@ -79,7 +79,7 @@ export function registerSelfAuditCapabilities(bus, env = {}) {
     enabled: true,
   }, async (input, context = {}) => {
     const auditResult = await bus.execute('capability.audit', { deep: true });
-    const rows = Array.isArray(auditResult?.rows) ? auditResult.rows : [];
+    const rows = auditResult?.persistent === true ? (['COMPLETE','COMPLETE_WITH_FAILURES'].includes(auditResult.status)&&auditResult.report?.partial===false?auditResult.report.capabilities:null) : auditResult?.range?.complete===false?null:auditResult?.capabilities??auditResult?.rows; if(!Array.isArray(rows)||(auditResult?.persistent===true&&rows.length!==auditResult.progress?.total))throw Object.assign(new Error('SELF_AUDIT_RESULT_INCOMPLETE'),{code:'SELF_AUDIT_RESULT_INCOMPLETE'});
     const called = rows.filter(r => r.execution).length;
     const refused = rows.filter(r => r.truth_status === 'REFUSEE').length;
     const failed = rows.filter(r => r.execution && r.execution.ok === false).length;

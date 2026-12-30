@@ -37,7 +37,7 @@ export function melReceiptNotice(data) {
     const row = Array.isArray(data.tool_results) && data.tool_results.length === 1 ? data.tool_results[0] : null;
     return data.ok === true && data.operation_ok === true && !data.stream_error
       && row?.capability === 'autonomy.status' && row.status === 'SUCCEEDED'
-      ? 'État de MAX2 lu par CORE.' : 'Lecture de MAX2 non confirmée.';
+      ? 'État de MAX lu par CORE.' : 'Lecture de MAX non confirmée.';
   }
   if (data?.response_mode !== 'capability-receipt') return '';
   const rows = Array.isArray(data.tool_results) ? data.tool_results : [];
@@ -85,6 +85,9 @@ async function melChatFetch(payload, { firstByteMs = 120000, idleMs = 105000, si
       LOCAL_MODEL_ADMISSION_CHANGED:'Le PC ou ses autorisations ont changé avant l’envoi.',
       LOCAL_MODEL_ADMISSION_UNAVAILABLE:'MEL ne peut pas vérifier l’accès au modèle local.',
       LOCAL_CODE_MODEL_MISMATCH:'Le PC n’a pas confirmé le modèle de code demandé. Réponse écartée, sans changement de modèle.',
+      LOCAL_CODE_TURN_IDENTITY_INVALID:'Les identifiants de la discussion et du message ne permettent pas une reprise sûre. Aucune commande envoyée.',
+      LOCAL_CODE_TURN_ALREADY_ADMITTED:'Cette demande a déjà été reçue. Aucune commande renvoyée. Vérifie l’historique et l’activité du PC. Pour une nouvelle demande, choisis « Nouvelle conversation » puis envoie-la toi-même.',
+      CHAT_REPLAY_LOOKUP_FAILED:'MEL ne peut pas vérifier l’historique de ce tour. Aucun nouvel envoi n’est autorisé.',
       LOCAL_CODE_ROLE_REQUIRED:'Le contexte du mode Code est incomplet. Sélectionne à nouveau Code.',
       LOCAL_MODEL_INVALID_RECEIPT:'Le PC n’a pas transmis de réponse vérifiable.',
       LOCAL_MODEL_PROCESS_FAILED:'Le moteur du PC a signalé un échec.',

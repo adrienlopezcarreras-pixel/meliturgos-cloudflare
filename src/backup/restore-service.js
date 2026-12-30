@@ -9,20 +9,34 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
-function validateDatabaseExport(value) {
+function validateDatabaseExport(value, { strict = true } = {}) {
   if (!value || value.type !== 'MEL_D1_LOGICAL_EXPORT_V1') {
     return { ok: false, code: 'RESTORE_D1_EXPORT_REQUIRED' };
   }
-  const tables = asArray(value.tables);
-  if (Number(value.tableCount || 0) !== tables.length) {
+  if (!Array.isArray(value.tables)) return { ok: false, code: 'RESTORE_D1_TABLES_REQUIRED' };
+  const tables = value.tables;
+  if (!Number.isSafeInteger(value.tableCount) || value.tableCount !== tables.length) {
     return { ok: false, code: 'RESTORE_D1_TABLE_COUNT_MISMATCH' };
   }
+  const names = new Set();
   for (const table of tables) {
-    if (!table || !String(table.name || '').trim() || !Array.isArray(table.rows)) {
+    if (!table || typeof table.name !== 'string' || !table.name.trim() || table.name.includes('\0') || !Array.isArray(table.rows)) {
       return { ok: false, code: 'RESTORE_D1_TABLE_INVALID' };
     }
-    if (Number(table.rowCount || 0) !== table.rows.length) {
-      return { ok: false, code: 'RESTORE_D1_ROW_COUNT_MISMATCH', table: table.name || null };
+    if (!Number.isSafeInteger(table.rowCount) || table.rowCount !== table.rows.length) {
+      return { ok: false, code: 'RESTORE_D1_ROW_COUNT_MISMATCH', table: table.name };
+    }
+    if (strict) {
+      // SQLite identifiers compare case-insensitively for ASCII letters.
+      const name = table.name.replace(/[A-Z]/g, letter => letter.toLowerCase());
+      if (names.has(name)) return { ok: false, code: 'RESTORE_D1_DUPLICATE_TABLE', table: table.name };
+      names.add(name);
+      if (typeof table.schema !== 'string' || !table.schema.trim() || table.schema.includes('\0')) {
+        return { ok: false, code: 'RESTORE_D1_TABLE_INVALID', table: table.name };
+      }
+      if (table.rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+        return { ok: false, code: 'RESTORE_D1_ROW_INVALID', table: table.name };
+      }
     }
   }
   return {
@@ -46,7 +60,8 @@ function patrimonyNames(...exports) {
 }
 
 function validatePatrimonyExport(value) {
-  const validation = validateDatabaseExport(value);
+  // This comparator has its own patrimony-specific schema/ID/duplicate errors.
+  const validation = validateDatabaseExport(value, { strict: false });
   if (!validation.ok) return validation;
   const tables = new Map();
   for (const table of asArray(value.tables)) {
@@ -126,6 +141,14 @@ export async function verifyIsolatedRestore(exported, target) {
   const source = validatePatrimonyExport(exported);
   if (!source.ok) return { ...source, identical: false, side: 'before', production_written: false };
   const restored = await target.restore(structuredClone(exported));
+  const result = await compareRestoredPatrimony(exported, restored);
+  return result.ok ? { ...result, isolated: true } : result;
+}
+
+// Compare the actual re-export from SQLite without cloning the entire D1
+// database again. Only the restoring caller can attest to isolation.
+export async function compareRestoredPatrimony(exported, restored) {
+  const source = validatePatrimonyExport(exported);
   const comparison = comparePatrimonyExports(exported, restored);
   if (!comparison.ok) return comparison;
   const after = validatePatrimonyExport(restored);
@@ -135,7 +158,7 @@ export async function verifyIsolatedRestore(exported, target) {
     fingerprints[name] = { before: previous ? await tableFingerprint(previous) : null, after: next ? await tableFingerprint(next) : null };
     comparison.tables[name].fingerprint_match = Boolean(previous && next && fingerprints[name].before === fingerprints[name].after);
   }
-  return { ...comparison, fingerprints, isolated: true, production_written: false };
+  return { ...comparison, fingerprints, production_written: false };
 }
 
 export function registerPatrimonyCompareCapability(bus) {
@@ -168,20 +191,24 @@ function validateR2Inventory(value) {
   if (!value || value.type !== 'MEL_R2_INVENTORY_V1') {
     return { ok: false, code: 'RESTORE_R2_INVENTORY_REQUIRED' };
   }
-  const objects = asArray(value.objects);
-  if (Number(value.objectCount || 0) !== objects.length) {
+  if (!Array.isArray(value.objects)) return { ok: false, code: 'RESTORE_R2_OBJECTS_REQUIRED' };
+  const objects = value.objects;
+  if (!Number.isSafeInteger(value.objectCount) || value.objectCount !== objects.length) {
     return { ok: false, code: 'RESTORE_R2_OBJECT_COUNT_MISMATCH' };
   }
+  const keys = new Set();
+  let totalBytes = 0;
   for (const object of objects) {
-    if (!object || !String(object.key || '').trim() || Number(object.size || 0) < 0) {
+    if (!object || typeof object.key !== 'string' || !object.key.trim() ||
+      !Number.isSafeInteger(object.size) || object.size < 0) {
       return { ok: false, code: 'RESTORE_R2_OBJECT_INVALID' };
     }
+    if (keys.has(object.key)) return { ok: false, code: 'RESTORE_R2_DUPLICATE_OBJECT' };
+    keys.add(object.key);
+    totalBytes += object.size;
+    if (!Number.isSafeInteger(totalBytes)) return { ok: false, code: 'RESTORE_R2_TOTAL_BYTES_INVALID' };
   }
-  return {
-    ok: true,
-    objectCount: objects.length,
-    totalBytes: objects.reduce((sum, object) => sum + Number(object.size || 0), 0),
-  };
+  return { ok: true, objectCount: objects.length, totalBytes };
 }
 
 function validateRuntimeDescriptor(value) {
@@ -286,7 +313,9 @@ export function createRestoreService(options = {}) {
     },
 
     async restore(input = {}, context = {}) {
-      const snapshot = await resolve(input, context);
+      // Hold a private copy of the exact snapshot for verification and execution.
+      // Neither the caller nor an asynchronous adapter may mutate that copy.
+      const snapshot = structuredClone(await resolve(input, context));
       const verification = await verifyRestoreCandidate(snapshot);
       if (!verification.ok) throw new DomainError(verification.code || 'RESTORE_VERIFICATION_FAILED', 409);
 
@@ -303,8 +332,9 @@ export function createRestoreService(options = {}) {
       // revocations recorded after the snapshot. Even a legacy snapshot without
       // permission tables may overwrite a live Broker. Until a production
       // reconciliation adapter exists, this path is restricted to isolated targets.
-      requireValue(target.isolated === true && target.production !== true,
+      const requireIsolation = () => requireValue(target.isolated === true && target.production !== true,
         'RESTORE_PERMISSION_RECONCILIATION_REQUIRED', 409);
+      requireIsolation();
 
       // A tables-only restore cannot reconstitute the immutable replay
       // triggers or prove monotonicity against newer deny decisions.
@@ -316,11 +346,15 @@ export function createRestoreService(options = {}) {
       // The system snapshot intentionally stores an R2 inventory, not every R2
       // object byte. Critical executable code must therefore be proven from the
       // independent ShardVault/R2 code archive before any activation.
-      const codeProof = await target.verifyCriticalCode({ snapshot, verification }, context);
+      const codeProof = structuredClone(await target.verifyCriticalCode(
+        structuredClone({ snapshot, verification }), context));
       requireValue(codeProof?.ok === true, 'RESTORE_CRITICAL_CODE_PROOF_REQUIRED', 409);
 
-      await target.restoreDatabase(snapshot.exports.database, context);
-      const activation = await target.activate({ snapshot, verification, codeProof }, context);
+      requireIsolation();
+      await target.restoreDatabase(structuredClone(snapshot.exports.database), context);
+      requireIsolation();
+      const activation = await target.activate(structuredClone({ snapshot, verification, codeProof }), context);
+      requireIsolation();
       requireValue(activation?.ok === true, 'RESTORE_ACTIVATION_NOT_CONFIRMED', 503);
 
       const result = {

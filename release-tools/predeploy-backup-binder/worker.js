@@ -1,6 +1,6 @@
 import { max2OneClickIntentMatches } from '../../src/evolution/max2-one-click-policy.js';
 import { normalizeMax2OwnerCutover } from '../../src/evolution/max2-owner-cutover.js';
-import { continuousLocalPolicy, isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
+import { continuousLocalPolicy, isLegacyOwnerMaxStop, isOwnerAutonomyStop, isReleaseAutonomyPause, rememberedReleaseMax } from '../../src/evolution/autonomy-control.js';
 const SHA40=/^[a-f0-9]{40}$/i;
 const SHA64=/^[a-f0-9]{64}$/i;
 const SYSTEM_BACKUP_PREFIX='backups/system/';
@@ -137,6 +137,21 @@ async function ensureBindingSchema(db){
     ON release_backup_bindings(bound_at DESC)`).run();
 }
 
+// Preserve the exact D1 row selected before asynchronous object I/O.
+function selectedIndex(rows,candidate){
+  return rows.find(row=>row?.id===candidate.id&&row?.object_key===candidate.objectKey);
+}
+
+async function currentIndexMatches(db,selected){
+  if(!selected)return false;
+  const result=await db.prepare(
+    'SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE id=?'
+  ).bind(selected.id).all();
+  const current=result?.results||[];
+  return current.length===1&&['id','object_key','metadata_json','created_at']
+    .every(field=>current[0]?.[field]===selected[field]);
+}
+
 async function bindBackup(env,targetSha){
   const result=await env.DB.prepare(
     "SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE object_key LIKE 'backups/system/%' ORDER BY created_at DESC LIMIT 100"
@@ -149,6 +164,8 @@ async function bindBackup(env,targetSha){
     diagnostics:diagnoseCandidates(rows),
   };
 
+  const index=selectedIndex(rows,candidate);
+  if(!index)return {ok:false,status:'BACKUP_INDEX_CHANGED'};
   const object=await env.MEDIA_BUCKET.head(candidate.objectKey);
   if(!object||Number(object?.size||0)<=0){
     return {ok:false,status:'BACKUP_OBJECT_NOT_PROVEN'};
@@ -167,9 +184,12 @@ async function bindBackup(env,targetSha){
   };
   const bindingSha256=await sha256Hex(bindingCanonical(binding));
 
-  await env.DB.prepare(`INSERT OR REPLACE INTO release_backup_bindings(
+  // The R2 HEAD is not an index lock. Make the persisted binding conditional
+  // on the exact row that was selected, in the same D1 statement.
+  const inserted=await env.DB.prepare(`INSERT OR REPLACE INTO release_backup_bindings(
     deployed_sha,snapshot_id,snapshot_integrity_sha256,snapshot_deployed_sha,snapshot_created_at,bound_at,binding_sha256
-  ) VALUES(?,?,?,?,?,?,?)`).bind(
+  ) SELECT ?,?,?,?,?,?,? FROM backup_objects
+    WHERE id=? AND object_key=? AND metadata_json=? AND created_at=?`).bind(
     binding.deployed_sha,
     binding.snapshot_id,
     binding.snapshot_integrity_sha256,
@@ -177,7 +197,11 @@ async function bindBackup(env,targetSha){
     binding.snapshot_created_at,
     binding.bound_at,
     bindingSha256,
+    index.id,index.object_key,index.metadata_json,index.created_at,
   ).run();
+  if(inserted?.success===false||Number(inserted?.meta?.changes??inserted?.changes)!==1){
+    return {ok:false,status:'BACKUP_INDEX_CHANGED'};
+  }
 
   const stored=await env.DB.prepare(`SELECT deployed_sha,snapshot_id,snapshot_integrity_sha256,
     snapshot_deployed_sha,snapshot_created_at,bound_at,binding_sha256
@@ -201,6 +225,7 @@ async function bindBackup(env,targetSha){
     && storedDigest===bindingSha256;
 
   if(!verified) return {ok:false,status:'RELEASE_BACKUP_BINDING_VERIFY_FAILED'};
+  if(!await currentIndexMatches(env.DB,index)) return {ok:false,status:'BACKUP_INDEX_CHANGED'};
 
   return {
     ok:true,
@@ -264,13 +289,19 @@ async function pauseAutonomyForRelease(db){
   const revision=Math.max(now,Number(current?.last_seen||0)+1,
     Number(metadata.updated_at||0)+1,Number(metadata.owner_control_version||0)+1);
   const previous={...metadata,paused:String(current?.status||'').toUpperCase()==='PAUSED'||metadata.paused===true};
-  const protectedPause=previous.paused&&!isReleaseAutonomyPause(previous);
+  // Legacy owner OFF records can still say RUNNING. An explicit veto (even
+  // with stale MAX flags or technical release labels) always wins.
+  const ownerStop=isLegacyOwnerMaxStop(previous)
+    || isOwnerAutonomyStop({...previous,source:null})
+    || (previous.paused&&isOwnerAutonomyStop(previous));
+  const protectedPause=ownerStop||(previous.paused&&!isReleaseAutonomyPause(previous));
   const maxAutonomy=!protectedPause&&(rememberedReleaseMax(previous)||metadata?.max_autonomy===true||metadata?.owner_override===true||String(current?.status||'').toUpperCase()==='MAX_AUTONOMY');
-  const carry=current?.status==='MAX_AUTONOMY'&&await canCarryLocalDecision(previous,now);
+  const carry=!ownerStop&&current?.status==='MAX_AUTONOMY'&&await canCarryLocalDecision(previous,now);
   const max2Reauth=metadata.max2_release_reauthorization_required===true||(!carry&&metadata.max2_cutover!=null);
   const next={
     ...metadata,
     ...(max2Reauth?{max2_release_reauthorization_required:true,owner_stopped:true}:{}),
+    ...(ownerStop?{owner_stopped:true}:{}),
     paused:true,
     max_autonomy:false,
     max_remembered:!max2Reauth&&maxAutonomy,
@@ -297,14 +328,9 @@ async function pauseAutonomyForRelease(db){
   if(Number(written?.meta?.changes??written?.changes??-1)===0){
     throw new Error('PREDEPLOY_AUTONOMY_CONTROL_CHANGED');
   }
-  const stored=await db.prepare(
-    'SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?'
-  ).bind(AUTONOMY_CONTROL_ID).first();
-  const storedMeta=autonomyMetadata(stored?.metadata_json);
-  if(String(stored?.status||'').toUpperCase()!=='PAUSED'||storedMeta?.paused!==true){
-    throw new Error('PREDEPLOY_AUTONOMY_PAUSE_VERIFY_FAILED');
-  }
-  return {
+  const expected={revision,metadata:JSON.stringify(next)};
+  const storedMeta=await requireReleasePause(db,expected);
+  return { expected, autonomy:{
     paused:true,
     status:'PAUSED',
     max_autonomy:storedMeta?.max_autonomy===true,
@@ -315,12 +341,26 @@ async function pauseAutonomyForRelease(db){
       storedMeta?.max2_one_click_intent==null && storedMeta?.max2_one_click_review==null &&
       Boolean(continuousLocalPolicy(storedMeta)),
     source:'release-predeploy-binder',
-  };
+  }};
+}
+
+// The caller must not return a prepared receipt for an obsolete owner
+// decision. Verify the same persisted revision after asynchronous backup I/O.
+async function requireReleasePause(db,expected){
+  const stored=await db.prepare(
+    'SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?'
+  ).bind(AUTONOMY_CONTROL_ID).first();
+  const meta=autonomyMetadata(stored?.metadata_json);
+  if(stored?.status!=='PAUSED'||meta.paused!==true||meta.max_autonomy!==false||
+     Number(stored.last_seen)!==expected.revision||stored.metadata_json!==expected.metadata){
+    throw new Error('PREDEPLOY_AUTONOMY_CONTROL_CHANGED');
+  }
+  return meta;
 }
 
 export async function preparePredeployRelease(env,{nowMs=Date.now()}={}){
   if(!env?.DB||!env?.MEDIA_BUCKET) return {ok:false,status:'PREDEPLOY_BINDINGS_REQUIRED'};
-  const autonomy=await pauseAutonomyForRelease(env.DB);
+  const {autonomy,expected}=await pauseAutonomyForRelease(env.DB);
   const result=await env.DB.prepare(
     "SELECT id,object_key,metadata_json,created_at FROM backup_objects WHERE object_key LIKE 'backups/system/%' ORDER BY created_at DESC LIMIT 100"
   ).all();
@@ -332,10 +372,13 @@ export async function preparePredeployRelease(env,{nowMs=Date.now()}={}){
     autonomy,
     diagnostics:diagnoseCandidates(rows,{nowMs}),
   };
+  const index=selectedIndex(rows,candidate);
   const object=await env.MEDIA_BUCKET.head(candidate.objectKey);
   if(!object||Number(object?.size||0)<=0){
     return {ok:false,status:'BACKUP_OBJECT_NOT_PROVEN',autonomy};
   }
+  if(!await currentIndexMatches(env.DB,index)) return {ok:false,status:'BACKUP_INDEX_CHANGED',autonomy};
+  await requireReleasePause(env.DB,expected);
   return {
     ok:true,
     status:'PREDEPLOY_RELEASE_PREPARED',

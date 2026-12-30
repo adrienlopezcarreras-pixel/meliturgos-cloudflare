@@ -25,7 +25,7 @@ test('routine release defers external proofs and explicit full certification pre
   assert.match(downstream,/workflow_dispatch:/);
   assert.match(downstream,/Require every independent downstream proof/);
   assert.match(deep,/"ok":false,"skipped":true,"status":"DEFERRED"/);
-  assert.match(deep,/node scripts\/check-release-council-proof\.mjs production-mel-council-02\.json/);
+  assert.match(deep,/"id":"work\.plan\.generate"/);
   assert.match(deep,/PUBLICATION_ONLY — LIVE AI CERTIFICATION DEFERRED/);
   assert.match(wf,/Record full functional certification for this release\s+id: certification\s+if: success\(\) && env\.FULL_RELEASE_CERTIFICATION == 'true'/);
   assert.match(wf,/Keep MAX disabled after hardening release\s+if: success\(\) && \(steps\.certification\.outputs\.verified != 'true'/);

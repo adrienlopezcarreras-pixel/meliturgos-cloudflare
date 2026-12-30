@@ -16,7 +16,7 @@ test('clickable full-mode avatar exposes mode normal and mode workshop', async (
   assert.match(html, /<div class="mel-mode-menu" aria-label="Modes MEL">/);
   assert.match(html, /<a href="\/">Mode normal<\/a>/);
   assert.match(html, /<a href="\/professor\?mode=workshop">Mode Workshop<\/a>/);
-  assert.match(html, /<nav class="nav" id="nav">/);
+  assert.match(html, /<nav class="nav" id="nav" aria-label="Navigation principale MEL">/);
   const moreMenu = html.match(/<div id="mobileMoreMenu"[^>]*>(.*?)<\/div>/s)?.[1];
   assert.match(moreMenu, /<a class="nav-link mobile-mode-link" href="\/">Mode normal<\/a>/);
   assert.match(moreMenu, /<a class="nav-link mobile-mode-link" href="\/professor\?mode=workshop">Mode Workshop<\/a>/);

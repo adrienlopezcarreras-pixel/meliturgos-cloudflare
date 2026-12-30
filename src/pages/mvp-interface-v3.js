@@ -13,7 +13,7 @@ const THEMES = [
 ];
 
 const themeCss = THEMES.map(t => `html[data-theme="${t.id}"]{${t.css}}`).join('\n');
-const themeButtons = THEMES.map(t => `<button class="theme-option" data-mel-theme-choice="${t.id}" data-mel-avatar="${t.avatar}" type="button">${t.label}</button>`).join('');
+const themeButtons = THEMES.map(t => `<button class="theme-option" data-mel-theme-choice="${t.id}" data-mel-avatar="${t.avatar}" type="button" aria-pressed="${t.id==='classic'}">${t.label}</button>`).join('');
 
 export async function onRequestGet() {
   const body = `<!doctype html>
@@ -49,7 +49,7 @@ html,body{margin:0;min-height:100%;font-family:var(--font);color:var(--text)}bod
 }
 @media(prefers-reduced-motion:reduce){.avatar,.avatar[data-motion-state],.avatar::after{animation:none!important;transform:none!important;transition:none!important}.avatar::after{display:none!important}}
 </style></head><body>
-<div class="theme-switch"><button id="themeTrigger" class="theme-trigger" type="button" aria-expanded="false">⚡ Thèmes</button><div id="themePanelV3" class="theme-panel" aria-label="Thèmes MEL">${themeButtons}</div></div>
+<div class="theme-switch"><button id="themeTrigger" class="theme-trigger" type="button" aria-expanded="false" aria-controls="themePanelV3">⚡ Thèmes</button><div id="themePanelV3" class="theme-panel" aria-label="Thèmes MEL">${themeButtons}</div></div>
 <main class="normal-shell" id="melNormalShellV3"><h1 class="sr-only">MEL — assistant personnel</h1>
  <div class="avatar-wrap"><div id="melAvatar" class="avatar" data-motion-state="idle" data-lipsync-level="0" role="button" tabindex="0" aria-label="Parler à MEL au micro"><img id="melAvatarImage" src="/assets/avatars/mel-classic.webp" alt="MEL"><span class="mic-hint" aria-hidden="true">🎙</span></div></div>
  <div id="voiceStatus" role="status" aria-live="polite">Touchez son visage pour parler</div>

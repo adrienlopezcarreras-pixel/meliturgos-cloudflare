@@ -267,3 +267,18 @@ test('MAX2 explanation preserves authorization and evidence, never claims automa
  assert.match(MAX_MODE_EXPLANATION,/preuve d’exécution/);
  assert.doesNotMatch(MAX_MODE_EXPLANATION,/approuve à la place du propriétaire|sans intervention humaine/);
 });
+
+test('legacy Council receipts are not surfaced as current approval actions', () => {
+  const historical = Object.freeze({head:'a'.repeat(40), attempts:1, reason:'legacy-council-sentinel', action:true});
+  const result = {
+    status:'READY', control:{paused:false,max_autonomy:false},
+    work:{max2:{runtime_enabled:false,local_ready:false},active_jobs:[],council:[historical],
+      supervision:{lines:['Supervision conservée.']}}
+  };
+  const rendered = formatVerifiedAutonomyRuntimeResponse(result,{operation:'status'});
+  assert.match(rendered,/MAX2 est désactivé/);
+  assert.match(rendered,/Supervision conservée/);
+  assert.doesNotMatch(rendered,/Council|legacy-council-sentinel/);
+  assert.equal(result.work.council[0], historical);
+  assert.equal(historical.action,true);
+});

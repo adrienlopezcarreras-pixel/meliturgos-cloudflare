@@ -201,6 +201,10 @@ test('MAX authorization claim remains unproven even if a D1 row was actually wri
     toolResults:[{capability:'d1.write',status:'SUCCEEDED',result:{approved:true,changes:1,operation:'insert',table:'mel_config'}}],
   });
   assert.match(text,/ne constitue pas une autorisation technique/);
+  assert.doesNotMatch(text,/Council/i);
+  assert.match(text,/CI du SHA exact/);
+  assert.match(text,/revue indépendante/);
+  assert.match(text,/autorisation du propriétaire/);
 });
 
 test('a proposed D1 operation and an ordinary code example are not reported as executed', () => {
@@ -262,4 +266,20 @@ test('only an unambiguous request for an exact integer opts into answer formatti
     'Calcule 5 + 8 et explique la méthode.','Donne seulement le nombre renvoyé par ce code : return 19 + 23;',
     '7'.repeat(300)+' + 6 ? Juste le nombre.'])
     assert.equal(result(other),null,other);
+});
+
+test('delivered MEL-CHAT-07 package cannot replay retired approval guidance', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const pkg = JSON.parse(readFileSync(new URL('../prepared/MEL-CHAT-07.json', import.meta.url), 'utf8'));
+  for (const path of ['src/api/response-quality.js', 'tests/response-quality.test.mjs']) {
+    const change = pkg.changes.find(row => row.path === path);
+    const current = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+    assert.ok(change, path);
+    assert.equal(change.content, current, 'delivered package must not roll back ' + path);
+    assert.equal(change.base_sha256, createHash('sha256').update(current).digest('hex'));
+  }
+  const source = pkg.changes.find(row => row.path === 'src/api/response-quality.js').content;
+  assert.doesNotMatch(source, /CI, Council/);
+  assert.match(source, /autorisation du propriétaire/);
 });

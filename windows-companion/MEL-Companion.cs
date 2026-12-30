@@ -12,15 +12,1226 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
+internal sealed class CompanionExecutionContext
+{
+    public readonly bool IsLaboratory;
+    public readonly string DataDirectory;
+    public readonly string ConfigPath;
+    public readonly string EnginePath;
+    public readonly string DesktopMutexName;
+    public readonly string RequiredServer;
+    public readonly string RequiredComputerIdPrefix;
+
+    CompanionExecutionContext(bool laboratory, string localAppData)
+    {
+        if (String.IsNullOrWhiteSpace(localAppData) || !Path.IsPathRooted(localAppData))
+            throw new ArgumentException("COMPANION_LOCAL_APPDATA_INVALID");
+        // The laboratory must not resolve a different directory via a
+        // relative path, UNC path, junction or symbolic link. Production's
+        // existing path is deliberately not changed by this check.
+        if (laboratory) localAppData = ValidateLabRoot(localAppData);
+        IsLaboratory = laboratory;
+        DataDirectory = Path.Combine(localAppData, laboratory ? "MEL-Max3-Lab" : "MEL");
+        ConfigPath = Path.Combine(DataDirectory, "computer.json");
+        EnginePath = Path.Combine(DataDirectory, "MEL-Computer-Companion.ps1");
+        DesktopMutexName = laboratory ? @"Global\MEL.Companion.Desktop.Max3Lab.v2" : @"Global\MEL.Companion.Desktop.v2";
+        RequiredServer = laboratory ? "http://127.0.0.1:17693" : null;
+        RequiredComputerIdPrefix = laboratory ? "max3-lab-" : null;
+        if (laboratory) {
+            CheckLabPath(DataDirectory, true, true);
+            CheckLabPath(ConfigPath, false, true);
+            CheckLabPath(EnginePath, false, true);
+        }
+    }
+
+    // Read-only structural check, not an authorization or a proof of ACL,
+    // hard-link, child-process isolation or race-free provisioning. The
+    // startup gate remains closed until those independent checks exist.
+    static string ValidateLabRoot(string localAppData)
+    {
+        bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+        if (windows && (localAppData.StartsWith(@"\\", StringComparison.Ordinal) ||
+            localAppData.Length < 3 || localAppData[1] != ':' ||
+            (localAppData[2] != '\\' && localAppData[2] != '/')))
+            throw new ArgumentException("MAX3_LAB_ROOT_NOT_LOCAL_ABSOLUTE");
+        string canonical = Path.GetFullPath(localAppData);
+        StringComparison comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!String.Equals(localAppData.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            canonical.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), comparison))
+            throw new ArgumentException("MAX3_LAB_ROOT_NOT_CANONICAL");
+        for (DirectoryInfo directory = new DirectoryInfo(canonical); directory != null; directory = directory.Parent)
+            CheckLabPath(directory.FullName, true, false);
+        return canonical;
+    }
+
+    static void CheckLabPath(string path, bool directory, bool mayBeAbsent)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { if (mayBeAbsent) return; throw; }
+        catch (DirectoryNotFoundException) { if (mayBeAbsent) return; throw; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("MAX3_LAB_REPARSE_POINT");
+        if (((attributes & FileAttributes.Directory) != 0) != directory)
+            throw new IOException("MAX3_LAB_PATH_WRONG_TYPE");
+    }
+
+    // Point-in-time read-only storage inspection. This is not permission to
+    // start a process. The two account SIDs must come from an independently
+    // reviewed lab/production identity record; this method checks only the
+    // effective account and the supplied distinction, not that record's origin.
+    public int InspectIsolatedStorage(string approvedLabSid, string productionSid)
+    {
+        if (!IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_STORAGE_WINDOWS_ONLY");
+        var lab = new System.Security.Principal.SecurityIdentifier(approvedLabSid);
+        var production = new System.Security.Principal.SecurityIdentifier(productionSid);
+        if (!lab.IsAccountSid() || !production.IsAccountSid() || lab.Equals(production))
+            throw new InvalidOperationException("MAX3_LAB_STORAGE_IDENTITIES_NOT_DISTINCT");
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            if (identity.User == null || !identity.User.Equals(lab))
+                throw new InvalidOperationException("MAX3_LAB_STORAGE_ACCOUNT_MISMATCH");
+        var drive = new DriveInfo(Path.GetPathRoot(DataDirectory));
+        if (drive.DriveType != DriveType.Fixed || !String.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("MAX3_LAB_STORAGE_NTFS_REQUIRED");
+        // Repeat structural checks; construction may have happened earlier.
+        ValidateLabRoot(Path.GetDirectoryName(DataDirectory));
+        CheckLabPath(DataDirectory, true, false);
+        CheckLabPath(ConfigPath, false, false);
+        CheckLabPath(EnginePath, false, false);
+        var system = new System.Security.Principal.SecurityIdentifier(
+            System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        int discovered = 1, checkedEntries = 0;
+        bool configSeen = false, engineSeen = false;
+        // Hold the existing ancestry and each directory through enumeration.
+        // Query type/link count and DACL from the very same opened entry.
+        var ancestors = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        try {
+            LabImageLease.PinDirectoryChain(Path.GetDirectoryName(DataDirectory), ancestors, "MAX3_LAB_STORAGE");
+            InspectLabEntry(DataDirectory, 0, lab, system, ref discovered, ref checkedEntries,
+                ref configSeen, ref engineSeen);
+        } finally {
+            for (int i = ancestors.Count - 1; i >= 0; i--) ancestors[i].Dispose();
+        }
+        if (!configSeen || !engineSeen) throw new IOException("MAX3_LAB_STORAGE_REQUIRED_FILE_MISSING");
+        // This is still a bounded inspection, not a persistent filesystem
+        // sandbox or guarantee against a later same-SID/privileged writer.
+        return checkedEntries;
+    }
+
+    void InspectLabEntry(string path, int depth, System.Security.Principal.SecurityIdentifier lab,
+        System.Security.Principal.SecurityIdentifier system, ref int discovered, ref int checkedEntries,
+        ref bool configSeen, ref bool engineSeen)
+    {
+        if (depth >= 64) throw new IOException("MAX3_LAB_STORAGE_DEPTH_LIMIT");
+        using (var handle = LabImageLease.OpenStorageEntry(path)) {
+            LabFileInformation info;
+            if (!GetFileInformationByHandle(handle, out info))
+                throw new IOException("MAX3_LAB_STORAGE_HANDLE_UNAVAILABLE");
+            if ((info.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0)
+                throw new IOException("MAX3_LAB_REPARSE_POINT");
+            bool directory = (info.FileAttributes & (uint)FileAttributes.Directory) != 0;
+            bool config = String.Equals(path, ConfigPath, StringComparison.OrdinalIgnoreCase);
+            bool engine = String.Equals(path, EnginePath, StringComparison.OrdinalIgnoreCase);
+            if ((depth == 0 && !directory) || ((config || engine) && directory))
+                throw new IOException("MAX3_LAB_PATH_WRONG_TYPE");
+            if (!directory && info.NumberOfLinks != 1)
+                throw new IOException("MAX3_LAB_STORAGE_FILE_ALIAS");
+            CheckLabAcl(handle, depth == 0, lab, system);
+            if (config) configSeen = true;
+            if (engine) engineSeen = true;
+            checkedEntries++;
+            if (directory) {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(path)) {
+                    if (++discovered > 4096) throw new IOException("MAX3_LAB_STORAGE_ENTRY_LIMIT");
+                    InspectLabEntry(entry, depth + 1, lab, system, ref discovered, ref checkedEntries,
+                        ref configSeen, ref engineSeen);
+                }
+            }
+        }
+    }
+
+    // The operator-visible read-only admission must reject an otherwise
+    // valid ACL tree when the current identity is privileged or impersonated.
+    // Reuse the native process-token gate, but never start a child here.
+    internal int InspectIsolatedStorageForAdmission(string approvedLabSid, string productionSid)
+    {
+        if (!IsLaboratory) throw new InvalidOperationException("MAX3_LAB_STORAGE_WINDOWS_ONLY");
+        CompanionLabChildJob.AssertLaunchIdentity(approvedLabSid, productionSid);
+        int entries = InspectIsolatedStorage(approvedLabSid, productionSid);
+        CompanionLabChildJob.AssertLaunchIdentity(approvedLabSid, productionSid);
+        return entries;
+    }
+
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int objectType,
+        uint securityInfo, out IntPtr owner, IntPtr group, out IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
+
+    static void CheckLabAcl(Microsoft.Win32.SafeHandles.SafeFileHandle handle, bool root,
+        System.Security.Principal.SecurityIdentifier lab, System.Security.Principal.SecurityIdentifier system)
+    {
+        // SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION=5.
+        // No SACL access, no SeSecurityPrivilege and no pathname reopen.
+        IntPtr owner, dacl, descriptor;
+        uint result = GetSecurityInfo(handle, 1, 5, out owner, IntPtr.Zero, out dacl, IntPtr.Zero, out descriptor);
+        System.Security.AccessControl.RawSecurityDescriptor raw;
+        try {
+            if (result != 0 || descriptor == IntPtr.Zero)
+                throw new IOException("MAX3_LAB_STORAGE_DACL_UNAVAILABLE");
+            uint length = GetSecurityDescriptorLength(descriptor);
+            if (length < 20 || length > 1024 * 1024)
+                throw new IOException("MAX3_LAB_STORAGE_DACL_INVALID_SIZE");
+            var bytes = new byte[(int)length];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            raw = new System.Security.AccessControl.RawSecurityDescriptor(bytes, 0);
+        } finally { if (descriptor != IntPtr.Zero) LocalFree(descriptor); }
+        // Reject null ACL, unsupported callbacks/object ACEs, broad principals
+        // and a different owner. All fields refer to the same opened object.
+        if (raw.Owner == null || !raw.Owner.Equals(lab))
+            throw new IOException("MAX3_LAB_STORAGE_OWNER_MISMATCH");
+        var flags = raw.ControlFlags;
+        if ((flags & System.Security.AccessControl.ControlFlags.DiscretionaryAclPresent) == 0 ||
+            raw.DiscretionaryAcl == null ||
+            (root && (flags & System.Security.AccessControl.ControlFlags.DiscretionaryAclProtected) == 0))
+            throw new IOException("MAX3_LAB_STORAGE_DACL_UNPROTECTED");
+        bool labFullControl = false;
+        int fullControl = (int)System.Security.AccessControl.FileSystemRights.FullControl;
+        foreach (System.Security.AccessControl.GenericAce entry in raw.DiscretionaryAcl) {
+            var ace = entry as System.Security.AccessControl.CommonAce;
+            if (ace == null || ace.IsCallback ||
+                ace.AceType != System.Security.AccessControl.AceType.AccessAllowed ||
+                (!ace.SecurityIdentifier.Equals(lab) && !ace.SecurityIdentifier.Equals(system)))
+                throw new IOException("MAX3_LAB_STORAGE_DACL_UNEXPECTED_ACE");
+            if (ace.SecurityIdentifier.Equals(lab) &&
+                (ace.AceFlags & System.Security.AccessControl.AceFlags.InheritOnly) == 0 &&
+                (ace.AccessMask & fullControl) == fullControl)
+                labFullControl = true;
+        }
+        if (!labFullControl) throw new IOException("MAX3_LAB_STORAGE_ACCOUNT_ACCESS_INCOMPLETE");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LabFileInformation
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out LabFileInformation information);
+
+    // Hold each existing parent directory without delete sharing, root to
+    // leaf, then open the final image itself without following a reparse
+    // point or allowing write/delete sharing. Hash that exact file handle.
+    // This closes ordinary rename/substitution of the selected image while
+    // CreateProcess is called; it is not an Authenticode or account grant.
+    // Do not infer sandbox security for DLLs, scripts, or other child paths.
+    internal sealed class LabImageLease : IDisposable
+    {
+        const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, OPEN_EXISTING = 3;
+        const uint GENERIC_READ = 0x80000000, FILE_LIST_DIRECTORY = 1, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000,
+            FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+
+        readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> directories =
+            new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        FileStream imageStream;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+            string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        internal static Microsoft.Win32.SafeHandles.SafeFileHandle OpenStorageEntry(string path)
+        {
+            // GENERIC_READ includes READ_CONTROL, FILE_READ_ATTRIBUTES and
+            // read/list access. Do not follow reparse points or share delete.
+            var handle = CreateFile(path, GENERIC_READ, FILE_SHARE_READ,
+                IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (handle == null || handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                if (handle != null) handle.Dispose();
+                if (error == 5) throw new UnauthorizedAccessException("MAX3_LAB_STORAGE_HANDLE_DENIED");
+                throw new IOException("MAX3_LAB_STORAGE_HANDLE_UNAVAILABLE");
+            }
+            return handle;
+        }
+
+        static LabFileInformation Information(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            LabFileInformation info;
+            if (handle == null || handle.IsInvalid || !GetFileInformationByHandle(handle, out info))
+                throw new IOException("MAX3_LAB_IMAGE_HANDLE_UNAVAILABLE");
+            return info;
+        }
+
+        static bool HasAttribute(LabFileInformation info, FileAttributes attribute)
+        {
+            return (info.FileAttributes & (uint)attribute) != 0;
+        }
+
+        // Shared by the image and the working-directory lease. Open every
+        // directory root-to-leaf, refuse reparse handles, omit delete share.
+        internal static void PinDirectoryChain(string path,
+            List<Microsoft.Win32.SafeHandles.SafeFileHandle> handles, string errorPrefix)
+        {
+            var ancestry = new Stack<string>();
+            for (DirectoryInfo d = new DirectoryInfo(path); d != null; d = d.Parent) {
+                if (ancestry.Count >= 64) throw new IOException(errorPrefix + "_ANCESTRY_LIMIT");
+                ancestry.Push(d.FullName);
+            }
+            while (ancestry.Count != 0) {
+                var handle = CreateFile(ancestry.Pop(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                handles.Add(handle);
+                LabFileInformation info;
+                if (handle == null || handle.IsInvalid || !GetFileInformationByHandle(handle, out info))
+                    throw new IOException(errorPrefix + "_HANDLE_UNAVAILABLE");
+                if (!HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint))
+                    throw new IOException(errorPrefix + "_ANCESTRY_INVALID");
+            }
+        }
+
+        internal LabImageLease(string image, string expectedSha256, bool requireSingleLink)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new InvalidOperationException("MAX3_LAB_IMAGE_WINDOWS_ONLY");
+            if (String.IsNullOrEmpty(expectedSha256) || expectedSha256.Length != 64 ||
+                expectedSha256.Any(c => !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))))
+                throw new ArgumentException("MAX3_LAB_IMAGE_SHA_REQUIRED");
+            // Caller supplies the canonical drive-local absolute image.
+            // Reject namespace paths and alternate data streams independently.
+            if (String.IsNullOrEmpty(image) || image.Length < 4 || image[1] != ':' ||
+                image[2] != Path.DirectorySeparatorChar || image.IndexOf(':', 2) >= 0 ||
+                !String.Equals(image, Path.GetFullPath(image), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+
+            try {
+                PinDirectoryChain(Path.GetDirectoryName(image), directories, "MAX3_LAB_IMAGE");
+                var file = CreateFile(image, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                try {
+                    var info = Information(file);
+                    if (HasAttribute(info, FileAttributes.Directory) || HasAttribute(info, FileAttributes.ReparsePoint) ||
+                        (requireSingleLink && info.NumberOfLinks != 1))
+                        throw new IOException("MAX3_LAB_IMAGE_FILE_ALIAS");
+                    // Bound the digest work; this primitive is for the small
+                    // native launcher/engine image, never arbitrary giant data.
+                    ulong length = ((ulong)info.FileSizeHigh << 32) | info.FileSizeLow;
+                    if (length == 0 || length > 128UL * 1024UL * 1024UL)
+                        throw new IOException("MAX3_LAB_IMAGE_SIZE_INVALID");
+                    imageStream = new FileStream(file, FileAccess.Read);
+                    file = null; // ownership transferred to the stream
+                    using (var digest = SHA256.Create()) {
+                        string actual = BitConverter.ToString(digest.ComputeHash(imageStream)).Replace("-", "").ToLowerInvariant();
+                        if (!String.Equals(actual, expectedSha256, StringComparison.Ordinal))
+                            throw new IOException("MAX3_LAB_IMAGE_SHA_MISMATCH");
+                    }
+                } finally { if (file != null) file.Dispose(); }
+            } catch {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            try {
+                if (imageStream != null) { imageStream.Dispose(); imageStream = null; }
+            } finally {
+                for (int i = directories.Count - 1; i >= 0; i--)
+                    if (directories[i] != null) directories[i].Dispose();
+                directories.Clear();
+            }
+        }
+    }
+
+    // Launch-scoped rename protection for environment and working-directory
+    // paths, including when powershell.exe lives outside the lab tree.
+    // Shares ordinary reads/writes; this is not a filesystem sandbox or a
+    // lifetime guarantee after launch, and does not pin arbitrary descendants.
+    internal sealed class LabWorkingDirectoryLease : IDisposable
+    {
+        readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> handles =
+            new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        internal LabWorkingDirectoryLease(CompanionExecutionContext context)
+        {
+            if (context == null || !context.IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new InvalidOperationException("MAX3_LAB_DIRECTORY_WINDOWS_ONLY");
+            string root = context.DataDirectory;
+            string profile = Path.Combine(root, "profile");
+            try {
+                foreach (string path in new[] { Path.Combine(root,"tmp"),
+                    Path.Combine(profile,"Roaming"), Path.Combine(profile,"Local") })
+                    LabImageLease.PinDirectoryChain(path, handles, "MAX3_LAB_DIRECTORY");
+            } catch { Dispose(); throw; }
+        }
+        public void Dispose()
+        {
+            for (int i = handles.Count - 1; i >= 0; i--)
+                if (handles[i] != null) handles[i].Dispose();
+            handles.Clear();
+        }
+    }
+
+    public static bool IsLaboratoryRequested(string[] args)
+    {
+        return String.Equals(Environment.GetEnvironmentVariable("MEL_LAB_MODE"), "1", StringComparison.Ordinal) ||
+            (args != null && Array.Exists(args, a =>
+            String.Equals(a, "--lab", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(a, "--max3-lab", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static CompanionExecutionContext FromArguments(string[] args, string localAppData)
+    {
+        return new CompanionExecutionContext(IsLaboratoryRequested(args), localAppData);
+    }
+
+    public bool IsConfigurationAllowed(string server, string computerId)
+    {
+        if (!IsLaboratory) return true;
+        if (!String.Equals(server, RequiredServer, StringComparison.Ordinal) ||
+            String.IsNullOrEmpty(computerId) ||
+            !computerId.StartsWith(RequiredComputerIdPrefix, StringComparison.Ordinal) ||
+            computerId.Length <= RequiredComputerIdPrefix.Length || computerId.Length > 80) return false;
+        return computerId.All(c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
+    }
+}
+
+// Native lifetime boundary for isolated lab children. It deliberately has no
+// startup/CLI caller: qualification of the signed engine, separate account,
+// pairing and race-free storage is still required before wiring a real launch.
+// A Windows job controls descendants and lifetime, not their filesystem ACLs,
+// token, UI session or network access.
+internal sealed class CompanionLabChildJob : IDisposable
+{
+    const uint CREATE_SUSPENDED = 0x00000004, CREATE_UNICODE_ENVIRONMENT = 0x00000400, CREATE_NO_WINDOW = 0x08000000;
+    const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    const uint WAIT_OBJECT_0 = 0, WAIT_TIMEOUT = 258;
+    readonly CompanionExecutionContext context;
+    readonly string labSid, productionSid;
+    readonly Microsoft.Win32.SafeHandles.SafeFileHandle job;
+    readonly Mutex supervisorLease;
+    readonly CompanionExecutionContext.LabWorkingDirectoryLease directoryLease;
+    CompanionExecutionContext.LabImageLease engineLease, authModuleLease, httpModuleLease, bootstrapLease;
+    Child engineChild;
+    bool engineValidationOnly;
+    readonly object gate = new object();
+    bool stopConfirmed;
+
+    // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION (JobObjectBasicAccountingInformation = 1).
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicAccounting {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount,
+            ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public BasicLimits BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct StartupInfo {
+        public uint cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public uint dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public ushort wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo {
+        public IntPtr Process, Thread;
+        public uint ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, int informationClass, ref ExtendedLimits limits, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool TerminateJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool QueryInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job, int informationClass,
+        out BasicAccounting accounting, uint length, out uint returnLength);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateProcess(string application, StringBuilder commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags,
+        IntPtr environment, string currentDirectory, ref StartupInfo startup, out ProcessInfo process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool AssignProcessToJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle job,
+        Microsoft.Win32.SafeHandles.SafeFileHandle process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool IsProcessInJob(IntPtr process, Microsoft.Win32.SafeHandles.SafeFileHandle job,
+        [MarshalAs(UnmanagedType.Bool)] out bool result);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint ResumeThread(Microsoft.Win32.SafeHandles.SafeFileHandle thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint timeout);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle process, out uint exitCode);
+
+    static Exception NativeFailure(string code) {
+        // Do not surface the command line, credentials or local path.
+        return new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), code);
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int information, uint length, out uint returnedLength);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool OpenProcessToken(Microsoft.Win32.SafeHandles.SafeFileHandle process, uint desiredAccess,
+        out Microsoft.Win32.SafeHandles.SafeFileHandle token);
+
+    static void AssertTokenIdentity(System.Security.Principal.WindowsIdentity identity, System.Security.Principal.SecurityIdentifier lab)
+    {
+        if (identity.User == null || !identity.User.Equals(lab))
+            throw new InvalidOperationException("MAX3_LAB_CHILD_ACCOUNT_MISMATCH");
+        var principal = new System.Security.Principal.WindowsPrincipal(identity);
+        var admin = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+        int elevationType;
+        uint returned;
+        // TOKEN_INFORMATION_CLASS.TokenElevationType = 18.
+        // Only TokenElevationTypeDefault (1) is admissible.
+        if (!GetTokenInformation(identity.Token, 18, out elevationType, sizeof(int), out returned) || returned != sizeof(int))
+            throw NativeFailure("MAX3_LAB_CHILD_TOKEN_INSPECTION_FAILED");
+        if (elevationType != 1 || principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator) || identity.Groups == null)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+        foreach (var group in identity.Groups)
+            if (admin.Equals(group)) throw new InvalidOperationException("MAX3_LAB_CHILD_PRIVILEGED_TOKEN");
+    }
+
+    static void AssertSuspendedChildIdentity(Microsoft.Win32.SafeHandles.SafeFileHandle process, string approvedLabSid)
+    {
+        const uint TOKEN_QUERY = 0x0008, TOKEN_DUPLICATE = 0x0002;
+        Microsoft.Win32.SafeHandles.SafeFileHandle token;
+        if (!OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, out token) || token == null || token.IsInvalid) {
+            var error = NativeFailure("MAX3_LAB_CHILD_TOKEN_INSPECTION_FAILED");
+            if (token != null) token.Dispose();
+            throw error;
+        }
+        using (token)
+        using (var identity = new System.Security.Principal.WindowsIdentity(token.DangerousGetHandle()))
+            AssertTokenIdentity(identity, new System.Security.Principal.SecurityIdentifier(approvedLabSid));
+    }
+
+    // CreateProcess uses the primary process token, not an impersonated
+    // thread token. A thread-SID check alone must never authorize this launch.
+    // Reject split/elevated tokens, including UAC-filtered administrators.
+    internal static void AssertLaunchIdentity(string approvedLabSid, string productionSid)
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
+        using (var impersonated = System.Security.Principal.WindowsIdentity.GetCurrent(true)) {
+            if (impersonated != null)
+                throw new InvalidOperationException("MAX3_LAB_CHILD_IMPERSONATION_REFUSED");
+        }
+        var lab = new System.Security.Principal.SecurityIdentifier(approvedLabSid);
+        var production = new System.Security.Principal.SecurityIdentifier(productionSid);
+        if (!lab.IsAccountSid() || !production.IsAccountSid() || lab.Equals(production))
+            throw new InvalidOperationException("MAX3_LAB_CHILD_IDENTITIES_NOT_DISTINCT");
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            AssertTokenIdentity(identity, lab);
+    }
+
+    internal CompanionLabChildJob(CompanionExecutionContext context, string approvedLabSid, string productionSid)
+    {
+        if (context == null || !context.IsLaboratory || Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_WINDOWS_ONLY");
+        AssertLaunchIdentity(approvedLabSid, productionSid);
+        context.InspectIsolatedStorage(approvedLabSid, productionSid);
+        // Use the existence of a dedicated named kernel object, not thread
+        // ownership or recursive WaitOne, as the supervisor lifetime lease.
+        // Another session/account must fail closed even if access is denied.
+        bool created;
+        var lease = new Mutex(false, context.DesktopMutexName + ".Supervisor", out created);
+        if (!created) {
+            lease.Dispose();
+            throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ALREADY_ACTIVE");
+        }
+        try {
+        // Pin the private working/profile/temp directory ancestry for the
+        // entire supervisor lifetime, including intervals between children.
+        // Recheck the storage while the pinned directory handles are held.
+        var lifetime = new CompanionExecutionContext.LabWorkingDirectoryLease(context);
+        try {
+        context.InspectIsolatedStorageForAdmission(approvedLabSid, productionSid);
+        // No named job, no inheritable handle and no breakaway flags.
+        var handle = CreateJobObject(IntPtr.Zero, null);
+        if (handle == null || handle.IsInvalid) {
+            var error = NativeFailure("MAX3_LAB_CHILD_JOB_CREATE_FAILED");
+            if (handle != null) handle.Dispose();
+            throw error;
+        }
+        try {
+            var limits = new ExtendedLimits();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.ActiveProcessLimit = 16;
+            if (!SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))))
+                throw NativeFailure("MAX3_LAB_CHILD_JOB_LIMIT_FAILED");
+        } catch { handle.Dispose(); throw; }
+        this.context = context;
+        this.labSid = approvedLabSid;
+        this.productionSid = productionSid;
+        this.job = handle;
+        this.supervisorLease = lease;
+        this.directoryLease = lifetime;
+        } catch { lifetime.Dispose(); throw; }
+        } catch { lease.Dispose(); throw; }
+    }
+
+    internal static SortedDictionary<string,string> BuildEnvironment(CompanionExecutionContext context)
+    {
+        if (context == null || !context.IsLaboratory)
+            throw new InvalidOperationException("MAX3_LAB_CHILD_CONTEXT_REQUIRED");
+        string profile = Path.Combine(context.DataDirectory, "profile");
+        string roaming = Path.Combine(profile, "Roaming");
+        string local = Path.Combine(profile, "Local");
+        string temp = Path.Combine(context.DataDirectory, "tmp");
+        if (!Directory.Exists(profile) || !Directory.Exists(roaming) || !Directory.Exists(local) || !Directory.Exists(temp))
+            throw new IOException("MAX3_LAB_CHILD_DIRECTORIES_REQUIRED");
+        string system = Environment.SystemDirectory, windows = Path.GetDirectoryName(system);
+        if (String.IsNullOrEmpty(windows) || !Path.IsPathRooted(system))
+            throw new IOException("MAX3_LAB_CHILD_SYSTEM_PATH_INVALID");
+        // Construct a fresh allowlist; never copy the parent's environment.
+        // System/profile paths are distinct from any inherited secrets, Git
+        // credential configuration, proxy, plugin or production pipe variables.
+        var env = new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        env["SystemRoot"] = windows; env["WINDIR"] = windows;
+        env["ComSpec"] = Path.Combine(system, "cmd.exe");
+        env["PATH"] = system;
+        // Windows PowerShell 5.1 needs PATHEXT even for an absolute git.exe
+        // path to return stdout and LASTEXITCODE. Never inherit script extensions.
+        env["PATHEXT"] = ".EXE";
+        env["USERPROFILE"] = profile; env["HOME"] = profile; env["APPDATA"] = roaming;
+        // Legacy consumers of LOCALAPPDATA must not resolve the parent
+        // profile or its ordinary MEL directory. This is environment
+        // confinement, not a restriction on Windows known-folder APIs.
+        env["LOCALAPPDATA"] = local;
+        env["TEMP"] = temp; env["TMP"] = temp;
+        env["GIT_CONFIG_NOSYSTEM"] = "1";
+        env["GIT_CONFIG_GLOBAL"] = Path.Combine(profile, ".gitconfig");
+        env["GIT_TERMINAL_PROMPT"] = "0";
+        env["GCM_INTERACTIVE"] = "Never";
+        env["MEL_LAB_MODE"] = "1"; env["MEL_COMPANION_HEADLESS"] = "1"; env["MEL_COMPANION_NO_TRAY"] = "1";
+        using (var self = Process.GetCurrentProcess())
+            env["MEL_COMPANION_PARENT_PID"] = self.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return env;
+    }
+
+    // Windows argv escaping: double backslashes preceding a quote or the
+    // closing quote. No use of shell execution or command-search PATH.
+    static string QuoteArg(string value)
+    {
+        if (value == null || value.IndexOf('\0') >= 0) throw new ArgumentException("MAX3_LAB_CHILD_ARG_INVALID");
+        var result = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in value) {
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"') result.Append('\\', slashes * 2 + 1);
+            else result.Append('\\', slashes);
+            slashes = 0;
+            result.Append(c);
+        }
+        result.Append('\\', slashes * 2).Append('"');
+        return result.ToString();
+    }
+
+    // Dedicated engine entry, separate from the generic fixture entry.
+    // The expected hashes must be obtained from independent provenance.
+    // Keep the exact script and its ancestors pinned for the entire job,
+    // not just until powershell.exe has been resumed. No policy override.
+    internal Child StartPowerShellEngine(string expectedPowerShellSha256, string expectedEngineSha256,
+        string expectedAuthModuleSha256, string expectedHttpModuleSha256, string expectedBootstrapSha256, bool validateOnly = false)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
+            if (engineLease != null) throw new InvalidOperationException("MAX3_LAB_ENGINE_ALREADY_STARTED");
+            AssertLaunchIdentity(labSid, productionSid);
+            var lease = new CompanionExecutionContext.LabImageLease(context.EnginePath, expectedEngineSha256, true);
+            CompanionExecutionContext.LabImageLease auth = null, http = null, bootstrap = null;
+            try {
+                // Both independently pinned transport inputs must be immutable
+                // for the entire job, before any PowerShell starts. Never
+                // search PATH, load a module from the production profile or
+                // use an independently unapproved digest.
+                auth = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "max3-lab-command-auth.ps1"), expectedAuthModuleSha256, true);
+                http = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "max3-lab-command-http.ps1"), expectedHttpModuleSha256, true);
+                // Separate immutable bootstrap, not the mutable local owner consent
+                // configuration. The digest is public; no secret in argv/env.
+                bootstrap = new CompanionExecutionContext.LabImageLease(
+                    Path.Combine(context.DataDirectory, "lab-command-bootstrap-v1.json"), expectedBootstrapSha256, true);
+                string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                var arguments = validateOnly
+                    ? new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath, "-Max3Lab",
+                        "-LabValidateOnly", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid }
+                    : new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", context.EnginePath,
+                        "-Max3Lab", "-Run", "-LabRunOnce", "-LabBootstrapSha256", expectedBootstrapSha256,
+                        "-LabAuthModuleSha256", expectedAuthModuleSha256, "-LabHttpModuleSha256", expectedHttpModuleSha256,
+                        "-LabProductionSid", productionSid };
+                var child = StartCore(powershell, arguments, expectedPowerShellSha256, true);
+                engineValidationOnly = validateOnly;
+                engineLease = lease;
+                authModuleLease = auth;
+                httpModuleLease = http;
+                bootstrapLease = bootstrap;
+                engineChild = child;
+                return child;
+            } catch {
+                try { if (bootstrap != null) bootstrap.Dispose(); }
+                finally {
+                    try { if (http != null) http.Dispose(); }
+                    finally {
+                        try { if (auth != null) auth.Dispose(); }
+                        finally { lease.Dispose(); }
+                    }
+                }
+                throw;
+            }
+        }
+    }
+
+    internal Child Start(string executable, string[] arguments, string expectedImageSha256)
+    {
+        // The generic fixture launch cannot use the system PowerShell.
+        return StartCore(executable, arguments, expectedImageSha256, false);
+    }
+
+    private Child StartCore(string executable, string[] arguments, string expectedImageSha256, bool dedicatedPowerShell)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid) throw new ObjectDisposedException("CompanionLabChildJob");
+            // Storage inspection remains point-in-time. A separate image
+            // lease pins and hashes the executable during suspended creation.
+            // Real launch still requires independently approved provenance.
+            AssertLaunchIdentity(labSid, productionSid);
+            using (var workingLease = new CompanionExecutionContext.LabWorkingDirectoryLease(context)) {
+            context.InspectIsolatedStorage(labSid, productionSid);
+            string image = Path.GetFullPath(executable);
+            string root = context.DataDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            bool isSystemPowerShell = String.Equals(image, powershell, StringComparison.OrdinalIgnoreCase);
+            if (isSystemPowerShell && !dedicatedPowerShell)
+                throw new IOException("MAX3_LAB_POWERSHELL_DEDICATED_ENTRY_REQUIRED");
+            if (!String.Equals(executable, image, StringComparison.OrdinalIgnoreCase) ||
+                (dedicatedPowerShell ? !isSystemPowerShell : !image.StartsWith(root, StringComparison.OrdinalIgnoreCase)) ||
+                !File.Exists(image) || !String.Equals(Path.GetExtension(image), ".exe", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("MAX3_LAB_CHILD_IMAGE_OUT_OF_SCOPE");
+            using (var imageLease = new CompanionExecutionContext.LabImageLease(
+                image, expectedImageSha256, image.StartsWith(root, StringComparison.OrdinalIgnoreCase))) {
+            var command = new StringBuilder(QuoteArg(image));
+            foreach (string value in arguments ?? new string[0]) command.Append(' ').Append(QuoteArg(value));
+            if (command.Length >= 32767) throw new ArgumentException("MAX3_LAB_CHILD_COMMAND_TOO_LONG");
+            var env = BuildEnvironment(context);
+            string block = String.Join("\0", env.Select(pair => pair.Key + "=" + pair.Value).ToArray()) + "\0\0";
+            IntPtr buffer = Marshal.StringToHGlobalUni(block);
+            ProcessInfo launched;
+            try {
+                var startup = new StartupInfo();
+                startup.cb = (uint)Marshal.SizeOf(typeof(StartupInfo));
+                // Only resume after job membership is confirmed; no child
+                // code can run in the assignment race or with inherited handles.
+                AssertLaunchIdentity(labSid, productionSid);
+                if (!CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, false,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                    buffer, context.DataDirectory, ref startup, out launched))
+                    throw NativeFailure("MAX3_LAB_CHILD_CREATE_FAILED");
+            } finally { Marshal.FreeHGlobal(buffer); }
+            var process = new Microsoft.Win32.SafeHandles.SafeFileHandle(launched.Process, true);
+            using (var thread = new Microsoft.Win32.SafeHandles.SafeFileHandle(launched.Thread, true)) {
+                bool started = false;
+                try {
+                    int childId = checked((int)launched.ProcessId);
+                    // Verify the actual new process primary token before any
+                    // user code or descendants can run. The existing failure
+                    // path terminates the suspended process on refusal.
+                    AssertSuspendedChildIdentity(process, labSid);
+                    bool belongs;
+                    if (!AssignProcessToJobObject(job, process) ||
+                        !IsProcessInJob(process.DangerousGetHandle(), job, out belongs) || !belongs)
+                        throw NativeFailure("MAX3_LAB_CHILD_ASSIGN_FAILED");
+                    if (ResumeThread(thread) != 1) throw NativeFailure("MAX3_LAB_CHILD_RESUME_FAILED");
+                    started = true;
+                    return new Child(process, childId);
+                } finally {
+                    if (!started) {
+                        // A failed assignment has not resumed. Terminate before
+                        // releasing the only process handle; do not retry outside the job.
+                        TerminateProcess(process, 2);
+                        if (WaitForSingleObject(process, 5000) != WAIT_OBJECT_0) {
+                            process.Dispose();
+                            job.Dispose();
+                            throw NativeFailure("MAX3_LAB_CHILD_TERMINATION_UNCONFIRMED");
+                        }
+                        process.Dispose();
+                    }
+                }
+            }
+            } // keep image and ancestor handles through assignment and resume
+            } // keep environment directory handles through assignment and resume
+        }
+    }
+
+    // The transport admission must use the exact retained engine handle,
+    // never a PID, environment variable or an arbitrary member of the job.
+    // This is a necessary native liveness check, not owner authorization.
+    // No new child, listener, or mission is started by this method.
+    internal string AssertAdmissionPeer(string workerSid)
+    {
+        AssertLaunchIdentity(labSid, productionSid);
+        var worker = new System.Security.Principal.SecurityIdentifier(workerSid);
+        if (!worker.IsAccountSid() || worker.Equals(new System.Security.Principal.SecurityIdentifier(labSid)) ||
+            worker.Equals(new System.Security.Principal.SecurityIdentifier(productionSid)))
+            throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_PEER_NOT_DISTINCT");
+        return labSid;
+    }
+
+    internal bool IsExactEngineAdmissionLive()
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid || stopConfirmed || engineValidationOnly ||
+                engineLease == null || authModuleLease == null || httpModuleLease == null || bootstrapLease == null || engineChild == null) return false;
+            try {
+                AssertLaunchIdentity(labSid, productionSid);
+                return engineChild.IsLiveMember(job, labSid);
+            } catch { return false; }
+        }
+    }
+
+    internal bool Contains(Process process)
+    {
+        lock (gate) {
+            if (job.IsClosed || job.IsInvalid || process == null) return false;
+            bool belongs;
+            return IsProcessInJob(process.Handle, job, out belongs) && belongs;
+        }
+    }
+    // Explicit, bounded stop receipt for this native job only. Closing the
+    // handle is still the fail-safe, but is not itself proof of termination.
+    // The gate excludes new starts until the handle is irrevocably closed.
+    internal void StopAndConfirm()
+    {
+        lock (gate) {
+            if (stopConfirmed) return;
+            if (job.IsClosed || job.IsInvalid)
+                throw new InvalidOperationException("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+            try {
+                if (!TerminateJobObject(job, 2))
+                    throw NativeFailure("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+                var clock = Stopwatch.StartNew();
+                uint size = (uint)Marshal.SizeOf(typeof(BasicAccounting));
+                while (clock.ElapsedMilliseconds < 10000) {
+                    BasicAccounting accounting;
+                    uint returned;
+                    if (!QueryInformationJobObject(job, 1, out accounting, size, out returned) || returned != size)
+                        throw NativeFailure("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+                    if (accounting.ActiveProcesses == 0) {
+                        stopConfirmed = true;
+                        return;
+                    }
+                    Thread.Sleep(25);
+                }
+                throw new InvalidOperationException("MAX3_LAB_CHILD_STOP_UNCONFIRMED");
+            } finally { job.Dispose(); }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate) {
+            // Close the job before releasing exclusivity. An unconfirmed
+            // stop is still not evidence of termination or permission to restart.
+            try { job.Dispose(); }
+            finally {
+                try {
+                    try { if (bootstrapLease != null) { bootstrapLease.Dispose(); bootstrapLease = null; } }
+                    finally {
+                        try { if (httpModuleLease != null) { httpModuleLease.Dispose(); httpModuleLease = null; } }
+                        finally {
+                            try { if (authModuleLease != null) { authModuleLease.Dispose(); authModuleLease = null; } }
+                            finally { if (engineLease != null) { engineLease.Dispose(); engineLease = null; } }
+                        }
+                    }
+                } finally {
+                    try { directoryLease.Dispose(); }
+                    finally { supervisorLease.Dispose(); }
+                }
+            }
+        }
+    }
+
+    internal sealed class Child : IDisposable
+    {
+        readonly Microsoft.Win32.SafeHandles.SafeFileHandle process;
+        internal readonly int Id;
+        internal Child(Microsoft.Win32.SafeHandles.SafeFileHandle process, int id) { this.process = process; Id = id; }
+        internal bool WaitForExit(uint timeout) {
+            uint result = WaitForSingleObject(process, timeout);
+            if (result == WAIT_OBJECT_0) return true;
+            if (result == WAIT_TIMEOUT) return false;
+            throw NativeFailure("MAX3_LAB_CHILD_WAIT_FAILED");
+        }
+        internal bool IsLiveMember(Microsoft.Win32.SafeHandles.SafeFileHandle job, string expectedSid) {
+            // Keep the original process object alive during the membership
+            // and token checks. Disposal or an exited process fails closed.
+            bool retained = false;
+            try {
+                process.DangerousAddRef(ref retained);
+                if (process.IsClosed || process.IsInvalid || job.IsClosed || job.IsInvalid ||
+                    WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return false;
+                bool belongs;
+                if (!IsProcessInJob(process.DangerousGetHandle(), job, out belongs) || !belongs) return false;
+                AssertSuspendedChildIdentity(process, expectedSid);
+                return !process.IsClosed && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            } catch { return false; }
+            finally { if (retained) process.DangerousRelease(); }
+        }
+        internal uint ExitCode() {
+            if (!WaitForExit(0)) throw new InvalidOperationException("MAX3_LAB_CHILD_STILL_RUNNING");
+            uint result;
+            if (!GetExitCodeProcess(process, out result)) throw NativeFailure("MAX3_LAB_CHILD_EXIT_CODE_FAILED");
+            return result;
+        }
+        public void Dispose() { process.Dispose(); }
+    }
+}
+
+// One admitted engine, one protected pipe, one bounded lifetime. The caller
+// retains the job and image leases until this supervisor is disposed. This
+// component cannot issue a grant, load an engine or select a production path.
+internal sealed class CompanionLabNativeSupervisor : IDisposable
+{
+    readonly CompanionLabChildJob job;
+    readonly CompanionLabNativeAdmissionPipe pipe;
+    readonly object gate = new object();
+    readonly int lifetimeMs;
+    Thread monitor;
+    bool started, stopped, confirmed;
+    volatile string stopFailure;
+    internal bool StopConfirmed { get { lock (gate) return confirmed; } }
+    internal bool DiagnosticStopped { get { lock (gate) return stopped || pipe.DiagnosticStopped; } }
+    internal string DiagnosticFailure { get { return stopFailure ?? pipe.DiagnosticFailure; } }
+
+    internal CompanionLabNativeSupervisor(CompanionLabChildJob admitted, string scope, string workerSid, int maximumLifetimeMs)
+    {
+        if (admitted == null) throw new ArgumentNullException("admitted");
+        job = admitted;
+        try {
+            if (maximumLifetimeMs <= 0 || maximumLifetimeMs > 180000 || !job.IsExactEngineAdmissionLive())
+                throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ADMISSION_REQUIRED");
+            lifetimeMs = maximumLifetimeMs;
+            pipe = new CompanionLabNativeAdmissionPipe(job, scope, workerSid);
+        } catch { job.StopAndConfirm(); throw; }
+    }
+
+    internal void Start()
+    {
+        lock (gate) {
+            if (started || stopped) throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_ONE_SHOT");
+            started = true;
+            try {
+                var elapsed = Stopwatch.StartNew();
+                pipe.Start();
+                var thread = new Thread(delegate() {
+                    try {
+                        while (elapsed.ElapsedMilliseconds < lifetimeMs && !DiagnosticStopped &&
+                               job.IsExactEngineAdmissionLive()) Thread.Sleep(50);
+                    } finally {
+                        // Never let an unconfirmed background stop count as a
+                        // receipt. The owner observes failure via StopAndConfirm.
+                        try { StopAndConfirm(); } catch (Exception error) { stopFailure = error.GetType().Name; }
+                    }
+                }) { IsBackground = true, Name = "MAX3 lab engine lifetime" };
+                thread.Start();
+                monitor = thread;
+            } catch { StopAndConfirm(); throw; }
+        }
+    }
+
+    internal void StopAndConfirm()
+    {
+        lock (gate) {
+            if (confirmed) return;
+            if (stopped) throw new IOException("MAX3_LAB_SUPERVISOR_STOP_UNCONFIRMED");
+            stopped = true;
+            // Revoke job liveness first. Pipe shutdown must not delay the
+            // termination of a running engine or any of its descendants.
+            try { job.StopAndConfirm(); }
+            finally { pipe.Dispose(); }
+            confirmed = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        try { StopAndConfirm(); }
+        finally {
+            Thread running;
+            lock (gate) running = monitor;
+            if (running != null && !running.Join(5000))
+                throw new IOException("MAX3_LAB_SUPERVISOR_MONITOR_UNCONFIRMED");
+        }
+    }
+}
+
+// Read-only challenge service for the separate worker. The key must already
+// exist under the isolated supervisor account; this class never provisions
+// credentials or starts a process, server or mission without explicit Start.
+internal sealed class CompanionLabNativeAdmissionPipe : IDisposable
+{
+    readonly CompanionLabChildJob job;
+    readonly byte[] scope;
+    readonly string name, supervisorSid, workerSid;
+    readonly CngKey key;
+    readonly RSACng signer;
+    readonly object gate = new object();
+    System.IO.Pipes.NamedPipeServerStream pipe;
+    Thread thread;
+    volatile bool stopped;
+    volatile string lastFailure = "NONE";
+    internal string DiagnosticFailure { get { return lastFailure; } }
+    internal bool DiagnosticStopped { get { return stopped; } }
+    bool started, disposed;
+    static readonly byte[] Domain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-V1\0");
+    static readonly byte[] ConfirmDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-ADMISSION-CONFIRM-V1\0");
+    static readonly byte[] TelemetryDomain = Encoding.ASCII.GetBytes("MEL-MAX3-NATIVE-TELEMETRY-V1\0");
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeMemory { internal uint length,load; internal ulong totalPhys,availablePhys,totalPage,availablePage,totalVirtual,availableVirtual,availableExtended; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativePower { internal byte acLine,batteryFlag,batteryLifePercent,systemStatus; internal uint batteryLifeTime,batteryFullLifeTime; }
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GlobalMemoryStatusEx(ref NativeMemory status);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetSystemPowerStatus(out NativePower status);
+    // Exact 24-byte little-endian sample, independently measured by the
+    // supervisor, not supplied by the worker or the engine's HMAC request.
+    byte[] ReadTelemetry()
+    {
+        long i1,k1,u1,i2,k2,u2;
+        if(!GetSystemTimes(out i1,out k1,out u1))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        Thread.Sleep(150);
+        if(!GetSystemTimes(out i2,out k2,out u2))throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        long total=(k2-k1)+(u2-u1), idle=i2-i1;
+        if(total<=0||idle<0||idle>total||!job.IsExactEngineAdmissionLive())throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var memory=new NativeMemory{length=(uint)Marshal.SizeOf(typeof(NativeMemory))};
+        NativePower power;
+        if(!GlobalMemoryStatusEx(ref memory)||!GetSystemPowerStatus(out power)||power.acLine>1)
+            throw new IOException("MAX3_NATIVE_TELEMETRY_UNAVAILABLE");
+        var sample=new byte[24];
+        Buffer.BlockCopy(BitConverter.GetBytes(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),0,sample,0,8);
+        Buffer.BlockCopy(BitConverter.GetBytes((uint)Math.Ceiling(1000d*(total-idle)/total)),0,sample,8,4);
+        Buffer.BlockCopy(BitConverter.GetBytes(memory.availablePhys/(1024UL*1024UL)),0,sample,12,8);
+        sample[20]=power.acLine;
+        // Last 3 bytes reserved, always zero. GPU and active jobs are
+        // never attested through this frame.
+        return sample;
+    }
+
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { internal int length; internal IntPtr descriptor; internal int inherit; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string path,uint access,uint mode,uint max,
+        uint outSize,uint inSize,uint timeout,ref SecurityAttributes security);
+
+    internal CompanionLabNativeAdmissionPipe(CompanionLabChildJob admittedJob, string scopeSha256, string approvedWorkerSid)
+    {
+        if(admittedJob==null || scopeSha256==null || scopeSha256.Length!=64 ||
+            !scopeSha256.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')) || scopeSha256.All(c=>c=='0'))
+            throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_SCOPE_INVALID");
+        job=admittedJob;
+        supervisorSid=job.AssertAdmissionPeer(approvedWorkerSid);
+        workerSid=new System.Security.Principal.SecurityIdentifier(approvedWorkerSid).Value;
+        scope=new byte[32];
+        for(int i=0;i<scope.Length;i++)scope[i]=Convert.ToByte(scopeSha256.Substring(i*2,2),16);
+        name="MEL-Max3-Admission-v1-"+scopeSha256;
+        // A dedicated CNG key name, distinct from every Authenticode or
+        // transport credential. A missing key refuses, never creates one.
+        key=CngKey.Open("MEL-MAX3-LAB-ADMISSION-"+scopeSha256,CngProvider.MicrosoftSoftwareKeyStorageProvider);
+        try {
+            if(key.IsMachineKey || key.ExportPolicy!=CngExportPolicies.None || key.KeySize!=3072 ||
+                key.AlgorithmGroup!=CngAlgorithmGroup.Rsa || key.KeyUsage!=CngKeyUsages.Signing)
+                throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_KEY_INVALID");
+            signer=new RSACng(key);
+            var pub=signer.ExportParameters(false);
+            if(pub.Exponent==null||!pub.Exponent.SequenceEqual(new byte[]{1,0,1})) {
+                signer.Dispose();throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_KEY_INVALID");
+            }
+        } catch {key.Dispose();throw;}
+    }
+
+    System.IO.Pipes.NamedPipeServerStream OpenPipe()
+    {
+        // Protected DACL, local supervisor and the exact separate worker
+        // only; kernel rejects remote clients. First instance + one instance.
+        var d=new System.Security.AccessControl.RawSecurityDescriptor("D:P(A;;GA;;;"+supervisorSid+")(A;;GRGW;;;"+workerSid+")");
+        var bytes=new byte[d.BinaryLength];d.GetBinaryForm(bytes,0);
+        IntPtr ptr=Marshal.AllocHGlobal(bytes.Length);
+        try{
+            Marshal.Copy(bytes,0,ptr,bytes.Length);
+            var sa=new SecurityAttributes{length=Marshal.SizeOf(typeof(SecurityAttributes)),descriptor=ptr,inherit=0};
+            var handle=CreateNamedPipe(@"\\.\pipe\"+name,0x40080003U,0x8U,1,4096,4096,0,ref sa);
+            if(handle.IsInvalid){handle.Dispose();throw new IOException("MAX3_NATIVE_ADMISSION_PIPE_CREATE_FAILED");}
+            try{return new System.IO.Pipes.NamedPipeServerStream(System.IO.Pipes.PipeDirection.InOut,true,false,handle);}
+            catch{handle.Dispose();throw;}
+        }finally{Marshal.FreeHGlobal(ptr);}
+    }
+
+    internal void Start()
+    {
+        lock(gate){
+            if(started||disposed||stopped||!job.IsExactEngineAdmissionLive())
+                throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_NOT_LIVE");
+            started=true;
+            pipe=OpenPipe();
+            thread=new Thread(Loop){IsBackground=true,Name="MAX3 native admission (lab only)"};
+            try{thread.Start();}catch{pipe.Dispose();stopped=true;throw;}
+        }
+    }
+
+    bool WaitBound(IAsyncResult ar, Stopwatch clock)
+    {
+        int left=2000-(int)Math.Min(2000,clock.ElapsedMilliseconds);
+        if(stopped||left<=0)return false;
+        // EndRead/EndWrite owns the APM wait handle; disposing it here
+        // closes it before End* can complete on .NET Framework 4.8.
+        return ar.AsyncWaitHandle.WaitOne(left)&&!stopped;
+    }
+    bool ReadExact(byte[] bytes, Stopwatch clock)
+    {
+        int offset=0;
+        while(offset<bytes.Length){
+            var ar=pipe.BeginRead(bytes,offset,bytes.Length-offset,null,null);
+            if(!WaitBound(ar,clock))return false;
+            int n=pipe.EndRead(ar);if(n==0)return false;offset+=n;
+        }
+        return true;
+    }
+    void Serve()
+    {
+        var clock=Stopwatch.StartNew();
+        var request=new byte[64];
+        if(!ReadExact(request,clock)||!request.Take(32).SequenceEqual(scope)||!job.IsExactEngineAdmissionLive())return;
+        var transcript=new byte[Domain.Length+request.Length];
+        Buffer.BlockCopy(Domain,0,transcript,0,Domain.Length);
+        Buffer.BlockCopy(request,0,transcript,Domain.Length,request.Length);
+        byte[] sig=signer.SignData(transcript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        // No success response after the native job/engine has stopped.
+        if(sig.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
+        var write=pipe.BeginWrite(sig,0,sig.Length,null,null);
+        if(!WaitBound(write,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_WRITE_TIMEOUT");
+        pipe.EndWrite(write);
+        // A receipt alone is not an admission. Keep the pipe open until
+        // the client receives an explicit server confirmation, and recheck
+        // the exact engine before emitting it. Never rely on EPIPE as proof.
+        var ack=new byte[1];
+        if(!ReadExact(ack,clock)||(ack[0]!=6&&ack[0]!=7))throw new IOException("MAX3_NATIVE_ADMISSION_RECEIPT_INVALID");
+        if(stopped||!job.IsExactEngineAdmissionLive())return;
+        byte[] sample=ack[0]==7?ReadTelemetry():new byte[0];
+        byte[] finalDomain=ack[0]==7?TelemetryDomain:ConfirmDomain;
+        var finalTranscript=new byte[finalDomain.Length+request.Length+sample.Length];
+        Buffer.BlockCopy(finalDomain,0,finalTranscript,0,finalDomain.Length);
+        Buffer.BlockCopy(request,0,finalTranscript,finalDomain.Length,request.Length);
+        Buffer.BlockCopy(sample,0,finalTranscript,finalDomain.Length+request.Length,sample.Length);
+        byte[] confirmation=signer.SignData(finalTranscript,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        if(confirmation.Length!=384||stopped||!job.IsExactEngineAdmissionLive())return;
+        byte[] frame=new byte[sample.Length+confirmation.Length];
+        Buffer.BlockCopy(sample,0,frame,0,sample.Length);
+        Buffer.BlockCopy(confirmation,0,frame,sample.Length,confirmation.Length);
+        var confirmed=pipe.BeginWrite(frame,0,frame.Length,null,null);
+        if(!WaitBound(confirmed,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CONFIRM_TIMEOUT");
+        pipe.EndWrite(confirmed);
+        // Wait for the peer to consume the final frame and close. A normal
+        // Windows broken-pipe indication is allowed ONLY for this drain,
+        // never as admission in the client. Extra bytes and stalls fail closed.
+        var extra=new byte[1];
+        try{
+            var closing=pipe.BeginRead(extra,0,1,null,null);
+            if(!WaitBound(closing,clock))throw new TimeoutException("MAX3_NATIVE_ADMISSION_CLOSE_TIMEOUT");
+            if(pipe.EndRead(closing)!=0)throw new InvalidDataException("MAX3_NATIVE_ADMISSION_EXTRA_DATA");
+        }catch(IOException error){
+            int code=error.HResult&0xffff;
+            if(code!=109&&code!=232&&code!=233)throw;
+        }
+    }
+    void Loop()
+    {
+        try{
+            while(!stopped&&job.IsExactEngineAdmissionLive()){
+                var ar=pipe.BeginWaitForConnection(null,null);
+                while(!ar.AsyncWaitHandle.WaitOne(100))if(stopped||!job.IsExactEngineAdmissionLive())return;
+                pipe.EndWaitForConnection(ar);
+                Serve();
+                // Use a fresh first-instance protected pipe after the peer
+                // closes; do not Disconnect an in-flight libuv read/write.
+                lock(gate){
+                    pipe.Dispose();
+                    if(stopped||!job.IsExactEngineAdmissionLive())return;
+                    pipe=OpenPipe();
+                }
+            }
+        }catch(Exception error){lastFailure=error.GetType().Name;}finally{stopped=true;try{pipe.Dispose();}catch{}}
+    }
+    public void Dispose()
+    {
+        Thread running;
+        lock(gate){
+            if(disposed)return;disposed=true;stopped=true;
+            if(pipe!=null)pipe.Dispose();running=thread;
+        }
+        if(running!=null&&!running.Join(5000))
+            throw new IOException("MAX3_NATIVE_ADMISSION_STOP_UNCONFIRMED");
+        signer.Dispose();key.Dispose();
+    }
+}
+
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
     // Increment the patch version for every owner-facing Windows delivery.
     public const string Version = "2.3.25";
-    public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
-    public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
+    internal static readonly CompanionExecutionContext ExecutionContext = CompanionExecutionContext.FromArguments(
+        Environment.GetCommandLineArgs(), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    public static readonly string MelDir = ExecutionContext.DataDirectory;
+    public static readonly string ConfigPath = ExecutionContext.ConfigPath;
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
-    public static readonly string CompanionPath = Path.Combine(MelDir, "MEL-Computer-Companion.ps1");
+    public static readonly string CompanionPath = ExecutionContext.EnginePath;
     public static readonly string AdbWifiPath = Path.Combine(MelDir, "MEL-ADB-WiFi.ps1");
     public static readonly string AndroidWifiPairingPath = Path.Combine(MelDir, "MEL-Android-WiFi-Pairing.ps1");
     public static readonly string LocalAiBenchmarkPath = Path.Combine(MelDir, "MEL-Local-AI-Benchmark.ps1");
@@ -362,6 +1573,7 @@ static class MelApp
 
     public static bool MaybeRefreshCompanionEngine(bool force)
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ENGINE_UPDATE_DISABLED");
         if (Interlocked.Exchange(ref EngineRefreshBusy, 1) != 0) return false;
         try
         {
@@ -494,8 +1706,14 @@ static class MelApp
         {
             if (!File.Exists(ConfigPath)) return false;
             Config = Obj(File.ReadAllText(ConfigPath, Encoding.UTF8));
-            Server = S(Config, "server_url").TrimEnd('/');
+            var configuredServer = S(Config, "server_url");
+            Server = configuredServer.TrimEnd('/');
             ComputerId = S(Config, "computer_id");
+            if (!ExecutionContext.IsConfigurationAllowed(configuredServer, ComputerId))
+            {
+                Config = null; Server = null; ComputerId = null; Token = null;
+                return false;
+            }
             var cipher = Convert.FromBase64String(S(Config, "token_protected"));
             Token = Encoding.UTF8.GetString(ProtectedData.Unprotect(cipher, null, DataProtectionScope.CurrentUser));
             return Server.Length > 0 && ComputerId.Length > 0 && Token.Length > 0;
@@ -863,6 +2081,7 @@ static class MelApp
 
     public static void InstallFiles(bool startup)
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_INSTALL_NOT_READY");
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
         // Install the PowerShell diagnostic engine only as a complete bundle.
@@ -928,6 +2147,7 @@ static class MelApp
 
     public static void ConfigureStartup(bool enabled)
     {
+        if (ExecutionContext.IsLaboratory) return;
         if (enabled)
         {
             File.WriteAllText(StartupCmd, "@echo off\r\nstart \"\" \"" + InstalledExe + "\" --background\r\n", Encoding.ASCII);
@@ -940,10 +2160,11 @@ static class MelApp
         }
     }
 
-    public static bool StartupEnabled() { return File.Exists(StartupCmd) || File.Exists(LegacyStartupCmd); }
+    public static bool StartupEnabled() { return !ExecutionContext.IsLaboratory && (File.Exists(StartupCmd) || File.Exists(LegacyStartupCmd)); }
 
     public static void StartCompanion()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ENGINE_NOT_READY");
         try
         {
             if (CompanionProcess != null)
@@ -1144,6 +2365,7 @@ static class MelApp
 
     public static void StartAdbWifiMonitor()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_ADB_DISABLED");
         // Avoid rapid PowerShell respawns when the helper is missing or Windows refuses creation.
         if (DateTime.UtcNow < NextAdbMonitorStartUtc) return;
         string failure = null;
@@ -1269,6 +2491,7 @@ static class MelApp
 
     public static void StartBackgroundSupervisor()
     {
+        if (ExecutionContext.IsLaboratory) throw new InvalidOperationException("MAX3_LAB_SUPERVISOR_NOT_READY");
         if (SupervisorTimer != null) return;
         SupervisorTimer = new System.Threading.Timer(delegate
         {
@@ -3648,6 +4871,93 @@ class Program
     [STAThread]
     static void Main(string[] args)
     {
+        // Read-only actual engine preflight under the dedicated non-admin SID.
+        // Every digest must be supplied by the operator's independent release
+        // inventory. This entry cannot advertise native command admission,
+        // start a listener, or fall through to ordinary Companion startup.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 8 || !String.Equals(args[0], "--max3-lab-engine-preflight", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2]))
+                using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7], true)) {
+                    if (!engine.WaitForExit(45000)) {
+                        job.StopAndConfirm();
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_TIMEOUT");
+                    }
+                    if (engine.ExitCode() != 0 || job.IsExactEngineAdmissionLive())
+                        throw new InvalidOperationException("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED");
+                    job.StopAndConfirm();
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_OK");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_PREFLIGHT_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
+        // A distinct, one-shot laboratory entry, never regular startup.
+        // The worker still requires an independently signed exact mission
+        // approval. A live child or pipe alone cannot authorize a command.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 10 || !String.Equals(args[0], "--max3-lab-supervise-once", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using (var job = new CompanionLabChildJob(context, args[1], args[2])) {
+                    job.AssertAdmissionPeer(args[9]);
+                    if (args[8].Length != 64 || !args[8].All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) ||
+                        args[8].All(c => c == '0')) throw new InvalidOperationException("MAX3_NATIVE_ADMISSION_SCOPE_INVALID");
+                    using (var engine = job.StartPowerShellEngine(args[3], args[4], args[5], args[6], args[7]))
+                    using (var supervisor = new CompanionLabNativeSupervisor(job, args[8], args[9], 180000)) {
+                        supervisor.Start();
+                        if (!engine.WaitForExit(185000)) {
+                            supervisor.StopAndConfirm();
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_TIMEOUT");
+                        }
+                        uint result = engine.ExitCode();
+                        supervisor.StopAndConfirm();
+                        if (result != 0 || !supervisor.StopConfirmed || job.IsExactEngineAdmissionLive())
+                            throw new InvalidOperationException("MAX3_LAB_ENGINE_MISSION_REFUSED");
+                    }
+                }
+                Console.WriteLine("MAX3_LAB_ENGINE_MISSION_EXIT_CONFIRMED");
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                Console.Error.WriteLine("MAX3_LAB_ENGINE_MISSION_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
+        // Reserved read-only storage check. Even invalid arguments exit here;
+        // never fall through to startup, configuration loading or provisioning.
+        if (args != null && Array.Exists(args, a => String.Equals(a, "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = 2;
+            if (args.Length != 3 || !String.Equals(args[0], "--max3-lab-storage-check", StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                var context = CompanionExecutionContext.FromArguments(new[] { "--max3-lab" },
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                int entries = context.InspectIsolatedStorageForAdmission(args[1], args[2]);
+                Console.WriteLine("MAX3_LAB_STORAGE_INSPECTED " + entries);
+                Environment.ExitCode = 0;
+            } catch (Exception ex) {
+                // Stable code only. Exception details may include local paths.
+                Console.Error.WriteLine("MAX3_LAB_STORAGE_CHECK_REFUSED " + ex.GetType().Name);
+            }
+            return;
+        }
+        if (CompanionExecutionContext.IsLaboratoryRequested(args))
+        {
+            MessageBox.Show("Le mode laboratoire isolé n'est pas encore disponible. Aucun démarrage n'a été effectué.",
+                "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Environment.ExitCode = 2;
+            return;
+        }
         MelApp.EnableDpiAwareness();
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-attestation-key")) {
             if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé d’attestation");return; }
@@ -3679,7 +4989,7 @@ class Program
             return;
         }
 
-        bool created; mutex=new Mutex(true,@"Global\MEL.Companion.Desktop.v2",out created);
+        bool created; mutex=new Mutex(true,MelApp.ExecutionContext.DesktopMutexName,out created);
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
@@ -4973,3 +6283,4 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         if(thread==null||thread.Join(9000)){key.Dispose();stopping.Dispose();}
     }
 }
+

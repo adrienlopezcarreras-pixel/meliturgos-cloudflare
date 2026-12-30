@@ -18,6 +18,39 @@ test('MEL-CONN-01 public chat rejects foreign browser origins', async () => {
   assert.equal((await response.json()).error,'PUBLIC_ORIGIN_FORBIDDEN');
 });
 
+test('MEL-CONN-01 canonical public page can POST from its own browser origin', async () => {
+  const request=new Request('https://mel.example/api/public/wordpress/chat',{
+    method:'POST',
+    headers:{origin:'https://mel.example','sec-fetch-site':'same-origin','content-type':'application/json'},
+    body:JSON.stringify({message:'histoire'}),
+  });
+  const response=await handlePublicWordPressChat(request,{});
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).error,'PUBLIC_AI_UNAVAILABLE');
+  assert.equal(response.headers.get('access-control-allow-origin'),'https://verite-interdite.fr');
+});
+
+test('MEL-CONN-01 same-origin exception requires both exact origin and browser fetch metadata', async () => {
+  for(const [origin,site] of [
+    ['https://other.example','same-origin'],['https://mel.example','cross-site'],
+    ['https://mel.example','same-site'],['https://mel.example',null],['null','same-origin'],
+    ['https://mel.example.evil.invalid','same-origin'],
+  ]){
+    const headers={origin,'content-type':'application/json'};
+    if(site)headers['sec-fetch-site']=site;
+    const request=new Request('https://mel.example/api/public/wordpress/chat',{
+      method:'POST',headers,body:JSON.stringify({message:'histoire'}),
+    });
+    const response=await handlePublicWordPressChat(request,{});
+    assert.equal(response.status,403,origin+' '+site);
+    assert.equal((await response.json()).error,'PUBLIC_ORIGIN_FORBIDDEN');
+  }
+  const preflight=publicWordPressChatCors(new Request('https://mel.example/api/public/wordpress/chat',{
+    method:'OPTIONS',headers:{origin:'https://mel.example','sec-fetch-site':'same-origin'},
+  }));
+  assert.equal(preflight.status,403,'cross-origin CORS allowlist must not expand');
+});
+
 test('MEL-CONN-01 CORS is limited to verite-interdite.fr', async () => {
   const ok=publicWordPressChatCors(new Request('https://mel.example/api/public/wordpress/chat',{
     method:'OPTIONS',

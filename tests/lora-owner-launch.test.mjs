@@ -53,7 +53,18 @@ test('a failed status refresh cannot turn an acknowledged launch into a false fa
   const end=page.indexOf("qs('#freeLoraRefresh').onclick=",start);
   const button={},message={};
   const qs=id=>id==='#freeLoraTrain'?button:message;
-  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus',page.slice(start,end))(qs,async()=>({ok:true,dispatched:true}),new Map(),async()=>{throw Error('status temporarily unavailable');});
+  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus','legacyLoraProfileObserved',page.slice(start,end))(qs,async()=>({ok:true,dispatched:true}),new Map(),async()=>{throw Error('status temporarily unavailable');},true);
   await button.onclick();
   assert.match(message.textContent,/Entraînement demandé/);assert.equal(button.disabled,false);
+});
+
+test('unobserved legacy profile refuses the actual historical launch handler',async()=>{
+  const page=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const start=page.indexOf("qs('#freeLoraTrain').onclick=");
+  const end=page.indexOf("qs('#freeLoraRefresh').onclick=",start);
+  const button={},message={};let calls=0;
+  new Function('qs','jfetch','panelLoadedAt','loadFreeLoraStatus','legacyLoraProfileObserved',page.slice(start,end))(
+    id=>id==='#freeLoraTrain'?button:message,async()=>{calls++;throw Error('unexpected dispatch')},new Map(),async()=>{},false);
+  await button.onclick();
+  assert.equal(calls,0);assert.equal(message.textContent,undefined);
 });

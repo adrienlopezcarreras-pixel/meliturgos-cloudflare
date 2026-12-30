@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { comparePatrimonyExports } from '../../src/backup/restore-service.js';
+import { comparePatrimonyExports, compareRestoredPatrimony } from '../../src/backup/restore-service.js';
 import { stableStringify } from '../../src/resilience/recovery-bundle.js';
 import { exportD1 } from './d1-export.mjs';
 
@@ -118,10 +118,11 @@ export async function proveD1SnapshotRestore(database) {
       return { status: 'D1_ROWS_PAGE', table, offset, limit, rows, has_more: rows.length === limit };
     });
     stage = 'compare';
-    const patrimony = comparePatrimonyExports(database, restored);
+    const patrimony = await compareRestoredPatrimony(database, restored);
     const sourceHash = exportDigest(database);
     const restoredHash = exportDigest(restored);
-    if (patrimony.ok !== true || patrimony.identical !== true || sourceHash !== restoredHash) {
+    if (patrimony.ok !== true || patrimony.identical !== true || sourceHash !== restoredHash
+        || Object.values(patrimony.tables).some(row => row.fingerprint_match !== true)) {
       fail('BACKUP_SQLITE_RESTORE_MISMATCH');
     }
     return {
@@ -133,6 +134,9 @@ export async function proveD1SnapshotRestore(database) {
       source_export_sha256: sourceHash,
       restored_export_sha256: restoredHash,
       patrimony_identical: true,
+      isolated: true,
+      identical: patrimony.identical,
+      tables: patrimony.tables,
       production_written: false,
     };
   } catch (error) {

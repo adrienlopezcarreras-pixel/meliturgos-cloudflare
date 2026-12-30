@@ -1,4 +1,6 @@
 $ErrorActionPreference='Stop'
+# Production execution context: Companion helpers branch on the laboratory flag.
+$script:CompanionContext=[pscustomobject]@{IsLaboratory=$false;RequiredServer=''}
 Add-Type -AssemblyName System.Security -ErrorAction Stop
 $VerbosePreference='Continue'
 Set-StrictMode -Version 2

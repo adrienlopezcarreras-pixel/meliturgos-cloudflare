@@ -988,6 +988,26 @@ test('GEN2-42 owner MAX bootstrap fails closed when exact launch readiness is no
   assert.equal(tickCalls,0);
 });
 
+test('retired MAX2 rejects release-owner activation before readiness, control, or tick', async () => {
+  let prepareCalls=0,controlCalls=0,tickCalls=0;
+  const response=await maybeHandleReleaseLaunchBootstrap(
+    new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+      method:'POST',
+      headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
+      body:JSON.stringify({phase:'gen2-42-owner-max'}),
+    }),
+    {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_MAX2_RETIRED:'true',DB:{}},
+    {
+      prepare:async()=>{prepareCalls++;throw new Error('retired MAX2 must not prepare');},
+      setControl:async()=>{controlCalls++;},
+      runAutonomyTick:async()=>{tickCalls++;},
+    },
+  );
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).code,'MAX2_RETIRED');
+  assert.deepEqual([prepareCalls,controlCalls,tickCalls],[0,0,0]);
+});
+
 test('GEN2-42 owner MAX bootstrap approves only the gated SHA then runs one canonical tick', async () => {
   const sha='7'.repeat(40);
   const digest='8'.repeat(64);
@@ -1091,6 +1111,29 @@ test('release rollback restore is OIDC-scoped, exact-SHA bound and never reopens
   assert.equal(controls[0].launch_gate_digest,null);
   assert.ok(controls[0].launch_approved_at);
   assert.equal(body.restore_sha,sha);
+});
+
+test('retired MAX2 cannot be resumed by rollback-specific bootstrap phases', async () => {
+  const sha='6'.repeat(40);
+  const authorizeOidc=async()=>({ok:true});
+  const env={MEL_MAX2_RETIRED:'true',MEL_DEPLOYED_GIT_SHA:sha,DB:{prepare(){}}};
+  const options={authorizeOidc,prepare:async()=>{throw new Error('retired MAX2 must not prepare');},
+    setControl:async()=>{throw new Error('retired MAX2 must not change control');}};
+  const rollbackResume=await maybeHandleReleaseLaunchBootstrap(
+    new Request(`https://mel.test/api/internal/release-launch-bootstrap?expected_sha=${sha}&owner_control_version=1`,{
+      method:'POST',headers:{'x-mel-github-oidc':'fixture-oidc','content-type':'application/json'},
+      body:JSON.stringify({phase:'max2-rollback-resume'}),
+    }),env,options);
+  assert.equal(rollbackResume.status,409);
+  assert.equal((await rollbackResume.json()).code,'MAX2_RETIRED');
+
+  const activeRestore=await maybeHandleReleaseLaunchBootstrap(
+    new Request(`https://mel.test/api/internal/release-launch-bootstrap?expected_sha=${sha}&restore_sha=${sha}&paused=false&max=true`,{
+      method:'POST',headers:{'x-mel-github-oidc':'fixture-oidc','content-type':'application/json'},
+      body:JSON.stringify({phase:'release-rollback-restore'}),
+    }),env,options);
+  assert.equal(activeRestore.status,409);
+  assert.equal((await activeRestore.json()).code,'MAX2_RETIRED');
 });
 
 test('release rollback restore can stage the previous stable SHA while the candidate is still deployed', async () => {

@@ -13,7 +13,8 @@ const byId = id => {
 
 test('quick-first selects a genuinely bounded independent task, not critical backup or Council code', () => {
   assert.equal(isMaxQuickWin(byId('MEL-UI-AUDIT-01')), true);
-  for (const id of ['MEL-FOUNDER-07', 'MEL-FOUNDER-04', 'MEL-FOUNDER-02', 'MEL-FOUNDER-08']) {
+  assert.equal(canonical.some(row=>row.id==='MEL-FOUNDER-04'),false);
+  for (const id of ['MEL-FOUNDER-07', 'MEL-FOUNDER-02', 'MEL-FOUNDER-08']) {
     assert.equal(isMaxQuickWin(byId(id)), false, id + ' is not a quick win');
   }
   assert.equal(selectNextAutonomyItem({ roadmap: canonical, quickWinsFirst: true })?.id, 'MEL-UI-AUDIT-01');

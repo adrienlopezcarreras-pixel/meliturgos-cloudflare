@@ -78,18 +78,19 @@ test('a concurrent result cannot be overwritten by an older verification snapsho
   assert.equal((await repository.get(id)).error, 'OWNER_CANCELLED');
 });
 
-for (const decision of ['COUNCIL_UNAVAILABLE', 'INSUFFICIENT_REVIEWERS']) test(`real review persistence retains an unavailable verification for retry: ${decision}`, async t => {
+test('removed Council review neither creates an approval nor changes a waiting job', async t => {
   const { DB, repository, id } = await fixture(t);
+  const before = await repository.get(id);
+  let called = false;
   const result = await reviewVerificationEvidence({ DB }, {
     job: await repository.get(id), implementation: { candidate_sha: SHA }, ciRunId: 4242,
-    review: async () => ({ decision, reviews: [] }),
+    review: async () => { called = true; return { decision: 'APPROVED' }; },
   });
-  assert.equal(result.decision, decision);
-  assert.equal((await repository.get(id)).status, 'TEACHER_APPROVED');
-  await persistVerificationWait(repository, id, { code: result.decision, ciRunId: 4242, candidateSha: SHA });
-  assert.equal((await repository.get(id)).result_json.verify_existing.status, 'WAITING_VERIFICATION');
+  assert.deepEqual(result, { ok: false, removed: true, code: 'COUNCIL_REMOVED', decision: 'REMOVED' });
+  assert.equal(called, false);
+  assert.deepEqual(await repository.get(id), before);
   const persisted = await DB.prepare('SELECT status FROM dev_bridge_state WHERE bridge_id=?').bind(`council-review:verify:${id}:${SHA}`).first();
-  assert.equal(persisted.status, decision);
+  assert.equal(persisted, null);
 });
 
 test('retryable Mentor provider failures receive a persistent bounded deferral', async () => {
@@ -214,7 +215,7 @@ test('identical provider recovery sweeps have a durable ceiling and reopen on ch
   } finally {Date.now=originalNow;}
 });
 
-test('legacy Council cooldown without a provider call receives a bounded scheduling attempt', async () => {
+test('legacy Council cooldown remains retired and cannot schedule another attempt', async () => {
   const { boundedCouncilDeferral } = await import('../src/evolution/provider-exhaustion-rotation.js');
   const start = 1792749000000;
   const job = {
@@ -227,14 +228,17 @@ test('legacy Council cooldown without a provider call receives a bounded schedul
     deferred: { code: 'COUNCIL_PROVIDER_COOLDOWN_PENDING', observed_at: start },
     retryAt: start + 300_000, now: start, freshAttempts: [],
   });
-  assert.equal(first.attempts, 1);
-  assert.equal(first.last_round, 'NO_ELIGIBLE_PROVIDER_WINDOW');
+  assert.equal(first.code, 'COUNCIL_REMOVED');
+  assert.equal(first.phase, 'removed');
+  assert.equal(first.exhausted, true);
+  assert.equal(first.attempts, undefined);
   const repeated = boundedCouncilDeferral({ job: { ...job, result_json: { autonomy_deferral: first } },
     deferred: { code: 'COUNCIL_PROVIDER_COOLDOWN_PENDING' },
     retryAt: start + 600_000, now: start + 1000, freshAttempts: [],
   });
-  assert.equal(repeated.attempts, 1);
-  assert.equal(repeated.retry_after, first.retry_after);
+  assert.equal(repeated.code, 'COUNCIL_REMOVED');
+  assert.equal(repeated.exhausted, true);
+  assert.equal(repeated.attempts, undefined);
 });
 
 

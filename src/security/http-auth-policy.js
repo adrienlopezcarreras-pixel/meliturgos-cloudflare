@@ -15,7 +15,6 @@ const DELEGATED_PREFIXES = Object.freeze([
 const DELEGATED_EXACT = Object.freeze(new Set([
   '/api/internal/release-launch-bootstrap',
   '/api/internal/sov-backup-download',
-  '/api/internal/council-review',
   '/api/internal/contingency-probe',
 ]));
 

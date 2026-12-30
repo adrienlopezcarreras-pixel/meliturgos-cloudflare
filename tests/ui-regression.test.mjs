@@ -23,7 +23,7 @@ async function verifyInterface(app){
   const anonymous=await read(path,false);
   assert.equal(anonymous.status,401,'anonymous access to '+path);
   const response=await read(path,true);
-  assert.equal(response.status,200,path);
+  assert.equal(response.status,200,String(path));
   assert.match(response.headers.get('content-type')||'',type);
   assert.match(response.headers.get('cache-control')||'',/no-store/);
   return response.text();
@@ -57,11 +57,12 @@ async function verifyInterface(app){
   assert.match(runtime,/\/professor/);
  });
  await page('/professor',[
-  'button#melFullMax:disabled','button#melFullActivity',
-  '#objectivePanel #objectiveActivity[role="status"][aria-live="polite"]','#objectiveMax',
+  'button#melFullActivity',
+  'button#melFullCycle','button#melFullMax[disabled]','button#mobileMax[disabled]',
   '#melCodeLivePanel #melCodeLiveStatus[role="status"][aria-live="polite"]','#melCodeLiveEvents',
   '[data-panel="diagnostics"]','[data-panel="memory"] #memoryRefresh','button#shardVaultSnapshot'
  ],doc=>{
+  assert.equal(doc.querySelectorAll('#objectivePanel,#objectiveShow,#chatCapabilityHelp,#melFullMax2Mandate').length,0);
   assert.ok(doc.scripts.length);
   for(const script of doc.scripts)if(!script.src)new Script(script.textContent);
  });
@@ -77,7 +78,7 @@ export async function testUIRegression(workerPath=entry){
  catch(error){console.error(error.message);return false;}
 }
 
-test('the deployed entry serves the authenticated chat, its runtime and the MAX2 panels',async()=>{
+test('the deployed entry serves the authenticated chat, runtime and generic MEL panels',async()=>{
  assert.equal(await testUIRegression(),true);
 });
 

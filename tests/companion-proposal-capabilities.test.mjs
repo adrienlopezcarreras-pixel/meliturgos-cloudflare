@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
+import { isReservedLabComputerId } from '../src/max3/lab-device-identity.js';
 
 // This is a fail-closed source contract, not an end-to-end Worker deployment test.
 const source = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
@@ -65,7 +66,7 @@ test('device HMAC key is stable per device and refuses STOP or missing key mater
     COMPANION_PROPOSAL_HMAC_SECRET: 'test-secret-that-is-long-enough-for-hmac-derivation',
     DB: {prepare: () => ({bind: () => ({first: async () => ({token_hash:tokenHash})})})},
   };
-  const derive = new Function('crypto','json',functionSource+';return signedProposalDeviceKey;')(webcrypto,json);
+  const derive = new Function('crypto','json','isReservedLabComputerId',functionSource+';return signedProposalDeviceKey;')(webcrypto,json,isReservedLabComputerId);
   const first = await derive(null,env,{device:{id:'device-1',halted:false}});
   const repeat = await derive(null,env,{device:{id:'device-1',halted:false}});
   const second = await derive(null,env,{device:{id:'device-2',halted:false}});
@@ -74,6 +75,8 @@ test('device HMAC key is stable per device and refuses STOP or missing key mater
   assert.match(first.value.key,/^[0-9a-f]{64}$/);
   assert.equal(first.value.key,repeat.value.key);
   assert.notEqual(first.value.key,second.value.key);
+  const forbidden={...env,DB:{prepare:()=>assert.fail('lab key derivation must not access the ordinary registry')}};
+  assert.equal((await derive(null,forbidden,{device:{id:'MAX3-LAB-01',halted:false}})).status,503);
   assert.equal((await derive(null,env,{device:{id:'device-1',halted:true}})).status,409);
   assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined,MEL_BACKUP_ENCRYPTION_KEY_B64:undefined},{device:{id:'device-1',halted:false}})).status,503);
 });
@@ -93,7 +96,7 @@ test('key derivation matches WebCrypto HMAC reference with LF domain separation'
   const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   const json = (value, status=200) => ({status, value});
-  const derive = new Function('crypto','json',evaluableSourceBetween(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
+  const derive = new Function('crypto','json','isReservedLabComputerId',evaluableSourceBetween(start,end)+';return signedProposalDeviceKey;')(webcrypto,json,isReservedLabComputerId);
   const secret='this-is-a-long-random-looking-test-secret-123456789';
   const tokenHash='b'.repeat(64);
   const device='windows-session-1';
@@ -129,8 +132,8 @@ test('proposal claim is atomic and state requires claimed, unexpired and owner-e
 
 test('proposal signing and provisioning derive the same key', async () => {
  const json=(value,status=200)=>({value,status});
- const derive=new Function('crypto','json',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return signedProposalDeviceKey;')(webcrypto,json);
- const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
+ const derive=new Function('crypto','json','isReservedLabComputerId',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return signedProposalDeviceKey;')(webcrypto,json,isReservedLabComputerId);
+ const getKey=new Function('crypto','isReservedLabComputerId',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto,isReservedLabComputerId);
  const token_hash='c'.repeat(64), id='pc-123';
  const env={COMPANION_PROPOSAL_HMAC_SECRET:'this-is-a-long-and-secret-test-only-value',DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash})})})}};
  const provisioned=await derive(null,env,{device:{id,halted:false}});
@@ -291,8 +294,8 @@ test('device key endpoint can provision a per-device key from HKDF fallback', as
   const end=source.indexOf('async function proposalSign(',start);
   assert.ok(start>=0&&end>start);
   const json=(value,status=200)=>({value,status});
-  const fn=new Function('crypto','json','atob',
-    source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json,atob);
+  const fn=new Function('crypto','json','atob','isReservedLabComputerId',
+    source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json,atob,isReservedLabComputerId);
   const tokenHash='e'.repeat(64);
   const env={MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.alloc(32,8).toString('base64'),
     DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash:tokenHash})})})}};

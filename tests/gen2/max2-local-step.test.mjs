@@ -416,6 +416,19 @@ test('pinned local claim fails closed on changed session, disabled feature, lost
  assert.equal((await readMax2LocalCommandClaimFence({plan:{steps:[{action:'sovereignty.ai.invoke',payload:{}}]}})).required,false);
 }));
 
+test('MAX2 retirement prevents new local inference claims but preserves already-running receipt reconciliation',()=>pinnedClaimFixture(async({read,claim,db,row,env})=>{
+ const retiredEnv={...env,MEL_MAX2_RETIRED:'true'};
+ const retired=await read({env:retiredEnv});
+ assert.equal(retired.ok,false);
+ assert.equal(retired.code,'MAX2_RETIRED');
+ assert.equal((await db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(row.id).first()).status,'PENDING');
+ const authorized=await read();
+ assert.equal(authorized.ok,true,JSON.stringify(authorized));
+ assert.equal(await claim(authorized),1);
+ const running=await read({env:retiredEnv,mode:'running'});
+ assert.equal(running.ok,true,JSON.stringify(running));
+}));
+
 
 test('running pinned local command checks continuing owner authorization, not a second idle-slot claim',()=>pinnedClaimFixture(async({read,claim,db,row,metadata,control})=>{
  const f=await read();assert.equal(f.ok,true,JSON.stringify(f));

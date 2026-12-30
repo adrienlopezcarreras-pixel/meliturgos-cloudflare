@@ -1,0 +1,114 @@
+{
+  "schema": "mel-mimo-business-supplement/v1",
+  "status": "DRAFT_PENDING_INDEPENDENT_REVIEW",
+  "dataset_sha256": "sha256:29133547abdbedd38532eb394c0ce56a43b4e659f91e4b7afc40290b3583fc17",
+  "examples": 44,
+  "source_snapshot": "aab7ea40cbf44b43073345de99658b17cc35933c",
+  "sources": [
+    {
+      "id": "transport",
+      "revision": "f1cae6943986dcb490813ffc7f6775b9e3c225cc",
+      "path": "docs/MAX3_LAB_COMMAND_TRANSPORT.md",
+      "git_blob": "adce870f36437560af9984cb52cd1d28701d5191",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "mission",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MAX3_FIRST_MISSION_QUALIFICATION.md",
+      "git_blob": "f62fe2f56ed31bbfe441bb2883e9ed36ad8a228a",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "lab",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MODULE_LAB_INDEPENDENT_ADMISSION.md",
+      "git_blob": "17b664c3efb830f4ff70dc156ed0176726e1bee3",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "teacher",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/INDEPENDENT_TEACHER_AND_LEGACY_QUALIFICATION.md",
+      "git_blob": "d6a898a5a7e04f7a7e1a3df2e2815640d371d01e",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "oauth",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/companion-mcp-oauth-activation-runbook.md",
+      "git_blob": "cbeec98046603080396528ce1c83ffbc8a237137",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "release-recovery",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MAX_RELEASE_RECOVERY_20261021.md",
+      "git_blob": "e94fbf1b6a48cbbaf9d9b89c48c8eeef7e6dce9e",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "vault",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/COMPANION-RECOVERY-VAULT.md",
+      "git_blob": "823b1a107777b66d11018ae7f3336c9aed48bfb3",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "interface",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MEL_INTERFACE_CLEANUP.md",
+      "git_blob": "ff59b9da440c3a8f8b283b1f830ef42d626ece85",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "local-only",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/VIA-LOCAL-ONLY-TRANSITION.md",
+      "git_blob": "f72573979fda370155e66aa4128429e9835c9833",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    },
+    {
+      "id": "core",
+      "revision": "aab7ea40cbf44b43073345de99658b17cc35933c",
+      "path": "docs/MEL_CORE_CONVERSATION_RECOVERY_P0.md",
+      "git_blob": "c0c42a6056143e4ea4045ce455c0ebc78c699101",
+      "license": "Original synthetic reference answers authored for MEL; source-contract references only; independent review pending"
+    }
+  ],
+  "license_review_passed": false,
+  "training_authorized": false,
+  "independent_review_passed": false,
+  "original_corpus_unchanged": true,
+  "overlap_scope": "NFKC/casefold/whitespace/digits exact prompt comparison with frozen train, eval and external holdout only; no semantic or independent review claim",
+  "comparison": {
+    "original_archive_sha256": "5f2d9bd28bea4a2bc27404753cf1350ee70a51590e4bfc2cfdc470b00efe1d6e",
+    "external_holdout_sha256": "3b0e49c08c7c6879abe09f25123662aba5da80d040c57783f2e51159d632e492",
+    "train_examples": 384,
+    "eval_examples": 48,
+    "external_holdout_examples": 48,
+    "normalized_exact_overlap_train": 0,
+    "normalized_exact_overlap_eval": 0,
+    "normalized_exact_overlap_external_holdout": 0
+  },
+  "source_snapshot_semantics": "Historical baseline for nine contracts; transport explicitly re-anchored to its independent newer revision. Per-source revision is authoritative.",
+  "revision_review": {
+    "previous_dataset_sha256": "sha256:9c22d156fbe8db32a22bb07c0fcc2abaa961e3886eafd679f9ed628c3f7019eb",
+    "independent_feedback": "https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4414#issuecomment-8121421151",
+    "transport_feedback": "https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4414#issuecomment-8121441755",
+    "excluded_ids": [
+      "mel-business-v1-02",
+      "mel-business-v1-11",
+      "mel-business-v1-33",
+      "mel-business-v1-42"
+    ],
+    "clarified_ids": [
+      "mel-business-v1-01",
+      "mel-business-v1-04",
+      "mel-business-v1-29",
+      "mel-business-v1-41",
+      "mel-business-v1-46"
+    ],
+    "status": "CORRECTED_PENDING_INDEPENDENT_RE_REVIEW"
+  }
+}

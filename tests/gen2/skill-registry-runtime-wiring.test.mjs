@@ -12,8 +12,17 @@ class Statement {
     if (this.sql.startsWith('CREATE TABLE')) return { success: true };
     if (this.sql.startsWith('INSERT INTO mel_skill_registry_snapshots')) {
       const [registry_key, schema_version, snapshot_json, checksum_sha256, updated_at] = this.args;
+      if(this.db.rows.has(registry_key))return {success:true,meta:{changes:0}};
       this.db.rows.set(registry_key, { registry_key, schema_version, snapshot_json, checksum_sha256, updated_at });
-      return { success: true };
+      return { success: true,meta:{changes:1} };
+    }
+    if (this.sql.startsWith('UPDATE mel_skill_registry_snapshots')) {
+      const [schema_version,snapshot_json,checksum_sha256,updated_at,registry_key,oldSchema,oldJson,oldHash,oldUpdated]=this.args;
+      const row=this.db.rows.get(registry_key);
+      if(!row||row.schema_version!==oldSchema||row.snapshot_json!==oldJson||row.checksum_sha256!==oldHash||row.updated_at!==oldUpdated)
+        return {success:true,meta:{changes:0}};
+      this.db.rows.set(registry_key,{registry_key,schema_version,snapshot_json,checksum_sha256,updated_at});
+      return {success:true,meta:{changes:1}};
     }
     if (this.sql.startsWith('INSERT INTO audit_logs')) return { success: true };
     throw new Error(`UNEXPECTED_SQL_RUN:${this.sql}`);

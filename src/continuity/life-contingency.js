@@ -112,7 +112,7 @@ const FACT_EVENTS = Object.freeze([
 
 export function dueLifeEvents(facts = {}) {
   const known = new Set(EVENTS.map(row => row[0]));
-  const due = [];
+  const due=[]; facts = facts && typeof facts === 'object' && !Array.isArray(facts) ? Object.assign(Object.create(null), facts) : Object.create(null);
   for (const [fact, id] of FACT_EVENTS) {
     const snake = fact.replace(/[A-Z]/g, character => '_' + character.toLowerCase());
     if ((facts[fact] === true || facts[snake] === true) && !due.includes(id)) due.push(id);

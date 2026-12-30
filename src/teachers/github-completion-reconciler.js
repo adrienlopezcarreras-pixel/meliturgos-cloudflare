@@ -201,56 +201,8 @@ export async function findGreenFullCandidateRun(env = {}, sha, { fetchImpl = fet
   return null;
 }
 
-// Completion without a hand-written Teacher record: the Council approved this
-// exact candidate SHA (promotion diff, or VERIFY_EXISTING evidence) and the
-// SHA has a green full-candidate-ci run, re-checked by verifyCompletionEvidence().
-export async function approvedCouncilReviews(env = {}) {
-  if (!env?.DB?.prepare) return [];
-  const rows = await env.DB.prepare(
-    "SELECT metadata_json FROM dev_bridge_state WHERE bridge_id LIKE 'council-review:%' AND status='APPROVED' ORDER BY last_seen DESC LIMIT 20"
-  ).all().catch(() => null);
-  const reviews = [];
-  for (const row of Array.isArray(rows?.results) ? rows.results : []) {
-    try {
-      const review = JSON.parse(row?.metadata_json || '{}');
-      if (review?.decision === 'APPROVED' && SHA_RE.test(String(review.head || ''))) reviews.push(review);
-    } catch {}
-  }
-  return reviews;
-}
-
-export async function councilApprovedCompletionRecords(env = {}, jobsById = new Map(), reviews = [], { fetchImpl = fetch } = {}) {
-  const { branch } = repoAndBranch(env);
-  const runs = new Map();
-  const records = [];
-  for (const review of reviews) {
-    const head = String(review.head).toLowerCase();
-    for (const jobId of Array.isArray(review.jobs) ? review.jobs : []) {
-      const job = jobsById.get(String(jobId));
-      if (!job || String(job.status || '').toUpperCase() === 'COMPLETED') continue;
-      const requestId = String(job.result_json?.teacher_bridge?.request?.request_id || '');
-      if (!requestId) continue;
-      if (!runs.has(head)) runs.set(head, await findGreenFullCandidateRun(env, head, { fetchImpl }).catch(() => null));
-      const ciRunId = runs.get(head);
-      if (!ciRunId) continue;
-      records.push({
-        kind: COMPLETION_KIND,
-        status: 'COMPLETED',
-        source: 'council-approved',
-        job_id: job.id,
-        request_id: requestId,
-        candidate_sha: head,
-        candidate_branch: branch,
-        ci_run_id: ciRunId,
-        tests: [{ name: 'full-candidate-ci', passed: true }],
-        summary: `Council ${review.mode || 'promotion'} APPROVED; full-candidate-ci ${ciRunId} green.`,
-        learning_handoffs: [],
-        created_at: new Date(Number(review.reviewed_at) || Date.now()).toISOString(),
-      });
-    }
-  }
-  return records;
-}
+// Historical Council rows remain in D1 for audit only. They are never
+// loaded as a completion input after Council retirement.
 
 function validateMelImplementationProposal(job, record) {
   const proposal = job?.result_json?.implementation_proposal;
@@ -486,14 +438,11 @@ async function collectVerifiedMax2CoderLearning({repository,env,job,record,ci}){
 
 export async function reconcileRuntimeCompletions({ repository, env = {}, fetchImpl = fetch, benchmarkEvaluator = null, benchmarkModelId = '', liveCheckRunner = runLiveChecks } = {}) {
   if (!repository) throw Object.assign(new Error('COMPLETION_JOB_REPOSITORY_REQUIRED'), { code: 'COMPLETION_JOB_REPOSITORY_REQUIRED' });
-  const teacherRecords = await fetchCompletionRecords(env, { fetchImpl });
-  const reviews = await approvedCouncilReviews(env);
-  if (!teacherRecords.length && !reviews.length) return { ok: true, records: 0, completed: [], rejected: [] };
+  const records = await fetchCompletionRecords(env, { fetchImpl });
+  if (!records.length) return { ok: true, records: 0, completed: [], rejected: [] };
 
   const jobs = await repository.list();
   const byId = new Map(jobs.map((job) => [job.id, job]));
-  const records = [...teacherRecords, ...await councilApprovedCompletionRecords(env, byId, reviews, { fetchImpl })];
-  if (!records.length) return { ok: true, records: 0, completed: [], rejected: [] };
   const completed = [];
   const rejected = [];
 
@@ -547,8 +496,10 @@ export async function reconcileRuntimeCompletions({ repository, env = {}, fetchI
       rejected.push({ job_id: job.id, request_id: record.request_id, code: 'COMPLETION_MEL_IMPLEMENTATION_PROPOSAL_REQUIRED' });
       continue;
     }
-    if (proposal.decision === 'VERIFY_EXISTING' && record.source !== 'council-approved') {
-      rejected.push({ job_id: job.id, request_id: record.request_id, code: 'COMPLETION_VERIFICATION_COUNCIL_REQUIRED' });
+    if (proposal.decision === 'VERIFY_EXISTING') {
+      // Neither a Teacher plan nor a green CI by itself constitutes
+      // independent functional acceptance of an existing implementation.
+      rejected.push({ job_id: job.id, request_id: record.request_id, code: 'COMPLETION_INDEPENDENT_VERIFICATION_REQUIRED' });
       continue;
     }
 
@@ -639,19 +590,8 @@ export async function reconcileRuntimeCompletions({ repository, env = {}, fetchI
         ci,
         completed_at: new Date().toISOString(),
       };
-      const codeAcceptance = createRoadmapCodeAcceptance(job, record, ci, {
-        verifiedExisting: proposal.decision === 'VERIFY_EXISTING' && record.source === 'council-approved',
-      });
+      const codeAcceptance = createRoadmapCodeAcceptance(job, record, ci);
       if (codeAcceptance) result.roadmap_code_acceptance = codeAcceptance;
-      // [Codex] Only the existing correlated Council/exact-CI completion gate
-      // may promote a no-code assessment; neither planner nor wait can do so.
-      if (proposal.decision === 'VERIFY_EXISTING') {
-        result.verify_existing = {
-          ...result.verify_existing,
-          status: 'VERIFIED', objective_assessment: 'ALREADY_IMPLEMENTED_VERIFIED',
-          candidate_sha: record.candidate_sha, ci_run_id: record.ci_run_id,
-        };
-      }
       const updated = await repository.update(job.id, {
         status: 'COMPLETED',
         tests_json: record.tests,

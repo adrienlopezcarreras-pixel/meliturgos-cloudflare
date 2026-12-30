@@ -99,25 +99,26 @@ test('activity report gathers jobs, ledger, dispatches and WORK from D1', async 
 
 test('the Activité panel reads the detailed feed and the top buttons report their result', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /jfetch\('\/api\/gen2\/autonomy\/activity'\)/);
+  assert.match(page, /fetchJsonWithTimeout\('\/api\/gen2\/autonomy\/activity',\{cache:'no-store'\},12000\)/);
+  assert.match(page,/const d=await readPcActivitySnapshot\(\)/);
   assert.match(page, /id="melFullFeedback"/);
-  assert.ok(page.includes("'Cycle MEL',qs('#melFullFeedback'))"), 'Cycle MEL');
-  assert.match(page, /id="max2LaunchFeedback"/);
-  assert.match(page, /autonomyAction\(topMax,[\s\S]*?'MAX2',feedback\)/);
-  assert.match(page, /const feedback=qs\('#max2LaunchFeedback'\)/);
+  assert.match(page, /topCycle\.onclick=\(\)=>requestOwnerAutonomy\(topCycle,'cycle',qs\('#melFullFeedback'\)\)/);
+  assert.doesNotMatch(page, /max2LaunchFeedback|max2MandateDialog/);
+  assert.match(page, /topMax\.onclick=\(\)=>requestMaxLaunch\(topMax,qs\('#melFullFeedback'\)\)/);
+  assert.match(page, /expected_engine:'MAX3_ONLY'/);
+  assert.match(page, /autonomyAction\(button,intent==='resume'\?'\/api\/gen2\/autonomy\/resume':'\/api\/gen2\/autonomy\/tick',\{\},intent==='resume'\?'Reprise de MEL':'Cycle MEL',feedback\)/);
   const api = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
   assert.match(api, /'\/api\/gen2\/autonomy\/activity'/);
 });
 
 test('header buttons follow the real control state and never act during a release pause', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /'MAX2 en attente · Arrêter'/);
-  assert.match(page, /'Lancer MAX2'/);
-  assert.match(page, /max\.disabled=releasePause/);
-  assert.match(page, /pause\.disabled=releasePause/);
+  assert.match(page, /for\(const id of \['#melFullStop','#mobilePauseAutonomy'\]\)\{[\s\S]*?b\.disabled=releasePause/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
   assert.match(page, /!awaitingOwnerLaunch&&/);
-  assert.match(page, /b\.disabled=autonomyControl\.paused===true/);
+  assert.match(page, /b\.disabled=!observed\|\|autonomyLaunchControl\.paused!==false/);
+  assert.match(page, /const snapshot=await reloadAutonomyAfterAction\(\)/);
+  assert.match(page, /control\.paused!==\(intent==='resume'\)/);
   assert.match(page, /setInterval\(\(\)=>\{if\(!document\.hidden\)loadAutonomy\(\)/);
 });
 
@@ -390,7 +391,7 @@ test('automatic error-correction jobs keep their queue category and remain passi
   assert.ok(jobs.every(job=>job.status==='QUEUED'));
 });
 
-// 31/10: FOUNDER-04 was completed by MAX with a verified acceptance receipt,
+// 31/10: an objective was completed by MAX with a verified acceptance receipt,
 // yet its follow-up never showed « Objectif prouvé » (only the static
 // declaration, never edited by MAX, was read).
 test('a verified roadmap acceptance receipt marks the objective proven in the pipeline', async () => {
@@ -398,17 +399,20 @@ test('a verified roadmap acceptance receipt marks the objective proven in the pi
   const { ROADMAP_CODE_CONTRACT_REVISION } = await import('../src/roadmap/roadmap-code-contracts.js');
   const sha = 'a'.repeat(40), branch = 'candidate/mel-clean-autonomy';
   const ci = { verified: true, workflow: 'full-candidate-ci', run_id: 7, head_sha: sha, head_branch: branch, conclusion: 'success' };
-  const job = { id: 'f4', status: 'COMPLETED', requested_by: 'mel-autonomy',
-    optional_context: { roadmap_id: 'MEL-FOUNDER-04', roadmap_contract_revision: ROADMAP_CODE_CONTRACT_REVISION },
-    files_json: [{ path: 'src/teachers/augmentio-council.js' }, { path: 'tests/augmentio-council.test.mjs' }],
+  const job = { id: 'f5', status: 'COMPLETED', requested_by: 'mel-autonomy',
+    optional_context: { roadmap_id: 'MEL-FOUNDER-05', roadmap_contract_revision: ROADMAP_CODE_CONTRACT_REVISION },
+    files_json: [{ path: 'src/work/autonomous-work-loop.js' }, { path: 'tests/work-dag-resume.test.mjs' }],
     result_json: {
-      roadmap_code_acceptance: { schema: 'mel.roadmap-code-acceptance/v1', status: 'VERIFIED', roadmap_id: 'MEL-FOUNDER-04', contract_revision: ROADMAP_CODE_CONTRACT_REVISION,
-        candidate_sha: sha, candidate_branch: branch, ci_run_id: 7, code_paths: ['src/teachers/augmentio-council.js'], test_paths: ['tests/augmentio-council.test.mjs'], external_acceptance_verified: false },
+      roadmap_code_acceptance: { schema: 'mel.roadmap-code-acceptance/v1', status: 'VERIFIED', roadmap_id: 'MEL-FOUNDER-05', contract_revision: ROADMAP_CODE_CONTRACT_REVISION,
+        candidate_sha: sha, candidate_branch: branch, ci_run_id: 7, code_paths: ['src/work/autonomous-work-loop.js', 'src/work/work-dag.js'], test_paths: ['tests/work-dag-resume.test.mjs'], external_acceptance_verified: false },
       autonomy_completion: { status: 'VERIFIED', candidate_sha: sha, candidate_branch: branch, ci, mel_implementation: { verified: true, providers_attempted: 2 } },
     } };
   assert.equal(pipeline(job).find(step => step.key === 'objective').done, true);
   const unproven = { ...job, result_json: { ...job.result_json, roadmap_code_acceptance: undefined } };
   assert.equal(pipeline(unproven).find(step => step.key === 'objective').done, false);
+  const incompleteScope = { ...job, result_json: { ...job.result_json,
+    roadmap_code_acceptance: { ...job.result_json.roadmap_code_acceptance, code_paths: ['src/work/autonomous-work-loop.js'] } } };
+  assert.equal(pipeline(incompleteScope).find(step => step.key === 'objective').done, false);
 });
 
 
@@ -451,8 +455,11 @@ test('MAX passive catalog never truncates roadmap to 3, 30, 60 or 100 items',asy
   assert.equal(a.counts.waiting,0);
   assert.equal(a.counts.active,0);
   assert.equal(a.scheduler_slot.reserved,false);
-  assert.equal(a.passive_roadmap.remaining,full.length,'empty live audits must reopen historical DONE points too');
-  assert.equal(a.passive_roadmap.items.length,full.length);
+  const { isRemovedCouncilRoadmapId } = await import('../src/roadmap/removed-council.js');
+  const active = full.filter(row=>!isRemovedCouncilRoadmapId(row.id));
+  assert.equal(a.passive_roadmap.remaining,active.length,'empty audits reopen non-retired history only');
+  assert.equal(a.passive_roadmap.items.length,active.length);
+  assert.ok(a.passive_roadmap.items.every(row=>!isRemovedCouncilRoadmapId(row.id)));
   assert.equal(a.passive_roadmap.verified,0);
   assert.equal(a.passive_roadmap.verification_source,'production_d1_audit');
   assert.equal(a.plan.next[0].status,'RECERTIFICATION_REQUIRED','the plan and actual scheduler both see historical points needing runtime proofs');

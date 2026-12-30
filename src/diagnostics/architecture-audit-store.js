@@ -24,7 +24,7 @@ export async function storeArchitectureReport(db, report, { sha = '', now = Date
   const sourceSha = String(sha || '').toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(sourceSha)) throw Object.assign(new Error('ARCHITECTURE_REPORT_IDENTITY_INVALID'), { status: 401 });
   await ensureSchema(db);
-  const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first().catch(() => null);
+  const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first();
   if (existing?.source_sha === sourceSha) return { ok: true, status: 'ARCHITECTURE_REPORT_ALREADY_STORED' };
   // Bounded copy: a report never grows D1 beyond a few kilobytes.
   const bounded = {

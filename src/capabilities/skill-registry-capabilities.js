@@ -44,6 +44,21 @@ function capability(bus, record, execute) {
   }, execute);
 }
 
+// The historical bridge validates the shape of reports, not their provenance.
+// It is intentionally not an authority for live Module Lab writes. A later
+// qualified server-side loader must derive evidence from independent sources,
+// binding the exact candidate, source, artifact and permission to the request.
+const MODULE_LAB_PROOF_REQUIRED = 'MODULE_LAB_INDEPENDENT_PROOF_REQUIRED';
+
+function refuseUnqualifiedModuleLab() {
+  throw skillError(MODULE_LAB_PROOF_REQUIRED, 409);
+}
+
+function isModuleLabRelease(record) {
+  return ['module-lab', 'module-release'].includes(record?.metadata?.source) ||
+    record?.evidence?.some(row => row?.id?.startsWith('module-lab:') || row?.id === 'release-gate:approval');
+}
+
 export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
   const db = env.DB;
   const health = db ? 'HEALTHY' : 'UNAVAILABLE';
@@ -128,7 +143,7 @@ export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
     id:'skill.module.candidate.register',
     name:'Enregistrer une compétence candidate Module Lab',
     category:'evolution',
-    description:'Registers a non-activatable candidate skill only after the complete Module Lab candidate pipeline has passed.',
+    description:'Unavailable until the runtime can load independent Module Lab candidate evidence; caller-supplied reports are not proof.',
     input_schema:{
       type:'object',
       properties:{
@@ -144,25 +159,15 @@ export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
     },
     output_schema:{ type:'object', additionalProperties:true },
     risk:'MEDIUM',
-    health,
-  }, async input => {
-    const { bridge } = await runtime(db);
-    return bridge.registerModuleCandidate({
-      skillId:input.skill_id,
-      name:input.name,
-      version:input.version,
-      capabilities:input.capabilities,
-      pipeline:input.pipeline,
-      metadata:input.metadata || {},
-      persist:true,
-    });
-  });
+    health:'UNAVAILABLE',
+    health_detail:MODULE_LAB_PROOF_REQUIRED,
+  }, refuseUnqualifiedModuleLab);
 
   capability(bus, {
     id:'skill.module.release.verify',
     name:'Vérifier et activer une compétence Module Lab',
     category:'evolution',
-    description:'Creates a distinct verified immutable skill version from a candidate only with approval, tests, sandbox, security, artifact digest and exact source SHA.',
+    description:'Unavailable until independent release evidence is loaded and bound to the exact candidate, artifact and source SHA.',
     input_schema:{
       type:'object',
       properties:{
@@ -180,21 +185,9 @@ export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
     },
     output_schema:{ type:'object', additionalProperties:true },
     risk:'HIGH',
-    health,
-  }, async input => {
-    const { bridge } = await runtime(db);
-    return bridge.verifyModuleRelease({
-      skillId:input.skill_id,
-      name:input.name,
-      candidateVersion:input.candidate_version,
-      verifiedVersion:input.verified_version,
-      capabilities:input.capabilities,
-      releaseEvidence:input.release_evidence,
-      metadata:input.metadata || {},
-      activate:input.activate !== false,
-      persist:true,
-    });
-  });
+    health:'UNAVAILABLE',
+    health_detail:MODULE_LAB_PROOF_REQUIRED,
+  }, refuseUnqualifiedModuleLab);
 
   capability(bus, {
     id:'skill.learning.sync',
@@ -235,7 +228,7 @@ export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
     id:'skill.rollback',
     name:'Rollback de compétence',
     category:'evolution',
-    description:'Rolls one skill back only to a previously verified immutable version and persists the activation history.',
+    description:'Rolls back to a previously verified immutable version; historical Module Lab releases require independent proof before reactivation.',
     input_schema:{
       type:'object',
       properties:{ skill_id:ID, target_version:VERSION },
@@ -247,7 +240,11 @@ export function registerSkillRegistryCapabilities(bus, { env = {} } = {}) {
     health,
   }, async input => {
     const { registry } = await runtime(db);
-    const result = registry.rollback(input.skill_id, input.target_version || null);
+    // An old verified label can originate from a caller-supplied release
+    // summary. Do not reactivate that record through the rollback capability.
+    const target = registry.resolve(input.skill_id, input.target_version);
+    if (isModuleLabRelease(target)) refuseUnqualifiedModuleLab();
+    const result = registry.rollback(input.skill_id, input.target_version);
     await registry.persist();
     return result;
   });

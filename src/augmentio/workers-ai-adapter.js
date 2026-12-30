@@ -1,6 +1,6 @@
 import { assertActiveWorkersAIModel } from '../models/workers-ai-retirements.js';
 import { harmonyFinal, responsesText } from '../models/visible-output.js';
-import { requiresLocalInference, assertRemoteInferenceAllowed } from './inference-policy.js';
+import { requiresLocalInference, assertRemoteInferenceAllowed, assertInferencePurposeAllowed } from './inference-policy.js';
 export { harmonyFinal };
 import { ProviderAdapter } from './provider-adapter.js';
 
@@ -32,17 +32,11 @@ function boundedNumber(value, min, max) {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : null;
 }
 
-const COUNCIL_NON_REASONING_MODELS = new Set([
+const NON_REASONING_MODELS = new Set([
   '@cf/google/gemma-4-26b-a4b-it',
   '@cf/zai-org/glm-4.7-flash',
 ]);
 
-const RESERVED_COUNCIL_PURPOSES = new Set([
-  'model-council-independent-critique',
-  'model-council-synthesis',
-  'state-of-play-before-development',
-  'mel-council-synthesis',
-]);
 // The approved implementation planner also requires distinct model attempts.
 // Do not turn two cloud-labelled requests into one slow local model.
 const RESERVED_PLANNER_PURPOSES = new Set([
@@ -50,7 +44,6 @@ const RESERVED_PLANNER_PURPOSES = new Set([
   'MEL_APPROVED_IMPLEMENTATION_PLAN_REPAIR',
 ]);
 const NON_REASONING_PURPOSES = new Set([
-  ...RESERVED_COUNCIL_PURPOSES,
   ...RESERVED_PLANNER_PURPOSES,
   'mel-autonomous-development',
   'mel-autonomous-development-structured-repair',
@@ -58,6 +51,7 @@ const NON_REASONING_PURPOSES = new Set([
 ]);
 
 function inferenceOptions(context = {}, modelId = '') {
+  assertInferencePurposeAllowed(context);
   const settings = context?.inference_settings && typeof context.inference_settings === 'object'
     ? context.inference_settings
     : null;
@@ -65,7 +59,7 @@ function inferenceOptions(context = {}, modelId = '') {
   const purpose = String(context?.purpose || '').trim();
   // A visitor must never be routed to the owner's private PC. The meter
   // consumes this marker before any provider call and still applies its cap.
-  if (RESERVED_COUNCIL_PURPOSES.has(purpose) || RESERVED_PLANNER_PURPOSES.has(purpose)
+  if (RESERVED_PLANNER_PURPOSES.has(purpose)
       || purpose === 'fides-public-chat') out.neuron_reserve = true;
   if (settings) {
     const temperature = boundedNumber(settings.temperature, 0, 5);
@@ -76,11 +70,11 @@ function inferenceOptions(context = {}, modelId = '') {
     if (maxTokens != null) out.max_tokens = Math.round(maxTokens);
   }
   // Cloudflare documents enable_thinking=false for Gemma 4 and GLM 4.7.
-  // Council probes and Mentor code proposals need the visible answer, not a
+  // Approved planning and Mentor code proposals need the visible answer, not a
   // reasoning trace that leaves response empty. Ordinary chat is unchanged.
   if (
     NON_REASONING_PURPOSES.has(String(context?.purpose || '').trim())
-    && COUNCIL_NON_REASONING_MODELS.has(String(modelId || '').trim())
+    && NON_REASONING_MODELS.has(String(modelId || '').trim())
   ) {
     out.chat_template_kwargs = { enable_thinking: false };
   }
@@ -134,9 +128,7 @@ export function createWorkersAIAdapter({
       assertRemoteInferenceAllowed(env, context);
       const local = result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:');
       if (options.neuron_reserve === true && local) {
-        const code = guest ? 'FIDES_LOCAL_SUBSTITUTE_REFUSED'
-          : RESERVED_PLANNER_PURPOSES.has(String(context?.purpose || '').trim())
-            ? 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' : 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED';
+        const code = guest ? 'FIDES_LOCAL_SUBSTITUTE_REFUSED' : 'PLANNER_LOCAL_SUBSTITUTE_REFUSED';
         throw Object.assign(new Error(code), { code });
       }
       const text = extractText(result);

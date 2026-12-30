@@ -1,5 +1,16 @@
 # MEL — Index d’expérience développement
 
+- `codex-code-turn-admission-before-inference-20261230` — lier l'admission Code à l'identité du tour dans la transaction et refuser le rejeu incertain, même après disparition du reçu.
+- `codex-dev-bridge-child-test-proof-20261230` — ne pas confondre la sortie zéro d'un test enfant sauté ou l'absence de code avec un test exécuté; preuve rouge/verte sur projet jetable.
+- `codex-teacher-double-controle-stores-independants-20261230` — Relire les deux autorités indépendantes et comparer la même révision et le même événement avant admission; ne jamais assimiler cette revalidation à une transaction atomique.
+- `codex-max3-fixture-recu-apres-stop-20261230` — Séparer l’arrêt obligatoire de la vérification du reçu de succès et conserver les deux diagnostics publics si dialogue et fermeture échouent.
+- `codex-mimo-verdict-version-20261230` — Vérifier l’identité et la version de l’objet évalué avant d’accepter un verdict externe ou de libérer une réservation.
+- `codex-mimo-sortie-hors-modele-20261230` — Refuser tout chevauchement entre le modèle vérifié et la sortie après résolution des liens.
+- `codex-companion-boucle-isolee-20261230` — Charger le contrôle réel de la boucle isolée et distinguer l’arrêt demandé d’une exception capturée.
+- `codex-mimo-observation-contexte-20261230` — Exclure les observations avant de limiter les leçons et garder les lectures sans migration.
+- `codex-via-companion-profil-hote-20261230` — Vérifier le profil et l’identité de l’appareil derrière un signal de disponibilité du moteur.
+- `codex-teacher-decouverte-sous-stop-20261229` — Permettre au client MCP de découvrir le fournisseur avant le consentement.
+- `codex-mimo-separation-par-question-20261229` — Détecter les questions communes aux corpus d’entraînement et d’évaluation.
 - `codex-max2-report-atomique-apres-echec-repete-20261221` — protéger le report au second passage par tous les reçus de la chaîne et par la génération du registre dans la même écriture.
 - `codex-max2-cible-code-et-test-incident-20261221` — classer la condition qui produit un code d’erreur avec son assertion exacte avant les correspondances lexicales générales.
 - `codex-max2-paire-refusee-plan-interrompu-20261221` — rapprocher les cinq reçus de deux revues avant de reprendre une mission dont la réponse de remplacement est incomplète.

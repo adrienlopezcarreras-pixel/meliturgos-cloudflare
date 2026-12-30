@@ -15,6 +15,10 @@ on:
         description: Reconcile a missed automatic release, retaining hourly batching and exact-SHA deduplication
         type: boolean
         default: false
+      expected_main_sha:
+        description: Exact main SHA authorized by the candidate promotion (empty for ordinary reconciliation)
+        type: string
+        default: ''
       full_r2_backup:
         description: Include verified R2 byte copies in the pre-release maintenance backup
         type: boolean
@@ -64,9 +68,10 @@ jobs:
           node-version: '22'
       - name: Authorize and dispatch MEL autonomous release
         env:
+          MEL_EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha || '' }}
           MEL_FULL_R2_BACKUP: ${{ inputs.full_r2_backup && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
-          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}
+          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true || inputs.expected_main_sha) && 'true' || 'false' }}
           MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}
           MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconcile_only == true) && '3600000' || '0' }}
           MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}

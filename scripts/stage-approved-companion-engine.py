@@ -18,18 +18,18 @@ spec = importlib.util.spec_from_file_location(
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
 
-SOURCE = "786d42cfde7381547de26a4f6f7153dc7771f7b5"
-VERSION = "2.3.23"
-ENGINE_VERSION = "1.5.46"
-TAG = "mel-companion-windows-v2.3.23-786d42cfde73"
-PUBLISHER = "65137AB5DD46893F01B4995DA97B0443AB442849"
-BODY_SHA = "2e99c54e212b3d8ef4d21a2398ceea83e3bced4da14fdb612dd224e601702203"
+SOURCE = "fa69c376e7a287ed74dd4a6879b26eb69e07deba"
+VERSION = "2.3.25"
+ENGINE_VERSION = "1.5.53"
+TAG = "mel-companion-windows-v2.3.25-fa69c376e7a2"
+PUBLISHER = "A2F7896DFA10AFB78D3AC0854AA25AA80D4EDE00"
+BODY_SHA = "e7e3001ff19d24ce2a5d511275feab48dcf39dc6c22af0c4d1d1a53192f37c70"
 ENGINE = "MEL-Computer-Companion.ps1"
 PINS = {
-    "MEL-Windows-2.3.23.zip": "fe14f10efdcf1262cb53694742716e2c736076e48ab77d2f57b3669a9f019a51",
-    "MEL-Windows-2.3.23.release.json": "159844a6071d6d61beb7979bb115ecf704a743fbe11c27009c441652b56af7fa",
-    ENGINE: "d61ae15bbef1bda622ac211d9fcd3b088c365720643e65cbc30388d92be65808",
-    "signed-engine-receipt.json": "5709fbab57659ec47d5b747ab3a0a906f29540aea06cecc6ccc363b7a55819f8",
+    "MEL-Windows-2.3.25.zip": "7d3c1154e74e2676127462f3e8a652e959f397b50ad3a84bc07877f90f08e7a7",
+    "MEL-Windows-2.3.25.release.json": "29f5a1441a6ddcb06db6192a0ffd6a655667ff94dbecfb6a4b1631dc28e30181",
+    ENGINE: "28f3b170acee74c6ba0165a948c98662da98741d73da8ae3b419dcb0c88f413f",
+    "signed-engine-receipt.json": "2fbb3a5236c31459e69645155cddccbe91705aaafb5593fb1262d5e78af31dec",
 }
 
 def digest(raw):

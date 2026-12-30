@@ -28,10 +28,10 @@ function requestedTests(job) {
 }
 
 function resultExitCode(result) {
-  const direct = Number(result?.exit_code);
-  if (Number.isFinite(direct)) return direct;
-  const nested = Number(result?.result?.exit_code);
-  return Number.isFinite(nested) ? nested : 1;
+  const direct = result?.exit_code;
+  if (result && Object.hasOwn(result,'exit_code')) return Number.isInteger(direct) ? direct : 1;
+  const nested = result?.result?.exit_code;
+  return Number.isInteger(nested) ? nested : 1;
 }
 
 function diffText(diff) {

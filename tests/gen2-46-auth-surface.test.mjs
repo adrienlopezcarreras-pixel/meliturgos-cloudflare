@@ -32,6 +32,7 @@ test('GEN2-46 defaults every API surface to owner auth', () => {
     ['GET', '/api/gen2/import/chatgpt-status'],
     ['GET', '/api/future-sensitive'],
     ['GET', '/api/internal/future-sensitive'],
+    ['POST', '/api/internal/council-review'],
     ['POST', '/api/teacher/status'],
     ['POST', '/api/gen2/autonomy/control'],
   ]) {
@@ -56,7 +57,6 @@ test('GEN2-46 keeps only explicit read-only public and delegated strong-auth exc
   assert.deepEqual(HTTP_AUTH_POLICY.delegated_exact, [
     '/api/internal/release-launch-bootstrap',
     '/api/internal/sov-backup-download',
-    '/api/internal/council-review',
     '/api/internal/contingency-probe',
   ]);
 });
@@ -71,6 +71,7 @@ test('GEN2-46 owner preflight fails closed before sensitive handlers can touch r
     ['GET', '/api/gen2/autonomy/state', {}],
     ['GET', '/api/gen2/readiness', {}],
     ['POST', '/api/gen2/council/state-of-play', { headers: { 'content-type': 'application/json' }, body: '{}' }],
+    ['POST', '/api/internal/council-review', { headers: { 'content-type': 'application/json' }, body: '{}' }],
     ['GET', '/api/gen2/import/chatgpt-status', {}],
     ['GET', '/api/gen2/capabilities', {}],
     ['GET', '/api/future-sensitive', {}],

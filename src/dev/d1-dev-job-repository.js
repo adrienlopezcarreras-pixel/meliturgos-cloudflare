@@ -1,3 +1,4 @@
+import { isLegacyMax2Job, NON_RETIRED_MAX2_JOB_SQL } from '../evolution/max2-job-identity.js';
 import {expiredPlanStep,deadlinePlanStep} from '../evolution/max2-plan-expiry.js';
 import {isEmptyTeacherCpuAbort} from '../evolution/max2-teacher-cpu-receipt.js';
 import {planCommandConflictSql} from '../evolution/max2-plan-command-history.js';
@@ -247,9 +248,10 @@ export class D1DevJobRepository {
   // Create an independent view, never mutate the original/shared repository.
   // This is a D1-only capability: the caller must supply the acquired lease
   // owner and the persisted owner-control version from that invocation.
-  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null, chatPreflight = null } = {}) {
+  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null, chatPreflight = null, max3Authorization = null } = {}) {
     if (!this.db || typeof owner !== 'string' || !owner.trim()
-      || !Number.isSafeInteger(controlVersion) || controlVersion <= 0) {
+      || !Number.isSafeInteger(controlVersion) || controlVersion <= 0 ||
+      (max3Authorization !== null && (!max3Authorization.owner || !max3Authorization.id || !max3Authorization.device))) {
       throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED'), {
         code: 'AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED',
       });
@@ -262,7 +264,8 @@ export class D1DevJobRepository {
     const scoped = Object.create(this);
     Object.defineProperty(scoped, runtimeWriteAuthority, {
       value: Object.freeze({ owner, controlVersion, signal,
-        chatPreflight: chatPreflight && Object.freeze({...chatPreflight}) }),
+        chatPreflight: chatPreflight && Object.freeze({...chatPreflight}),
+        max3Authorization: max3Authorization && Object.freeze({...max3Authorization}) }),
     });
     return scoped;
   }
@@ -285,11 +288,19 @@ export class D1DevJobRepository {
         AND json_extract(c.metadata_json,'$.repair') IS NULL
         AND COALESCE(json_extract(c.metadata_json,'$.repair_invalid'),0)=0
         AND COALESCE(json_extract(c.metadata_json,'$.max2_release_reauthorization_required'),0)=0)` : '';
-    const stmt = this.db.prepare(sql + chatFence + RUNTIME_WRITE_FENCE_SQL);
+    const max3 = authority.max3Authorization;
+    const max3Fence = max3 ? ` AND EXISTS (SELECT 1 FROM max3_authorizations a
+      JOIN permission_device_bindings b ON b.owner_id=a.owner_id AND b.device_id=a.device_id
+      JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash
+      WHERE a.owner_id=? AND a.authorization_id=? AND a.device_id=? AND a.status='ACTIVE'
+        AND b.revoked_at IS NULL AND d.halted=0)` : '';
+    const stmt = this.db.prepare(sql + chatFence + max3Fence + RUNTIME_WRITE_FENCE_SQL);
     return {
       bind: (...params) => {
         authority.signal?.throwIfAborted();
-        const bound = stmt.bind(...params, ...(chat?[chat.id,chat.goal,chat.context,chat.sha]:[]), `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
+        const bound = stmt.bind(...params, ...(chat?[chat.id,chat.goal,chat.context,chat.sha]:[]),
+          ...(max3?[max3.owner,max3.id,max3.device]:[]),
+          `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
         return { run: () => { authority.signal?.throwIfAborted(); return bound.run(); } };
       },
     };
@@ -1308,9 +1319,10 @@ export class D1DevJobRepository {
    * This is used by the cloud fallback so it can never race the local bridge:
    * whichever executor changes TEACHER_APPROVED -> CLAIMED first owns the job.
    */
-  async claimPrepared(id,{requireLocal=false,env=null}={}) {
+  async claimPrepared(id,{requireLocal=false,env=null,excludeAutonomy=false}={}) {
     await this.init();
     const job = await this.get(id);
+    if(excludeAutonomy&&isLegacyMax2Job(job))return null;
     const approved = isPreparedDevBridgeJob(job);
     const unapplied = isUnappliedReadyReviewJob(job);
     if (!approved && !unapplied) return null;
@@ -1322,7 +1334,7 @@ export class D1DevJobRepository {
 
     if (!this.db) {
       const current = this.memory.get(id);
-      if (String(current?.status || '').toUpperCase() !== expected || isDedicatedMelWorkJob(current)) return null;
+      if (String(current?.status || '').toUpperCase() !== expected || isDedicatedMelWorkJob(current) || (excludeAutonomy && isLegacyMax2Job(current))) return null;
       if (current.requested_by === 'mel-autonomy' && singleFlightAutonomyMission([...this.memory.values()])?.id !== id) return null;
       const claimed = { ...current, status: 'CLAIMED', updated_at: Date.now() };
       this.memory.set(id, claimed);
@@ -1332,9 +1344,13 @@ export class D1DevJobRepository {
 
     const pilotFence=pilot?" AND updated_at=? AND json(result_json)=json(?) AND json(files_json)=json(?) AND json(tests_json)=json(?) AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=? AND ?>CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))":'';
     const pilotBindings=pilot?[job.updated_at,JSON.stringify(job.result_json),JSON.stringify(job.files_json),JSON.stringify(job.tests_json),authority.controlRow.status,authority.controlRow.last_seen,authority.controlRow.metadata_json,authority.grant.expiresAt]:[];
+    const retiredAutonomyFence=excludeAutonomy
+      ? " AND " + NON_RETIRED_MAX2_JOB_SQL
+      : '';
     const r = await this.prepareRuntimeMutation(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
         + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'"
+        + retiredAutonomyFence
         + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'+pilotFence
     ).bind('CLAIMED', Date.now(), id, expected, MAINTENANCE_FENCE_ID,...pilotBindings).run();
     return r.meta?.changes === 1 ? this.get(id) : null;
@@ -1346,9 +1362,10 @@ export class D1DevJobRepository {
    * Supervised autonomy/owner-chat jobs are never legacy claimable while
    * QUEUED: they must pass Council + Teacher and become a prepared package.
    */
-  async claim({requireLocal=false}={}) {
+  async claim({requireLocal=false,excludeAutonomy=false}={}) {
     await this.init();
-    const eligible=job=>!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job);
+    const eligible=job=>(!excludeAutonomy||!isLegacyMax2Job(job))
+      &&(!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job));
     if (!this.db) {
       const holder = singleFlightAutonomyMission([...this.memory.values()]);
       const candidates = [...this.memory.values()]
@@ -1357,13 +1374,16 @@ export class D1DevJobRepository {
         .sort((a, b) => bridgeClaimPriority(a) - bridgeClaimPriority(b) || Number(a.created_at || 0) - Number(b.created_at || 0));
       const job = candidates[0];
       if (!job) return null;
-      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id,{requireLocal});
+      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id,{requireLocal,excludeAutonomy});
       return this.update(job.id, { status: 'CLAIMED' }, { expected: job });
     }
 
+    const retiredAutonomyFilter=excludeAutonomy
+      ? " AND " + NON_RETIRED_MAX2_JOB_SQL
+      : '';
     const rows = ((await this.db.prepare(`
       SELECT * FROM dev_jobs
-      WHERE COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work' AND ((status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
+      WHERE COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'${retiredAutonomyFilter} AND ((status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
          OR (
            status='QUEUED'
            AND COALESCE(LOWER(requested_by), '') <> 'mel-autonomy'
@@ -1374,9 +1394,9 @@ export class D1DevJobRepository {
     `).all()).results || []).map((row) => this._row(row));
     const candidate = rows.find((job) => eligible(job)&&isPreparedDevBridgeJob(job)) || rows.find((job) => eligible(job)&&isLegacyQueuedDevBridgeJob(job));
     if (!candidate) return null;
-    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal});
+    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal,excludeAutonomy});
     const expectedStatus = String(candidate.status || '').toUpperCase();
-    const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
+    const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'" + retiredAutonomyFilter)
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)
       .run();
     return r.meta?.changes === 1 ? this.get(candidate.id) : null;

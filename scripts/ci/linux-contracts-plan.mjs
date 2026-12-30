@@ -261,7 +261,6 @@ export const families = [
       "release-tools/predeploy-backup-refresh/worker.js",
       "scripts/companion-historical-fence-release-policy.mjs",
       "tests/companion-historical-fence-release-policy.test.mjs",
-      "scripts/check-release-council-proof.mjs",
       "scripts/check-release-proof-shell.mjs",
       "scripts/check-syntax.mjs",
       "scripts/ci/mel-runtime-plan.mjs",
@@ -325,7 +324,6 @@ export const families = [
       "tests/phase5-web-research.test.mjs",
       "tests/predeploy-backup-refresh-multipart.test.mjs",
       "tests/predeploy-d1-backup-large-table.test.mjs",
-      "tests/release-council-proof.test.mjs",
       "tests/release-candidate-test-reuse.test.mjs",
       "tests/release-weekly-heavy-proofs.test.mjs",
       "tests/verified-release-owner-start.test.mjs",
@@ -615,7 +613,6 @@ export const families = [
     "scripts/rebase-prepared-packages.mjs",
     "tests/rebase-prepared-packages.test.mjs",
     "src/evolution/**",
-    "tests/council-batch-review.test.mjs",
     "src/maintenance/**",
     "release-tools/predeploy-backup-refresh/system-restore-proof.mjs",
     "release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs",
@@ -1031,6 +1028,13 @@ export const families = [
     "scripts/verify-interface-browser.mjs",
     "tests/roadmap-proof-backlog.test.mjs",
     "scripts/roadmap-proof-backlog.mjs",
+    "src/evolution/autonomy-api.js",
+    "src/evolution/max3-browser-launch-binding.js",
+    "src/pages/max-launch-presentation.js",
+    "scripts/ui-browser-checks.mjs",
+    "scripts/ui-production-audit.mjs",
+    "tests/ui-release-coverage.test.mjs",
+    "tests/max3-browser-launch-binding.test.mjs",
     "tests/ui-audit-controls.test.mjs",
     "src/evolution/autonomy-activity.js",
     "src/evolution/autonomy-runtime-core.js",
@@ -1085,6 +1089,8 @@ export const families = [
     "tests/autonomy-verification-wait.test.mjs",
     "tests/autonomy-completion-gates.test.mjs",
     "tests/autonomy-completion-mentor-learning.test.mjs",
+    "tests/ui-release-coverage.test.mjs",
+    "tests/max3-browser-launch-binding.test.mjs",
     "tests/ui-audit-controls.test.mjs",
     "tests/chat-roadmap-audit.test.mjs",
     "tests/roadmap-consolidation.test.mjs",
@@ -1197,19 +1203,6 @@ export const families = [
   ],
   "install": true,
   "check": true
-},
-{
-  "name": "mel-council-03-teacher-handoff-ci",
-  "paths": [
-    "src/teachers/**",
-    "tests/gen2/runtime-teacher-handoff.test.mjs",
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    ".github/workflows/mel-council-03-teacher-handoff-ci.yml"
-  ],
-  "tests": [
-    "tests/gen2/teacher-handoff-packet.test.mjs",
-    "tests/gen2/runtime-teacher-handoff.test.mjs"
-  ]
 },
 {
   "name": "gen2-36-platform-connectors-ci",
@@ -1369,8 +1362,8 @@ export function pathMatches(pattern,path) {
  return new RegExp('^'+re+'$').test(path);
 }
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
-// Owner-review qualification uses only synthetic fetch responses and Node built-ins.
-export const max2MandateExactPaths=['src/pages/max2-owner-mandate-ui.js','tests/max2-owner-mandate-ui.test.mjs'];
+export const labMissionDraftExactPaths=['scripts/max3-lab-mission-draft.mjs','tests/max3-lab-mission-draft.test.mjs','scripts/max3-lab-mission-provision.mjs'];
+export const labWorkerInventoryExactPaths=['scripts/max3-lab-worker-inventory.mjs','tests/max3-lab-worker-inventory.test.mjs'];
 export const max2InventoryExactPaths=['scripts/read-max2-ollama-inventory.mjs','tests/max2-ollama-inventory.test.mjs'];
 export const ownerReviewExactPaths = ['scripts/companion-historical-owner-review.mjs','tests/companion-historical-owner-review.test.mjs'];
 export const bridgeExactPaths = ["src/dev/dev-bridge.js","src/dev/exact-candidate-snapshot.js","tests/exact-candidate-snapshot.test.mjs","tests/integration/dev-bridge.test.mjs"];
@@ -1379,10 +1372,12 @@ const bridgeExactSyntax = ['src/dev/dev-bridge.js','src/dev/exact-candidate-snap
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const labDraftExact=changed.some(p=>labMissionDraftExactPaths.includes(p));
+ if(!manual&&labDraftExact&&changed.every(p=>labMissionDraftExactPaths.includes(p)))return {families:['exact-max3-lab-mission-draft'],tests:[labMissionDraftExactPaths[1]],zeroCostTests:[],syntax:[labMissionDraftExactPaths[0],labMissionDraftExactPaths[2]],routingTests:[],install:true,ignoreScripts:true,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const labInventoryExact=changed.some(p=>labWorkerInventoryExactPaths.includes(p));
+ if(!manual&&labInventoryExact&&changed.every(p=>labWorkerInventoryExactPaths.includes(p)))return {families:['exact-max3-lab-worker-inventory'],tests:[labWorkerInventoryExactPaths[1]],zeroCostTests:[],syntax:[labWorkerInventoryExactPaths[0]],routingTests:[],install:true,ignoreScripts:true,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const inventoryExact=changed.some(p=>max2InventoryExactPaths.includes(p));
  if(!manual&&inventoryExact&&changed.every(p=>max2InventoryExactPaths.includes(p)))return {families:['exact-max2-local-inventory'],tests:[max2InventoryExactPaths[1]],zeroCostTests:[],syntax:[max2InventoryExactPaths[0]],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
- const mandateExact=changed.some(p=>max2MandateExactPaths.includes(p));
- if(!manual&&mandateExact&&changed.every(p=>max2MandateExactPaths.includes(p)))return {families:['exact-max2-owner-mandate'],tests:[max2MandateExactPaths[1]],zeroCostTests:[],syntax:[max2MandateExactPaths[0]],routingTests:[],install:true,ignoreScripts:false,security:true,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const ownerReviewExact=changed.some(p=>ownerReviewExactPaths.includes(p));
  if(!manual&&ownerReviewExact&&changed.every(p=>ownerReviewExactPaths.includes(p)))return {families:['exact-companion-owner-review'],tests:[ownerReviewExactPaths[1]],zeroCostTests:[],syntax:[ownerReviewExactPaths[0]],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const bridgeExact=changed.some(p=>bridgeExactPaths.includes(p));
@@ -1440,7 +1435,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  // MAX2 laboratory contracts must run directly, not just as a side effect
  // of a later full regression. Use the exact checkout inventory.
- const max2Changed=changed.some(p=>/^src\/evolution\/max2-.*\.js$|^tests\/gen2\/max2-.*\.test\.mjs$/.test(p)||max2MandateExactPaths.includes(p)||max2InventoryExactPaths.includes(p));
+ const max2Changed=changed.some(p=>/^src\/evolution\/max2-.*\.js$|^tests\/gen2\/max2-.*\.test\.mjs$/.test(p)||max2InventoryExactPaths.includes(p));
  if(max2Changed||all) {
   const max2Tests=files.filter(p=>/^tests\/gen2\/max2-[^/]+\.test\.mjs$/.test(p));
   if(max2Changed&&!max2Tests.length)throw Error('missing MAX2 laboratory tests');
@@ -1448,8 +1443,9 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  if(bridgeExact){for(const file of bridgeExactTests)tests.add(file);for(const file of bridgeExactSyntax)syntax.add(file);install=security=true;}
  if(ownerReviewExact||(all&&ownerReviewExactPaths.every(p=>files.includes(p)))){syntax.add(ownerReviewExactPaths[0]);tests.add(ownerReviewExactPaths[1]);}
+ if(labDraftExact||(all&&labMissionDraftExactPaths.every(p=>files.includes(p)))){syntax.add(labMissionDraftExactPaths[0]);syntax.add(labMissionDraftExactPaths[2]);tests.add(labMissionDraftExactPaths[1]);install=true;}
+ if(labInventoryExact||(all&&labWorkerInventoryExactPaths.every(p=>files.includes(p)))){syntax.add(labWorkerInventoryExactPaths[0]);tests.add(labWorkerInventoryExactPaths[1]);install=true;}
  if(inventoryExact||(all&&max2InventoryExactPaths.every(p=>files.includes(p)))){syntax.add(max2InventoryExactPaths[0]);tests.add(max2InventoryExactPaths[1]);}
- if(mandateExact||(all&&max2MandateExactPaths.every(p=>files.includes(p)))){syntax.add(max2MandateExactPaths[0]);tests.add(max2MandateExactPaths[1]);install=security=true;}
  const historicalReleasePaths=['scripts/companion-historical-fence-release-policy.mjs','tests/companion-historical-fence-release-policy.test.mjs'];
  if(changed.some(p=>historicalReleasePaths.includes(p))||(all&&historicalReleasePaths.every(p=>files.includes(p)))){
   syntax.add(historicalReleasePaths[0]);tests.add(historicalReleasePaths[1]);
@@ -1493,7 +1489,7 @@ export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
- const linux=changed.some(p=>max2InventoryExactPaths.includes(p)||max2MandateExactPaths.includes(p)||bridgeExactPaths.includes(p)||ownerReviewExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const linux=changed.some(p=>labMissionDraftExactPaths.includes(p)||labWorkerInventoryExactPaths.includes(p)||max2InventoryExactPaths.includes(p)||bridgeExactPaths.includes(p)||ownerReviewExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));

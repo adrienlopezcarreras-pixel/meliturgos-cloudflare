@@ -11,14 +11,12 @@ import {
   WORK_NODE_STATUS,
   verifyWorkDag,
 } from '../src/work/work-dag.js';
-import { completeTeacherCouncil, teacherReply, TEST_CANDIDATE_BRANCH, TEST_CANDIDATE_SHA } from './helpers/teacher-review-fixtures.mjs';
-
-function council() { return completeTeacherCouncil(); }
+import { teacherReply, TEST_CANDIDATE_BRANCH, TEST_CANDIDATE_SHA } from './helpers/teacher-review-fixtures.mjs';
 
 function teacherRequest() {
   return createTeacherReviewRequest({
     goal: 'Prouver la reprise Work de MEL',
-    council: council(),
+    candidate: { branch: TEST_CANDIDATE_BRANCH, sha: TEST_CANDIDATE_SHA },
     inspection: { status: 'COMPLETE', evidence: [{ path: 'src/work/work-dag.js' }] },
     spec: { scope: 'bounded-test' },
   });
@@ -40,7 +38,7 @@ test('general Work DAG executes dependencies, .augmentio, waits for Teacher, the
     async fanOut(input) {
       augmentioCalls += 1;
       assert.equal(input.capability, 'GENERAL');
-      return { best: { text: 'bounded council result' }, candidates: [{ text: 'bounded council result' }] };
+      return { best: { text: 'bounded result' }, candidates: [{ text: 'bounded result' }] };
     },
   };
   const taskExecutor = async (node) => {
@@ -49,12 +47,12 @@ test('general Work DAG executes dependencies, .augmentio, waits for Teacher, the
   };
   const dag = createWorkDag({
     jobId: job.id,
-    goal: 'Council -> task -> Teacher -> continuation',
+    goal: 'Augmentio -> task -> Teacher -> continuation',
     candidateBranch: 'candidate/mel-clean-autonomy',
     candidateSha: TEST_CANDIDATE_SHA,
     nodes: [
-      { id: 'council', kind: 'AUGMENTIO', idempotent: true, payload: { input: 'state of play', capability: 'GENERAL', maxCandidates: 2 } },
-      { id: 'inspect', kind: 'TASK', depends_on: ['council'], idempotent: true },
+      { id: 'augmentio', kind: 'AUGMENTIO', idempotent: true, payload: { input: 'state of play', capability: 'GENERAL', maxCandidates: 2 } },
+      { id: 'inspect', kind: 'TASK', depends_on: ['augmentio'], idempotent: true },
       { id: 'teacher', kind: 'TEACHER', depends_on: ['inspect'], payload: { request } },
       { id: 'continue', kind: 'TASK', depends_on: ['teacher'], idempotent: true },
     ],
@@ -438,4 +436,30 @@ test('WORK D1 signs the full graph, including late steps and dependencies, while
   assert.deepEqual(actual.nodes.at(-1).payload, {});
   actual.nodes.at(-1).depends_on.pop();
   await assert.rejects(() => verifyWorkDag(actual), { code: 'WORK_DAG_INTEGRITY_MISMATCH' });
+});
+
+test('lost lease after real non-idempotent file effect blocks replay from a fresh SQLite store',async t=>{
+ const { D1WorkDagStore }=await import('../src/work/d1-work-dag-store.js');
+ const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+ const {mkdtemp,appendFile,readFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const root=await mkdtemp(join(tmpdir(),'mel-code-effect-'));
+ const db=sqliteD1({maintenanceFence:true});
+ t.after(async()=>{db.close();await rm(root,{recursive:true,force:true});});
+ const file=join(root,'effects.log'),id='code-effect-fixture';
+ const store=new D1WorkDagStore(db,id);
+ await store.createNew(createWorkDag({id,jobId:id,goal:'Do not repeat an ambiguous file append',nodes:[{id:'append',idempotent:false},{id:'later',depends_on:['append'],idempotent:true}]}));
+ let active=true;
+ const executor=async()=>{await appendFile(file,'EFFECT\n');active=false;return {ok:true};};
+ const first=new WorkDagRunner({store,executors:{TASK:executor}});
+ await assert.rejects(first.run(null,{assertActive:()=>{if(!active)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});}}),{code:'WORK_DAG_LEASE_LOST'});
+ assert.equal(await readFile(file,'utf8'),'EFFECT\n');
+ const restored=new D1WorkDagStore(db,id);
+ const resumed=await new WorkDagRunner({store:restored,executors:{TASK:executor}}).run();
+ assert.equal(resumed.status,WORK_DAG_STATUS.BLOCKED);
+ assert.equal(resumed.nodes[0].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
+ assert.equal(resumed.nodes[1].status,WORK_NODE_STATUS.PENDING);
+ assert.equal(await readFile(file,'utf8'),'EFFECT\n');
+ t.diagnostic('actual filesystem appends=1; resumed BLOCKED; downstream PENDING; fixture only');
 });

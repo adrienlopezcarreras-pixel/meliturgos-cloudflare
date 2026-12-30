@@ -169,7 +169,8 @@ async function readInterpretation(env, id, evidence) {
 export async function buildVerifiedWorkComputerContext(env, rawContext = {}, { now = Date.now() } = {}) {
   const input = rawContext && typeof rawContext === 'object' ? rawContext : {};
   const { computer: rawComputer, screen_capture: rawCapture, screen_interpretation: rawInterpretation, ...rest } = input;
-  const shareScreenText = input.share_screen_interpretation_with_council === true;
+  // Old clients may still send the retired Council opt-in. It is not consent
+  // for any replacement reviewer or provider and can never disclose the text.
   delete rest.share_screen_interpretation_with_council;
   const computerId = clean(rawCapture?.computer_id) || clean(rawComputer?.computer_id);
   const computer = await readComputerSnapshot(env, computerId, now);
@@ -180,18 +181,16 @@ export async function buildVerifiedWorkComputerContext(env, rawContext = {}, { n
   }
   const interpretationId = typeof rawInterpretation === 'string' ? rawInterpretation : rawInterpretation?.interpretation_id;
   const interpretation = interpretationId ? await readInterpretation(env, interpretationId, screenCapture) : null;
-  const councilInterpretation = interpretation?.verified
-    ? (shareScreenText
-      ? { ...interpretation, untrusted_screen_text: true, shared_with_council_by_owner: true }
-      : { interpretation_id: interpretation.interpretation_id, verified: true, model: interpretation.model,
-          image_sha256: interpretation.image_sha256, analysis_withheld_from_council: true })
+  const preflightInterpretation = interpretation?.verified
+    ? { interpretation_id: interpretation.interpretation_id, verified: true, model: interpretation.model,
+        image_sha256: interpretation.image_sha256, analysis_withheld_from_preflight: true }
     : interpretation;
-  const councilContext = { ...rest, computer, screen_capture: screenCapture, screen_interpretation: councilInterpretation };
+  const preflightContext = { ...rest, computer, screen_capture: screenCapture, screen_interpretation: preflightInterpretation };
   return {
-    councilContext,
+    preflightContext,
     record: {
       computer, screen_capture: screenCapture, screen_interpretation: interpretation,
-      screen_text_shared_with_council: Boolean(interpretation?.verified && shareScreenText),
+      screen_text_shared_with_council: false, // Historical response field; never positive after retirement.
       client_claims_discarded: Boolean(rawComputer || rawCapture),
     },
   };

@@ -45,6 +45,45 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         THEN json_extract(metadata, '$.engine_refresh_status') END AS engine_refresh_status
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_refresh_at') END AS engine_refresh_at
+      , CASE WHEN platform = 'windows' AND json_valid(metadata) THEN
+          CASE WHEN json_type(metadata, '$.engine_refresh_error') = 'text'
+            AND json_extract(metadata, '$.engine_refresh_status') IN ('FAILED','RESTART_FAILED')
+          THEN CASE
+            WHEN json_extract(metadata, '$.engine_refresh_status') = 'RESTART_FAILED'
+              AND json_extract(metadata, '$.engine_refresh_error') IN ('ENGINE_RESTART_UNCONFIRMED','MOTEUR_NON_DEMARRE')
+              THEN 'restart_unconfirmed'
+            -- The native VIA downloader emits these exact machine codes, not
+            -- exception type prefixes. Classify them without exposing the code,
+            -- its numeric status, or any raw exception text.
+            WHEN json_extract(metadata, '$.engine_refresh_status') = 'FAILED'
+              AND json_extract(metadata, '$.engine_refresh_error') = 'ENGINE_DOWNLOAD_HTTP_404'
+              THEN 'distribution_unavailable'
+            WHEN json_extract(metadata, '$.engine_refresh_status') = 'FAILED'
+              AND (json_extract(metadata, '$.engine_refresh_error') = 'ENGINE_DOWNLOAD_TRANSPORT_FAILED'
+                OR json_extract(metadata, '$.engine_refresh_error') GLOB 'ENGINE_DOWNLOAD_HTTP_[1-5][0-9][0-9]')
+              THEN 'network_or_http'
+            ELSE CASE
+              CASE json_extract(metadata, '$.engine_refresh_status')
+                WHEN 'FAILED' THEN substr(json_extract(metadata, '$.engine_refresh_error'),1,
+                  instr(json_extract(metadata, '$.engine_refresh_error'), ': ') - 1)
+                WHEN 'RESTART_FAILED' THEN json_extract(metadata, '$.engine_refresh_error')
+              END
+              WHEN 'WebException' THEN 'network_or_http'
+              WHEN 'HttpRequestException' THEN 'network_or_http'
+              WHEN 'SocketException' THEN 'network_or_http'
+              WHEN 'UnauthorizedAccessException' THEN 'access_denied'
+              WHEN 'IOException' THEN 'storage_or_io'
+              WHEN 'FileNotFoundException' THEN 'path_unavailable'
+              WHEN 'DirectoryNotFoundException' THEN 'path_unavailable'
+              WHEN 'CryptographicException' THEN 'cryptographic_failure'
+              WHEN 'SecurityException' THEN 'security_denied'
+              WHEN 'TimeoutException' THEN 'timeout'
+              WHEN 'Win32Exception' THEN 'native_operation'
+              WHEN 'InvalidOperationException' THEN 'operation_failure'
+              ELSE 'unclassified'
+            END
+          END END
+        END AS engine_refresh_error_category
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN CASE json_type(metadata, '$.remote_access_enabled') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END END AS remote_access_flag
       , CASE WHEN platform = 'windows' AND json_valid(allowed_apps)
@@ -143,7 +182,14 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         ? { engine_refresh_status: row.engine_refresh_status,
           ...(Number.isSafeInteger(row.engine_refresh_at) && row.engine_refresh_at > 0 &&
             row.engine_refresh_at <= supervisorSeen && row.engine_refresh_at <= now
-            ? { engine_refresh_at: row.engine_refresh_at } : {}) } : {}),
+            ? { engine_refresh_at: row.engine_refresh_at,
+              // Classification is produced by D1 without selecting exception
+              // text. Even an unexpected database result cannot leak a value.
+              ...(['FAILED','RESTART_FAILED'].includes(row.engine_refresh_status) &&
+                ['network_or_http','access_denied','storage_or_io','path_unavailable',
+                  'cryptographic_failure','security_denied','timeout','native_operation',
+                  'operation_failure','restart_unconfirmed','distribution_unavailable','unclassified'].includes(row.engine_refresh_error_category)
+                ? { engine_refresh_error_category: row.engine_refresh_error_category } : {}) } : {}) } : {}),
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})
     };

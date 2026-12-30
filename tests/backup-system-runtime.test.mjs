@@ -138,6 +138,10 @@ function storageMocks() {
               return {success:true};
             },
             async all() {
+              if (sql === 'SELECT id, object_key, metadata_json FROM backup_objects WHERE id=?') {
+                const row = index.get(args[0]);
+                return { results: row ? [row] : [] };
+              }
               if (sql.includes('FROM backup_objects')) {
                 const limit=args[0];
                 return {results:[...index.values()].sort((a,b)=>b.created_at-a.created_at).slice(0,limit)};
@@ -160,7 +164,7 @@ function storageMocks() {
 test('GEN2-47 stores verified snapshots in R2 and indexes metadata in D1', async () => {
   const {db,bucket,index,objects}=storageMocks();
   const storage=createR2D1BackupStorage({db,bucket});
-  const snapshot={id:'system-20260916123000',schema:'MEL_VERIFIED_SNAPSHOT_V1',createdAt:'2026-09-16T12:30:00.000Z',integritySha256:'abc',sourceCount:3,verified:true};
+  const snapshot={id:'system-20260916123000',schema:'MEL_VERIFIED_SNAPSHOT_V1',createdAt:'2026-09-16T12:30:00.000Z',integritySha256:'a'.repeat(64),sourceCount:3,verified:true};
   await storage.put(snapshot);
   assert.equal(index.size,1);
   assert.equal(objects.size,1);

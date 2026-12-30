@@ -14,6 +14,7 @@ import {verifyWorkDag} from '../work/work-dag.js';
 import {readMax2LocalTeacherCommandClaimFence} from './max2-local-teacher-command-fence.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
 import {isMax2Profile, evaluateQueuedOptionalComputeClaim,isTransientPinnedLocalAiClaimDelay} from '../devices/companion-compute-admission.js';
+import {max2LegacyExecutionRetired} from './max2-retirement.js';
 
 import {MAX2_DEVICE_NOW_SQL as NOW_SQL,commandLeaseSql,pinnedDeviceQuery,readMax2PinnedDevice,runningHeartbeatValid,MAX2_RUNNING_BEAT_SQL} from './max2-running-heartbeat.js';
 const reject=(code='MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED')=>({ok:false,code,sql:'',bindings:[]});
@@ -39,14 +40,16 @@ async function runningSnapshot(db,deviceId){
 }
 
 export function isMax2PinnedCommand(plan){
- return Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
+ return plan?.origin_engine!=='MAX3'&&Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
   s.payload&&Object.hasOwn(s.payload,'model_digest'));
 }
 
 export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(),mode='claim'}={}){
+ if(plan?.origin_engine==='MAX3')return reject('MAX2_COMMAND_ENGINE_MISMATCH');
  if(!isMax2PinnedCommand(plan))return {ok:true,required:false,sql:'',bindings:[]};
  try{
   if(!['claim','running'].includes(mode))return reject();
+  if(mode==='claim'&&max2LegacyExecutionRetired(env))return reject('MAX2_RETIRED');
   const db=env?.DB;
   if(!db?.prepare||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
    return reject('MAX2_LOCAL_RUNTIME_DISABLED');

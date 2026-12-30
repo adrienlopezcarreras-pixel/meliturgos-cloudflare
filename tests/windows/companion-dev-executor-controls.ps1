@@ -12,6 +12,7 @@ if ($errors.Count -gt 0) { $details = ($errors | ForEach-Object { "$($_.Extent.S
 $root = Join-Path ([IO.Path]::GetTempPath()) ('mel executor ' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 $MelDir = $root; $ConfigPath = Join-Path $root 'computer.json'; $Server = 'https://example.invalid'
+$script:CompanionContext = [pscustomobject]@{ IsLaboratory = $false }
 $repo = Join-Path $root 'repository é with spaces'
 [void][IO.Directory]::CreateDirectory((Join-Path $repo 'scripts'))
 [void][IO.Directory]::CreateDirectory((Join-Path $repo '.git'))

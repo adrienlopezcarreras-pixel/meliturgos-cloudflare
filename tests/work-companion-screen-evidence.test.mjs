@@ -67,11 +67,27 @@ test('real Companion capture is verified and interpreted only after explicit own
    screen_capture:{computer_id:'pc-1',command_id,view_url:'https://evil.test/fake.png',status:'SUCCEEDED'},
    screen_interpretation:interpreted.interpretation_id
   });
-  assert.equal(ctx.councilContext.computer.source,'server');
-  assert.equal(ctx.councilContext.computer.active_window,'Bloc-notes');
-  assert.equal(ctx.councilContext.screen_capture.verified,true);
-  assert.equal('view_url' in ctx.councilContext.screen_capture,false);
-  assert.equal(ctx.councilContext.screen_interpretation.analysis_withheld_from_council,true);
+  assert.equal(ctx.preflightContext.computer.source,'server');
+  assert.equal(ctx.preflightContext.computer.active_window,'Bloc-notes');
+  assert.equal(ctx.preflightContext.screen_capture.verified,true);
+  assert.equal('view_url' in ctx.preflightContext.screen_capture,false);
+  assert.equal(ctx.preflightContext.screen_interpretation.analysis_withheld_from_preflight,true);
+  assert.equal('analysis' in ctx.preflightContext.screen_interpretation,false);
+  assert.equal(ctx.record.screen_interpretation.analysis,'Fenêtre Bloc-notes ouverte.');
+  // A stale client may opt in to a retired Council. No replacement consent:
+  // keep verified metadata, not the private analysis, in the preflight.
+  const legacy=await buildVerifiedWorkComputerContext(h.env,{
+    screen_capture:{computer_id:'pc-1',command_id},
+    screen_interpretation:interpreted.interpretation_id,
+    share_screen_interpretation_with_council:true
+  });
+  assert.equal(legacy.preflightContext.screen_interpretation.verified,true);
+  assert.equal(legacy.preflightContext.screen_interpretation.analysis_withheld_from_preflight,true);
+  assert.equal('share_screen_interpretation_with_council' in legacy.preflightContext,false);
+  assert.equal('analysis' in legacy.preflightContext.screen_interpretation,false);
+  assert.equal(legacy.record.screen_text_shared_with_council,false);
+  assert.equal(legacy.record.screen_interpretation.analysis,'Fenêtre Bloc-notes ouverte.');
+  assert.doesNotMatch(JSON.stringify(legacy.preflightContext),/Fenêtre Bloc-notes ouverte/);
  }finally{h.DB.close()}
 });
 test('forged, revoked, halted, expired or unconsented screen evidence fails closed',async()=>{
@@ -82,7 +98,7 @@ test('forged, revoked, halted, expired or unconsented screen evidence fails clos
   await h.DB.prepare('UPDATE computer_devices SET halted=1 WHERE id=?').bind('pc-1').run();
   await assert.rejects(verifyWorkScreenCapture(h.env,{computer_id:'pc-1',command_id}),e=>e.code==='WORK_SCREEN_OWNER_HALT');
   const result=await buildVerifiedWorkComputerContext(h.env,{screen_capture:{computer_id:'pc-1',command_id,view_url:'https://evil.test'}}); 
-  assert.equal(result.councilContext.screen_capture.verified,false);
+  assert.equal(result.preflightContext.screen_capture.verified,false);
  }finally{h.DB.close()}
 });
 

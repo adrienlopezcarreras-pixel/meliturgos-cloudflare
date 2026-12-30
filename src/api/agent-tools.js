@@ -11,7 +11,7 @@ import { isReadOnlyAdviceRequest } from '../evolution/semantic-intent.js';
 
 export const AGENT_TOOL_ALLOWLIST = Object.freeze([
   'self.state', 'autonomy.status', 'autonomy.tick', 'autonomy.activity',
-  'capability.audit', 'evolution.enqueue', 'model.council',
+  'capability.audit', 'evolution.enqueue',
   'code.read', 'code.search', 'web.research', 'web.images.search', 'web.media.search',
   'computer.status', 'computer.quick',
   // Lectures seulement. Les mutations restent derrière le chemin déterministe

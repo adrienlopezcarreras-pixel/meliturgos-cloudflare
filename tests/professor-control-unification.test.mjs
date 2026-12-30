@@ -12,7 +12,9 @@ test('Professor exposes one canonical manual cycle control', async () => {
   ]);
   assert.match(controls, /id="melFullCycle"/);
   assert.match(controls, /\/api\/gen2\/autonomy\/tick/);
-  assert.match(controls, /MAX 100%[\s\S]*melFullCycle[\s\S]*STOP[\s\S]*Activité/);
+  assert.match(controls, /maximum\?'MAX':'NORMAL SUPERVISÉ'/);
+  assert.doesNotMatch(controls,/melFullMax|\/api\/gen2\/autonomy\/max/);
+  assert.match(controls, /melFullCycle[\s\S]*melFullStop[\s\S]*melFullActivity/);
   const page = await read('src/pages/full-interface-v2.js');
   assert.doesNotMatch(page, /id="melStartCycleTop"/);
   assert.doesNotMatch(page, /id="autonomyTick"/);
@@ -46,10 +48,11 @@ test('Professor visible controls are wired to real route implementations', async
   for (const id of ['refreshSkills','multiRun','workCreate','workRefresh','memoryRefresh','chatgptImport','codeSelfCheck','diagCaps','diagRoadmap','diagAug']) {
     assert.match(page, new RegExp("(?:qs\\('#"+id+"'\\)|getElementById\\('"+id+"'\\))\\.onclick"));
   }
-  for (const id of ['melFullMax','melFullCycle','melFullStop','melFullActivity','melFullActivityClose','melFullActivityRefresh']) {
+  for (const id of ['melFullCycle','melFullStop','melFullActivity','melFullActivityClose','melFullActivityRefresh']) {
     assert.match(controls, new RegExp("getElementById\\('"+id+"'\\)\\.onclick"));
   }
-  for (const route of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/max','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) assert.ok(autonomy.includes(route), route);
+  assert.doesNotMatch(controls,/melFullMax|\/api\/gen2\/autonomy\/max/);
+  for (const route of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) assert.ok(autonomy.includes(route), route);
   for (const route of ['/api/professor/dev/status','/api/professor/dev/jobs']) assert.ok(dev.includes(route), route);
   for (const route of ['/api/work/health','/api/work/jobs','/api/memory/status','/api/gen2/import/chatgpt-archive']) assert.ok(index.includes(route), route);
 });

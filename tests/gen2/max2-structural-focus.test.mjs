@@ -90,9 +90,9 @@ test('missions sharing a suite prefer their own regression over incidental vocab
  assert.match(query.content,/await reader\.search\(/);
  assert.match(query.content,/result\.symbol_query/);
  assert.match(search.content,/sourceRelevance\(/);
- const [recommendation,linked]=await actualFocus('MEL-COUNCIL-OPS-02');
- assert.match(linked.content,/councilRecommendationRequest\(/);
- assert.match(recommendation.content,/recommendation|parent_id/);
+ // Retired Council objectives must not be selectable again by the focus planner.
+ assert.equal(currentRoadmap().some(item=>item.id==='MEL-COUNCIL-OPS-02'),false);
+ assert.equal(Object.hasOwn(ROADMAP_CODE_CONTRACTS,'MEL-COUNCIL-OPS-02'),false);
 });
 
 test('a specific presentation goal still links the named helper and its own regression',async()=>{

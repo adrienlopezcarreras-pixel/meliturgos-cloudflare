@@ -42,7 +42,7 @@ test('readiness report covers complete Gen2 runtime and explicit zero-cost model
   assert.ok(report.models.unknown_or_nonzero_cost.includes('ninjachat-default'));
   assert.equal(report.invariants.unknown_cost_is_not_free, true);
   assert.equal(report.invariants.catalog_zero_cost_is_not_runtime_authorization, true);
-  assert.equal(report.invariants.ai_council_before_development, true);
+  assert.equal(Object.hasOwn(report.invariants, 'ai_council_before_development'), false);
   assert.equal(report.invariants.owner_shutdown_wins, true);
   assert.equal(report.invariants.production_activation_requires_human_approval, true);
   assert.equal(report.bindings.github_branch, 'candidate/mel-clean-autonomy');

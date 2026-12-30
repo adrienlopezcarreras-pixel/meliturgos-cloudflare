@@ -48,7 +48,7 @@ test('module proposal raises risk for mutating or sensitive goals without granti
   assert.equal(result.activation_allowed, false);
 });
 
-test('real capability gap enters the existing Module Lab at need only after Council gate', async () => {
+test('real capability gap enters only the non-generative need stage, without inherited Council authority', async () => {
   const calls = [];
   const moduleLab = createModuleLab({
     async need(input, context) {
@@ -69,8 +69,8 @@ test('real capability gap enters the existing Module Lab at need only after Coun
   assert.equal(result.module_lab_entered, true);
   assert.equal(result.module_lab_stage, 'need');
   assert.equal(result.module_lab_need.status, 'NEED_CAPTURED');
-  assert.equal(result.council_gate.authorized, true);
-  assert.equal(result.council_gate.responses, 2);
+  assert.deepEqual(result.development_gate,{authorized:false,code:'INDEPENDENT_DEVELOPMENT_AUTHORIZATION_REQUIRED'});
+  assert.equal(result.council_gate,undefined);
   assert.equal(result.code_generation_allowed, false);
   assert.equal(result.activation_allowed, false);
   assert.equal(result.teacher_required, true);
@@ -80,7 +80,7 @@ test('real capability gap enters the existing Module Lab at need only after Coun
   assert.equal(calls[0].input.activation_allowed, false);
 });
 
-test('gap to Module Lab bridge fails closed without completed Council', async () => {
+test('gap to Module Lab bridge rejects invalid need receipts even without Council', async () => {
   let calls = 0;
   const moduleLab = createModuleLab({ need: async () => { calls += 1; return { status: 'UNEXPECTED' }; } });
   await assert.rejects(
@@ -90,12 +90,12 @@ test('gap to Module Lab bridge fails closed without completed Council', async ()
       councilReport: null,
       moduleLab,
     }),
-    error => error?.code === 'AI_STATE_OF_PLAY_REQUIRED_BEFORE_DEVELOPMENT',
+    error => error?.code === 'MODULE_LAB_NEED_EVIDENCE_INVALID',
   );
-  assert.equal(calls, 0);
+  assert.equal(calls, 1);
 });
 
-test('existing healthy capability never enters Module Lab and needs no Council', async () => {
+test('existing healthy capability never enters Module Lab', async () => {
   let calls = 0;
   const moduleLab = createModuleLab({ need: async () => { calls += 1; return { status: 'UNEXPECTED' }; } });
   const result = await enterModuleLabForGap({
@@ -147,4 +147,13 @@ test('Gen2 runtime exposes evolution.plugin.propose without duplicating module p
   const ids = runtime.bus.list().map(row => row.id);
   assert.equal(ids.filter(id => id === 'evolution.module.propose').length, 1);
   assert.equal(ids.filter(id => id === 'evolution.plugin.propose').length, 1);
+});
+
+
+test('a legacy approved report or unsafe need result never authorizes generation',async()=>{
+ const goal='nouveau format de spectrométrie stellaire';
+ for (const unsafe of [{authorized:true},{activation_allowed:true},{code_generation_allowed:true},{proposal_only:false},{manifest_id:'different-module'}]){
+  const moduleLab={need:async input=>({status:'NEED_READY',manifest_id:input.manifest.id,...unsafe}),generate:()=>assert.fail('generation forbidden')};
+  await assert.rejects(enterModuleLabForGap({goal,capabilities:[],councilReport,moduleLab}),{code:'MODULE_LAB_NEED_EVIDENCE_INVALID'});
+ }
 });

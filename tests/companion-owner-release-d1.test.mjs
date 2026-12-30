@@ -63,7 +63,6 @@ test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliat
   const mf=new Miniflare({
     workers:[{
       config:{
-        type:'worker',
         name:'owner-release-d1-test',
         compatibilityDate:'2026-09-04',
         manifest:{

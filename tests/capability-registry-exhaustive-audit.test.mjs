@@ -96,9 +96,9 @@ test('isolated diagnostics run through actual handlers without invoking live ser
   const audit = await auditRuntimeCapabilities(runtime, {
     deep: true, context: context(), recordIds: ids,
   });
-  assert.equal(ids.length, 28);
+  assert.equal(ids.length, 27);
   for (const id of [
-    'evolution.proof-loop.verify', 'identity.portability.verify',
+    'teacher.escalation.verify', 'evolution.proof-loop.verify', 'identity.portability.verify',
     'continuity.life-contingency.verify', 'audit.development.verify',
     'audit.domain-findings.verify', 'audit.architecture-report.verify',
     'audit.core-clock.verify', 'audit.new-model.verify', 'audit.outcome-loop.verify',

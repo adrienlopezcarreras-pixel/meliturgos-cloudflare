@@ -167,7 +167,7 @@ test('Professor Code and Conversation use distinct existing model primaries whil
   assert.notEqual(conversation.model, code.model, 'Code model must differ from Conversation model');
   const { standardRegistry } = await import('../src/models/ModelRegistry.js');
   assert.ok(standardRegistry.getByCapabilities(conversation.task).some(row => row.id === conversation.model));
-  assert.equal(code.model,'qwen2.5-coder:7b');
+  assert.equal(code.model,'mimo-v2.6:9b-q4_K_M');
   // Other callers of the registry can still request CODE independently of chat.
   const registryCode={task:'CODE',model:standardRegistry.getByCapabilities('CODE')[0].id};
   const observed = [];

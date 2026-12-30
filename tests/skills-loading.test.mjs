@@ -30,7 +30,7 @@ async function client() {
     }
   });
   vm.runInContext([
-    section('function capabilityHealthGood(', 'async function loadCapabilitySummary('),
+    section('function capabilityHealthGood(', 'async function loadRoadmapData('),
     section('function finiteMetric(', 'function setMetric('),
     section('async function loadActiveSkillRegistry(', "qs('#refreshSkills').onclick")
   ].join('\n'),ctx);

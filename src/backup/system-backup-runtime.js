@@ -171,50 +171,90 @@ export function createR2D1BackupStorage({ db, bucket, encryptionCodec = null, re
       const objectKey = `${SYSTEM_BACKUP_PREFIX}${id}${encrypted ? '.enc' : ''}.json`;
       const storedValue = encrypted ? await encryptionCodec.seal(snapshot) : snapshot;
       const payload = JSON.stringify(storedValue);
-      await bucket.put(objectKey, payload, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
-      try {
-        await db.prepare('INSERT INTO backup_objects(id, object_key, metadata_json, created_at) VALUES(?,?,?,?)')
-          .bind(id, objectKey, JSON.stringify({
-            schema: snapshot.schema,
-            createdAt: snapshot.createdAt,
-            integritySha256: snapshot.integritySha256,
-            sourceCount: snapshot.sourceCount,
-            verified: cryptographicVerification?.ok === true || snapshot.verified === true,
-            encrypted,
-            encryptionSchema: encrypted ? encryptionCodec.schema : null,
-            encryptionAlgorithm: encrypted ? encryptionCodec.algorithm : null,
-            encryptionKeyId: encrypted ? encryptionCodec.key_id : null,
-            restoreVerified: restoreProof?.ok === true,
-            restoreCode: restoreProof?.code || null,
-            restoreIntegritySha256: restoreProof?.ok === true ? snapshot.integritySha256 : null,
-            restoreDeployedGitSha: restoreProof?.ok === true ? (restoreProof?.runtime?.deployedGitSha || null) : null,
-            restoreTableCount: restoreProof?.ok === true ? Number(restoreProof?.database?.tableCount || 0) : null,
-            restoreRowCount: restoreProof?.ok === true ? Number(restoreProof?.database?.rowCount || 0) : null,
-            restoreR2ObjectCount: restoreProof?.ok === true ? Number(restoreProof?.r2?.objectCount || 0) : null,
-          }), Date.parse(snapshot.createdAt) || Date.now())
-          .run();
-      } catch (error) {
-        await bucket.delete(objectKey);
-        throw error;
-      }
+      // The D1 precheck is not a lock. Two writers may see the same absent ID.
+      // Let R2 atomically reserve the key; never replace any existing ciphertext,
+      // including an orphan left by an interrupted index write.
+      const written = await bucket.put(objectKey, payload, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        httpMetadata: { contentType: 'application/json; charset=utf-8' },
+      });
+      requireValue(written !== null, 'BACKUP_ID_EXISTS', 409);
+
+      // D1 may commit before its acknowledgement is lost. Deleting the object
+      // on failure would then destroy a committed backup. Leave the immutable
+      // object for explicit reconciliation instead of guessing or retrying.
+      const indexed = await db.prepare('INSERT INTO backup_objects(id, object_key, metadata_json, created_at) VALUES(?,?,?,?)')
+        .bind(id, objectKey, JSON.stringify({
+          schema: snapshot.schema,
+          createdAt: snapshot.createdAt,
+          integritySha256: snapshot.integritySha256,
+          sourceCount: snapshot.sourceCount,
+          verified: cryptographicVerification?.ok === true || snapshot.verified === true,
+          encrypted,
+          encryptionSchema: encrypted ? encryptionCodec.schema : null,
+          encryptionAlgorithm: encrypted ? encryptionCodec.algorithm : null,
+          encryptionKeyId: encrypted ? encryptionCodec.key_id : null,
+          restoreVerified: restoreProof?.ok === true,
+          restoreCode: restoreProof?.code || null,
+          restoreIntegritySha256: restoreProof?.ok === true ? snapshot.integritySha256 : null,
+          restoreDeployedGitSha: restoreProof?.ok === true ? (restoreProof?.runtime?.deployedGitSha || null) : null,
+          restoreTableCount: restoreProof?.ok === true ? Number(restoreProof?.database?.tableCount || 0) : null,
+          restoreRowCount: restoreProof?.ok === true ? Number(restoreProof?.database?.rowCount || 0) : null,
+          restoreR2ObjectCount: restoreProof?.ok === true ? Number(restoreProof?.r2?.objectCount || 0) : null,
+        }), Date.parse(snapshot.createdAt) || Date.now())
+        .run();
+      requireValue(indexed?.success !== false, 'BACKUP_INDEX_WRITE_UNCONFIRMED', 503);
     },
 
     async get(id) {
-      const row = await db.prepare('SELECT object_key FROM backup_objects WHERE id=?').bind(String(id || '')).first();
+      const requestedId = String(id || '');
+      const readIndex = async () => rows(await db.prepare('SELECT id, object_key, metadata_json FROM backup_objects WHERE id=?').bind(requestedId).all());
+      const indexedRows = await readIndex();
+      if (indexedRows.length === 0) return null;
+      requireValue(indexedRows.length === 1 && indexedRows[0]?.id === requestedId,
+        'BACKUP_STORAGE_OBJECT_KEY_MISMATCH', 409);
+      const row = indexedRows[0];
       if (!row?.object_key) return null;
-      if (readOnly === true && !String(row.object_key).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
-      const object = await bucket.get(row.object_key);
+      const objectKey = row.object_key;
+      const metadataRaw = row.metadata_json;
+      if (readOnly === true && !String(objectKey).startsWith(SYSTEM_BACKUP_PREFIX)) return null;
+      // The index cannot redirect a recovery request to another authentic object.
+      requireValue(/^[A-Za-z0-9._-]{1,160}$/.test(requestedId) &&
+        [`${SYSTEM_BACKUP_PREFIX}${requestedId}.json`, `${SYSTEM_BACKUP_PREFIX}${requestedId}.enc.json`].includes(objectKey),
+        'BACKUP_STORAGE_OBJECT_KEY_MISMATCH', 409);
+      // A valid envelope with the same ID is not necessarily the indexed
+      // snapshot. Bind the decrypted (or legacy) payload to its D1 digest.
+      const expectedIntegrity = parseMetadata(metadataRaw)?.integritySha256;
+      requireValue(typeof expectedIntegrity === 'string' && /^[a-f0-9]{64}$/.test(expectedIntegrity),
+        'BACKUP_STORAGE_INTEGRITY_MISMATCH', 409);
+      const requireIntegrity = snapshot => requireValue(snapshot?.integritySha256 === expectedIntegrity,
+        'BACKUP_STORAGE_INTEGRITY_MISMATCH', 409);
+      // Reject a revoked or rebound index observed across the asynchronous read.
+      const requireCurrentIndex = async () => {
+        const current = await readIndex();
+        requireValue(current.length === 1 && current[0]?.id === requestedId &&
+          current[0].object_key === objectKey && current[0].metadata_json === metadataRaw,
+        'BACKUP_STORAGE_INDEX_CHANGED', 409);
+      };
+      const object = await bucket.get(objectKey);
       if (!object) return null;
       let parsed;
       try { parsed = JSON.parse(await object.text()); }
       catch { return null; }
       if (parsed?.schema === ENCRYPTED_BACKUP_SCHEMA) {
         requireValue(encryptionCodec?.open, 'BACKUP_ENCRYPTION_CODEC_REQUIRED', 503);
-        return encryptionCodec.open(parsed);
+        const snapshot = await encryptionCodec.open(parsed);
+        requireValue(snapshot?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
+        requireIntegrity(snapshot);
+        await requireCurrentIndex();
+        return snapshot;
       }
-      if (encryptionCodec || String(row.object_key).endsWith('.enc.json')) {
+      if (encryptionCodec || String(objectKey).endsWith('.enc.json')) {
         throw Object.assign(new Error('BACKUP_ENCRYPTION_EXPECTED'), { code: 'BACKUP_ENCRYPTION_EXPECTED', status: 409 });
       }
+      requireValue(parsed?.id === requestedId, 'BACKUP_STORAGE_SNAPSHOT_ID_MISMATCH', 409);
+      requireIntegrity(parsed);
+      await requireCurrentIndex();
       return parsed;
     },
 
@@ -579,7 +619,7 @@ export function riskyChangeBackupGate({ binding = null, restoreProof = null, sha
   if (!Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
   if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');
   if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');
-  const tables = Object.values(restoreProof.tables || {});
+  const tables = ['evolution_ledger','conversations','dev_jobs'].every(name => Object.hasOwn(restoreProof.tables || {}, name)) ? Object.values(restoreProof.tables).map(row => (Number.isSafeInteger(row?.before) && row.before >= 0 && row.before === row.after) ? row : {}) : [];
   if (restoreProof.identical !== true || !tables.length || tables.some(row => row.same !== true || row.fingerprint_match !== true)) return block('RESTORE_COMPARISON_DIVERGENT');
   return { ok: true, promotion_allowed: true, code: null, snapshot_id: binding.snapshot_id };
 }

@@ -43,6 +43,8 @@ jobs:
           tests/dev-job-cancelled-not-revived.test.mjs tests/full-candidate-ci-lookup.test.mjs
           tests/autonomy-runtime.test.mjs tests/autonomy-verification-wait.test.mjs
           tests/autonomy-completion-gates.test.mjs tests/autonomy-completion-mentor-learning.test.mjs
+      - name: Verify exact UI coverage and reviewed MAX3 launch
+        run: node --test tests/ui-release-coverage.test.mjs tests/max3-browser-launch-binding.test.mjs
       - name: Verify audited controls and roadmap compatibility
         run: node --test tests/ui-audit-controls.test.mjs tests/chat-roadmap-audit.test.mjs tests/roadmap-consolidation.test.mjs tests/roadmap-truth.test.mjs
       - name: Verify fail-closed Chromium startup diagnostics

@@ -18,6 +18,49 @@ on:
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'tests/windows/companion-execution-cycle-retry.ps1'
       - 'windows-companion/ViaLocalExecutionFence.cs'
+      - 'windows-companion/MEL-Companion.cs'
+      - 'tests/windows/companion-execution-context.cs'
+      - 'tests/windows/companion-native-storage-accounts.ps1'
+      - 'tests/windows/companion-native-admission-worker.mjs'
+      - 'tests/windows/companion-context-smoke.ps1'
+      - 'tests/windows/companion-lab-transport-smoke.ps1'
+      - 'tests/windows/companion-lab-transport-redirect.mjs'
+      - 'scripts/max3-lab-pairing-client.ps1'
+      - 'scripts/max3-lab-credential-store.cs'
+      - 'tests/windows/companion-lab-cross-account.ps1'
+      - 'tests/windows/companion-lab-pairing-smoke.ps1'
+      - 'tests/windows/companion-lab-pairing-smoke.mjs'
+      - 'scripts/max3-lab-local-runtime.mjs'
+      - 'tests/max3-lab-local-runtime.test.mjs'
+      - 'tests/windows/companion-lab-persistent-listener-smoke.mjs'
+      - 'tests/windows/companion-lab-persistent-listener-smoke.ps1'
+      - 'src/max3/lab-pairing.js'
+      - 'src/max3/lab-command-auth.js'
+      - 'scripts/max3-lab-command-auth.ps1'
+      - 'tests/max3-lab-command-auth.test.mjs'
+      - 'tests/windows/companion-lab-command-auth-smoke.mjs'
+      - 'scripts/max3-lab-command-http.mjs'
+      - 'scripts/max3-lab-command-http.ps1'
+      - 'tests/windows/companion-lab-command-http-smoke.mjs'
+      - 'src/max3/lab-command-dispatch.js'
+      - 'scripts/max3-lab-command-server.mjs'
+      - 'scripts/max3-lab-command-database.mjs'
+      - 'scripts/max3-lab-owner-approval.mjs'
+      - 'scripts/max3-lab-command-enrollment.ps1'
+      - 'scripts/max3-lab-mission-provision.mjs'
+      - 'scripts/max3-lab-command-worker.mjs'
+      - 'scripts/max3-lab-start-worker.ps1'
+      - 'tests/max3-lab-command-worker.test.mjs'
+      - 'tests/max3-command-fixture.mjs'
+      - 'tests/windows/companion-command-enrollment-fixture.ps1'
+      - 'tests/windows/companion-admission-files.mjs'
+      - 'tests/companion-lab-fail-closed.test.mjs'
+      - 'tests/max3-lab-command-database.test.mjs'
+      - 'tests/max3-lab-command-dispatch.test.mjs'
+      - 'scripts/max3-native-supervisor-admission.mjs'
+      - 'tests/max3-native-supervisor-admission.test.mjs'
+      - 'src/max3/lab-device-identity.js'
+      - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
       - '.github/workflows/companion-local-execution-fence.yml'
@@ -51,6 +94,63 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
+      - name: Compile desktop and test execution contexts
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'CompanionExecutionContextSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
+          $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $consent = (Resolve-Path 'windows-companion\ViaLocalImmediateConsentStore.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-execution-context.cs').Path
+          & $csc /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /main:CompanionExecutionContextSmoke /out:$test $native $codec $journal $consent $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'COMPANION_EXECUTION_CONTEXT_CONTRACT_FAILED' }
+      - name: Qualify native storage inspector across two non-admin Windows accounts
+        shell: powershell
+        run: .\tests\windows\companion-native-storage-accounts.ps1 -FixtureExecutable (Join-Path $env:RUNNER_TEMP 'CompanionExecutionContextSmoke.exe')
+      - name: Test PowerShell execution contexts
+        shell: powershell
+        run: .\tests\windows\companion-context-smoke.ps1
+      - name: Test laboratory worker transport
+        shell: powershell
+        run: .\tests\windows\companion-lab-transport-smoke.ps1
+      - name: Test laboratory redirect isolation
+        shell: powershell
+        run: node .\tests\windows\companion-lab-transport-redirect.mjs powershell.exe
+      - name: Qualify laboratory command authentication and durable replay claim
+        shell: powershell
+        run: node --test tests/max3-lab-command-auth.test.mjs
+      - name: Verify laboratory command proofs on Windows PowerShell 5.1
+        shell: powershell
+        run: node .\tests\windows\companion-lab-command-auth-smoke.mjs powershell.exe
+      - name: Test authenticated laboratory HTTP exchange and PowerShell 5.1 client
+        shell: powershell
+        run: node .\tests\windows\companion-lab-command-http-smoke.mjs powershell.exe
+      - name: Qualify canonical MAX3 lab authority through the HTTP transport
+        shell: powershell
+        env:
+          MAX3_LAB_HTTP_AUTHORITY_FIXTURE: '1'
+        run: node --test tests/max3-lab-command-dispatch.test.mjs tests/max3-lab-command-database.test.mjs tests/max3-lab-command-worker.test.mjs tests/companion-lab-fail-closed.test.mjs
+      - name: Qualify fresh native admission challenge on Windows named pipe
+        shell: powershell
+        run: node --test tests/max3-native-supervisor-admission.test.mjs
+      - name: Test persistent isolated pairing listener and restart on Windows
+        shell: powershell
+        run: node --test tests/max3-lab-local-runtime.test.mjs
+      - name: Qualify native DPAPI client against persistent listener through restart
+        shell: powershell
+        run: node .\tests\windows\companion-lab-persistent-listener-smoke.mjs powershell.exe
+      - name: Test isolated pairing protocol and Windows DPAPI envelope
+        shell: powershell
+        env:
+          MAX3_LAB_REQUIRE_CROSS_ACCOUNT: '1'
+        run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe
+      - name: Test lost pairing receipt recovery without resubmitting confirmation
+        shell: powershell
+        run: node .\tests\windows\companion-lab-pairing-smoke.mjs powershell.exe recover
       - name: Select Windows runtime, fence and journal scope
         id: scope
         env:
@@ -151,3 +251,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }
+

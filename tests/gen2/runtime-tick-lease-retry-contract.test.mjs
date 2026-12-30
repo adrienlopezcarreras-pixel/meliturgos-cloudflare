@@ -179,7 +179,7 @@ test('GEN2-42 provider outage with no active job does not burn the remaining rec
       ['outage at cap', {}, {}, '20', 0, 'AUTONOMY_CHAIN_DEFERRED_PROVIDER_OUTAGE', false],
       ['real progress', {advanced:true}, {advanced:true}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
       ['other block', {}, {block_reason:'OTHER_TRANSIENT_BLOCK'}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
-      ...['MAX2_RUNTIME_DISABLED','MAX2_LOCAL_RUNTIME_DISABLED','MAX2_REPAIR_RUNTIME_DISABLED','MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_REPAIR_REAUTHORIZATION_REQUIRED','MAX2_CANDIDATE_HEAD_UNAVAILABLE'].flatMap(block => [
+      ...['MAX2_RETIRED','MAX2_RUNTIME_DISABLED','MAX2_LOCAL_RUNTIME_DISABLED','MAX2_REPAIR_RUNTIME_DISABLED','MAX2_LOCAL_PUBLICATION_DISABLED','MAX2_REPAIR_REAUTHORIZATION_REQUIRED','MAX2_CANDIDATE_HEAD_UNAVAILABLE'].flatMap(block => [
         [block+' MAX on', {}, {block_reason:block,waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_DEFERRED_MAX2_EXPLICIT_WAIT', false],
         [block+' MAX off', {max_autonomy:false}, {block_reason:block,waiting_external:true}, '19', 0, 'AUTONOMY_CHAIN_DEFERRED_MAX2_EXPLICIT_WAIT', false],
       ]),

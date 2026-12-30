@@ -138,7 +138,7 @@ export async function persistWeeklyDevelopmentAudit(db, report, { now = Date.now
     throw Object.assign(new Error('DEVELOPMENT_AUDIT_PERSIST_INPUT_REQUIRED'), { code: 'DEVELOPMENT_AUDIT_PERSIST_INPUT_REQUIRED' });
   }
   const at = Number(now);
-  if (!Number.isFinite(at)) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });
+  if (!Number.isSafeInteger(now) || now <= 0) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });
   // ISO-style UTC weeks begin Monday; 1970-01-05 was the first Monday.
   const mondayOffset = 4 * 24 * 60 * 60 * 1000;
   const weekStart = Math.floor((at - mondayOffset) / WEEK_MS) * WEEK_MS + mondayOffset;

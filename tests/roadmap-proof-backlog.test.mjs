@@ -31,3 +31,11 @@ test('unproven DONE_VERIFIED IDs match the reviewed proof baseline exactly', () 
   assert.deepEqual([...actual].sort(), [...expected].sort(),
     'Review the evidence and update the explicit baseline when proof coverage changes');
 });
+
+
+test('retired Council proof objectives remain visible as historical but are not scheduled for recertification',()=>{
+  const result=buildRoadmapProofBacklog();
+  assert.deepEqual(result.retired.map(item=>item.id).sort(),['GEN2-05','MEL-COUNCIL-01','MEL-COUNCIL-02']);
+  assert.ok(result.retired.every(item=>item.proof_status==='UNPROVEN'&&item.reason==='COUNCIL_RETIRED'));
+  assert.ok(result.retired.every(item=>!result.items.some(active=>active.id===item.id)));
+});

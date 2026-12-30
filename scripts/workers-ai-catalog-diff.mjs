@@ -32,7 +32,7 @@ function catalogCandidates(catalog, registered, requireZeroPrice) {
       excluded.add(name);
       continue;
     }
-    if (/^text generation$/i.test(row.task?.name)) candidates.add(name);
+    if (/^text generation$/i.test(row.task?.name)) candidates.add(name); else excluded.add(name);
   }
   // An unsafe duplicate vetoes the whole model, regardless of record order.
   return [...candidates].filter(name => !excluded.has(name)).sort();

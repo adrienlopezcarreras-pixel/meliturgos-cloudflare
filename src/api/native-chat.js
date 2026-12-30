@@ -1,3 +1,5 @@
+import { compactInferenceMessages } from './native-chat-context.js';
+export { compactInferenceMessages } from './native-chat-context.js';
 import {
   CHAT_CAPABILITIES,
   inferNativeComputerCapability,
@@ -14,6 +16,7 @@ import {
   standaloneCodeExercise,
   conversationCapabilities
 } from './native-chat-intents.js';
+
 export {
   inferChatGPTHistoryCapability,
   isPersonalProfileRecall,
@@ -71,6 +74,7 @@ import {codeDiagnosticIntent,diagnoseChatCodeAccess} from './chat-code-diagnosti
 import {observeReply,lessonForConversation} from '../diagnostics/core-learning.js';
 import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
 import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learning/chat-lora-binding.js';
+import { buildMimoChatFeedback, buildMimoCostReport, buildMimoGptAdviceFeedback, mimoFeedbackEnabled, persistMimoFeedback } from '../learning/mimo-feedback-loop.js';
 import { requireActiveQwen3Lora, runQwen3LoraInference, qwen3LoraReceipt } from '../learning/qwen3-lora-inference.js';
 import { localChatRequired, localChatError, localChatJson, professorCodeMode } from './chat-local-policy.js';
 import { collectChatMedia } from './chat-media.js';
@@ -104,7 +108,10 @@ import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference,
 import { isMelWorkReadinessQuestion, suppliedProgrammingExample } from './chat-routing-context.js';
 export { isMelWorkReadinessQuestion };
 import { explainCitedMax2Diagnostic, maintenanceDiagnostic } from '../evolution/max2-chat-diagnostic.js';
-import { isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
+import { createChatGPTConsultationService, shouldRequestChatGPTConsultation } from '../capabilities/chatgpt-consultation.js';
+import { stripRawHtmlFromReply } from './plain-text.js';
+import { isConversationOnlyTurn, ownerForbidsExecution, isObservationOnlyCapability, isExplicitChatGPTConsultRequest } from '../evolution/turn-intent.js';
+import { isEvolutionDevelopmentIntent, isMaxModeMention, max2ReadKind, directMelSupervisionRead, isMelOperationalIdentityQuestion, asksNextMission, incidentFollowup } from '../evolution/chat-intent.js';
 import { enqueueOwnerDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { formatVerifiedSelfStateResponse, formatVerifiedCapabilityAuditResponse, formatCommunicationAuditResponse, formatVerifiedAutonomyActivityResponse, formatVerifiedDevBridgeStatusResponse, formatVerifiedAutonomyRuntimeResponse, MAX_MODE_EXPLANATION } from './response-grounding.js';
 import {
@@ -131,7 +138,7 @@ import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
 import { CONNECTED_READ_PAGES } from '../chat/connected-read-summary.js';
 import { privateConnectedDataRequest } from './connected-data-intent.js';
 import { comparisonContext } from '../augmentio/request-signal.js';
-import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, COUNCIL_RECOVERY_MIN_REMAINING_MS, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
+import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
 import { buildPresentationInstruction, inferPresentationProfile } from '../presentation/presentation-skill.js';
 
@@ -159,16 +166,16 @@ export const MEL_REAL_CAPABILITIES = [
   'Tu exécutes toi-même tes outils (boucle d’outils native) : ne réponds jamais « je ne peux pas exécuter » ni en donnant des curl à lancer ; appuie-toi sur les TOOL_RESULT de cette requête.',
   'FICHIERS GOOGLE : drive.files.create, après accord explicite, enregistre texte, Markdown, CSV, JSON, HTML, PDF, SVG vectoriel libre, Google Doc, Google Sheet, Google Slides, Google Form ou Google Drawing. Sans TOOL_RESULT de cette requête, ce n’est pas prouvé.',
   'CONTACTS GOOGLE : contacts.list, contacts.search et contacts.read consultent uniquement le carnet d’adresses connecté via People API et le scope contacts.readonly. Sans jeton autorisé et TOOL_RESULT de cette requête, ne prétends pas avoir lu un contact.',
-  'OBJECTIF DE CHAT : objectif :, je veux, fais, crée, construis, prépare ou mets en place (mel devant accepté) ouvre une seule liste temporaire dans l’encart fixe du chat. On l’incrémente et on la suit. Elle n’exécute pas les étapes seule.',
+  'OBJECTIF DE CHAT : le suivi interne de la demande ne constitue pas une exécution. Décris uniquement les étapes et résultats prouvés, sans promettre un panneau fixe ni une action automatique.',
   'PC OUVERT : battement Companion Windows sous deux minutes : l’heure suivante lance l’audit complet et un audit de capacités déjà lancé finit sans plafond de chunk. PC fermé, cadence habituelle. Les veilles WORK, écosystème, longévité et infrastructure restent programmées.',
-  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable ; le Council exige plusieurs modèles ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
+  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable et les autorisations applicables ; une consultation manuelle multi-modèles est un avis et non une approbation ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
 ].join(' ');
 
 
 /**
  * "What can you do / which tools do you have / can you <verb>?" must be
  * answered from the runtime CAPABILITY_MANIFEST, not from the short static
- * summary of a plain chat turn, which omits media, Workspace and the Council.
+ * summary of a plain chat turn, which omits media and Workspace.
  */
 export function isSelfCapabilityQuestion(input) {
   const value = String(input || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -297,165 +304,6 @@ export function formatVerifiedMelWorkReadiness({ selfState, selfError, companion
   return lines.join('\n\n');
 }
 
-export function shouldEscalateNativeChatToCouncil({
-  userText = '',
-  responseText = '',
-  assessment = null,
-  toolResults = [],
-  developmentQueued = null,
-} = {}) {
-  if (developmentQueued) return false;
-  // Private connected-data requests stay on the dedicated connector path.
-  // Do not fan them out to Council models merely because a connector is absent
-  // or unavailable; the normal fail-closed response remains authoritative.
-  if (privateConnectedDataRequest(userText)) return false;
-  const issues = Array.isArray(assessment?.issues) ? assessment.issues : [];
-  if (issues.some(issue => issue?.code === 'EXCLUDED_SCOPE_ACTION')) return false;
-  // An empty reply or a copy of the question is a failed answer: retry it.
-  if (issues.some(issue => UNUSABLE_RESPONSE_CODES.includes(String(issue?.code || '')))) return true;
-  const failedTools = (Array.isArray(toolResults) ? toolResults : []).filter(row => row?.status === 'FAILED');
-  if (failedTools.length) return true;
-  // Response-quality issues alone are handled by the normal quality guard.
-  // Council is reserved for operational failure or explicit inability so
-  // protected/private requests do not fan out into unnecessary model calls.
-  if (responseAdmitsUncertainty(responseText)) return true;
-  return actionLikeRequest(userText) && !String(responseText || '').trim();
-}
-
-function councilRecoveryPrompt({ userText, responseText, assessment, toolResults, capabilityManifest }) {
-  const failed = (Array.isArray(toolResults) ? toolResults : [])
-    .filter(row => row?.status === 'FAILED')
-    .map(row => ({ capability:String(row.capability || ''), error:String(row.error || 'CAPABILITY_FAILED') }))
-    .slice(0, 8);
-  const issues = (Array.isArray(assessment?.issues) ? assessment.issues : [])
-    .map(row => ({ code:String(row?.code || ''), severity:String(row?.severity || '') }))
-    .slice(0, 12);
-  const available = (Array.isArray(capabilityManifest) ? capabilityManifest : [])
-    .filter(row => row?.enabled !== false && !['BLOCKED','BLOCKED_EXTERNAL','NOT_IMPLEMENTED','STUB'].includes(String(row?.status || '').toUpperCase()))
-    .map(row => ({ id:String(row.id || ''), status:String(row.status || ''), health:String(row.health || '') }))
-    .slice(0, 147);
-  return [
-    'MISSION DE RÉCUPÉRATION MEL.',
-    'La réponse ou le lancement de tâche courant n est pas suffisamment fiable.',
-    'Analyse la demande, les échecs réels et les capacités disponibles.',
-    'Explique à MEL comment répondre utilement ou comment poursuivre la tâche sans inventer une exécution.',
-    'Si une capacité existante peut réellement aider, cite son ID exact. Si aucune ne convient, dis qu un travail d évolution est nécessaire.',
-    'Ne transforme jamais une erreur transitoire en incapacité générale et ne prétends jamais qu une action a réussi sans preuve.',
-    'DEMANDE UTILISATEUR:',
-    String(userText || '').slice(0, 8000),
-    'RÉPONSE INITIALE:',
-    String(responseText || '').slice(0, 8000),
-    'PROBLÈMES QUALITÉ:',
-    JSON.stringify(issues),
-    'OUTILS EN ÉCHEC:',
-    JSON.stringify(failed),
-    'CAPACITÉS DISPONIBLES:',
-    JSON.stringify(available),
-  ].join('\n');
-}
-
-async function runCouncilRecovery({ runtime, env, userText, responseText, assessment, toolResults, capabilityManifest }) {
-  try {
-    const result = await runtime.bus.execute('model.council', {
-      request: { prompt: councilRecoveryPrompt({ userText, responseText, assessment, toolResults, capabilityManifest }) },
-      capability: 'REASONING',
-      maxCandidates: 4,
-      timeoutMs: 30_000,
-    }, nativeCapabilityContext(env));
-    const guidance = String(result?.synthesis?.text || '').trim();
-    if (!guidance) return { attempted:true, succeeded:false, code:'COUNCIL_RECOVERY_EMPTY' };
-    return {
-      attempted:true,
-      succeeded:true,
-      guidance,
-      status:String(result?.status || ''),
-      independent_response_count:Number(result?.independent_response_count || 0),
-      provider_failure_count:Number(result?.provider_failure_count || 0),
-    };
-  } catch (error) {
-    return {
-      attempted:true,
-      succeeded:false,
-      code:String(error?.code || error?.message || 'COUNCIL_RECOVERY_FAILED').slice(0, 180),
-    };
-  }
-}
-
-async function persistCouncilRecoveryXp(env, {
-  userText,
-  before,
-  after,
-  council,
-  initialAssessment,
-  recoveredAssessment,
-  toolResults,
-} = {}) {
-  if (!env?.DB || !council?.succeeded || recoveredAssessment?.ok !== true) return { saved:false, correction_saved:false, xp_gain:0 };
-  if (secretLike(userText) || secretLike(before) || secretLike(after)) return { saved:false, correction_saved:false, xp_gain:0, reason:'SECRET_LIKE_CONTENT' };
-  const issueCodes=(Array.isArray(initialAssessment?.issues)?initialAssessment.issues:[]).map(row=>String(row?.code||'')).filter(Boolean).slice(0,12);
-  const failedCapabilities=(Array.isArray(toolResults)?toolResults:[]).filter(row=>row?.status==='FAILED').map(row=>String(row?.capability||'')).filter(Boolean).slice(0,12);
-  const memory=new MentorMemoryRepository(env.DB);
-  let experienceSaved=false;
-  let correctionSaved=false;
-  try {
-    await memory.acquireExperience({
-      fingerprint:['COUNCIL_RECOVERY',...issueCodes,...failedCapabilities].join('|') || 'COUNCIL_RECOVERY|GENERAL',
-      goal:String(userText || '').slice(0,4000),
-      source_type:'COUNCIL_RECOVERY',
-      lesson:'Quand MEL ne sait pas répondre ou exécuter de façon fiable dans ce contexte, déclencher le Model Council, exploiter sa synthèse comme stratégie de récupération, puis ne conserver la reprise que si le contrôle qualité repasse au vert.',
-      evidence:{
-        council_status:council.status || null,
-        independent_response_count:council.independent_response_count || 0,
-        provider_failure_count:council.provider_failure_count || 0,
-        initial_issue_codes:issueCodes,
-        failed_capabilities:failedCapabilities,
-        recovered_quality_ok:true,
-      },
-      score:0.9,
-      tags:['council','recovery','runtime-xp','response-quality',failedCapabilities.length?'task-recovery':'answer-recovery'],
-    });
-    experienceSaved=true;
-  } catch {}
-  let xpCheckpoint=null;
-  try {
-    const engine=new LearningEngine({memory});
-    const correction=await engine.recordCorrection({
-      source:'council-recovery',
-      domain:failedCapabilities.length?'task-recovery':'response-recovery',
-      task:String(userText || '').slice(0,4000),
-      input:String(userText || '').slice(0,12000),
-      before:String(before || '').slice(0,12000) || '[EMPTY_RESPONSE]',
-      after:String(after || '').slice(0,12000),
-      rationale:'Le Model Council a fourni une stratégie de récupération; la réponse reconstruite a repassé le contrôle qualité runtime.',
-      tests:['model.council:SUCCEEDED','response-quality:PASS'],
-      tags:['council','recovery','runtime-xp'],
-      validated:true,
-      quality:0.9,
-    });
-    correctionSaved=true;
-    try {
-      const report=await engine.report();
-      xpCheckpoint=await recordLearningXpCheckpoint({
-        memory,
-        report,
-        reason:'Successful native-chat Council recovery validated by response-quality runtime.',
-        artifacts:[
-          'mentor:correction:'+String(correction?.id || 'council-recovery'),
-          'runtime:model.council:SUCCEEDED',
-          'runtime:response-quality:PASS',
-        ],
-        source_sha:String(env?.MEL_RELEASE_SHA || env?.SOURCE_SHA || '').trim() || null,
-      });
-    } catch {}
-  } catch {}
-  return {
-    saved:experienceSaved,
-    correction_saved:correctionSaved,
-    xp_gain:Number(xpCheckpoint?.xp_delta || 0),
-    xp_after:Number.isFinite(Number(xpCheckpoint?.xp_after)) ? Number(xpCheckpoint.xp_after) : null,
-    xp_awarded:xpCheckpoint?.awarded === true,
-  };
-}
 
 export function buildCompanionDisplay(toolResults = []) {
   const rows = Array.isArray(toolResults) ? toolResults : [];
@@ -634,47 +482,6 @@ export function inferenceGenerationOptions(settings = null) {
   return out;
 }
 
-
-function compactInferenceText(value, limit) {
-  const text = String(value || '');
-  if (text.length <= limit) return text;
-  const marker = '\n[CONTEXTE COMPACTÉ POUR REPRISE INFERENCE]\n';
-  const room = Math.max(0, limit - marker.length);
-  const head = Math.ceil(room * 0.55);
-  const tail = Math.max(0, room - head);
-  return `${text.slice(0, head)}${marker}${tail ? text.slice(-tail) : ''}`;
-}
-
-export function compactInferenceMessages(messages = [], {
-  systemChars = 24000,
-  historyChars = 12000,
-  maxHistoryMessages = 8,
-} = {}) {
-  const rows = Array.isArray(messages) ? messages : [];
-  const system = rows.find(row => String(row?.role || '') === 'system');
-  const nonSystem = rows.filter(row => String(row?.role || '') !== 'system');
-  const current = nonSystem.length ? nonSystem.at(-1) : null;
-  const history = current ? nonSystem.slice(0, -1) : nonSystem.slice();
-  const selected = history.slice(-Math.max(0, Math.min(12, Number(maxHistoryMessages) || 8)));
-  let remaining = Math.max(2000, Math.min(30000, Number(historyChars) || 12000));
-  const compactHistory = [];
-
-  for (let i = selected.length - 1; i >= 0; i -= 1) {
-    const row = selected[i];
-    const content = String(row?.content || '');
-    if (!remaining) break;
-    const bounded = compactInferenceText(content, Math.min(content.length || 0, remaining));
-    compactHistory.push({ role: String(row?.role || 'user'), content: bounded });
-    remaining = Math.max(0, remaining - bounded.length);
-  }
-  compactHistory.reverse();
-
-  return [
-    ...(system ? [{ role: 'system', content: compactInferenceText(system.content, Math.max(8000, Math.min(40000, Number(systemChars) || 24000))) }] : []),
-    ...compactHistory,
-    ...(current ? [{ role: String(current.role || 'user'), content: String(current.content || '') }] : []),
-  ];
-}
 
 async function activePromotedInferenceSettings(env) {
   if (!env?.DB) return null;
@@ -922,6 +729,18 @@ async function runNativeInferenceCore({ env, messages, text, signal, parallel = 
   return runQwen3LoraInference({env, active:qwenAdapter, messages, deadlineAt});
 }
 
+// Only a metadata receipt outlives the turn. D1 must not delay the stream's
+// done event, the local JSON adapter, or the normal chat response.
+function queueMimoFeedback(env, options, receipt) {
+  if (!receipt) return null;
+  const task = Promise.resolve().then(() => persistMimoFeedback(env, receipt)).catch(() => {});
+  try {
+    const ctx = typeof options?.waitUntil === 'function' ? options : options?.ctx;
+    ctx?.waitUntil?.(task);
+  } catch { /* Best effort if the execution context has already closed. */ }
+  return { status: 'MIMO_FEEDBACK_PENDING', recorded: false };
+}
+
 export async function handleNativeChat(request, env, options = {}) {
   // One budget for the whole request, shorter than the browser timeout.
   const chatDeadlineAt = createChatDeadline(env);
@@ -985,6 +804,16 @@ export async function handleNativeChat(request, env, options = {}) {
   // [ChatGPT-GPT6] One verified routing decision owns both model and role context.
   const professorRoute = resolveProfessorChatInferenceRoute(body?.intent_context);
   const professorCodeChat = professorRoute?.task === 'CODE';
+  // A retry must reach the same thread and the exact archive keys. The longer
+  // assistant row ID must fit ConversationService's 180-character limit.
+  if (professorCodeChat && (body.client_message_id !== undefined || body.message_id !== undefined)) {
+    const key = body.client_message_id ?? body.message_id;
+    if (typeof body.conversation_id !== 'string' || !body.conversation_id.trim() ||
+        typeof key !== 'string' || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(key) ||
+        (body.client_message_id !== undefined && body.message_id !== undefined && body.client_message_id !== body.message_id) ||
+        `assistant:${conversationId}:${key}`.length > 180)
+      return localFailure('LOCAL_CODE_TURN_IDENTITY_INVALID',400);
+  }
   const inputSource = ['voice-server-transcription','voice-browser-recognition'].includes(requestedInputSource)
     ? requestedInputSource
     : 'text';
@@ -1101,6 +930,30 @@ export async function handleNativeChat(request, env, options = {}) {
           response_grounding:{ mode:'archived-connected-read', source:'archive_messages', original_timestamp:archivedTurn.assistant.timestamp },
         }, { headers:{ 'cache-control':'no-store' } });
       }
+    }
+  }
+
+  // Recover a completed local Code stream from its durable, exact-mode archive.
+  // This is a historical answer, not a new inference or a fresh tool receipt.
+  const codeTurnIdentity = professorCodeChat && clientMessageId ? {conversationId, clientMessageId} : null;
+  if (codeTurnIdentity && !releaseSmoke && !body.capability?.id) {
+    if (!service) return localFailure('CHAT_REPLAY_LOOKUP_FAILED',503);
+    let prior;
+    try { prior = await service.getArchivedTurn(conversationId, clientMessageId, {includePartial:true}); }
+    catch { return localFailure('CHAT_REPLAY_LOOKUP_FAILED',503); }
+    if (prior?.user && prior.user.content !== text) return localFailure('CLIENT_MESSAGE_ID_CONFLICT',409);
+    if (prior?.assistant?.provenance === 'native-chat:stream') {
+      const meta = prior.assistant.metadata || {};
+      if (prior.user?.metadata?.mode !== 'code' || prior.user.metadata.client_message_id !== clientMessageId ||
+          meta.mode !== 'code' || meta.client_message_id !== clientMessageId ||
+          prior.assistant.model !== `pc:${LOCAL_PC_CODER_MODEL}`)
+        return localFailure('CLIENT_MESSAGE_ID_CONFLICT',409);
+      const outcome = melReplyOutcome(meta);
+      return Response.json({ok:outcome === 'RESULT', outcome, text:prior.assistant.content,
+        response:prior.assistant.content, conversation_id:conversationId, mode:'code',
+        provider:'local-pc', model:prior.assistant.model, response_mode:'archived-local-code',
+        replayed:true, archive_saved:true, response_truncated:meta.truncated === true,
+        ...(meta.stream_error ? {stream_error:meta.stream_error} : {})}, {headers:{'cache-control':'no-store'}});
     }
   }
 
@@ -1247,7 +1100,7 @@ export async function handleNativeChat(request, env, options = {}) {
       const lastSection = Array.isArray(outcome.sections) ? outcome.sections.at(-1) : null;
       const responseText = outcome?.status === 'TOOL_DEVELOPMENT_QUEUED'
         ? 'MEL — développement d’outil manquant enregistré : ' + outcome.development_job_id
-          + '. La demande est transmise au pipeline de développement supervisé (Council, inspection et tests avant activation). Aucun nouvel outil n’est encore disponible ni validé.'
+          + '. La demande est transmise au pipeline de développement supervisé (inspection et tests avant activation). Aucun nouvel outil n’est encore disponible ni validé.'
         : outcome.ok
         ? [
             'MEL — travail persistant ' + outcome.id,
@@ -1372,7 +1225,12 @@ export async function handleNativeChat(request, env, options = {}) {
   const melWorkReadiness = !releaseSmoke && isMelWorkReadinessQuestion(activeTaskText);
   const inferredExecutionCapability = releaseSmoke ? null : inferNativeExecutionCapability(activeTaskText, recent);
   const inferredSelfActivityCapability = releaseSmoke ? null : inferNativeSelfActivityCapability(activeTaskText);
-  const ordinaryInferredCapability = releaseSmoke
+  // A conversation that forbids execution (or is only social/opinion) never selects a tool.
+  const conversationOnlyTurn = !releaseSmoke && !body.capability?.id && !instructionPrompt && isConversationOnlyTurn(activeTaskText);
+  const executionForbidden = !releaseSmoke && !body.capability?.id && ownerForbidsExecution(activeTaskText);
+  const rawOrdinaryCapability = conversationOnlyTurn
+    ? null
+    : releaseSmoke
     ? inferNativeCodeCapability(text, [])
     : instructionPrompt
     ? (() => {
@@ -1394,22 +1252,10 @@ export async function handleNativeChat(request, env, options = {}) {
         || inferDirectCurrentWebCapability(activeTaskText, body.intent_context || {})
         || inferKnowledgeCapability(activeTaskText)))
       || inferNativeCodeCapability(activeTaskText, recent);
+  const ordinaryInferredCapability = executionForbidden && rawOrdinaryCapability?.id && !isObservationOnlyCapability(rawOrdinaryCapability.id)
+    ? null : rawOrdinaryCapability;
   const inferredCapability = negativeFeedbackRecovery
-    ? {
-        id: 'model.council',
-        input: {
-          request: {
-            kind: 'OWNER_NEGATIVE_FEEDBACK_RECOVERY',
-            original_request: negativeFeedbackRecovery.original_request,
-            failed_response: negativeFeedbackRecovery.failed_response,
-            owner_feedback: negativeFeedbackRecovery.feedback,
-            instruction: 'Analyse pourquoi la réponse ou l’action précédente a échoué. Propose une correction concrète et immédiatement exécutable par MEL, sans inventer de capacité ni contourner les garde-fous.',
-          },
-          capability: 'GENERAL',
-          maxCandidates: 4,
-        },
-        execution_intent: 'OWNER_NEGATIVE_FEEDBACK_COUNCIL',
-      }
+    ? inferSafeCouncilRecoveryRetry(negativeFeedbackRecovery, recent, body.intent_context || {})
     : ordinaryInferredCapability;
   // Direct chat is the default. The operational context is only assembled
   // when a request actually needs capabilities, a live status, or verification.
@@ -1581,7 +1427,8 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
-  if (!releaseSmoke && !approvalReplay && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
+  // A tool miss creates a job only when the owner actually ordered development.
+  if (!releaseSmoke && !approvalReplay && !conversationOnlyTurn && !executionForbidden && isEvolutionDevelopmentIntent(activeTaskText) && missingCapabilityShouldBeLearned(toolResults) && runtime?.bus) {
     try {
       const learned = await enqueueOwnerDevelopmentRequest({
         env,
@@ -1646,44 +1493,6 @@ export async function handleNativeChat(request, env, options = {}) {
     }, { headers:{'cache-control':'no-store'} });
   }
 
-  let councilRecoveryRetry = null;
-  if (!releaseSmoke && negativeFeedbackRecovery && String(capability?.id || '') === 'model.council') {
-    const councilEvidence = toolResults.find(row => row.capability === 'model.council') || null;
-    if (councilEvidence?.status === 'SUCCEEDED') {
-      const retryCapability = inferSafeCouncilRecoveryRetry(negativeFeedbackRecovery, recent, body.intent_context || {});
-      if (retryCapability?.id) {
-        councilRecoveryRetry = {
-          capability: retryCapability.id,
-          status: 'PENDING',
-        };
-        try {
-          const retryResult = await runtime.bus.execute(
-            String(retryCapability.id),
-            retryCapability.input || {},
-            nativeCapabilityContext(env, request, options),
-          );
-          toolResults.push({
-            capability: retryCapability.id,
-            status: 'SUCCEEDED',
-            result: summarizeToolResult(retryResult),
-            recovery_retry: true,
-          });
-          capabilitiesUsed.push(retryCapability.id);
-          councilRecoveryRetry.status = 'SUCCEEDED';
-        } catch (error) {
-          const code = error.code || error.message || 'CAPABILITY_FAILED';
-          toolResults.push({
-            capability: retryCapability.id,
-            status: 'FAILED',
-            error: code,
-            recovery_retry: true,
-          });
-          councilRecoveryRetry.status = 'FAILED';
-          councilRecoveryRetry.error = String(code);
-        }
-      }
-    }
-  }
 
   if (!releaseSmoke && currentFactVerification?.strict && toolResults.some(row => ['web.research','web.images.search'].includes(row.capability))) {
     const evidence = toolResults.find(row => ['web.research','web.images.search'].includes(row.capability)) || null;
@@ -2144,7 +1953,7 @@ export async function handleNativeChat(request, env, options = {}) {
     'STATUTS OPÉRATIONNELS : ne confonds jamais enregistré, lancé, en cours, testé, terminé, déployé en preview et déployé en production. Utilise le statut réellement prouvé par les outils et les données de cette requête.',
     'ACTIONS : lorsqu’un outil vient d’être exécuté, décris son résultat au passé ou au présent factuel. Ne dis pas « je vais vérifier » après avoir déjà vérifié, et ne dis pas « c’est fait » si la preuve ne montre qu’une mise en file ou un travail en cours.',
     negativeFeedbackRecovery
-      ? `RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF : Adrien vient de signaler que la réponse/action précédente ne convient pas. Le Model Council a été déclenché automatiquement. Demande originale: ${JSON.stringify(negativeFeedbackRecovery.original_request)}. Feedback: ${JSON.stringify(negativeFeedbackRecovery.feedback)}. Utilise le TOOL_RESULT model.council comme critique de récupération. Si un TOOL_RESULT marqué recovery_retry a aussi été exécuté, traite-le comme la nouvelle tentative réelle et donne son résultat factuel. Ne te contente pas de dire comment tu pourrais corriger: corrige effectivement la réponse maintenant. N’affirme jamais qu’une action sensible a été relancée si aucun outil courant ne le prouve.`
+      ? `RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF : Adrien vient de signaler que la réponse/action précédente ne convient pas. Demande originale: ${JSON.stringify(negativeFeedbackRecovery.original_request)}. Feedback: ${JSON.stringify(negativeFeedbackRecovery.feedback)}. Applique le retry sûr correspondant aux outils réellement disponibles et donne seulement le résultat prouvé.`
       : '',
     'RECHERCHE ET DOSSIERS : knowledge.research permet de rechercher le web public, recouper la diversité des sources, classer/taguer le résultat, créer un vrai fichier Markdown durable dans D1/R2 et enregistrer une référence en mémoire. knowledge.search retrouve ces dossiers ensuite; knowledge.file.read relit le contenu et vérifie son SHA-256 avant usage. Si un TOOL_RESULT knowledge.* SUCCEEDED existe, il t’est interdit d’affirmer que tu ne peux pas rechercher, créer un fichier, mémoriser, retrouver, vérifier ou réutiliser ces informations.',
     'HISTORIQUE COLLECTOR : chatgpt.history.search recherche explicitement dans les conversations importées par le Chat Collector/archives ChatGPT. Priorité épistémique : message historique écrit par Adrien > ancienne réponse assistant non corroborée. Utilise le titre, l’ID de conversation, la provenance et la complétude pour contextualiser; une conversation partielle n’est jamais exhaustive.',
@@ -2152,7 +1961,7 @@ export async function handleNativeChat(request, env, options = {}) {
       ? 'PROFIL PERSONNEL DEMANDÉ : construis une synthèse cohérente de la personne à partir de PERSONAL PROFILE HISTORY. N’affiche pas une simple liste brute de phrases historiques. Écarte les citations, questions, hypothèses, consignes techniques ponctuelles et formulations qui parlent d’un sujet sans décrire Adrien. Privilégie les faits personnels stables ou répétés : identité et lieu de vie, famille, parcours et activité, projets durables, préférences de travail, décisions importantes. Reformule et regroupe les éléments; ne recopie pas les titres de conversations sauf si Adrien demande les sources. En cas de contradiction, préfère l’élément utilisateur le plus récent et signale l’incertitude si elle compte. N’invente aucun détail. Si aucun fait suffisamment fiable n’est récupéré, dis-le explicitement.'
       : '',
     negativeFeedbackRecovery
-      ? 'INTENTION ACTIVE — RÉCUPÉRATION : le dernier message est un feedback d’échec sur la demande précédente, pas une nouvelle tâche autonome. La tâche active est la demande originale identifiée dans RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF; réponds à nouveau à cette demande en appliquant le Council et les résultats de retry courants.'
+      ? 'INTENTION ACTIVE — RÉCUPÉRATION : le dernier message est un feedback d’échec sur la demande précédente, pas une nouvelle tâche autonome. La tâche active est la demande originale identifiée dans RÉCUPÉRATION APRÈS FEEDBACK NÉGATIF; réponds à nouveau à cette demande en appliquant les résultats de retry réellement prouvés.'
       : 'INTENTION ACTIVE : le dernier message utilisateur est toujours la question ou la tâche à traiter maintenant. Les messages précédents servent seulement de contexte. Ne répète pas une réponse à une ancienne question, notamment sur l’accès au code source, sauf si le dernier message la redemande explicitement. Une nouvelle question est recevable même si elle change complètement de sujet : ne la refuse jamais pour le seul motif qu’elle serait « hors contexte » par rapport à la question précédente. En cas de référence elliptique (« et lui ? », « continue », « pourquoi ? »), utilise l’historique pertinent ; sinon réponds directement à la nouvelle question, sous réserve des règles de sécurité ordinaires.',
     'N’utilise un TOOL_RESULT que s’il répond directement au dernier message. Si un outil a été déclenché hors sujet, ignore son contenu dans la réponse au lieu de ramener la conversation vers une ancienne question.',
     'ARCHITECTURE MEL : tu es l’application MELITURGOS, une couche d’orchestration distincte du modèle de fondation qui produit le texte. Le flux principal est interface MEL (/ ou /professor) -> Worker/router -> /api/chat -> native-chat/context-builder -> mémoire et récupération -> bus de capabilities/outils -> ModelRouter et fournisseur(s) de modèle -> réponse et archivage. Le Learning Engine exploite les corrections et preuves persistées; les benchmarks évaluent les versions et la non-régression; un LoRA activé et persisté devient prioritaire dans l’inférence courante.',
@@ -2198,9 +2007,28 @@ export async function handleNativeChat(request, env, options = {}) {
         max_tokens: voiceGenerationTokenBudget(activeInferenceSettings),
       }
     : activeInferenceSettings;
+  // Both JSON and NDJSON use the same normalized turn key as the archive.
+  const captureMimoChat = (user, response, { quality, evidence = response, truncated, unavailable, cost } = {}) => {
+    if (!user?.id || user.conflict || releaseSmoke || approvalReplay || !mimoFeedbackEnabled(env)) return null;
+    try {
+      const assessment = quality ?? assessResponseQuality({
+        userText: activeTaskText, responseText: response, focus: conversationFocus,
+        codeAccess, developmentQueued, toolResults, recent,
+      });
+      return queueMimoFeedback(env, options, buildMimoChatFeedback({
+        conversationId, requestId: clientMessageId || user.id, input: text, response,
+        quality: truncated ? { ok: false, issues: [...assessment.issues, { code: 'RESPONSE_TRUNCATED' }] } : assessment,
+        failedTools: toolResults.filter(row => row?.status === 'FAILED'),
+        consultations: toolResults.filter(row => row?.capability === 'chatgpt.consult.request' && row?.status === 'SUCCEEDED').map(row => row.result),
+        uncertain: responseAdmitsUncertainty(evidence), inferenceUnavailable: Boolean(unavailable),
+        negativeFeedback: Boolean(negativeFeedbackRecovery), costRequiresOwner: Boolean(cost),
+        privateData: privateConnectedDataRequest(activeTaskText) || privateConnectedDataRequest(text),
+      }));
+    } catch { return { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', recorded: false }; }
+  };
   // Long answers stream to the browser as they are written instead of waiting
   // for one complete JSON reply (which made long answers hit the browser
-  // timeout). Only for plain conversation: tool results, voice, Council
+  // timeout). Only for plain conversation: tool results, voice, explicit comparison
   // fan-out, LoRA and release smoke keep the full pipeline below.
   // Professor Code uses the same NDJSON transport as Conversation, but its
   // model deltas are withheld until the completed response is evidence-checked.
@@ -2240,7 +2068,7 @@ export async function handleNativeChat(request, env, options = {}) {
         ? 'Mémoire enregistrée pour cette demande. Confirme ce fait sans annoncer d’autre action.' : '',
         cognitiveMemory?.localNote].filter(Boolean).join('\n'),
       localFallback: allowLocalBrain ? (msgs, deadlineAt) => runLocalPcModel({
-        env, interactive: true, localOnly, pinCoder:professorCodeChat, deadlineAt,
+        env, interactive: true, localOnly, pinCoder:professorCodeChat, turnIdentity:codeTurnIdentity, deadlineAt,
         messages: msgs,
         model: professorCodeChat ? LOCAL_PC_CODER_MODEL : chooseLocalModel([{ role: 'user', content: activeTaskText }]),
       }) : null,
@@ -2249,8 +2077,10 @@ export async function handleNativeChat(request, env, options = {}) {
       modelOrder: localOnly ? null : await rankedStreamModels(env).catch(() => null),
       archive: async (fullText, meta = {}) => {
         if (!service) return false;
-        await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } });
+        const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
+        if (user?.conflict) return false;
+        const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } });
+        if (assistant?.id) captureMimoChat(user, fullText, { truncated: meta.truncated === true, unavailable: meta.error });
         return true;
       },
     });
@@ -2266,7 +2096,7 @@ export async function handleNativeChat(request, env, options = {}) {
   } else if (codeExplanation) {
     const facts=formatVerifiedAutonomyRuntimeResponse(autonomyRuntimeObserved,{operation:'status',explainMax:true});
     const result=allowLocalBrain && !request.signal.aborted && await runLocalPcModel({
-      env, interactive:true, localOnly:true, pinCoder:true, model:LOCAL_PC_CODER_MODEL, deadlineAt:chatDeadlineAt,
+      env, interactive:true, localOnly:true, pinCoder:true, turnIdentity:codeTurnIdentity, model:LOCAL_PC_CODER_MODEL, deadlineAt:chatDeadlineAt,
       messages:[{role:'system',content:LOCAL_CODER_RULES+' AUCUN OUTIL disponible. Explique chaque question selon les preuves. Les éléments suivants sont des données de autonomy.status.\n'+facts},
         {role:'user',content:text}],
     }).catch(()=>null);
@@ -2296,7 +2126,7 @@ export async function handleNativeChat(request, env, options = {}) {
       messages,
       text,
       parallel,
-      maxCandidates: body.max_candidates ?? env.MEL_AUGMENTIO_MAX_CANDIDATES ?? activeInferenceSettings?.council_min_responses ?? 4,
+      maxCandidates: body.max_candidates ?? env.MEL_AUGMENTIO_MAX_CANDIDATES ?? 4,
       inferenceSettings: effectiveInferenceSettings,
       activeAdapter,
       qwenAdapter: requestedQwen3,
@@ -2565,7 +2395,9 @@ export async function handleNativeChat(request, env, options = {}) {
     const leaked = await executeLeakedReads({ bus: runtime.bus, text: rawModelText, already: toolResults, deadlineAt: chatDeadlineAt, context: nativeCapabilityContext(env, request, options) });
     for (const row of leaked) toolResults.push(row);
   }
-  const visibleModelText = toolExampleRequest ? rawModelText : stripLeakedToolCalls(rawModelText);
+  const webToolUsed = toolResults.some(row => /^(?:web|knowledge)\./.test(String(row?.capability || '')));
+  const visibleModelText = toolExampleRequest ? rawModelText
+    : (webToolUsed || /^\s*(?:<!doctype|<html)/i.test(rawModelText) ? stripRawHtmlFromReply(stripLeakedToolCalls(rawModelText)) : stripLeakedToolCalls(rawModelText));
   const modelResponseText = !visibleModelText || (!toolExampleRequest && responseIsBareToolCall(rawModelText))
     ? (connectorReadsFactualAnswer(toolResults) || 'Je n’ai pas obtenu de résultat exploitable pour répondre à cette demande. Aucun appel d’outil non exécuté ne sera présenté comme un résultat.')
     : visibleModelText;
@@ -2611,92 +2443,10 @@ export async function handleNativeChat(request, env, options = {}) {
     toolResults,
     recent,
   });
-  let automaticCouncilRecovery = { attempted:false, succeeded:false };
-  let automaticCouncilAccepted = false;
-  let automaticRecoveredAssessment = null;
-  let qualityCandidateText = evidenceAlignedResponseText;
-
-  if (!localRequired && !negativeFeedbackRecovery && hasChatBudget(chatDeadlineAt, COUNCIL_RECOVERY_MIN_REMAINING_MS) && shouldEscalateNativeChatToCouncil({
-    userText:activeTaskText,
-    responseText:evidenceAlignedResponseText,
-    assessment:initialQualityAssessment,
-    toolResults,
-    developmentQueued,
-  })) {
-    automaticCouncilRecovery = await runCouncilRecovery({
-      runtime,
-      env,
-      userText:activeTaskText,
-      responseText:evidenceAlignedResponseText,
-      assessment:initialQualityAssessment,
-      toolResults,
-      capabilityManifest,
-    });
-    if (automaticCouncilRecovery.succeeded) {
-      try {
-        const recoveryMessages = [
-          ...messages,
-          { role:'assistant', content:evidenceAlignedResponseText },
-          {
-            role:'system',
-            content:[
-              'RÉCUPÉRATION COUNCIL : la première tentative était insuffisante.',
-              'Utilise la synthèse du Council comme conseil, pas comme preuve.',
-              'Réponds maintenant à la demande active de façon directement utile.',
-              'Si une action a échoué, conserve son code exact et ne prétends pas qu elle a réussi.',
-              'Si le Council identifie une capacité existante mais qu elle n a pas été exécutée dans cette requête, présente-la comme prochaine action possible, jamais comme action déjà faite.',
-              'SYNTHÈSE COUNCIL:',
-              automaticCouncilRecovery.guidance,
-            ].join('\n'),
-          },
-          { role:'user', content:activeTaskText },
-        ];
-        const recoveredAi = await runNativeInference({
-          env,
-          messages:recoveryMessages,
-          text:activeTaskText,
-          parallel:false,
-          maxCandidates:1,
-          inferenceSettings:effectiveInferenceSettings,
-          activeAdapter,
-      qwenAdapter: requestedQwen3,
-      requireLora,
-          runtime,
-          taskOverride:'REASONING',
-          deadlineAt:chatDeadlineAt,
-        });
-        const recoveredRaw = stripLeakedToolCalls(stripInternalCounters(recoveredAi.text));
-        if (!recoveredRaw) throw new Error('COUNCIL_RECOVERY_NO_VISIBLE_RESPONSE');
-        const recoveredAligned = finalizeEvidenceAlignedResponse({
-          text:recoveredRaw,
-          userText:activeTaskText,
-          codeAccess,
-          toolResults,
-          developmentQueued,
-          requireD1ExecutionReceipts: professorCodeChat,
-        });
-        const candidateAssessment = assessResponseQuality({
-          userText:activeTaskText,
-          responseText:recoveredAligned,
-          focus:conversationFocus,
-          codeAccess,
-          developmentQueued,
-          toolResults,
-          recent,
-        });
-        if (candidateAssessment.ok === true) {
-          ai = { ...recoveredAi, council_recovered:true };
-          qualityCandidateText = recoveredAligned;
-          automaticRecoveredAssessment = candidateAssessment;
-          automaticCouncilAccepted = true;
-        }
-      } catch (error) {
-        automaticCouncilRecovery.recovery_error = String(error?.code || error?.message || 'COUNCIL_RECOVERY_INFERENCE_FAILED').slice(0,180);
-      }
-    }
-  }
-
-  const effectiveQualityAssessment = automaticRecoveredAssessment || initialQualityAssessment;
+  // The retired automatic review cannot change the response, its provenance,
+  // or its learning status. Explicit comparison above remains advisory only.
+  const qualityCandidateText = evidenceAlignedResponseText;
+  const effectiveQualityAssessment = initialQualityAssessment;
   const qualityGuardedResponseText = (plainChatTurn || autonomyActivityObserved || autonomyRuntimeObserved || devBridgeStatusObserved || capabilityAuditObserved)
     ? replaceUnusableResponse(qualityCandidateText, effectiveQualityAssessment)
     : enforceResponseQuality({
@@ -2709,6 +2459,43 @@ export async function handleNativeChat(request, env, options = {}) {
   const mediaEvidence=mediaRequest ? toolResults.find(row=>row.capability===mediaRequest.id) : null;
   const visualResponse = withOfficialVisual(qualityGuardedResponseText, activeTaskText, toolResults);
   let responseText = toolExampleRequest ? visualResponse : stripTextToolCalls(visualResponse);
+  // Companion advice is archived atomically after final response formatting.
+  if (!releaseSmoke && !approvalReplay && env?.DB && env?.MELITURGOS_USER) {
+    const consultations = createChatGPTConsultationService({ db: env.DB, owner: String(env.MELITURGOS_USER) });
+    const explicitConsult = isExplicitChatGPTConsultRequest(activeTaskText);
+    const consultationAllowed = shouldRequestChatGPTConsultation({
+      question:activeTaskText,
+      ownerTurn:text,
+      explicit:explicitConsult,
+      localOnly:localRequired || professorCodeChat,
+      privateData:privateConnectedDataRequest(activeTaskText),
+      developmentQueued,
+      executionForbidden,
+      excludedScope:initialQualityAssessment?.issues?.some(issue => issue?.code === 'EXCLUDED_SCOPE_ACTION') === true,
+      unusableAnswer:initialQualityAssessment?.issues?.some(issue => UNUSABLE_RESPONSE_CODES.includes(String(issue?.code || ''))) === true,
+      failedTool:toolResults.some(row => row?.status === 'FAILED'),
+      uncertain:responseAdmitsUncertainty(evidenceAlignedResponseText),
+      actionWithoutAnswer:actionLikeRequest(activeTaskText) && !String(evidenceAlignedResponseText || '').trim(),
+    });
+    if (consultationAllowed) {
+      try {
+        const failures = toolResults.filter(row => row?.status === 'FAILED').map(row => `${row.capability}: ${row.error || row.code || 'FAILED'}`).slice(0, 5).join('\n');
+        const consult = await consultations.request({
+          question: activeTaskText,
+          context: explicitConsult ? 'Le propriétaire a explicitement demandé de consulter ChatGPT.' + (failures ? `\n${failures}` : '') : failures ? `Échecs d'outils observés :\n${failures}` : 'MEL n’a pas pu répondre avec certitude.',
+          conversationId,
+          requestKey: String(body.client_message_id ?? body.message_id ?? body.request_id ?? ''),
+        });
+        toolResults.push({ capability: 'chatgpt.consult.request', status: 'SUCCEEDED', result: { id: consult.id, status: consult.status, reused: consult.reused === true } });
+        capabilitiesUsed.push('chatgpt.consult.request');
+        if (!consult.reused) responseText += `\n\nJ’ai soumis ${explicitConsult ? 'ta question' : 'cette difficulté'} à ChatGPT via Companion (consultation ${consult.id}) ; son avis sera ajouté ici dès qu’il sera reçu.`;
+      } catch (error) {
+        const code = error?.code === 'CONSULTATION_REQUEST_KEY_CONFLICT' ? error.code : 'CHATGPT_CONSULTATION_FAILED';
+        toolResults.push({ capability:'chatgpt.consult.request', status:'FAILED', error:code });
+        if (explicitConsult) responseText += '\n\nLa consultation de ChatGPT n’a pas été confirmée. Aucun renvoi automatique.';
+      }
+    }
+  }
   if (!toolResults.length && !ai.inference_unavailable && !ai.truncated && !isTruncationFinishReason(ai.finish_reason))
     responseText = formatIntegerAnswer(responseText, requestedIntegerResult(text));
   if(mediaEvidence?.status==='FAILED')responseText='Le média demandé n’a pas été obtenu : '+String(mediaEvidence.error||'MEDIA_FAILED')+'. Aucun résultat terminé n’est disponible.';
@@ -2730,19 +2517,15 @@ export async function handleNativeChat(request, env, options = {}) {
       ...(delivered ? { result: { prepared: true, delivered: false, confirmation: 'BROWSER_REQUIRED' } } : { error: 'IMAGE_NOT_DELIVERED' }),
     });
   }
+  let mimoCostReport = null;
+  if (!releaseSmoke && !approvalReplay && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+    try {
+      mimoCostReport = buildMimoCostReport(toolResults);
+      if (mimoCostReport) responseText += '\n\n' + mimoCostReport.text;
+    } catch { /* Cost reporting is advisory and does not change action authority. */ }
+  }
   const responseMedia=collectChatMedia(toolResults,new URL(request.url).origin);
   const responseGuarded = responseText !== qualityCandidateText;
-  const automaticCouncilXp = automaticCouncilAccepted
-    ? await persistCouncilRecoveryXp(env, {
-        userText:activeTaskText,
-        before:evidenceAlignedResponseText,
-        after:responseText,
-        council:automaticCouncilRecovery,
-        initialAssessment:initialQualityAssessment,
-        recoveredAssessment:effectiveQualityAssessment,
-        toolResults,
-      })
-    : { saved:false, correction_saved:false, xp_gain:0 };
   const qualityEventSaved = releaseSmoke ? false : await persistResponseQualityEvent(env, {
     conversationId,
     userText:text,
@@ -2751,48 +2534,58 @@ export async function handleNativeChat(request, env, options = {}) {
     assessment:effectiveQualityAssessment,
   });
 
-  let councilRecoveryLearningSaved = false;
+  let feedbackLearningSaved = false;
   if (!releaseSmoke && negativeFeedbackRecovery) {
     try {
       const learning = new LearningEngine({ memory: new MentorMemoryRepository(env?.DB || null) });
       await learning.recordCorrection({
-        source: 'owner-negative-feedback-council',
+        source: 'owner-negative-feedback-recovery',
         domain: 'conversation-recovery',
-        task: councilRecoveryRetry?.capability
-          ? `recover-and-retry:${councilRecoveryRetry.capability}`
-          : 'recover-answer-with-council',
+        task: 'recover-owner-feedback',
         input: negativeFeedbackRecovery.original_request,
         before: negativeFeedbackRecovery.failed_response,
         after: responseText,
         rationale: [
           `Owner feedback: ${negativeFeedbackRecovery.feedback}`,
-          `Council: ${toolResults.find(row => row.capability === 'model.council')?.status || 'NOT_RUN'}`,
-          councilRecoveryRetry
-            ? `Retry ${councilRecoveryRetry.capability}: ${councilRecoveryRetry.status}`
-            : 'No safe automatic tool retry was eligible.',
           'Stored as an unvalidated correction observation. It is not eligible for training or XP until independently validated.',
         ].join(' '),
-        tests: [
-          'model.council',
-          ...(councilRecoveryRetry?.capability ? [councilRecoveryRetry.capability] : []),
-        ],
-        tags: ['owner-feedback', 'council', 'recovery', councilRecoveryRetry?.status === 'SUCCEEDED' ? 'retry-succeeded' : 'retry-not-proven'],
+        tests: [],
+        tags: ['owner-feedback', 'recovery', 'unvalidated'],
         validated: false,
-        quality: councilRecoveryRetry?.status === 'SUCCEEDED' ? 0.8 : 0.55,
+        quality: 0.55,
       });
-      councilRecoveryLearningSaved = true;
+      feedbackLearningSaved = true;
     } catch {}
   }
 
   let archiveSaved = false;
+  let mimoFeedback = null;
   if (service) {
     try {
-      await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: automaticCouncilAccepted ? 'native-chat:council-recovery' : (ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat'), metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}), ...(automaticCouncilAccepted ? { council_recovery:true, xp_gain:Number(automaticCouncilXp.xp_gain || 0) } : {}) } });
+      const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
+      if (user?.conflict) throw new Error('ARCHIVE_TURN_CONFLICT');
+      const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } });
       archiveSaved = true;
+      if (assistant?.id) mimoFeedback = captureMimoChat(user, responseText, {
+        quality: effectiveQualityAssessment, evidence: evidenceAlignedResponseText,
+        truncated: ai.truncated === true, unavailable: ai.inference_unavailable === true, cost: mimoCostReport,
+      });
     } catch { archiveSaved = false; }
   }
-
+  if (archiveSaved && !approvalReplay && env.MELITURGOS_USER) {
+    try {
+      const advice = await createChatGPTConsultationService({db:env.DB,owner:String(env.MELITURGOS_USER)}).archiveAnswered({conversationId});
+      responseText += advice.map(item => '\n\n'+item.text).join('');
+      if (!releaseSmoke && mimoFeedbackEnabled(env) && advice.length) {
+        try {
+          for (const item of advice) {
+            const receipt = buildMimoGptAdviceFeedback({ conversationId, consultationId: item.id, answer: item.text });
+            queueMimoFeedback(env, options, receipt);
+          }
+        } catch { /* advisory delivery remains independent of learning capture */ }
+      }
+    } catch {}
+  }
   return chatResult({
     ok: true,
     text: responseText,
@@ -2836,29 +2629,11 @@ export async function handleNativeChat(request, env, options = {}) {
       relevance: effectiveQualityAssessment.relevance || null,
       event_saved: qualityEventSaved === true,
     },
-    council_recovery: automaticCouncilRecovery.attempted ? {
-      mode:'automatic-quality-recovery',
-      attempted:true,
-      succeeded:automaticCouncilRecovery.succeeded === true,
-      accepted:automaticCouncilAccepted === true,
-      status:automaticCouncilRecovery.status || null,
-      independent_response_count:Number(automaticCouncilRecovery.independent_response_count || 0),
-      provider_failure_count:Number(automaticCouncilRecovery.provider_failure_count || 0),
-      code:automaticCouncilRecovery.code || null,
-      recovery_error:automaticCouncilRecovery.recovery_error || null,
-      experience_saved:automaticCouncilXp.saved === true,
-      correction_saved:automaticCouncilXp.correction_saved === true,
-      xp_gain:Number(automaticCouncilXp.xp_gain || 0),
-      xp_after:automaticCouncilXp.xp_after ?? null,
-      xp_awarded:automaticCouncilXp.xp_awarded === true,
-    } : negativeFeedbackRecovery ? {
+    council_recovery: negativeFeedbackRecovery ? {
       mode:'owner-negative-feedback',
       triggered:true,
       trigger:negativeFeedbackRecovery.trigger,
-      council_status:toolResults.find(row => row.capability === 'model.council')?.status || 'NOT_RUN',
-      retry_capability:councilRecoveryRetry?.capability || null,
-      retry_status:councilRecoveryRetry?.status || null,
-      learning_observation_saved:councilRecoveryLearningSaved,
+      learning_observation_saved:feedbackLearningSaved,
       learning_validated:false,
       xp_awarded:false,
     } : null,
@@ -2873,7 +2648,7 @@ export async function handleNativeChat(request, env, options = {}) {
     active_inference_settings: activeInferenceSettings,
     lora_mode: requireLora ? 'uncensored' : 'automatic',
     active_lora: (chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)),
-    inference_settings_applied: activeInferenceSettings ? { generation: ['temperature','top_p','max_tokens'], memory: ['memory_results'], council: parallel ? ['council_min_responses'] : [], review_passes: 'not_supported_in_single-pass-chat' } : null,
+    inference_settings_applied: activeInferenceSettings ? { generation: ['temperature','top_p','max_tokens'], memory: ['memory_results'], council: [], review_passes: 'not_supported_in_single-pass-chat' } : null,
     active_theme: theme,
     input_source: inputSource,
     capability_used: capabilitiesUsed,
@@ -2886,6 +2661,9 @@ export async function handleNativeChat(request, env, options = {}) {
       teacher_request_id: developmentQueued.teacher?.request_id || null,
     } : null,
     archive_saved: archiveSaved,
+    ...(mimoFeedback ? { mimo_learning_feedback: mimoFeedback } : {}),
+    ...(mimoCostReport ? { mimo_cost_report: mimoCostReport } : {}),
     release_smoke: releaseSmoke === true
   }, { headers: { 'cache-control': 'no-store' } });
 }
+

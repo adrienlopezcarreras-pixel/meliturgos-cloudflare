@@ -113,9 +113,10 @@ test('signed proposal polling runs inside the existing Companion supervision loo
     'continue',
     'Release-CompanionQueueBlockers',
     'Invoke-CompanionAccessRecovery',
-    '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
+    '$genericReceiptReady = Flush-CommandResult',
+    '$signedReceiptReady = if ($script:CompanionContext.IsLaboratory) { $true } else { Flush-SignedProposalReceipt }',
     'Poll-SignedProposalOnce $proposalWait',
-    'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
+    'if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
     'Invoke-MelJson -Path "/api/computer/v1/commands"',
     'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
     'finally {', '$executionCycle.Dispose()'];
@@ -132,6 +133,9 @@ test('signed proposal polling runs inside the existing Companion supervision loo
   assert.doesNotMatch(noLease, /Invoke-MelJson -Path "\/api\/computer\/v1\/commands"/,
     'an unacquired native lane must never reach command queue read/claim');
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
+  assert.match(poll, /^function Poll-SignedProposalOnce\([^)]*\)\s*\{\s*if \(\$script:CompanionContext\.IsLaboratory\) \{ return \}\s*try \{/);
+  assert.match(loop, /if \(-not \$genericReceiptReady -or -not \$signedReceiptReady\) \{[\s\S]*?\bcontinue\b\s*\}/);
+  assert.match(loop, /if \(-not \$script:CompanionContext\.IsLaboratory -and -not \(Flush-SignedProposalReceipt\)\) \{[\s\S]*?\bcontinue\b\s*\}/);
   assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
 
@@ -608,7 +612,9 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(localAccessStart >= 0 && localAccessEnd > localAccessStart && remoteEnd > remoteStart);
   const localAccess = asset.slice(localAccessStart, localAccessEnd);
   const remote = asset.slice(remoteStart, remoteEnd);
-  assert.ok(localAccess.includes('$current.remote_access_enabled -ne $true'));
+  assert.ok(localAccess.includes('$current.remote_access_enabled -isnot [bool] -or -not $current.remote_access_enabled'));
+  assert.ok(localAccess.includes('$null -eq $current -or $current -is [array]'));
+  assert.match(localAccess,/catch\s*\{\s*throw "REMOTE_ACCESS_DISABLED_LOCALLY"/);
   assert.ok(remote.includes('Assert-LocalRemoteAccess'));
   assert.ok(remote.includes('COMPUTER_CONTROL_CHECK_UNAVAILABLE'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');

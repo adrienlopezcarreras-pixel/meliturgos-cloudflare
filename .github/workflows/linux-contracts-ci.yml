@@ -121,7 +121,6 @@ on:
       - '.github/workflows/mel-conn-01-public-chat-ci.yml'
       - '.github/workflows/mel-context-02-long-context-ci.yml'
       - '.github/workflows/mel-core-durable-work-ci.yml'
-      - '.github/workflows/mel-council-03-teacher-handoff-ci.yml'
       - '.github/workflows/mel-device-01-files-apps-ci.yml'
       - '.github/workflows/mel-device-02-power-control-ci.yml'
       - '.github/workflows/mel-evidence-contracts-ci.yml'
@@ -165,7 +164,6 @@ on:
       - 'tests/production-sha-provenance.test.mjs'
       - 'scripts/companion-historical-fence-release-policy.mjs'
       - 'tests/companion-historical-fence-release-policy.test.mjs'
-      - 'scripts/check-release-council-proof.mjs'
       - 'scripts/check-release-proof-shell.mjs'
       - 'scripts/check-syntax.mjs'
       - 'scripts/ci/candidate-sync-coalescence.mjs'
@@ -176,6 +174,11 @@ on:
       - 'tests/ci-audit-workflow-fanout.test.mjs'
       - 'scripts/ci/companion-device-plan.mjs'
       - 'scripts/ci/linux-contracts-plan.mjs'
+      - 'scripts/max3-lab-mission-provision.mjs'
+      - 'scripts/max3-lab-mission-draft.mjs'
+      - 'tests/max3-lab-mission-draft.test.mjs'
+      - 'scripts/max3-lab-worker-inventory.mjs'
+      - 'tests/max3-lab-worker-inventory.test.mjs'
       - 'scripts/ci/mel-autonomy-plan.mjs'
       - 'scripts/ci/mel-evidence-plan.mjs'
       - 'scripts/ci/mel-runtime-plan.mjs'
@@ -208,6 +211,11 @@ on:
       - 'scripts/ci/preview-full-candidate-proof.mjs'
       - 'tests/ci-preview-full-candidate-proof.test.mjs'
       - 'scripts/ui-production-audit.mjs'
+      - 'src/evolution/max3-browser-launch-binding.js'
+      - 'src/pages/max-launch-presentation.js'
+      - 'scripts/ui-browser-checks.mjs'
+      - 'tests/ui-release-coverage.test.mjs'
+      - 'tests/max3-browser-launch-binding.test.mjs'
       - 'scripts/verify-downstream-proof-attestation.mjs'
       - 'scripts/verify-github-downstream-run.mjs'
       - 'scripts/verify-interface-browser.mjs'
@@ -310,8 +318,6 @@ on:
       - 'src/memory/unified-memory-proof.js'
       - 'src/pages/chat-rich-renderer.js'
       - 'src/pages/full-interface-v2.js'
-      - 'src/pages/max2-owner-mandate-ui.js'
-      - 'tests/max2-owner-mandate-ui.test.mjs'
       - 'scripts/read-max2-ollama-inventory.mjs'
       - 'tests/max2-ollama-inventory.test.mjs'
       - 'src/pages/full-mode-control-enhancer.js'
@@ -347,7 +353,6 @@ on:
       - 'src/security/runtime-permissions.js'
       - 'src/services/internet-service.js'
       - 'src/services/web-tool.js'
-      - 'src/teachers/**'
       - 'src/teachers/github-completion-reconciler.js'
       - 'src/work/d1-work-dag-store.js'
       - 'src/work/d1-work-run-lease.js'
@@ -425,7 +430,6 @@ on:
       - 'tests/conversations/open-loop-capabilities.test.mjs'
       - 'tests/conversations/open-loop-service.test.mjs'
       - 'tests/conversations/work-open-loop-integration.test.mjs'
-      - 'tests/council-batch-review.test.mjs'
       - 'tests/countermeasure-actions.test.mjs'
       - 'tests/d1-bridge-status-freshness.test.mjs'
       - 'tests/d1-console-capabilities.test.mjs'
@@ -502,7 +506,6 @@ on:
       - 'tests/gen2/release-downstream-proof-decoupled.test.mjs'
       - 'tests/gen2/runtime-observability.test.mjs'
       - 'tests/gen2/runtime-permissions.test.mjs'
-      - 'tests/gen2/runtime-teacher-handoff.test.mjs'
       - 'tests/gen2/runtime-tick-lease-retry-contract.test.mjs'
       - 'tests/gen2/self-audit-supervisor.test.mjs'
       - 'tests/gen2/skill-registry-d1.test.mjs'
@@ -511,7 +514,6 @@ on:
       - 'tests/gen2/skill-registry.test.mjs'
       - 'tests/gen2/sov-ai-auto-close.test.mjs'
       - 'tests/gen2/sovereign-regeneration-*.test.mjs'
-      - 'tests/gen2/teacher-handoff-packet.test.mjs'
       - 'tests/gen2/timeline-d1.test.mjs'
       - 'tests/gen2/web-source-quality.test.mjs'
       - 'tests/gen2/wordpress-public-chat.test.mjs'
@@ -536,8 +538,6 @@ on:
       - 'tests/mel-companion-mcp.test.mjs'
       - 'tests/mel-context-02-runtime-proof.test.mjs'
       - 'tests/mel-context-04-runtime-proof.test.mjs'
-      - 'tests/mel-council-03-runtime-proof.test.mjs'
-      - 'tests/mel-council-04-runtime-proof.test.mjs'
       - 'tests/mel-device-02-power-control.test.mjs'
       - 'tests/mel-eval-01-runtime-proof.test.mjs'
       - 'tests/mel-general-durable-work.test.mjs'
@@ -572,7 +572,6 @@ on:
       - 'tests/r2-byte-backup.test.mjs'
       - 'tests/rebase-prepared-packages.test.mjs'
       - 'tests/release-ai-planning-retry.test.mjs'
-      - 'tests/release-council-proof.test.mjs'
       - 'tests/release-downstream-summary-gate.test.mjs'
       - 'tests/release-launch-bootstrap.test.mjs'
       - 'tests/release-max-recovery.test.mjs'
@@ -753,10 +752,40 @@ jobs:
         timeout-minutes: 65
         run: |
           node --input-type=module <<'JS'
-          import {execFileSync} from 'node:child_process';
-          import {readFileSync} from 'node:fs';
+          import {execFileSync,spawn} from 'node:child_process';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {createInterface} from 'node:readline';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
-          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit',env:cmd==='npm'&&args.length===1&&args[0]==='test'?{...process.env,MEL_CI_TEST_PARALLEL:'2'}:process.env});
+          const run=(cmd,args)=>cmd==='npm'&&args.length===1&&args[0]==='test'?runFullRegression():execFileSync(cmd,args,{stdio:'inherit',env:process.env});
+          async function runFullRegression(){
+            // Retain only structured per-file outcomes, not raw TAP output
+            // (which may contain sensitive fixture values). The original
+            // output and exit status still go to the GitHub job log.
+            const rows = new Map();
+            const child = spawn('npm',['test'],{stdio:['inherit','pipe','inherit'],
+              env:{...process.env,MEL_CI_TEST_PARALLEL:'2'}});
+            const finished = new Promise((resolve,reject)=>{
+              child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
+            });
+            for await(const line of createInterface({input:child.stdout,crlfDelay:Infinity})){
+              console.log(line);
+              if(!line.startsWith('CI_TEST_FILE_TIMING ')||rows.size>=10000)continue;
+              try{
+                const r=JSON.parse(line.slice('CI_TEST_FILE_TIMING '.length));
+                if(typeof r.file==='string'&&/^tests\x2f[a-zA-Z0-9._\x2f-]+\.test\.mjs$/.test(r.file)&&
+                   !r.file.split('/').includes('..')&&Number.isSafeInteger(r.duration_ms)&&r.duration_ms>=0&&
+                   ['passed','failed'].includes(r.status)&&typeof r.timed_out==='boolean'){
+                  rows.set(r.file,{file:r.file,duration_ms:r.duration_ms,status:r.status,timed_out:r.timed_out});
+                }
+              }catch{/* malformed text is not diagnostic evidence */}
+            }
+            const result=await finished;
+            writeFileSync(process.env.RUNNER_TEMP+'/linux-regression-files.json',JSON.stringify({
+              schema:'mel.linux-regression-files/v1',checkout:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+              exit_code:result.code,signal:result.signal,files:[...rows.values()]
+            },null,2));
+            if(result.code!==0||result.signal)throw Error('LINUX_FULL_REGRESSION_FAILED');
+          }
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
           if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
@@ -775,9 +804,18 @@ jobs:
           }
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
-            run('npm',['test']);
+            await run('npm',['test']);
           }
           JS
+      - name: Retain full-regression file outcomes on failure
+        if: failure() && steps.plan.outputs.linux == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-regression-files
+          path: ${{ runner.temp }}/linux-regression-files.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Retain browser matrix, inventory, requests and screenshots
         if: always() && steps.plan.outputs.professor_browser == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

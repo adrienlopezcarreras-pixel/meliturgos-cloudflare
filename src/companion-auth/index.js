@@ -9,6 +9,8 @@ import { githubLoginReady } from './github-ready.js';
 import { createGitHubPkcePair } from './github-pkce.js';
 import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 
+import { TEACHER_SCOPE, teacherOAuthConfig, teacherAuthorizationAllowed, activeTeacherAccess, validateDedicatedTeacherToken } from './teacher-review-oauth.js';
+
 const DEFAULT_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const DEFAULT_PREVIEW_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
 const DEFAULT_ISSUER = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
@@ -20,6 +22,12 @@ const DEFAULT_CAPABILITY_RESOURCE = 'https://meliturgos.adrien-lopezcarreras.wor
 const DEFAULT_PREVIEW_CAPABILITY_RESOURCE = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp/capabilities';
 
 function oauthFor(env) {
+  if(env?.MEL_TEACHER_OAUTH_ONLY==='true'){
+    const cfg=teacherOAuthConfig(env);
+    if(!cfg)throw new Error('TEACHER_OAUTH_NOT_CONFIGURED');
+    return new OAuthAuthorizationServer({issuer:cfg.issuer,resources:[cfg.audience],
+      scopesSupported:[TEACHER_SCOPE,'offline_access'],clientIdMetadataDocumentEnabled:true});
+  }
   const resource = env?.MCP_RESOURCE_URL || DEFAULT_RESOURCE;
   const issuer = env?.MCP_OAUTH_ISSUER || DEFAULT_ISSUER;
   const isolated = env?.MCP_OAUTH_ISOLATED === 'true';
@@ -68,6 +76,8 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   async fetch(request) {
     const url = new URL(request.url);
     const resource = this.env?.MCP_RESOURCE_URL || DEFAULT_RESOURCE;
+    const teacherOnly=this.env?.MEL_TEACHER_OAUTH_ONLY==='true';
+    if(teacherOnly&&!teacherOAuthConfig(this.env))return new Response('Teacher OAuth configuration invalid',{status:503});
     const oauth = oauthFor(this.env);
     if (url.pathname === '/github/callback') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
@@ -85,7 +95,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
-        if (!powerShellAuthorizationAllowed(this.env, original)) {
+        if (teacherOnly?!teacherAuthorizationAllowed(this.env,original):original.scope.includes(TEACHER_SCOPE)||!powerShellAuthorizationAllowed(this.env, original)) {
           headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
@@ -144,7 +154,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           try {
             // The grant scope is stored behind the browser-bound consent handle.
             // Avoid remembered consent while the optional full-capability scope is enabled.
-            const remember = powerShellDecision || this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true' || this.env.MEL_CAPABILITY_MCP_ENABLED === 'true'
+            const remember = teacherOnly || powerShellDecision || this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED === 'true' || this.env.MEL_CAPABILITY_MCP_ENABLED === 'true'
               ? undefined : await rememberConsentOptions(this.env);
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             const capabilityScopeRequested = approved.request.scope.includes(MEL_CAPABILITY_MCP_SCOPE);
@@ -155,7 +165,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
               return new Response('MEL capabilities permission is unavailable', { status: 403 });
             if (approved.request.scope.includes(POWERSHELL_SCOPE) !== powerShellDecision)
               return new Response('Consent does not match request', { status: 403 });
-            if (!approved.request.scope.includes('companion:status')) {
+            if (teacherOnly?!teacherAuthorizationAllowed(this.env,approved.request):approved.request.scope.includes(TEACHER_SCOPE)||!approved.request.scope.includes('companion:status')) {
               return new Response('Companion status permission is required', {
                 status: 400, headers: approved.headers
               });
@@ -188,7 +198,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (error.redirectTo) return Response.redirect(error.redirectTo, 302);
         return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
       }
-      if (!authRequest.scope.includes('companion:status')) {
+      if (teacherOnly?!teacherAuthorizationAllowed(this.env,authRequest):authRequest.scope.includes(TEACHER_SCOPE)||!authRequest.scope.includes('companion:status')) {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
       if (!powerShellAuthorizationAllowed(this.env, authRequest)) {
@@ -206,7 +216,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (capabilityScopeRequested && this.env.MEL_CAPABILITY_MCP_OAUTH_ENABLED !== 'true') {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
-      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) &&
+      if (!teacherOnly && !authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) &&
           !legacyCapabilityScopeRequested && !capabilityScopeRequested && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
@@ -223,7 +233,18 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
     return oauth.fetch(request, this.env, this.ctx);
   }
 
+  async validateTeacherToken(token) {
+    if(!teacherOAuthConfig(this.env))return null;
+    try{return await validateDedicatedTeacherToken({env:this.env,oauth:oauthFor(this.env),token});}catch{return null;}
+  }
+
+  async validateTeacherGrant(subject,grantId,tokenId) {
+    if(!teacherOAuthConfig(this.env))return null;
+    try{return await activeTeacherAccess({env:this.env,api:oauthFor(this.env).getOAuthApi(this.env),subject,grantId,tokenId});}catch{return null;}
+  }
+
   validateToken(resourceUrl, token) {
+    if(this.env?.MEL_TEACHER_OAUTH_ONLY==='true')return null;
     return oauthFor(this.env).validateToken(resourceUrl, token, this.env);
   }
 }

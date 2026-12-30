@@ -1,0 +1,46 @@
+name: MiMo private Kaggle reviewed cycle
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 4 * * *'
+permissions: {}
+concurrency:
+  group: mimo-kaggle-reviewed
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'adrienlopezcarreras-pixel/meliturgos-cloudflare' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.MEL_MIMO_KAGGLE_ENABLED == 'true' &&
+      vars.MEL_MIMO_KAGGLE_SOURCE_SHA == github.sha &&
+      vars.MEL_MIMO_KAGGLE_ZERO_COST_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: preview
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the runner and install the pinned Kaggle CLI
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m unittest discover -s tests -p 'test_mimo_kaggle_*.py'
+          python -m pip install --disable-pip-version-check --quiet --index-url https://pypi.org/simple kaggle==2.2.6
+      - name: Bind independent approval to D1, check live quota and submit at most once
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          MIMO_REQUEST_B64: ${{ secrets.MIMO_REQUEST_B64 }}
+          MIMO_SIGNATURE_B64: ${{ secrets.MIMO_SIGNATURE_B64 }}
+          MIMO_BUNDLE_PUBLIC_PEM_B64: ${{ secrets.MIMO_BUNDLE_PUBLIC_PEM_B64 }}
+          MIMO_DRAFT_ID: ${{ secrets.MIMO_DRAFT_ID }}
+          MIMO_APPROVAL_SHA256: ${{ secrets.MIMO_APPROVAL_SHA256 }}
+          MEL_MIMO_KAGGLE_BUNDLE_KEY_SHA256: ${{ vars.MEL_MIMO_KAGGLE_BUNDLE_KEY_SHA256 }}
+          MEL_MIMO_KAGGLE_SOURCE_SHA: ${{ vars.MEL_MIMO_KAGGLE_SOURCE_SHA }}
+          MEL_MIMO_KAGGLE_OWNER: ${{ vars.MEL_MIMO_KAGGLE_OWNER }}
+          MEL_MIMO_KAGGLE_ENABLED: ${{ vars.MEL_MIMO_KAGGLE_ENABLED }}
+        run: python -B scripts/run-mimo-kaggle-cycle.py

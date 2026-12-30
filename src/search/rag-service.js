@@ -6,13 +6,15 @@ const CONVERSATION_SCAN_LIMIT = 1000;
 const MEMORY_SCAN_LIMIT = 4000;
 const KNOWLEDGE_SCAN_LIMIT = 1500;
 
-function lexicalSql(column, tokens) {
-  if (!tokens.length) return null;
-  return tokens.map(() => `${column} LIKE ? COLLATE NOCASE`).join(' OR ');
+// Workerd SQLite limits LIKE/GLOB patterns to 50 bytes. Search input is
+// literal text, not a wildcard expression; INSTR also preserves long tokens.
+function containsLiteralSql(column) {
+  return `instr(lower(COALESCE(${column},'')),lower(?)) > 0`;
 }
 
-function lexicalBindings(tokens) {
-  return tokens.map(token => `%${token}%`);
+function lexicalSql(column, tokens) {
+  if (!tokens.length) return null;
+  return tokens.map(() => containsLiteralSql(column)).join(' OR ');
 }
 
 function parseJson(value, fallback = {}) {
@@ -219,7 +221,6 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
   const phrase = String(query || '').trim();
   if (!phrase) return [];
   const bounded = Math.max(8, Math.min(200, Number(limit) || 80));
-  const pattern = '%' + phrase + '%';
   const rows = [];
   if (sources.includes('archive_messages')) {
     try {
@@ -231,10 +232,10 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
         FROM archive_messages a
         JOIN conversations c ON c.id=a.conversation_id
         WHERE (c.owner=? OR c.owner='')
-          AND ((COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,'')) LIKE ? COLLATE NOCASE)
+          AND (${containsLiteralSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))")})
         ORDER BY a.timestamp DESC
         LIMIT ?
-      `).bind(owner,pattern,bounded).all()).results || []));
+      `).bind(owner,phrase,bounded).all()).results || []));
     } catch {}
   }
   if (sources.includes('conversations')) {
@@ -242,10 +243,10 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
       rows.push(...((await db.prepare(`
         SELECT id,title content,updated_at timestamp,title conversation_title,'conversations' source
         FROM conversations
-        WHERE (owner=? OR owner='') AND title LIKE ? COLLATE NOCASE
+        WHERE (owner=? OR owner='') AND ${containsLiteralSql('title')}
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,pattern,bounded).all()).results || []));
+      `).bind(owner,phrase,bounded).all()).results || []));
     } catch {}
   }
   if (memory) {
@@ -253,10 +254,10 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
       rows.push(...((await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,metadata,'memories' source
         FROM memories
-        WHERE ${memory.active} AND content LIKE ? COLLATE NOCASE
+        WHERE ${memory.active} AND ${containsLiteralSql('content')}
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(...memory.values,pattern,bounded).all()).results || []));
+      `).bind(...memory.values,phrase,bounded).all()).results || []));
     } catch {}
   }
   if (sources.includes('knowledge_artifacts')) {
@@ -264,10 +265,10 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
       rows.push(...((await db.prepare(`
         SELECT id,content,updated_at timestamp,filename,title,verification_status,content_sha256,'knowledge_artifacts' source
         FROM knowledge_artifacts
-        WHERE owner=? AND (content LIKE ? COLLATE NOCASE OR title LIKE ? COLLATE NOCASE OR filename LIKE ? COLLATE NOCASE)
+        WHERE owner=? AND (${containsLiteralSql('content')} OR ${containsLiteralSql('title')} OR ${containsLiteralSql('filename')})
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,pattern,pattern,pattern,bounded).all()).results || []));
+      `).bind(owner,phrase,phrase,phrase,bounded).all()).results || []));
     } catch {}
   }
   return rows;
@@ -414,7 +415,7 @@ export class RAGService {
     requireValue(Number.isInteger(limit) && limit > 0 && limit <= 100, 'INVALID_LIMIT');
     const tokens = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].slice(0,32);
     if (!tokens.length) return {results:[],total:0,retrieval:'lexical'};
-    const patterns = lexicalBindings(tokens);
+    const patterns = tokens;
     const rows = [];
 
     if (sources.includes('archive_messages')) {
@@ -508,7 +509,7 @@ export class RAGService {
     if (!tokens.length) return { results: [], total: 0, retrieval: 'collector-lexical' };
     const where = lexicalSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))", tokens);
     const fallbackWhere = lexicalSql('a.content', tokens);
-    const patterns = lexicalBindings(tokens);
+    const patterns = tokens;
     const rows = await collectorSearchRows(db, owner, roles, where, patterns, fallbackWhere);
 
     const results = rows.map(row => {
