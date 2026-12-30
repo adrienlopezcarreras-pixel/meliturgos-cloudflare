@@ -1316,9 +1316,14 @@ async function heartbeat(request,env,a){
  }
  // Only the authenticated engine publishes its currently consented local roots.
  if(engineBeat&&Array.isArray(b.allowed_paths))patch.allowed_paths=b.allowed_paths.filter(p=>typeof p==="string"&&/^[A-Za-z]:\\/.test(p)&&p.length<=4096&&!p.includes("\u0000")).slice(0,64);
- if(b.engine_refresh_status!==undefined)patch.engine_refresh_status=safe(b.engine_refresh_status,80)||null;
- if(b.engine_refresh_at!==undefined&&Number.isFinite(Number(b.engine_refresh_at)))patch.engine_refresh_at=Number(b.engine_refresh_at);
- if(b.engine_refresh_error!==undefined)patch.engine_refresh_error=safe(b.engine_refresh_error,180)||null;
+ // The refresh diagnostic belongs to the Windows supervisor, not to an
+ // engine heartbeat or an untyped heartbeat sharing the device identity.
+ if(supervisorBeat&&String(a.device.platform||"").toLowerCase()==="windows"&&
+    !Object.hasOwn(b,"engine_version")&&typeof b.version==="string"&&/^\d+\.\d+\.\d+$/.test(b.version)){
+  if(b.engine_refresh_status!==undefined)patch.engine_refresh_status=safe(b.engine_refresh_status,80)||null;
+  if(b.engine_refresh_at!==undefined&&Number.isFinite(Number(b.engine_refresh_at)))patch.engine_refresh_at=Number(b.engine_refresh_at);
+  if(b.engine_refresh_error!==undefined)patch.engine_refresh_error=safe(b.engine_refresh_error,180)||null;
+ }
  if(engineBeat){
    // Server receipt time only. A fast PC clock must not look like a future
    // heartbeat, and this callback must not refresh the supervisor's presence.

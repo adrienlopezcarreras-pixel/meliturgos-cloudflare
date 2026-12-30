@@ -84,3 +84,32 @@ test('LocalDevBridge stages the exact approved commit baseline including ignored
   assert.deepEqual(execFileSync('git',['show','HEAD:d1/sp ace.txt'],{cwd:candidate.dir}),Buffer.from('a\r\nb\r\n'));
   assert.equal(await bridge.readFile('d1/sp ace.txt','baseline-fixture'),'a\r\nb\r\n');
 });
+
+test('disposable Code project: real failed test, restart, real repaired file and green test',async t=>{
+ const repoRoot=await mkdtemp(path.join(tmpdir(),'mel-code-project-'));
+ const candidateRoot=await mkdtemp(path.join(tmpdir(),'mel-code-candidate-'));
+ t.after(async()=>{ await rm(repoRoot,{recursive:true,force:true}); await rm(candidateRoot,{recursive:true,force:true}); });
+ await mkdir(path.join(repoRoot,'src'),{recursive:true});
+ await mkdir(path.join(repoRoot,'tests'),{recursive:true});
+ const target='src/add.js';
+ const original='export const add=(a,b)=>a-b;\n';
+ await writeFile(path.join(repoRoot,target),original);
+ await writeFile(path.join(repoRoot,'package.json'),JSON.stringify({type:'module',scripts:{'test:smoke':'node --test tests/add.test.mjs'}}));
+ await writeFile(path.join(repoRoot,'tests/add.test.mjs'),"import test from 'node:test'; import assert from 'node:assert/strict'; import {add} from '../src/add.js'; test('REAL_FIXTURE_SUM',()=>assert.equal(add(2,3),5));\n");
+ const git=(...args)=>execFileSync('git',args,{cwd:repoRoot,encoding:'utf8'}).trim();
+ git('init','-qb','candidate/code-fixture');git('config','user.email','fixture@localhost');git('config','user.name','fixture');git('add','.');git('commit','-qm','disposable fixture');
+ const sha=git('rev-parse','HEAD');
+ const base={status:'READY',candidate_branch:'candidate/code-fixture',candidate_sha:sha};
+ const job={id:'code-project',result_json:{bridge_preparation:base},tests_json:[{command:'test:smoke'}]};
+ const bridge=new LocalDevBridge({repoRoot,candidateRoot});
+ const red=await runStructuredBridgeJob({bridge,job:{...job,files_json:[{path:target,content:'export const add=(a,b)=>a*b;\n'}]}});
+ assert.equal(red.needs_repair,true,JSON.stringify(red));assert.equal(red.tests_json[0].exit_code,1);assert.match(red.tests_json[0].stdout,/REAL_FIXTURE_SUM/);
+ const reopened=new LocalDevBridge({repoRoot,candidateRoot});
+ assert.equal(await reopened.readFile(target,job.id),'export const add=(a,b)=>a*b;\n');
+ const green=await runStructuredBridgeJob({bridge:reopened,job:{...job,patch_json:{mode:'repair'},files_json:[{path:target,content:'export const add=(a,b)=>a+b;\n'}]}});
+ assert.equal(green.result_json.candidate_reused,true);assert.equal(green.needs_repair,false);assert.equal(green.tests_json[0].exit_code,0);assert.match(green.tests_json[0].stdout,/REAL_FIXTURE_SUM/);
+ assert.equal(await reopened.readFile(target,job.id),'export const add=(a,b)=>a+b;\n');assert.match(green.diff_summary,/a\+b/);
+ assert.equal(await reopened.readFile(target),original);assert.equal(git('rev-parse','HEAD'),sha);
+ t.diagnostic(JSON.stringify({fixture_base:sha,red_exit:red.tests_json[0].exit_code,green_exit:green.tests_json[0].exit_code,real_test:'REAL_FIXTURE_SUM',candidate_reused:true,source_unchanged:true}));
+ await reopened.rollbackCandidate(job.id);
+});

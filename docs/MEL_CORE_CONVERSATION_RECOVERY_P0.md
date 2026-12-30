@@ -75,3 +75,40 @@ le recevoir. Aucun second envoi du tour ni job de développement.
 Il reste à exécuter ce test de route sur le checkout complet en CI,
 puis à qualifier réellement le navigateur et la session propriétaire :
 le test d'API ne constitue pas à lui seul une preuve de rendu graphique.
+
+## Qualification isolée du 30 décembre 2026 — lot proposé pour #4428
+
+Base `f4dba130455503539079d7df226dbd8e33971614` (aucun déploiement).
+Le mode Code rejouait une inférence quand le même identifiant de tour était
+livré deux fois; l'archive dédupliquait les messages mais pas la commande.
+Le lot propose un registre `local_code_turn_admissions` pour les inférences
+interactives Code avec identifiant de message, lié au propriétaire et au fil.
+La transaction D1 vérifie les contrôles existants de consentement et d'appareil,
+insère la commande puis sa réservation. Une réponse archivée de même modèle
+et de même mode peut être relue; un reçu perdu ou retiré ne légitime pas un
+nouvel envoi. Le registre ne doit pas être purgé avec les commandes du poste.
+Aucun déclenchement de continuation Code sur une réponse historique.
+En mode Code, un identifiant de message fourni exige un fil explicite.
+La requête est refusée avant envoi si l’identifiant serait modifié ou si
+la clé d’archive de la réponse dépasserait 180 caractères. La relecture
+vérifie l’identifiant et le mode sur les deux messages. Si une demande
+admise reste sans réponse archivée, le propriétaire peut consulter
+l’historique et l’activité du PC puis ouvrir « Nouvelle conversation »
+pour soumettre lui-même une nouvelle demande.
+
+La garde porte sur l'admission de l'inférence locale Code. Elle ne constitue
+pas une garantie globale d'exécution exactement une fois des capacités métier
+ou du moteur Windows. Les anciens clients sans identifiant de tour ne sont pas
+qualifiés par cette garde. Une qualification Workerd/D1 réelle et une recette
+PC avec perte de réseau, Companion occupé puis rétabli, journal natif, STOP et
+reprise de l'interface restent nécessaires. Ne pas lever le NO_GO preview.
+
+Sur projet Linux jetable le Dev Bridge doit réellement exécuter le test
+applicatif rouge puis vert après reprise. Le contexte Node du test parent ne
+doit pas faire sauter le test enfant; l'absence de code de sortie est un échec.
+La manipulation de fichiers prouvée du Dev Bridge Linux ne certifie pas le
+trajet natif depuis le navigateur Code jusqu'au Companion Windows.
+La reprise Work sur SQLite jetable doit aussi conserver un append réel unique
+quand le bail est perdu après l'effet mais avant le reçu : nouveau lecteur du
+registre, état BLOCKED, aucun append supplémentaire ni étape aval. Il s'agit
+d'un exécuteur de test Linux, non du moteur Windows.

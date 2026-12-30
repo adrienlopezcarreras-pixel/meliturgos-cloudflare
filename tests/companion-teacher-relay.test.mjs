@@ -137,3 +137,20 @@ test('specific OAuth access-token revocation invalidates answer even when grant 
   assert.equal((await activeTeacherAccess({env,api,subject,grantId:'g',tokenId})).expiresAt,expiresAt);
   record=null;assert.equal(await activeTeacherAccess({env,api,subject,grantId:'g',tokenId}),null);
 });
+
+test('Teacher discovery and MCP initialization preserve exact issuer and deny without live admission',async t=>{
+  const f=fixture(t);
+  const metadata=new URL('/.well-known/oauth-protected-resource/mcp/teacher',audience);
+  const response=await f.relay.fetch(new Request(metadata));assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{resource:audience,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']});
+  const unauthorized=await f.relay.fetch(new Request(audience,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize'})}));
+  assert.equal(unauthorized.status,401);assert.equal(unauthorized.headers.get('www-authenticate'),`Bearer resource_metadata="${metadata.href}", scope="${scope}"`);
+  assert.equal((await f.rpc('initialize',{})).status,200);
+  assert.deepEqual((await f.rpc('tools/list',{})).body.result.tools.map(tool=>tool.name),['teacher_review_claim','teacher_review_read','teacher_review_answer']);
+  const disabled=createCompanionTeacherRelay({env:{...f.env,MEL_COMPANION_TEACHER_RELAY_ENABLED:'false'}});
+  assert.equal((await disabled.fetch(new Request(metadata))).status,503);
+  const stopped=createCompanionTeacherRelay({env:f.env,authorizePrivate:async()=>false,getOperationalEpoch:async()=>null,sign:async()=>{throw Error('must not sign')}});
+  assert.equal((await stopped.fetch(new Request(metadata))).status,200);
+  assert.equal((await stopped.fetch(new Request(audience,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer test-token'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize'})}))).status,403);
+  assert.equal(f.signatures(),0);
+});

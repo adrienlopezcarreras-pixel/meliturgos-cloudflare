@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runStructuredBridgeJob, structuredFiles, requestedTests, bridgePass } from '../src/dev/bridge-job-runner.js';
+import { runStructuredBridgeJob, structuredFiles, requestedTests, bridgePass, resultExitCode } from '../src/dev/bridge-job-runner.js';
 
 const APPROVED_BRANCH = 'candidate/mel-clean-autonomy';
 const APPROVED_SHA = 'a'.repeat(40);
@@ -186,4 +186,10 @@ test('reused repair may legitimately end with no diff when tests pass', async ()
   assert.equal(result.result_json.validation_failure, null);
   assert.equal(result.result_json.candidate_reused, true);
   assert.equal(result.diff_summary, 'NO_CHANGES');
+});
+
+// An interrupted process or a missing exit status is not a successful test.
+test('null, missing and nonnumeric process exit status fail closed',()=>{
+ for(const row of [{exit_code:null},{exit_code:''},{exit_code:false},{exit_code:null,result:{exit_code:0}},{result:{exit_code:null}},{}])assert.equal(resultExitCode(row),1);
+ assert.equal(resultExitCode({exit_code:0}),0);assert.equal(resultExitCode({result:{exit_code:2}}),2);
 });

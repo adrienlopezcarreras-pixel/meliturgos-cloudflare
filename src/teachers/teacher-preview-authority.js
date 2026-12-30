@@ -35,6 +35,20 @@ export function createTeacherPreviewAuthority({env={},now=Date.now}={}) {
         !ID.test(row.request_id||'')||!HEX.test(row.request_sha256||'')||
         !Number.isSafeInteger(row.admitted_at)||!Number.isSafeInteger(row.expires_at)||row.admitted_at<=0||
         t<row.admitted_at||t>=row.expires_at||row.expires_at-row.admitted_at>MAX_AGE)return null;
+      // A canonical or Preview STOP/rearm can commit while the first
+      // cross-store read is suspended. Revalidate both on fresh primary
+      // reads before returning; never accept a newer grant in this check.
+      const [currentOwner,currentRow]=await Promise.all([
+        globalStop.readTeacherStop(),
+        db.withSession('first-primary').prepare(SELECT).first()
+      ]);
+      if(!FIELDS.every((k,i)=>env[k]===config[i])||
+        currentOwner?.schema!==owner.schema||currentOwner.allowed!==true||
+        currentOwner.owner_control_version!==owner.owner_control_version||
+        currentOwner.revision!==owner.revision||!currentRow||
+        !Object.keys(row).every(k=>currentRow[k]===row[k]))return null;
+      const finished=now();
+      if(!Number.isSafeInteger(finished)||finished<row.admitted_at||finished>=row.expires_at)return null;
       return row;
     } catch { return null; }
   };

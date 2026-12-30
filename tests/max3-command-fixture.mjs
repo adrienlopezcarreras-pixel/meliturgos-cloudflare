@@ -85,10 +85,28 @@ async function assertRevokedPortClosed(){
  }
  assert.fail('MAX3_STOP_PORT_STILL_OPEN');
 }
+// Node prints nested errors (including causes) and the Windows probe truncates
+// stderr. Put both public labels first and never attach raw exceptions.
+const httpFailureTags=new Set([
+ 'MAX3_LAB_LISTENER_NOT_ADMITTED','MAX3_FIXTURE_PRE_READY_CLAIM_NOT_REFUSED',
+ 'MAX3_FIXTURE_READINESS_REFUSED','MAX3_FIXTURE_CLAIM_REFUSED','MAX3_FIXTURE_COMMAND_MISSING',
+ 'MAX3_FIXTURE_RUNNING_CONTROL_REFUSED','MAX3_FIXTURE_RESULT_REFUSED',
+ 'MAX3_STOP_PROBE_TIMEOUT','MAX3_STOP_PORT_STILL_OPEN'
+]);
+function combinedFixtureFailure(primary,stop){
+ const message=Object.getOwnPropertyDescriptor(primary??{},'message')?.value;
+ // AssertionError may append a diff containing private fixture data.
+ const tag=typeof message==='string'?message.split('\n',1)[0]:null;
+ const first=httpFailureTags.has(tag)?tag:'MAX3_FIXTURE_HTTP_FAILED';
+ const timeout='MAX3_LAB_LISTENER_STOP_UNCONFIRMED';
+ const second=Object.getOwnPropertyDescriptor(stop??{},'message')?.value===timeout?timeout:'MAX3_FIXTURE_STOP_FAILED';
+ return new AggregateError([new Error(first),new Error(second)],first+' + '+second);
+}
 export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',existingDb=null,waitForWatchdog=false,expectOwnerApproval=false){
  return withCommandDatabase(binding,async({db,commandId,run})=>{
   const secret=randomBytes(32).toString('hex');
   const listener=await open({binding,secret,db,configuration});
+  let failure;
   try{
    await listener.start();
    async function send(method,path,bytes=new Uint8Array(),revoked=false){
@@ -119,17 +137,20 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
    }
    if(expectOwnerApproval){
     const denied=await send('GET','/api/computer/v1/commands');
-    assert.equal(denied.status,409);
+    assert.equal(denied.status,409,'MAX3_FIXTURE_PRE_READY_CLAIM_NOT_REFUSED');
     const before=await db.prepare("SELECT status,plan_json,claimed_at FROM computer_commands WHERE id=?").bind(commandId).first();
     const ready=await send('GET','/api/computer/v1/lab-ready');
-    assert.equal(ready.status,200);
+    assert.equal(ready.status,200,'MAX3_FIXTURE_READINESS_REFUSED');
     const proof=parse(ready);
     assert.equal(proof.ready,true);assert.equal(proof.command_id,commandId);
     assert.equal(proof.plan_sha256,createHash('sha256').update(before.plan_json).digest('hex'));
     assert.equal(proof.source_sha,binding.source_sha);assert.equal(proof.model_digest,digest);
     assert.deepEqual(await db.prepare("SELECT status,plan_json,claimed_at FROM computer_commands WHERE id=?").bind(commandId).first(),before);
    }
-   const {command}=parse(await send('GET','/api/computer/v1/commands'));
+   const claimed=await send('GET','/api/computer/v1/commands');
+   assert.equal(claimed.status,200,'MAX3_FIXTURE_CLAIM_REFUSED');
+   const {command}=parse(claimed);
+   assert.ok(command,'MAX3_FIXTURE_COMMAND_MISSING');
    assert.equal(command.id,commandId);
    assert.equal(command.plan.steps.length,1);
    const step=command.plan.steps[0];
@@ -139,8 +160,8 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
    assert.equal(step.payload.model,answer.outputs[0].model);
    assert.equal(step.payload.model_digest,digest);
    assert.equal(step.payload.local_only,true);
-   assert.equal(parse(await send('GET','/api/computer/v1/control-state?command_id='+commandId)).permitted,true);
-   assert.equal(parse(await send('POST','/api/computer/v1/result',body({command_id:commandId,ok:true,result:answer}))).ok,true);
+   assert.equal(parse(await send('GET','/api/computer/v1/control-state?command_id='+commandId)).permitted,true,'MAX3_FIXTURE_RUNNING_CONTROL_REFUSED');
+   assert.equal(parse(await send('POST','/api/computer/v1/result',body({command_id:commandId,ok:true,result:answer}))).ok,true,'MAX3_FIXTURE_RESULT_REFUSED');
    assert.equal((await db.prepare('SELECT status FROM computer_commands').first()).status,'SUCCEEDED');
    const nonces=await db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n');
    await run('UPDATE max3_lab_command_admission SET enabled=0');
@@ -149,7 +170,19 @@ export async function exerciseCommandHttp(binding,open,roadmapId='MEL-LIFE-01',e
    await assertRevokedPortClosed();
    assert.equal(await db.prepare('SELECT COUNT(*) n FROM max3_lab_command_nonces').first('n'),nonces);
    assert.equal(await db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
-  }finally{await listener.stop();}
+  }catch(error){
+   failure={error};
+   throw error;
+  }finally{
+   try{await listener.stop();}
+   catch(stopError){
+    if(!failure)throw stopError;
+    throw combinedFixtureFailure(failure.error,stopError);
+   }
+  }
+  // The terminal receipt is a success assertion, not a cleanup action. If
+  // the HTTP body or admission failed, preserve that error; still stop above.
+  await listener.verifyReceipt?.();
   await assert.rejects(listener.start(),/ONE_SHOT/);
  },roadmapId,existingDb);
 }
@@ -206,8 +239,7 @@ export function exerciseNativeCommands(binding,publicKeyPem,publicKeySha256){
     approval:owner.approval,ownerPublicKeyPem:owner.ownerPublicKeyPem,supervisorPublicKeyPem:publicKeyPem}),'utf8');
   const worker=await createPinnedLabCommandWorker({manifestBytes,manifestSha256:createHash('sha256').update(manifestBytes).digest('hex'),
     ownerPublicKeySha256:owner.ownerPublicKeySha256,supervisorPublicKeySha256:publicKeySha256,secret:options.secret});
-  return {start:worker.start,async stop(){
-    await worker.stop();
+  return {start:worker.start,stop:worker.stop,async verifyReceipt(){
     const receipt=await worker.receipt();
     assert.equal(receipt.command_id,row.id);
     assert.equal(receipt.plan_sha256,owner.approval.plan_sha256);

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {validatePinnedLabWorkerInput,createPinnedLabCommandWorker} from '../scripts/max3-lab-command-worker.mjs';
 import {provisionLabCommandDatabase,openLabCommandDatabase,labMissionDatabaseName} from '../scripts/max3-lab-command-database.mjs';
-import {makeFixtureLaunchApproval,withCommandDatabase} from './max3-command-fixture.mjs';
+import {makeFixtureLaunchApproval,withCommandDatabase,exerciseNativeCommands} from './max3-command-fixture.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const binding={lab_id:randomBytes(32).toString('hex'),pairing_id:'b2'.repeat(16),device_id:'max3-lab-fixture',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
@@ -56,6 +56,10 @@ test('pinned worker without native pipe cannot reserve, claim, or produce a rece
    }finally{await worker.stop();}
   },'MEL-LIFE-01',handle.db);
  }finally{handle.close();}
+});
+
+test('native HTTP fixture preserves initial failure instead of demanding a terminal receipt after refused admission', {skip:process.platform==='win32'}, async()=>{
+ await assert.rejects(exerciseNativeCommands(binding,publicKey.export({type:'spki',format:'pem'}),supervisorPublicKeySha256),/NOT_ADMITTED/);
 });
 
 test('Windows worker launcher requires private identity, pinned code, DPAPI and stdin-only secret',async()=>{

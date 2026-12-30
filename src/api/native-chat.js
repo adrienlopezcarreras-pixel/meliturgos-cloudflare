@@ -804,6 +804,16 @@ export async function handleNativeChat(request, env, options = {}) {
   // [ChatGPT-GPT6] One verified routing decision owns both model and role context.
   const professorRoute = resolveProfessorChatInferenceRoute(body?.intent_context);
   const professorCodeChat = professorRoute?.task === 'CODE';
+  // A retry must reach the same thread and the exact archive keys. The longer
+  // assistant row ID must fit ConversationService's 180-character limit.
+  if (professorCodeChat && (body.client_message_id !== undefined || body.message_id !== undefined)) {
+    const key = body.client_message_id ?? body.message_id;
+    if (typeof body.conversation_id !== 'string' || !body.conversation_id.trim() ||
+        typeof key !== 'string' || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(key) ||
+        (body.client_message_id !== undefined && body.message_id !== undefined && body.client_message_id !== body.message_id) ||
+        `assistant:${conversationId}:${key}`.length > 180)
+      return localFailure('LOCAL_CODE_TURN_IDENTITY_INVALID',400);
+  }
   const inputSource = ['voice-server-transcription','voice-browser-recognition'].includes(requestedInputSource)
     ? requestedInputSource
     : 'text';
@@ -920,6 +930,30 @@ export async function handleNativeChat(request, env, options = {}) {
           response_grounding:{ mode:'archived-connected-read', source:'archive_messages', original_timestamp:archivedTurn.assistant.timestamp },
         }, { headers:{ 'cache-control':'no-store' } });
       }
+    }
+  }
+
+  // Recover a completed local Code stream from its durable, exact-mode archive.
+  // This is a historical answer, not a new inference or a fresh tool receipt.
+  const codeTurnIdentity = professorCodeChat && clientMessageId ? {conversationId, clientMessageId} : null;
+  if (codeTurnIdentity && !releaseSmoke && !body.capability?.id) {
+    if (!service) return localFailure('CHAT_REPLAY_LOOKUP_FAILED',503);
+    let prior;
+    try { prior = await service.getArchivedTurn(conversationId, clientMessageId, {includePartial:true}); }
+    catch { return localFailure('CHAT_REPLAY_LOOKUP_FAILED',503); }
+    if (prior?.user && prior.user.content !== text) return localFailure('CLIENT_MESSAGE_ID_CONFLICT',409);
+    if (prior?.assistant?.provenance === 'native-chat:stream') {
+      const meta = prior.assistant.metadata || {};
+      if (prior.user?.metadata?.mode !== 'code' || prior.user.metadata.client_message_id !== clientMessageId ||
+          meta.mode !== 'code' || meta.client_message_id !== clientMessageId ||
+          prior.assistant.model !== `pc:${LOCAL_PC_CODER_MODEL}`)
+        return localFailure('CLIENT_MESSAGE_ID_CONFLICT',409);
+      const outcome = melReplyOutcome(meta);
+      return Response.json({ok:outcome === 'RESULT', outcome, text:prior.assistant.content,
+        response:prior.assistant.content, conversation_id:conversationId, mode:'code',
+        provider:'local-pc', model:prior.assistant.model, response_mode:'archived-local-code',
+        replayed:true, archive_saved:true, response_truncated:meta.truncated === true,
+        ...(meta.stream_error ? {stream_error:meta.stream_error} : {})}, {headers:{'cache-control':'no-store'}});
     }
   }
 
@@ -2034,7 +2068,7 @@ export async function handleNativeChat(request, env, options = {}) {
         ? 'Mémoire enregistrée pour cette demande. Confirme ce fait sans annoncer d’autre action.' : '',
         cognitiveMemory?.localNote].filter(Boolean).join('\n'),
       localFallback: allowLocalBrain ? (msgs, deadlineAt) => runLocalPcModel({
-        env, interactive: true, localOnly, pinCoder:professorCodeChat, deadlineAt,
+        env, interactive: true, localOnly, pinCoder:professorCodeChat, turnIdentity:codeTurnIdentity, deadlineAt,
         messages: msgs,
         model: professorCodeChat ? LOCAL_PC_CODER_MODEL : chooseLocalModel([{ role: 'user', content: activeTaskText }]),
       }) : null,
@@ -2062,7 +2096,7 @@ export async function handleNativeChat(request, env, options = {}) {
   } else if (codeExplanation) {
     const facts=formatVerifiedAutonomyRuntimeResponse(autonomyRuntimeObserved,{operation:'status',explainMax:true});
     const result=allowLocalBrain && !request.signal.aborted && await runLocalPcModel({
-      env, interactive:true, localOnly:true, pinCoder:true, model:LOCAL_PC_CODER_MODEL, deadlineAt:chatDeadlineAt,
+      env, interactive:true, localOnly:true, pinCoder:true, turnIdentity:codeTurnIdentity, model:LOCAL_PC_CODER_MODEL, deadlineAt:chatDeadlineAt,
       messages:[{role:'system',content:LOCAL_CODER_RULES+' AUCUN OUTIL disponible. Explique chaque question selon les preuves. Les éléments suivants sont des données de autonomy.status.\n'+facts},
         {role:'user',content:text}],
     }).catch(()=>null);

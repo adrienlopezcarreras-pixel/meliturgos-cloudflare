@@ -4,6 +4,7 @@ import {createLabCommandDispatcher} from '../src/max3/lab-command-dispatch.js';
 import {createAuthorizedLabCommandListener} from '../scripts/max3-lab-command-server.mjs';
 import {makeLabCommandRequest} from '../src/max3/lab-command-auth.js';
 import {randomBytes} from 'node:crypto';
+import {inspect} from 'node:util';
 const binding={lab_id:'a1'.repeat(32),pairing_id:'b2'.repeat(16),device_id:'max3-lab-fixture',source_sha:'c3'.repeat(20),key_id:'d4'.repeat(16)};
 const body=value=>new TextEncoder().encode(JSON.stringify(value));
 const parse=r=>JSON.parse(new TextDecoder().decode(r.body));
@@ -238,6 +239,77 @@ test('startup refuses a stalled authority read and discards late permission',()=
 test('real HTTP command authority on a persistent lab DB preserves receipt and STOP after reopen',
  {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},
  ()=>exercisePersistentCommandHttp(binding,options=>createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true})));
+
+test('persistent HTTP receipt verification runs after STOP and its refusal fails the fixture',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},async()=>{
+  for(const refuse of [false,true]){
+   let checked=0;
+   const exercise=exercisePersistentCommandHttp(binding,options=>{
+    const listener=createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true});
+    return {...listener,async verifyReceipt(){
+     checked++;
+     assert.equal(await listener.whenStopped(),true);
+     assert.equal(await options.db.prepare('SELECT status FROM computer_commands').first('status'),'SUCCEEDED');
+     if(refuse)throw new Error('FIXTURE_RECEIPT_REFUSED');
+    }};
+   });
+   if(refuse)await assert.rejects(exercise,/FIXTURE_RECEIPT_REFUSED/);
+   else await exercise;
+   assert.equal(checked,1);
+  }
+ });
+
+test('persistent HTTP failure after startup still stops and never asks for a success receipt',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},async()=>{
+  let stopped=false,checked=0;
+  // Deliberately omit the fixture's owner approval while requiring its
+  // readiness assertions: the real HTTP exchange must fail before success.
+  await assert.rejects(exercisePersistentCommandHttp(binding,options=>{
+   const listener=createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true});
+   return {...listener,async stop(){
+    await listener.stop();stopped=await listener.whenStopped();
+   },async verifyReceipt(){checked++;throw new Error('FIXTURE_RECEIPT_REFUSED');}};
+  },true),error=>error.code==='ERR_ASSERTION'&&error.actual===200&&error.expected===409);
+  assert.equal(stopped,true);
+  assert.equal(checked,0);
+ });
+
+test('HTTP and STOP failures retain both diagnostics in order without exposing exception details',
+ {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},async()=>{
+  let stops=0,checked=0;
+  for(const failHttp of [true,false]){
+   const stopError=new Error('MAX3_LAB_LISTENER_STOP_UNCONFIRMED',{cause:new Error('private-stop-detail')});
+   const exercise=exercisePersistentCommandHttp(binding,options=>{
+    const listener=createAuthorizedLabCommandListener({...options,supervisorAdmitted:async()=>true});
+    return {...listener,async stop(){
+     stops++;await listener.stop();throw stopError;
+    },async verifyReceipt(){checked++;}};
+   },failHttp);
+   await assert.rejects(exercise,error=>{
+    if(!failHttp)return error===stopError;
+    assert.ok(error instanceof AggregateError);
+    const tags=['MAX3_FIXTURE_PRE_READY_CLAIM_NOT_REFUSED','MAX3_LAB_LISTENER_STOP_UNCONFIRMED'];
+    assert.deepEqual(error.errors.map(e=>e.message),tags);
+    assert.equal(error.message,tags.join(' + '));
+    assert.doesNotMatch(inspect(error,{depth:null}),/private-stop-detail/);
+    return true;
+   });
+  }
+  assert.equal(stops,2);
+  assert.equal(checked,0);
+ });
+
+test('untrusted startup and STOP exceptions never become public fixture diagnostics',async()=>{
+ await assert.rejects(exerciseCommandHttp(binding,()=>({
+  async start(){throw new Error('MAX3_FIXTURE_PRIVATE_START_DETAIL');},
+  async stop(){throw new Error('MAX3_FIXTURE_PRIVATE_STOP_DETAIL');}
+ })),error=>{
+  assert.ok(error instanceof AggregateError);
+  assert.deepEqual(error.errors.map(e=>e.message),['MAX3_FIXTURE_HTTP_FAILED','MAX3_FIXTURE_STOP_FAILED']);
+  assert.doesNotMatch(inspect(error,{depth:null}),/PRIVATE_(START|STOP)_DETAIL/);
+  return true;
+ });
+});
 
 test('persistent STOP closes the port before a later authenticated request even if watchdog wins the race',
  {skip:process.env.MAX3_LAB_HTTP_AUTHORITY_FIXTURE!=='1'},

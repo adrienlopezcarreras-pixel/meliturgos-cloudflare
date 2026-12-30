@@ -1,3 +1,5 @@
+import {normalizeMax2OwnerCutover} from './max2-owner-cutover.js';
+
 // Read-only projection of the canonical owner STOP row. No migrate(), no
 // writer, no repair/automatic resume and no public endpoint.
 const CONTROL_ID='mel-autonomy-control';
@@ -20,7 +22,11 @@ export async function readTeacherGlobalStop(db) {
       typeof m.source!=='string'||!m.source||
       ['owner_stopped','repair_invalid','max_remembered','max2_release_reauthorization_required'].some(k=>Object.hasOwn(m,k)&&typeof m[k]!=='boolean'))return denied();
     if(row.status==='PAUSED'||m.paused||m.owner_stopped===true||m.repair!=null||m.repair_invalid===true||
+      // autonomyControlFromRow derives reauthorization from malformed stored
+      // cutover records even if the raw flag is absent or false. Reuse its
+      // canonical normalizer rather than treat the raw flag as authoritative.
       m.max2_release_reauthorization_required===true||
+      (m.max2_cutover!=null&&!normalizeMax2OwnerCutover(m.max2_cutover))||
       ['owner-emergency-stop','owner-stop','owner-pause'].includes(m.reason)||
       (m.source==='owner-ui'&&!m.max_autonomy&&m.max_remembered!==true))return denied();
     // Bind the exact canonical row, not just its timestamp. A STOP/rearm or

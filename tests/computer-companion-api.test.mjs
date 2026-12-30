@@ -333,6 +333,59 @@ test('native supervisor heartbeat does not count as the PowerShell engine',async
   }finally{DB.close();}
 });
 
+test('only Windows supervisor heartbeats update native engine refresh diagnostics',async()=>{
+  const DB=sqliteD1();
+  try{
+    const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+    async function device(id,platform){
+      const response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair','POST',{computer_id:id,platform}),env);
+      assert.equal(response.status,200);
+      const {token}=await response.json();
+      const headers={authorization:'Bearer '+token,'x-mel-computer-id':id,'content-type':'application/json'};
+      return {
+        async beat(body){
+          const response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+            method:'POST',headers,body:JSON.stringify(body)
+          }),env);
+          assert.equal(response.status,200);
+          return response.json();
+        },
+        async metadata(){
+          const row=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind(id).first();
+          return JSON.parse(row.metadata);
+        }
+      };
+    }
+    const pc=await device('pc-native-refresh','windows');
+    const original={engine_refresh_status:'FAILED',engine_refresh_at:Date.now()-1,engine_refresh_error:'ENGINE_DOWNLOAD_HTTP_404'};
+    await pc.beat({version:'2.3.25',...original});
+    for(const identity of [
+      {engine_version:'1.5.53'},{version:'2.3.25',engine_version:'1.5.53'},{},
+      {version:null},{version:2},{version:''},{version:'bogus'},{version:'2.3.25x'},
+      {version:'2.3.25',engine_version:''},{version:'2.3.25',engine_version:null}
+    ]){
+      await pc.beat({...identity,engine_refresh_status:'CURRENT',engine_refresh_at:Date.now(),engine_refresh_error:''});
+      const stored=await pc.metadata();
+      for(const [key,value] of Object.entries(original))assert.equal(stored[key],value,key);
+    }
+    const other=await device('pc-nonwindows-refresh','android');
+    await other.beat({version:'2.3.25',...original});
+    const stored=await other.metadata();
+    for(const key of Object.keys(original))assert.equal(stored[key],undefined,key);
+    await pc.beat({version:'2.3.25',engine_refresh_status:'CURRENT',engine_refresh_at:Date.now(),engine_refresh_error:''});
+    const current=await pc.metadata();
+    assert.equal(current.engine_refresh_status,'CURRENT');
+    assert.equal(current.engine_refresh_error,null);
+    const mixed=await device('pc-case-refresh','Windows');
+    await mixed.beat({version:'2.3.25',engine_refresh_status:'NOT_RUN',engine_refresh_at:0});
+    assert.equal((await mixed.metadata()).engine_refresh_at,0);
+    for(const status of ['CHECKING','CURRENT']){
+      await mixed.beat({version:'2.3.25',engine_refresh_status:status,engine_refresh_at:original.engine_refresh_at});
+      assert.equal((await mixed.metadata()).engine_refresh_status,status);
+    }
+  }finally{DB.close();}
+});
+
 test('Windows command engine heartbeat is independently fresh from the desktop UI heartbeat',async()=>{
   const DB=sqliteD1();
   try{

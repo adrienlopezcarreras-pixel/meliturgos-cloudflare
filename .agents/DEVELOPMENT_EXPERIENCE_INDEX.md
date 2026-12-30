@@ -1,5 +1,9 @@
 # MEL — Index d’expérience développement
 
+- `codex-code-turn-admission-before-inference-20261230` — lier l'admission Code à l'identité du tour dans la transaction et refuser le rejeu incertain, même après disparition du reçu.
+- `codex-dev-bridge-child-test-proof-20261230` — ne pas confondre la sortie zéro d'un test enfant sauté ou l'absence de code avec un test exécuté; preuve rouge/verte sur projet jetable.
+- `codex-teacher-double-controle-stores-independants-20261230` — Relire les deux autorités indépendantes et comparer la même révision et le même événement avant admission; ne jamais assimiler cette revalidation à une transaction atomique.
+- `codex-max3-fixture-recu-apres-stop-20261230` — Séparer l’arrêt obligatoire de la vérification du reçu de succès et conserver les deux diagnostics publics si dialogue et fermeture échouent.
 - `codex-mimo-verdict-version-20261230` — Vérifier l’identité et la version de l’objet évalué avant d’accepter un verdict externe ou de libérer une réservation.
 - `codex-mimo-sortie-hors-modele-20261230` — Refuser tout chevauchement entre le modèle vérifié et la sortie après résolution des liens.
 - `codex-companion-boucle-isolee-20261230` — Charger le contrôle réel de la boucle isolée et distinguer l’arrêt demandé d’une exception capturée.

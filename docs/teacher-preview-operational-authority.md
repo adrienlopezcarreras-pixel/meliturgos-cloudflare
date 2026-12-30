@@ -14,7 +14,13 @@ Worker before a live test; this change does not authorize that deployment.
 - The named `TeacherPreviewAuthority` WorkerEntrypoint provides only
   `getTeacherEpoch` and `authorizeTeacherPrivate`. Both default and named
   HTTP fetch surfaces return 404. The adapter only reads D1, beginning a new
-  first-primary session for each check; it has no mutation RPC.
+  first-primary session for each read; it has no mutation RPC. Before an
+  allow decision, re-read both independent authorities on their primaries,
+  compare the same canonical revision and Preview event, and re-check expiry
+  and configuration. This detects changes observed during the first reads;
+  it is not a distributed transaction. Keep effect-level authorization and
+  epoch checks. Account for the additional reads in the zero-cost runtime
+  qualification before enabling the isolated services.
 - Bind it privately to the relay as
   `MEL_COMPANION_TEACHER_RELAY_AUTHORITY`, and the isolated independent
   reviewer as `MEL_INDEPENDENT_TEACHER_PREVIEW_AUTHORITY`. Bind the exact

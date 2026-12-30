@@ -90,3 +90,19 @@ test('Code activity keeps the history, scrollable, in a window sized for the lat
   assert.match(page, /while\(host\.children\.length>200\)host\.firstElementChild\.remove\(\)/);
   assert.match(page, /\.mel-code-live-panel:not\(\.is-collapsed\) #melCodePlan/);
 });
+
+// A historical response must not trigger another autonomous UI continuation.
+test('archived Code replay is not a new auto-continue trigger',()=>{
+ assert.match(page,/compute\.use_companion_compute===true&&d\.replayed!==true\)melCodeScheduleAuto/);
+});
+
+test('Code gives explicit recovery guidance without resubmitting an admitted turn',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {MEL_CHAT_STREAM_SOURCE}=await import('../src/pages/mel-chat-stream.js');
+ let calls=0;
+ const ask=runInNewContext(MEL_CHAT_STREAM_SOURCE+'\nmelChatFetch',{setTimeout,clearTimeout,AbortController,
+   fetch:async()=>{calls++;return Response.json({code:'LOCAL_CODE_TURN_ALREADY_ADMITTED'},{status:409});}});
+ await assert.rejects(ask({text:'fixture'}),/historique.*Nouvelle conversation/);
+ assert.equal(calls,1);
+ assert.match(page,/id="newCleanChat"[^>]*>Nouvelle conversation</);
+});

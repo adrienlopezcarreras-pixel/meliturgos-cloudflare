@@ -222,7 +222,7 @@ export function localPcCommand({ model = LOCAL_PC_CHAT_MODEL, messages, interact
   return { command, timeout_ms: timeoutMs };
 }
 
-export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_CHAT_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runLocalPcModel({ env, messages, interactive = false, localOnly = false, pinCoder = false, turnIdentity = null, deadlineAt = Infinity, model = env?.MEL_LOCAL_PC_MODEL || LOCAL_PC_CHAT_MODEL, sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now() }) {
   const db = env?.DB;
   if (!db?.prepare) return { ok: false, code: 'LOCAL_DB_UNAVAILABLE' };
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
@@ -246,7 +246,18 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
       localOnly: localOnly && now() + LOCAL_ONLY_CHAT_MS < deadlineAt,
     });
   } catch (error) { return { ok:false, code:error.message }; }
+  // Make delivery retries of a keyed Professor Code turn durable across
+  // device removal, not just across one computer_commands row. The ledger
+  // contains only a digest of the scoped identity and a random command ID.
   const id = crypto.randomUUID();
+  const keyedTurn = pinCoder && interactive && turnIdentity?.conversationId && turnIdentity?.clientMessageId;
+  let turnKey = null;
+  if (keyedTurn) {
+    const bytes = new TextEncoder().encode(JSON.stringify(['mel-code-turn-v1', owner,
+      turnIdentity.conversationId, turnIdentity.clientMessageId]));
+    turnKey = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+  }
   const issuedAt = now();
   const deadline = issuedAt + step.timeout_ms;
   // Do not enqueue a PowerShell command that would outlive the chat budget.
@@ -257,7 +268,7 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
   // Atomic creation fence: revoke, STOP, opt-out or stale heartbeat between
   // the grant lookup and enqueue must leave no orphan command.
   try {
-    const inserted = await db.prepare(`INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)
+    const statement = db.prepare(`INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)
       SELECT ?,d.id,?,?,?,? FROM computer_devices d WHERE d.id=? AND d.platform='windows' AND d.halted=0
       AND json_extract(d.metadata,'$.remote_access_enabled')=1
       AND json_extract(d.metadata,'$.local_compute_enabled')=1
@@ -267,9 +278,30 @@ export async function runLocalPcModel({ env, messages, interactive = false, loca
       AND EXISTS (SELECT 1 FROM json_each(d.allowed_apps) WHERE value='powershell' AND type='text')
       AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=?
         AND pg.scope='companion:powershell' AND pg.resource=d.id AND pg.device_id=d.id
-        AND pg.status='ACTIVE' AND pg.expires_at>?)`)
+        AND pg.status='ACTIVE' AND pg.expires_at>?)
+      ${turnKey ? 'AND NOT EXISTS (SELECT 1 FROM local_code_turn_admissions WHERE turn_key=?)' : ''}`)
       .bind(id, 'local-model-' + id, JSON.stringify(plan), 'PENDING', issuedAt, device.id,
-        issuedAt - 20_000, issuedAt, grant.grant_id, owner, issuedAt).run();
+        issuedAt - 20_000, issuedAt, grant.grant_id, owner, issuedAt, ...(turnKey ? [turnKey] : []));
+    let inserted;
+    if (turnKey) {
+      if (typeof db.batch !== 'function') return {ok:false, code:'LOCAL_MODEL_ADMISSION_UNAVAILABLE'};
+      await db.prepare(`CREATE TABLE IF NOT EXISTS local_code_turn_admissions(
+        turn_key TEXT PRIMARY KEY NOT NULL, command_id TEXT NOT NULL UNIQUE)`).run();
+      // D1 batch commits both statements atomically. If the eligibility fence
+      // rejects the command, it must not reserve the turn; if another worker
+      // reserved it, this batch cannot enqueue a second command.
+      const [command, reservation] = await db.batch([statement, db.prepare(
+        'INSERT INTO local_code_turn_admissions(turn_key,command_id) SELECT ?,id FROM computer_commands WHERE id=?'
+      ).bind(turnKey,id)]);
+      if (command?.success !== true || reservation?.success !== true ||
+          Number(command.meta?.changes) !== Number(reservation.meta?.changes))
+        return {ok:false,code:'LOCAL_MODEL_ADMISSION_UNAVAILABLE'};
+      inserted = command;
+      if (Number(inserted.meta?.changes) === 0) {
+        const existing = await db.prepare('SELECT command_id FROM local_code_turn_admissions WHERE turn_key=?').bind(turnKey).first();
+        if (existing?.command_id) return {ok:false,code:'LOCAL_CODE_TURN_ALREADY_ADMITTED'};
+      }
+    } else inserted = await statement.run();
     if (!inserted || inserted.success === false || Number(inserted.meta?.changes) !== 1)
       return { ok: false, code: 'LOCAL_MODEL_ADMISSION_CHANGED' };
   } catch { return { ok: false, code: 'LOCAL_MODEL_ADMISSION_UNAVAILABLE' }; }

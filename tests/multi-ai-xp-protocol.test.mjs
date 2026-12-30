@@ -226,3 +226,13 @@ for(const id of ['codex-max2-preserve-tests-during-planning-20261218',
   assert.equal(pair.chosen,records[0].after);
   assert.equal(pair.rejected,records[0].before);
 });
+
+test('integrated Code, bridge, Teacher and MAX3 experiences are indexed and loaded exactly once',async()=>{
+ const index=await readFile(new URL('../.agents/DEVELOPMENT_EXPERIENCE_INDEX.md',import.meta.url),'utf8');
+ for(const id of ['codex-code-turn-admission-before-inference-20261230','codex-dev-bridge-child-test-proof-20261230',
+   'codex-teacher-double-controle-stores-independants-20261230','codex-max3-fixture-recu-apres-stop-20261230']){
+  const rows=DEVELOPMENT_EXPERIENCE_PACK.filter(row=>row.id===id);
+  assert.equal(rows.length,1);assert.equal(validateAgentExperience(rows[0]).ok,true);assert.equal(rows[0].validated,true);
+  assert.equal(BOOTSTRAP_CORRECTIONS.filter(row=>row.id===id).length,1);assert.ok(index.includes(id));
+ }
+});
