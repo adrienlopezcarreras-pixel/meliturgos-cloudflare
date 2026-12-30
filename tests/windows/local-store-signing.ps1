@@ -32,6 +32,48 @@ $rotationCert = $null
 $trust = @()
 try {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  # Real Windows argument binding and inventory guards. The inert file is
+  # deliberately not a PE. No VIA binary, certificate or decision is supplied.
+  $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+  $manifest = Join-Path $repoRoot 'tools/via-one/evidence/via-host-6.0.13-stage.json'
+  $viaProof = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+  $viaName = $viaProof.files[0].name
+  $viaFile = Join-Path $stage $viaName
+  Copy-Item -LiteralPath $manifest -Destination $proofPath
+  Set-Content -LiteralPath $viaFile -Value 'inert rejection fixture' -Encoding ASCII
+  $viaBefore = (Get-FileHash -LiteralPath $viaFile).Hash
+  $viaOptions = @{
+    StageDir=$stage; UseCurrentUserCertificate=$true; ViaHostOnly=$true
+    ViaIndependentApproval=(Join-Path $root 'absent-decision.json'); ExpectedViaApprovalSha256=('0'*64)
+    ViaHostEngineFile=(Join-Path $root 'absent-engine.ps1'); OperationSourceSha=$viaProof.source_sha
+    ExpectedStageProofSha256=(Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
+    ExpectedSignerThumbprint=$viaProof.signer_thumbprint; ExpectedSignedEngineSha256=$viaProof.signed_engine_sha256
+  }
+  $viaCases = @(
+    @{field='UseCurrentUserCertificate';value=$false;error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='EngineOnly';value=$true;error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='PreserveSignedEngine';value=$true;error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='ViaInitialPackageEngine';value=$true;error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='RotatePublisher';value=$true;error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='PfxBase64';value='fixture-only';error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='ViaIndependentApproval';value='';error='WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'}
+    @{field='ExpectedStageProofSha256';value=('1'*64);error='WINDOWS_SIGN_VIA_HOST_STAGE_NOT_PINNED'}
+    @{field='OperationSourceSha';value=('a'*40);error='WINDOWS_SIGN_VIA_HOST_SCOPE_INVALID'}
+    @{field='ExpectedSignedEngineSha256';value=('1'*64);error='WINDOWS_SIGN_VIA_HOST_SCOPE_INVALID'}
+    @{field='ExpectedSignerThumbprint';value=('C'*40);error='WINDOWS_SIGN_VIA_HOST_SCOPE_INVALID'}
+    @{field='OperationSourceSha';value=$viaProof.source_sha;error=("WINDOWS_SIGN_LOCAL_INPUT_CHANGED:"+$viaName)}
+  )
+  foreach ($viaCase in $viaCases) {
+    $viaBad = $viaOptions.Clone()
+    $viaBad[$viaCase.field] = $viaCase.value
+    $failure = $null
+    try { & $signer @viaBad } catch { $failure = $_.Exception.Message }
+    if ($failure -cne $viaCase.error -or (Get-FileHash -LiteralPath $viaFile).Hash -cne $viaBefore) {
+      throw "VIA_HOST_ONLY_TEST_FAILED:$($viaCase.field):$failure"
+    }
+  }
+  Remove-Item -LiteralPath $viaFile,$proofPath -Force
+  Write-Host "VIA_HOST_ONLY_NEGATIVE_CASES=$($viaCases.Count) PASS"
   $engine = Join-Path $stage 'MEL-Computer-Companion.ps1'
   $updater = Join-Path $stage 'Update-MEL-Computer-Companion.ps1'
   $exe = Join-Path $stage 'MEL-Companion.exe'

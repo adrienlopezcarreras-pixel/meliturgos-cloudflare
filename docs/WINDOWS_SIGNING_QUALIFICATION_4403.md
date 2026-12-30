@@ -276,3 +276,72 @@ n'est sollicité.
 `-RotatePublisher -EngineOnly -UseCurrentUserCertificate` est une opération distincte, jamais un repli du mode normal. Elle exige `-InstalledExe` pointant sur l'ancien hôte EXE signé et valide, `-PreviousSignerThumbprint`, `-ExpectedPreviousHostSha256`, une nouvelle empreinte Authenticode différente et le manifeste/source exacts. L'hôte doit être extérieur au stage, local et sans liens, son hash et son ancien signataire sont relus avant le gate et avant la signature. L'opération `ROTATE_ENGINE_ONLY` utilise le même garde Ed25519 et le registre durable; `publisherRotationFingerprint({previousSignerThumbprint,previousHostSha256,signerThumbprint,artifactSha256,sourceSha})` (module d'approbation canonique) calcule son `reviewApprovalSha256`. Le gate dérive lui-même ce digest à partir des entrées contrôlées; il rejette un digest fourni librement, un mode normal ou VIA, une identité antérieure différente, un manifeste différent, une approbation expirée ou rejouée. Le mode normal conserve l'égalité de l'éditeur installé. Le signataire unique et tous les contrôles Authenticode restent inchangés.
 
 Le résultat de rotation est un moteur signé sur copie de qualification, jamais une installation ni une autorisation de publication. La seconde opération `PRESERVE_SIGNED_ENGINE` nécessite une autorisation distincte avec le hash exact de ce moteur, puis la chaîne canonique de finalisation et de relecture. La confiance du nouveau certificat auto-signé doit être provisionnée séparément dans un environnement isolé et explicitement approuvé; aucun changement de magasins de confiance n'est effectué par le signataire. L'empreinte publique de l'autorité doit rester protégée; l'appelant ne peut pas substituer un pin non approuvé. Le changement de confiance côté installation/production nécessite une qualification distincte, jamais le remplacement automatique de l'ancien signataire. La fixture native hébergée utilise deux certificats jetables et des copies du paquet; aucun certificat du propriétaire n'est utilisé.
+
+## VIA ONE 6.0.13 · Revue de l’hôte seul sous STOP
+
+Le mode `VIA_HOST_ONLY` couvre exclusivement l’hôte non signé de 17 150 464 octets
+issu de la construction privée 52820016418, artefact 18270800037. Le moteur
+1.5.53 intégré doit rester identique. Un autre build, y compris de la même
+version commerciale, nécessite sa propre revue. La demande
+[#4415](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4415#issuecomment-8232692103)
+ne vaut pas décision. Ce mode ne donne aucun droit de publication, d’installation ou d’activation.
+
+### Examen et autorités
+
+- Le [manifeste](../tools/via-one/evidence/via-host-6.0.13-stage.json)
+  lie l’EXE, les 33 ressources CLR, le moteur, le certificat et la provenance.
+  Le SHA-256 des octets exacts du document est
+  `3a94c3ca00499bece9e945bcdcd40a1f1dcaafe7cdb1df861b9473963c7c06a7`.
+  La copie de qualification isolée contient un seul fichier, avec son nom d’origine.
+  La preuve `external-signing-stage.json` dans le dossier parent doit être identique
+  au manifeste. Le ZIP et l’original de revue restent intacts.
+- L’avis indépendant est un document UTF-8 compact, sans BOM ni saut de ligne,
+  de schéma `via.one.host-only-review.v1`. Le réviseur y lie sa référence, sa fenêtre
+  UTC, le nonce de l’opération et l’identité complète du lot. Les champs exacts sont
+  vérifiés dans `assertViaHostReview`. Son empreinte doit provenir d’un canal
+  indépendant. Toute modification du document invalide le rapprochement.
+- Le mode exige une politique protégée en lecture seule pour les deux comptes.
+  Le signataire lit, sans les créer, les valeurs publiques
+  `OwnerPublicKeySha256`, `IndependentReviewSha256` et `LedgerDirectory` sous
+  `HKLM\SOFTWARE\MEL\WindowsSigning\VIA_HOST_ONLY` dans la vue Windows 64 bits.
+  Seule l’autorité habilitée, indépendante des préparateurs et du signataire, peut
+  y attester la décision reçue et la révoquer. La sécurité dépend de cette séparation,
+  des ACL et d’un registre durable unique. Le code ne prouve pas l’identité du réviseur
+  ni la protection physique de cette configuration. Une valeur fournie seulement
+  par le demandeur est insuffisante. L’absence de politique bloque l’opération.
+- MEL-Approbation emploie le contrat propriétaire v2, avec le texte exact de l’avis
+  dans `viaHostReview`, son empreinte dans `reviewApprovalSha256` et celle du moteur
+  signé dans `signedEngineSha256`. Le nonce commun à l’avis et à l’opération ne peut
+  être consommé qu’une fois. La fenêtre du propriétaire dure dix minutes au maximum
+  et doit être entièrement comprise dans celle de l’avis. Une autorisation moteur,
+  de rotation ou de paquet Companion est inapplicable.
+
+### Contrôles de MEL-Signature
+
+Le sélecteur `ViaHostOnly` du signataire Windows exige le certificat de l’utilisateur
+désigné et exclut le PFX, le mélange de modes et les fichiers supplémentaires.
+Le fichier `ViaHostEngineFile` est une copie de référence externe du moteur signé.
+Le signataire vérifie son identité avec la ressource intégrée et exige sa validité
+Authenticode sur le poste, avec l’éditeur épinglé. Le contrôle de l’EXE s’effectue
+sur les octets du fichier, sans chargement de l’assembly. Les empreintes et bornes
+des ressources proviennent de la lecture indépendante de la table CLR de cette compilation.
+
+La politique, l’inventaire et les deux fichiers sont de nouveau contrôlés après
+consommation par le registre et lors de la relecture. Le dossier doit rester isolé
+de tout autre écrivain pendant l’opération. Une interruption ou un échec après
+consommation ne libère jamais le nonce. Le fichier éventuellement modifié reste
+en quarantaine, sans nouvelle tentative automatique.
+
+Le reçu `via.one.host-only-readback.v1` rapporte les deux SHA-256 de l’hôte,
+le moteur, l’éditeur, les décisions et le contrôle des 33 ressources. La relecture
+exige un contenu original identique hors champs Authenticode et table de certificats.
+Elle n’atteste ni du futur ZIP ni de Defender. Les contrôles Windows sur le poste
+destinataire, l’analyse du ZIP final et de l’EXE signé, la contre-analyse indépendante,
+la recette native et les décisions de diffusion restent séparés.
+
+### Portée des essais
+
+Les tests Node utilisent des clés jetables avec des avis expirés depuis 2000.
+Les essais Windows propres à VIA vérifient les refus avec un fichier inerte, avant
+la création du certificat jetable de la suite Companion. La réussite de cette suite
+ne qualifie aucune clé réelle, l’admission physique de l’hôte ou sa publication.

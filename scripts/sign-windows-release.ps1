@@ -20,11 +20,28 @@ param(
   [string]$OperationApprovalKeyFile = "",
   [string]$OperationApprovalOwnerPublicKeySha256 = "",
   [string]$OperationApprovalLedgerDir = "",
-  [string]$OperationSourceSha = ""
+  [string]$OperationSourceSha = "",
+  [switch]$ViaHostOnly,
+  [string]$ViaHostEngineFile = ""
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# Never accept a generic executable, an alternative signer, or a mixed mode.
+# This stage is the immutable VIA ONE 6.0.13 review inventory from run 52820016418.
+if ($ViaHostOnly) {
+  if (-not $UseCurrentUserCertificate -or $EngineOnly -or $PreserveSignedEngine -or
+      $ViaInitialPackageEngine -or $RotatePublisher -or $PreviousSignerThumbprint -or
+      $ExpectedPreviousHostSha256 -or $PfxBase64 -or $PfxPassword -or $ViaSignedReviewHost -or $InstalledExe -or
+      -not $ViaHostEngineFile -or -not $ViaIndependentApproval -or
+      $ExpectedViaApprovalSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+    throw 'WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'
+  }
+  if ($ExpectedStageProofSha256 -cne '3a94c3ca00499bece9e945bcdcd40a1f1dcaafe7cdb1df861b9473963c7c06a7') {
+    throw 'WINDOWS_SIGN_VIA_HOST_STAGE_NOT_PINNED'
+  }
+} elseif ($ViaHostEngineFile) { throw 'WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT' }
 
 # Publisher rotation is an explicit, independently approved engine-only operation.
 # It cannot be combined with VIA initial, preserved-engine, or PFX modes.
@@ -46,12 +63,12 @@ if ($ViaInitialPackageEngine) {
       $ExpectedViaApprovalSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
     throw 'WINDOWS_SIGN_VIA_INITIAL_MODE_CONFLICT'
   }
-} elseif ($ViaSignedReviewHost -or $ViaIndependentApproval -or $ExpectedViaApprovalSha256) {
+} elseif (-not $ViaHostOnly -and ($ViaSignedReviewHost -or $ViaIndependentApproval -or $ExpectedViaApprovalSha256)) {
   throw 'WINDOWS_SIGN_VIA_INITIAL_MODE_CONFLICT'
 }
 if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw "WINDOWS_SIGN_STAGE_MISSING" }
 if ($UseCurrentUserCertificate) {
-  if ($PfxBase64 -or $PfxPassword -or ([bool]$PreserveSignedEngine -eq [bool]$EngineOnly)) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
+  if ($PfxBase64 -or $PfxPassword -or (-not $ViaHostOnly -and ([bool]$PreserveSignedEngine -eq [bool]$EngineOnly))) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
   if ($ExpectedStageProofSha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
   if ($EngineOnly) {
     if ($ExpectedSignedEngineSha256 -or (-not $ViaInitialPackageEngine -and [string]::IsNullOrWhiteSpace($InstalledExe))) { throw 'WINDOWS_SIGN_LOCAL_ENGINE_INPUT_REQUIRED' }
@@ -99,7 +116,8 @@ $targets = @(
   Get-ChildItem -LiteralPath $stage.FullName -Filter *.ps1 -File
   Get-ChildItem -LiteralPath $stage.FullName -Filter *.exe -File
 )
-$required = if ($EngineOnly) { @($engineName) } else { @('MEL-Companion.exe',$engineName,'Update-MEL-Computer-Companion.ps1') }
+$viaHostName = 'VIA-6.0.13-signed-engine-unsigned-host.exe'
+$required = if ($ViaHostOnly) { @($viaHostName) } elseif ($EngineOnly) { @($engineName) } else { @('MEL-Companion.exe',$engineName,'Update-MEL-Computer-Companion.ps1') }
 if ($EngineOnly) { $targets = @($targets | Where-Object { $_.Name -ceq $engineName }) }
 foreach ($name in $required) {
   if (@($targets | Where-Object { $_.Name -ceq $name }).Count -ne 1) { throw 'WINDOWS_SIGN_REQUIRED_TARGET_MISSING' }
@@ -140,8 +158,15 @@ if ($UseCurrentUserCertificate) {
         -not $aliases.Add($record.name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
     $records.Add($record.name, $record.sha256)
   }
-  if (-not $records.ContainsKey($engineName)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
-  $originalEngineHash = $records[$engineName]
+  if ($ViaHostOnly) {
+    if ($records.Count -ne 1 -or -not $records.ContainsKey($viaHostName) -or
+        $proof.operation -cne 'VIA_HOST_ONLY' -or $proof.source_sha -cne $OperationSourceSha -or
+        $proof.signer_thumbprint -cne $ExpectedSignerThumbprint -or
+        $proof.signed_engine_sha256 -cne $ExpectedSignedEngineSha256) {
+      throw 'WINDOWS_SIGN_VIA_HOST_SCOPE_INVALID'
+    }
+  } elseif (-not $records.ContainsKey($engineName)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+  if (-not $ViaHostOnly) { $originalEngineHash = $records[$engineName] }
   # Retain exact approved inventory for first-signature readback.
   $approvedInventory = [System.Collections.Generic.Dictionary[string,string]]::new($records,[StringComparer]::Ordinal)
   $actual = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
@@ -157,6 +182,110 @@ if ($UseCurrentUserCertificate) {
   }
   if ($records.Count -ne 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
 }
+
+# Public policy controlled separately from the staging files and the caller.
+# A missing or revoked independent review must fail before certificate lookup.
+function Assert-ViaHostPolicy {
+  if (-not [Environment]::Is64BitProcess) { throw 'WINDOWS_SIGN_VIA_HOST_POLICY_VIEW' }
+  $policy = 'HKEY_LOCAL_MACHINE\SOFTWARE\MEL\WindowsSigning\VIA_HOST_ONLY'
+  $owner = [Microsoft.Win32.Registry]::GetValue($policy,'OwnerPublicKeySha256',$null)
+  $review = [Microsoft.Win32.Registry]::GetValue($policy,'IndependentReviewSha256',$null)
+  $ledgerRoot = [Microsoft.Win32.Registry]::GetValue($policy,'LedgerDirectory',$null)
+  if ($owner -isnot [string] -or $owner -cnotmatch '\A[0-9a-f]{64}\z' -or
+      $owner -cne $OperationApprovalOwnerPublicKeySha256 -or
+      $review -isnot [string] -or $review -cne $ExpectedViaApprovalSha256 -or
+      $ledgerRoot -isnot [string] -or -not $ledgerRoot -or $ledgerRoot -cne $OperationApprovalLedgerDir) {
+    throw 'WINDOWS_SIGN_VIA_HOST_POLICY_REQUIRED'
+  }
+  $ledger = Get-Item -LiteralPath $ledgerRoot -Force
+  if ($ledger -isnot [IO.DirectoryInfo] -or $ledger.FullName -cne $ledgerRoot) {
+    throw 'WINDOWS_SIGN_VIA_HOST_LEDGER_INVALID'
+  }
+  Assert-LocalSigningPath $ledger
+  foreach ($item in @($proofFile.FullName,$ViaIndependentApproval,$ViaHostEngineFile,$OperationApprovalFile,$OperationApprovalKeyFile)) {
+    Assert-LocalSigningTarget $item
+    $external = Get-Item -LiteralPath $item -Force
+    if ($external.Directory.FullName -ieq $stage.FullName) { throw 'WINDOWS_SIGN_VIA_HOST_EXTERNAL_REQUIRED' }
+  }
+  if ((Get-FileHash -LiteralPath $proofFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedStageProofSha256 -or
+      (Get-Item -LiteralPath $ViaIndependentApproval -Force).Length -gt 4096 -or
+      (Get-FileHash -LiteralPath $ViaIndependentApproval -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedViaApprovalSha256) {
+    throw 'WINDOWS_SIGN_VIA_HOST_REVIEW_CHANGED'
+  }
+}
+
+function Assert-ViaHostPublisher($Certificate) {
+  if ($null -eq $Certificate) { throw 'WINDOWS_SIGN_VIA_HOST_PUBLISHER_MISMATCH' }
+  $hasher = [Security.Cryptography.SHA256]::Create()
+  try { $derHash = [BitConverter]::ToString($hasher.ComputeHash($Certificate.RawData)).Replace('-','').ToLowerInvariant() }
+  finally { $hasher.Dispose() }
+  if ($Certificate.Thumbprint -cne $ExpectedSignerThumbprint -or $derHash -cne $proof.certificate_der_sha256) {
+    throw 'WINDOWS_SIGN_VIA_HOST_PUBLISHER_MISMATCH'
+  }
+}
+
+# The independently indexed CLR offsets are meaningful only for the pinned
+# image. Compare the entire original payload after Authenticode, including the
+# CLR metadata, allowing only the checksum, security directory and appended
+# certificate table to differ. No loading, rewriting or launching the image.
+function Get-ViaHostEvidence([bool]$Signed) {
+  Assert-ViaHostPolicy
+  $items = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
+  if ($items.Count -ne 1 -or $items[0].Name -cne $viaHostName) { throw 'WINDOWS_SIGN_VIA_HOST_INVENTORY' }
+  $path = $items[0].FullName
+  Assert-LocalSigningTarget $path
+  $original = [int]$proof.files[0].bytes
+  $handle = [IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try {
+    if ($handle.Length -lt $original -or $handle.Length -gt ($original + 1MB)) {
+      throw 'WINDOWS_SIGN_VIA_HOST_SIZE'
+    }
+    $bytes = [IO.BinaryReader]::new($handle).ReadBytes([int]$handle.Length)
+    if ($bytes.Length -ne $handle.Length) { throw 'WINDOWS_SIGN_VIA_HOST_READ' }
+    $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
+    $hostSignature = Get-AuthenticodeSignature -LiteralPath $path
+    if ($Signed) {
+      if ($hostSignature.Status -ne 'Valid') { throw 'WINDOWS_SIGN_VIA_HOST_SIGNATURE' }
+      Assert-ViaHostPublisher $hostSignature.SignerCertificate
+      # In the exact PE32+ input these fields are zero, with the optional
+      # header at 152. Work only on this private in-memory comparison buffer.
+      $size = $bytes.Length - $original
+      if ($size -lt 8 -or ($size % 8) -ne 0 -or
+          [BitConverter]::ToUInt32($bytes,296) -ne $original -or
+          [BitConverter]::ToUInt32($bytes,300) -ne $size) { throw 'WINDOWS_SIGN_VIA_HOST_CERT_TABLE' }
+      [Array]::Clear($bytes,216,4)
+      [Array]::Clear($bytes,296,8)
+    } elseif ($bytes.Length -ne $original -or $hostSignature.Status -ne 'NotSigned') {
+      throw 'WINDOWS_SIGN_VIA_HOST_NOT_UNSIGNED'
+    }
+    if ([BitConverter]::ToString($hash.ComputeHash($bytes,0,$original)).Replace('-','').ToLowerInvariant() -cne $proof.files[0].sha256) {
+      throw 'WINDOWS_SIGN_VIA_HOST_PAYLOAD_CHANGED'
+    }
+    if ($proof.resources.Count -ne 33) { throw 'WINDOWS_SIGN_VIA_HOST_INVENTORY' }
+    foreach ($entry in $proof.resources) {
+      if ([BitConverter]::ToString($hash.ComputeHash($bytes,[int]$entry.offset,[int]$entry.bytes)).Replace('-','').ToLowerInvariant() -cne $entry.sha256) {
+        throw 'WINDOWS_SIGN_VIA_HOST_RESOURCE_CHANGED'
+      }
+    }
+    $embedded = @($proof.resources | Where-Object { $_.resource -ceq 'via.MEL-Computer-Companion.ps1' })
+    if ($embedded.Count -ne 1 -or $embedded[0].sha256 -cne $ExpectedSignedEngineSha256) { throw 'WINDOWS_SIGN_VIA_HOST_ENGINE' }
+    $engineInfo = Get-Item -LiteralPath $ViaHostEngineFile -Force
+    if ($engineInfo.Extension -ine '.ps1' -or $engineInfo.Length -ne $embedded[0].bytes) { throw 'WINDOWS_SIGN_VIA_HOST_ENGINE' }
+    $externalEngine = [IO.File]::Open($engineInfo.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+      if ((Get-FileHash -InputStream $externalEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256) {
+        throw 'WINDOWS_SIGN_VIA_HOST_ENGINE'
+      }
+      $engineSignature = Get-AuthenticodeSignature -LiteralPath $engineInfo.FullName
+      if ($engineSignature.Status -ne 'Valid') { throw 'WINDOWS_SIGN_VIA_HOST_ENGINE_TRUST' }
+      Assert-ViaHostPublisher $engineSignature.SignerCertificate
+    } finally { $externalEngine.Dispose() }
+    return $digest
+  } finally { $hash.Dispose(); $handle.Dispose() }
+}
+
+if ($ViaHostOnly) { $viaHostInput = Get-ViaHostEvidence $false }
 
 $unsignedEngineBytes = $null
 $unsignedEngineHash = $null
@@ -299,6 +428,7 @@ try {
         [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
     } catch { throw 'WINDOWS_SIGN_PFX_IMPORT_FAILED' }
   }
+  if ($ViaHostOnly) { Assert-ViaHostPublisher $cert }
   if (-not $cert.HasPrivateKey) { throw "WINDOWS_SIGN_PRIVATE_KEY_MISSING" }
   if ($cert.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) { throw 'WINDOWS_SIGN_UNEXPECTED_SIGNER' }
   $now = [DateTime]::UtcNow
@@ -327,8 +457,12 @@ try {
       throw 'WINDOWS_SIGN_OPERATION_APPROVAL_SOURCE_MISMATCH'
     }
     $gate = Join-Path $PSScriptRoot 'ci\windows-signing-gate.mjs'
-    $operation = if ($RotatePublisher) { 'ROTATE_ENGINE_ONLY' } elseif ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
+    $operation = if ($ViaHostOnly) { 'VIA_HOST_ONLY' } elseif ($RotatePublisher) { 'ROTATE_ENGINE_ONLY' } elseif ($ViaInitialPackageEngine) { 'VIA_INITIAL_ENGINE' } elseif ($EngineOnly) { 'ENGINE_ONLY' } else { 'PRESERVE_SIGNED_ENGINE' }
     $gateScope = @('--owner-public-key-sha256', $OperationApprovalOwnerPublicKeySha256, '--operation', $operation, '--receipt-format', 'validity-v1')
+    if ($ViaHostOnly) {
+      $gateScope += @('--signed-engine-sha256', $ExpectedSignedEngineSha256, '--review-approval-sha256', $ExpectedViaApprovalSha256,
+                      '--via-host-review', (Get-Item -LiteralPath $ViaIndependentApproval -Force).FullName)
+    }
     if ($PreserveSignedEngine) { $gateScope += @('--signed-engine-sha256', $ExpectedSignedEngineSha256) }
     if ($ViaInitialPackageEngine) { $gateScope += @('--review-approval-sha256', $ExpectedViaApprovalSha256) }
     if ($RotatePublisher) {
@@ -379,6 +513,9 @@ try {
         throw 'WINDOWS_SIGN_VIA_APPROVAL_CHANGED'
       }
     }
+    if ($ViaHostOnly) {
+      if ((Get-ViaHostEvidence $false) -cne $viaHostInput) { throw 'WINDOWS_SIGN_VIA_HOST_INPUT_CHANGED' }
+    }
     if ($RotatePublisher) { Assert-RotationPreviousHost }
     if ($UseCurrentUserCertificate) {
       # The gate burns the nonce, but does not extend the owner's deadline.
@@ -401,6 +538,18 @@ try {
         $sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) {
       throw 'WINDOWS_SIGN_POST_VERIFY_FAILED'
     }
+  }
+  if ($ViaHostOnly) {
+    $viaHostOutput = Get-ViaHostEvidence $true
+    [ordered]@{
+      schema='via.one.host-only-readback.v1'; operation='VIA_HOST_ONLY'; source_sha=$OperationSourceSha
+      stage_manifest_sha256=$ExpectedStageProofSha256; review_sha256=$ExpectedViaApprovalSha256
+      approval_digest=([string]$gateReceipt).Split('|')[0]; checked_at=[DateTime]::UtcNow.ToString('o')
+      unsigned_host_sha256=$viaHostInput; signed_host_sha256=$viaHostOutput
+      signed_engine_sha256=$ExpectedSignedEngineSha256; certificate_der_sha256=$proof.certificate_der_sha256
+      resources_verified=33; publisher_verified=$true; defender_post_signature_verified=$false
+      release_approved=$false; activation_approved=$false
+    } | ConvertTo-Json -Compress
   }
   if ($null -ne $unsignedEngineBytes) {
     $signedBytes = [IO.File]::ReadAllBytes($engine.FullName)
