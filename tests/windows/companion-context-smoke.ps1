@@ -4,7 +4,7 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $engine).Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'COMPANION_CONTEXT_PARSE_FAILED' }
-foreach ($name in @('New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root', 'Assert-CompanionLabPlan', 'Perform-Step', 'Wait-ProposalWake', 'Poll-SignedProposalOnce', 'Receive-DevExecutorControl', 'Invoke-ViaEnginePreviewOnce', 'Invoke-CompanionAccessRecovery', 'Start-HiddenImageEngine')) {
+foreach ($name in @('Assert-ViaCompanionProcess', 'Release-CompanionQueueBlockers', 'Test-ViaCompanionClaimBlocked', 'Test-ViaLocalSlotQuarantined', 'Test-ViaExecutionIntentPending', 'New-CompanionExecutionContext', 'Test-CompanionContextConfiguration', 'Ensure-DevExecutor', 'Sovereignty-Root', 'Assert-CompanionLabPlan', 'Perform-Step', 'Wait-ProposalWake', 'Poll-SignedProposalOnce', 'Receive-DevExecutorControl', 'Invoke-ViaEnginePreviewOnce', 'Invoke-CompanionAccessRecovery', 'Start-HiddenImageEngine')) {
   $function = $ast.Find({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -28,6 +28,48 @@ Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'production-pc')) 'production identity'
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'max3-lab-')) 'empty lab identity'
 Assert-Context (-not (Test-CompanionContextConfiguration $laboratory 'http://127.0.0.1:17693' 'max3-lab-../pc')) 'invalid lab identity'
+# Use the actual profile resolver with no user files or device credentials.
+$viaScript = Join-Path $root 'VIA ONE\Composants\0123456789abcdef\MEL-Computer-Companion.ps1'
+$standalone = Join-Path $root 'MEL\MEL-Computer-Companion.ps1'
+$script:viaChecks = 0
+$script:rejectParent = $false
+function Assert-ViaCompanionParent([string]$EnginePath, [string]$LocalRoot) {
+  $script:viaChecks++
+  if ($script:rejectParent) { throw 'VIA_PARENT_UNVERIFIED' }
+  Assert-Context ($EnginePath -ceq $viaScript -and $LocalRoot -ceq $root) 'parent input'
+}
+$via = New-CompanionExecutionContext $false $root $viaScript
+Assert-Context ($via.DataDirectory -ceq (Join-Path $root 'VIA ONE\Companion')) 'VIA must never select the standalone identity'
+Assert-Context ($via.IsVia -and !$via.IsLaboratory -and $script:viaChecks -eq 1) 'verified VIA host'
+$script:rejectParent = $true
+$refused = $false
+try { New-CompanionExecutionContext $false $root $viaScript | Out-Null }
+catch { $refused = $_.Exception.Message -ceq 'VIA_PARENT_UNVERIFIED' }
+Assert-Context $refused 'unverified launcher cannot fall back to MEL'
+foreach ($invalid in @('0123456789abcde','0123456789abcdef0','xyz','0123456789abcdeg','0123456789ABCDEF')) {
+  $refused = $false
+  try { New-CompanionExecutionContext $false $root ($viaScript.Replace('0123456789abcdef', $invalid)) | Out-Null }
+  catch { $refused = $_.Exception.Message -ceq 'VIA_COMPONENT_PATH_INVALID' }
+  Assert-Context $refused 'invalid component identity'
+}
+$refused = $false
+try { New-CompanionExecutionContext $false (Join-Path $root 'different') $viaScript | Out-Null }
+catch { $refused = $_.Exception.Message -ceq 'VIA_COMPONENT_PATH_INVALID' }
+Assert-Context $refused 'wrong root must not select standalone'
+$desktop = New-CompanionExecutionContext $false $root $standalone
+$labVia = New-CompanionExecutionContext $true $root $viaScript
+Assert-Context (!$desktop.IsVia -and $desktop.DataDirectory -ceq $production.DataDirectory) 'desktop identity unchanged'
+Assert-Context (!$labVia.IsVia -and $labVia.DataDirectory -ceq $laboratory.DataDirectory) 'lab always isolated'
+Assert-Context ($script:viaChecks -eq 2) 'only exact VIA component paths use VIA parent validation'
+Remove-Item Function:\Assert-ViaCompanionParent
+# The real parent verifier must refuse before reading configuration in this non-VIA test process.
+$verifier = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-ViaCompanionParent' }, $true)
+Assert-Context ($null -ne $verifier) 'production parent check exists'
+. ([scriptblock]::Create($verifier.Extent.Text))
+$refused = $false
+try { New-CompanionExecutionContext $false $root $viaScript | Out-Null }
+catch { $refused = $_.Exception.Message -ceq 'VIA_PARENT_UNVERIFIED' }
+Assert-Context $refused 'real non-VIA process refused'
 function New-TestPlan([string]$Action) {
   [pscustomobject]@{
     schema = 'mel.sovereignty.local-command/v1'; origin_engine = 'MAX3'
@@ -77,6 +119,27 @@ try {
   Assert-Context ([IO.Directory]::Exists((Join-Path $sandboxRoot 'repos'))) 'sandbox repos'
   Assert-Context ([IO.Directory]::Exists((Join-Path $sandboxRoot 'worktrees'))) 'sandbox worktrees'
   Assert-Context (-not [IO.Directory]::Exists((Join-Path $testRoot 'MEL'))) 'production root untouched'
+  $script:CompanionContext = $via
+  $MelDir = Join-Path $testRoot 'VIA ONE\Companion'
+  $viaSandbox = Sovereignty-Root
+  Assert-Context ($viaSandbox -ceq (Join-Path $MelDir 'Sovereignty')) 'VIA sandbox root'
+  Assert-Context (-not [IO.Directory]::Exists((Join-Path $testRoot 'MEL'))) 'VIA sandbox leaves MEL untouched'
+  $script:ResultJournal = Join-Path $MelDir 'journal.bin'
+  $marker = Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+  $intent = $script:ResultJournal + '.intent'
+  $quarantine = $script:ResultJournal + '.quarantine-test'
+  Assert-Context (!(Test-ViaCompanionClaimBlocked)) 'fresh VIA slot'
+  [IO.File]::WriteAllText($marker,'pending')
+  Assert-Context (Test-ViaCompanionClaimBlocked) 'slot blocks claims'
+  [IO.File]::Delete($marker)
+  [IO.File]::WriteAllText($intent,'pending')
+  Assert-Context (Test-ViaCompanionClaimBlocked) 'intent blocks claims'
+  [IO.File]::WriteAllText($marker,'pending')
+  [IO.File]::WriteAllText($quarantine,'pending')
+  Release-CompanionQueueBlockers
+  foreach ($artifact in @($marker,$intent,$quarantine)) {
+    Assert-Context ([IO.File]::ReadAllText($artifact) -ceq 'pending') 'preserve unresolved VIA evidence'
+  }
 } finally {
   if ([IO.Directory]::Exists($testRoot)) { [IO.Directory]::Delete($testRoot, $true) }
 }

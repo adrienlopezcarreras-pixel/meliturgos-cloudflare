@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: "codex-via-companion-profil-hote-20261230",
+    source: "codex",
+    domain: "companion",
+    task: "Vérifier l’identité d’un moteur partagé entre plusieurs applications.",
+    input: "Le moteur répond dans un profil. Le superviseur de l’application attend un signal pour un autre appareil associé.",
+    before: "Un état READY local et un acquittement pouvaient être attribués à la mauvaise association.",
+    after: "Vérifier le lanceur et le profil avant toute lecture de la configuration. Exiger un signal récent du moteur sur le même appareil que le superviseur et refuser tout repli vers une autre association.",
+    rationale: "Un autre profil peut fournir un état valide mais ancien ou appartenant à un autre appareil. Tester séparément les profils, les refus et la conservation des reçus.",
+    tests: ["tests/windows/companion-context-smoke.ps1", "tests/companion-engine-version.test.mjs"],
+    tags: ["companion", "via", "identité", "qualification"],
+    validated: true,
+    quality: 1,
+    created_at: 1798625100000,
+  }),
+  Object.freeze({
     id: "codex-teacher-decouverte-sous-stop-20261229",
     source: "codex",
     domain: "oauth",

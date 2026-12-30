@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-via-companion-profil-hote-20261230` — Vérifier le profil et l’identité de l’appareil derrière un signal de disponibilité du moteur.
 - `codex-teacher-decouverte-sous-stop-20261229` — Permettre au client MCP de découvrir le fournisseur avant le consentement.
 - `codex-mimo-separation-par-question-20261229` — Détecter les questions communes aux corpus d’entraînement et d’évaluation.
 - `codex-max2-report-atomique-apres-echec-repete-20261221` — protéger le report au second passage par tous les reçus de la chaîne et par la génération du registre dans la même écriture.
