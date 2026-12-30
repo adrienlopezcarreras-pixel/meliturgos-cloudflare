@@ -9,13 +9,57 @@
   [string]$LabProductionSid
 )
 
-function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData) {
+# The same engine ships with two launchers. Only the signed VIA component
+# may use the VIA pairing, permissions and receipt directory.
+function Assert-ViaCompanionProcess([string]$EnginePath, [int]$LauncherId, [int]$SessionId, [string]$Created, [string]$ImageHash) {
+  $parent = [Diagnostics.Process]::GetProcessById($LauncherId)
+  try {
+    if ($parent.HasExited -or $SessionId -le 0 -or $parent.SessionId -ne $SessionId -or
+        $parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) -cne $Created) { throw 'Session' }
+    $hostPath = $parent.MainModule.FileName
+    if ($ImageHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+        (Get-FileHash -LiteralPath $hostPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() -cne $ImageHash) { throw 'Image' }
+    $hostSig = Get-AuthenticodeSignature -LiteralPath $hostPath -ErrorAction Stop
+    $engineSig = Get-AuthenticodeSignature -LiteralPath $EnginePath -ErrorAction Stop
+    if ($hostSig.Status -ne 'Valid' -or $engineSig.Status -ne 'Valid' -or !$hostSig.SignerCertificate -or
+        $hostSig.SignerCertificate.Thumbprint -cne $engineSig.SignerCertificate.Thumbprint -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($hostPath).ProductName -cne 'VIA ONE' -or $parent.HasExited) { throw 'Publisher' }
+  } finally { $parent.Dispose() }
+}
+
+function Assert-ViaCompanionParent([string]$EnginePath, [string]$LocalRoot) {
+  try {
+    if ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) -ine $LocalRoot -or
+        [string]$env:MEL_COMPANION_PARENT_PID -notmatch '\A[1-9][0-9]*\z' -or
+        $env:MEL_COMPANION_NO_TRAY -cne '1' -or $env:MEL_COMPANION_HEADLESS -cne '0') { throw 'Launcher' }
+    $self = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $PID) -ErrorAction Stop
+    if (!$self -or $self.ParentProcessId -ne [int]$env:MEL_COMPANION_PARENT_PID) { throw 'Parent' }
+    Assert-ViaCompanionProcess $EnginePath $self.ParentProcessId $self.SessionId $env:MEL_VIA_OBSERVATION_PARENT_CREATED $env:MEL_VIA_OBSERVATION_PARENT_HASH
+  } catch { throw 'VIA_PARENT_UNVERIFIED' }
+}
+
+function New-CompanionExecutionContext([bool]$Laboratory, [string]$LocalAppData, [string]$EnginePath) {
   if ([string]::IsNullOrWhiteSpace($LocalAppData) -or -not [IO.Path]::IsPathRooted($LocalAppData)) {
     throw "COMPANION_LOCAL_APPDATA_INVALID"
   }
-  $directory = if ($Laboratory) { "MEL-Max3-Lab" } else { "MEL" }
+  $via = $false
+  if (!$Laboratory -and $EnginePath) {
+    $viaRoot = [IO.Path]::GetFullPath((Join-Path $LocalAppData 'VIA ONE')) + '\'
+    $path = [IO.Path]::GetFullPath($EnginePath)
+    $underVia = $path.StartsWith($viaRoot, [StringComparison]::OrdinalIgnoreCase)
+    if ($underVia -or $EnginePath -match '[\\/]VIA ONE[\\/]Composants[\\/]') {
+      if (!$underVia -or $path -ine $EnginePath -or
+          $path.Substring($viaRoot.Length) -cnotmatch '\AComposants\\[a-f0-9]{16}\\MEL-Computer-Companion\.ps1\z') {
+        throw 'VIA_COMPONENT_PATH_INVALID'
+      }
+      Assert-ViaCompanionParent $path $LocalAppData
+      $via = $true
+    }
+  }
+  $directory = if ($Laboratory) { "MEL-Max3-Lab" } elseif ($via) { "VIA ONE\Companion" } else { "MEL" }
   [pscustomobject]@{
     IsLaboratory = $Laboratory
+    IsVia = $via
     DataDirectory = Join-Path $LocalAppData $directory
     RequiredServer = if ($Laboratory) { "http://127.0.0.1:17693" } else { $null }
     RequiredComputerIdPrefix = if ($Laboratory) { "max3-lab-" } else { $null }
@@ -210,16 +254,26 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Net.Http
 
-$script:CompanionContext = New-CompanionExecutionContext $false $env:LOCALAPPDATA
+$script:CompanionContext = New-CompanionExecutionContext $false $env:LOCALAPPDATA $PSCommandPath
 $MelDir = $script:CompanionContext.DataDirectory
 $ConfigPath = Join-Path $MelDir "computer.json"
 
-if (-not (Test-Path $ConfigPath)) {
+if ($script:CompanionContext.IsVia) {
+  # Refuse redirected or missing VIA configuration. Never try the standalone profile.
+  $component = Split-Path -Parent $PSCommandPath
+  foreach ($item in @($env:LOCALAPPDATA, (Split-Path -Parent $MelDir), (Split-Path -Parent $component), $component, $PSCommandPath, $MelDir, $ConfigPath)) {
+    $entry = Get-Item -LiteralPath $item -Force -ErrorAction Stop
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.LinkType) {
+      throw 'VIA_PROFILE_REDIRECTED'
+    }
+  }
+}
+if (-not (Test-Path -LiteralPath $ConfigPath)) {
   Write-Error "Configuration MEL absente. Lancez d'abord MEL-Computer-Setup.ps1."
   exit 2
 }
 
-$config = Get-Content -Raw -Encoding UTF8 $ConfigPath | ConvertFrom-Json
+$config = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
 if (-not (Test-CompanionContextConfiguration $script:CompanionContext ([string]$config.server_url) ([string]$config.computer_id))) {
   throw "MAX3_LAB_CONFIGURATION_INVALID"
 }
@@ -237,7 +291,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.52"
+$Version = "1.5.53"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -3173,7 +3227,7 @@ function Invoke-ShutdownCommand([string]$action) {
 
 
 function Sovereignty-Root {
-  if ($script:CompanionContext.IsLaboratory) {
+  if ($script:CompanionContext.IsLaboratory -or $script:CompanionContext.IsVia) {
     $root = Join-Path $MelDir "Sovereignty"
   } else {
     $base = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:USERPROFILE "AppData\Local" } else { $env:LOCALAPPDATA }
@@ -7656,7 +7710,13 @@ function Complete-ViaExecutionIntent {
 $script:OwnedExecutionIntent = $null
 $script:LastGenericReceiptAckId = $null
 $script:LastSignedReceiptAckId = $null
+function Test-ViaCompanionClaimBlocked {
+  return ($script:CompanionContext.IsVia -and ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)))
+}
+
 function Release-CompanionQueueBlockers {
+  # Only the normal receipt reconciliation can retire evidence in a VIA profile.
+  if ($script:CompanionContext.IsVia) { return }
   # Leftover intent, quarantine siblings and the native slot marker are evidence.
   # They must not stop the claim. Move them aside. Do not upload or replay them.
   $stamp = [Guid]::NewGuid().ToString("N")
@@ -7717,6 +7777,8 @@ function Invoke-CompanionAccessRecovery {
     $reply = Invoke-MelJson -Path "/api/computer/v1/access-recovery" -Method "POST" -Body @{ engine_version = $Version } -TimeoutSec 15
     if ($null -eq $reply -or $reply -is [array] -or $reply.ok -ne $true -or [string]$reply.schema -cne "mel.companion.access-recovery.v1") { return }
     if ($reply.release_blockers -eq $true) { Release-CompanionQueueBlockers }
+    # VIA only runs the engine in its signed component inventory.
+    if ($script:CompanionContext.IsVia) { return }
     if ($reply.engine_update_required -ne $true) { return }
     $offered = [string]$reply.engine_version
     if (-not (Test-CompanionVersionNewer $Version $offered)) { return }
@@ -8425,6 +8487,11 @@ while (-not $script:MelExitRequested) {
       $retryDelayMs = 2000
       continue
     }
+    if (Test-ViaCompanionClaimBlocked) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
     Poll-SignedProposalOnce $proposalWait
     # A signed action may have produced a new unacknowledged receipt.
     if (-not $script:CompanionContext.IsLaboratory -and -not (Flush-SignedProposalReceipt)) {
@@ -8434,6 +8501,11 @@ while (-not $script:MelExitRequested) {
     }
     if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
     Complete-ViaExecutionIntent
+    if (Test-ViaCompanionClaimBlocked) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
