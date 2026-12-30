@@ -253,6 +253,50 @@ class TestQwen3Training(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MIMO_T4_REQUIRES_MIMO_PROFILE"):
             MOD.run(self.args()+["--mimo-compute-profile","t4-fp16-experimental","--max-steps","1"])
 
+    def test_kaggle_multistep_is_separate_and_bounded(self):
+        args = self.mimo_args() + ["--mimo-compute-profile","t4-fp16-experimental",
+            "--mimo-kaggle-multistep-consent", MOD.KAGGLE_MULTISTEP_CONSENT, "--max-steps","2"]
+        result = MOD.run(args)
+        self.assertTrue(result["experimental_kaggle_multistep"])
+        self.assertFalse(result["provider_attested"])
+        self.assertFalse(result["zero_cost_attested"])
+        for steps in ("1","33"):
+            with self.assertRaisesRegex(ValueError,"MULTISTEP_EXPERIMENT_LIMIT"):
+                MOD.run(args+["--max-steps",steps])
+        with self.assertRaisesRegex(ValueError,"MULTISTEP_EXPERIMENT_LIMIT"):
+            MOD.run(args+["--mimo-kaggle-multistep-consent","yes"])
+        with self.assertRaisesRegex(ValueError,"MULTISTEP_REQUIRES_T4"):
+            MOD.run(args+["--mimo-compute-profile","bf16"])
+        with self.assertRaisesRegex(RuntimeError,"MULTISTEP_WORKSPACE_REQUIRED"):
+            MOD.require_kaggle_multistep_workspace(MOD.parse_args(args))
+        with self.assertRaisesRegex(RuntimeError,"PRIVATE_STAGING_REQUIRED"):
+            MOD.require_kaggle_multistep_workspace(MOD.parse_args(args+[
+                "--mimo-kaggle-private-staging",str(self.output)]))
+
+    def test_t4_step_chain_requires_every_contiguous_changed_update(self):
+        a,b,c = ["sha256:"+x*64 for x in "abc"]
+        chain = MOD.T4StepChain(a,2)
+        chain.pre(0,a)
+        chain.post(1,b,False)
+        chain.pre(1,b)
+        chain.post(2,c,False)
+        self.assertEqual([x["step"] for x in chain.finish(c,2)], [1,2])
+        with self.assertRaisesRegex(RuntimeError,"STEP_CHAIN_INCOMPLETE"):
+            chain.finish(b,2)
+        for skipped,after,step in [(True,b,1),(None,b,1),(False,a,1),(False,b,2),(False,b,True)]:
+            probe = MOD.T4StepChain(a,2)
+            probe.pre(0,a)
+            with self.assertRaises(RuntimeError):
+                probe.post(step,after,skipped)
+        probe = MOD.T4StepChain(a,2)
+        with self.assertRaisesRegex(RuntimeError,"STEP_SEQUENCE_INVALID"):
+            probe.pre(1,a)
+        probe.pre(0,a)
+        with self.assertRaisesRegex(RuntimeError,"STEP_SEQUENCE_INVALID"):
+            probe.pre(0,a)
+        with self.assertRaisesRegex(RuntimeError,"STEP_CHAIN_INCOMPLETE"):
+            probe.finish(a,2)
+
     def test_t4_update_requires_changed_finite_adapter_and_unskipped_step(self):
         MOD.validate_t4_update("before","after",1,False)
         for args in (("same","same",1,False),("before","after",0,False),
