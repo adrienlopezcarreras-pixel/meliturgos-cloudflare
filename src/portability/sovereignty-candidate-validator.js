@@ -2,6 +2,12 @@ import { evaluateCandidateReadiness, readinessRequirementsForDescriptor } from '
 import { prevalidateConfiguredAiAlternatives } from './ai-alternative-prevalidator.js';
 import { prevalidateInfrastructureAlternative } from './infrastructure-alternative-prevalidator.js';
 
+const AI_FAILURE_CODES=new Set([
+  'HTTP_CHAT_PROVIDER_ERROR','HTTP_CHAT_EMPTY_RESPONSE','LOCAL_ONLY_CLOUD_INFERENCE_DENIED',
+  'UNEXPECTED_RESPONSE','AI_CANDIDATE_ID_DUPLICATE','AI_CANDIDATE_ID_INVALID',
+  'GEMINI_PROVIDER_ERROR','GEMINI_EMPTY_RESPONSE',
+]);
+
 const INFRA_LAYERS=new Set([
   'runtime','storage','database','source_control',
   'ci_cd','secrets_identity','scheduler','observability',
@@ -93,19 +99,32 @@ export async function validateSovereigntyCandidates({
     let validation;
     try{
       if(candidate.layer==='ai'){
-        // AI candidate must already be materialized into provider-neutral env config by resolver.
+        // A failed probe leaves the previous registry intact. Never count that
+        // old entry as a successful refresh, or probe a neighbouring provider.
+        if(candidate.id!==resolved.descriptor.id){
+          throw Object.assign(new Error('AI_CANDIDATE_MISMATCH'),{code:'AI_CANDIDATE_MISMATCH'});
+        }
         validation=await prevalidateConfiguredAiAlternatives({
           env:resolved.env||env,
           registry,
           now,
           fetchImpl:resolved.fetchImpl||fetch,
+          candidateId:candidate.id,
+          sourceSha:resolved.sourceSha,
         });
-        const matched=validation.registry?.layers?.ai?.find(row=>row.id===resolved.descriptor.id);
+        const matched=validation.registry?.layers?.ai?.find(row=>row.id===candidate.id);
+        const detail=validation.results?.find(row=>row.id===candidate.id);
+        const current=detail?.status==='PREVALIDATED' && matched?.prevalidated===true
+          && matched.provider===resolved.descriptor.provider
+          && matched.proof?.verified_at===new Date(now).toISOString()
+          && (!resolved.sourceSha || matched.proof.source_sha===resolved.sourceSha);
+        const failure=AI_FAILURE_CODES.has(detail?.code)?detail.code:
+          detail?.status==='PREVALIDATED'?'AI_CANDIDATE_MISMATCH':detail?.status||'AI_CANDIDATE_MISMATCH';
         validation={
-          ok:Boolean(matched?.prevalidated),
-          status:matched?.prevalidated?'AI_ALTERNATIVE_PREVALIDATED':'AI_LIVE_PROOF_FAILED',
+          ok:current,
+          status:current?'AI_ALTERNATIVE_PREVALIDATED':'AI_LIVE_PROOF_FAILED',
+          code:current?null:failure,
           registry:validation.registry,
-          detail:validation.results?.find(row=>row.id===resolved.descriptor.id)||null,
         };
       }else if(INFRA_LAYERS.has(candidate.layer)){
         validation=await prevalidateInfrastructureAlternative({

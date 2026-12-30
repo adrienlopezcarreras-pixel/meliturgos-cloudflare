@@ -1,5 +1,6 @@
 import { parseHttpChatProviderDescriptors, createConfiguredAiAdapter } from '../augmentio/http-chat-adapter.js';
-import { SovereigntyCandidateStore } from './sovereignty-candidate-store.js';
+import { SovereigntyCandidateStore, scopeSovereigntyCandidateStore } from './sovereignty-candidate-store.js';
+import { eligibleAlternatives } from './prevalidated-alternative-registry.js';
 import { D1AlternativeRegistryStore } from './d1-alternative-registry-store.js';
 import { syncConfiguredAiCandidates } from './configured-ai-candidate-sync.js';
 import { validateSovereigntyCandidates } from './sovereignty-candidate-validator.js';
@@ -31,21 +32,23 @@ async function saveState(db,state){
     .bind(STATE_ID,JSON.stringify(state),Date.now()).run();
 }
 
-function descriptorMap(env){
-  return new Map(parseHttpChatProviderDescriptors(env).map(row=>[row.id,row]));
-}
-
 export async function runConfiguredAiCandidateValidationRuntime(env,{
   now=Date.now(),
   force=false,
   intervalMs=Number(env?.MEL_AI_SOVEREIGNTY_VALIDATION_INTERVAL_MS)||DEFAULT_INTERVAL_MS,
   fetchImpl=fetch,
   limit=2,
+  sourceSha=env?.MEL_DEPLOYED_GIT_SHA || (typeof MEL_DEPLOYED_GIT_SHA==='string'?MEL_DEPLOYED_GIT_SHA:''),
 }={}){
   if(!env?.DB)return{ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
 
   const configured=parseHttpChatProviderDescriptors(env);
   if(!configured.length)return{ok:true,skipped:true,reason:'NO_ALTERNATE_AI_CONFIG'};
+  const descriptors=new Map(configured.map(row=>[row.id,row]));
+  if(configured.some(row=>!row.id||row.id.length>200))return{ok:false,skipped:true,reason:'AI_CANDIDATE_ID_INVALID'};
+  if(descriptors.size!==configured.length)return{ok:false,skipped:true,reason:'AI_CANDIDATE_ID_DUPLICATE'};
+  const sha=String(sourceSha||'').trim().toLowerCase();
+  if(!/^[a-f0-9]{40}$/.test(sha))return{ok:false,skipped:true,reason:'AI_PROOF_SHA_MISMATCH'};
 
   const prior=await loadState(env.DB);
   const last=Number(prior.last_run_at||0);
@@ -56,10 +59,29 @@ export async function runConfiguredAiCandidateValidationRuntime(env,{
   const candidateStore=new SovereigntyCandidateStore(env.DB);
   const registryStore=new D1AlternativeRegistryStore(env.DB);
   const sync=await syncConfiguredAiCandidates(candidateStore,env,{now});
-  const descriptors=descriptorMap(env);
+  const scoped=scopeSovereigntyCandidateStore(candidateStore,{
+    keys:configured.map(row=>'ai::'+row.id),
+  });
+  // The watch preserves PREVALIDATED even when its registry proof expires.
+  // Retry only configured IDs without a usable proof. Never requeue REJECTED.
+  const eligible=eligibleAlternatives(await registryStore.load(),'ai',{now,maxAddedCostEur:0});
+  const fresh=new Set(eligible.filter(row=>{
+    const descriptor=descriptors.get(row.id);
+    return descriptor && row.provider===descriptor.providerId && row.proof.source_sha===sha
+      && (!descriptor.lowRefusal || row.low_refusal===true);
+  }).map(row=>row.id));
 
   const validation=await validateSovereigntyCandidates({
-    candidateStore,
+    candidateStore:{
+      setStatus:scoped.setStatus,
+      async list({limit}){
+        const rows=await scoped.list({limit:configured.length});
+        return rows.filter(row=>row.status==='UNVERIFIED' ||
+          (row.status==='PREVALIDATED' && !fresh.has(row.id)))
+          .sort((a,b)=>Number(descriptors.get(b.id).lowRefusal)-Number(descriptors.get(a.id).lowRefusal))
+          .slice(0,limit);
+      },
+    },
     registryStore,
     env,
     now,
@@ -85,6 +107,7 @@ export async function runConfiguredAiCandidateValidationRuntime(env,{
         adapter,
         env,
         fetchImpl,
+        sourceSha:sha,
       };
     },
   });

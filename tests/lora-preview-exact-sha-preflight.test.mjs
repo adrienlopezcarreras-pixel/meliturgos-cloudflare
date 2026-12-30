@@ -8,7 +8,7 @@ const proof = () => ({
   ok:true, capability:'code.read',
   result:{
     exact_deployment_identity_known:true,
-    deployed_branch:'reconcile/mel-candidate-20261014',
+    deployed_branch:'candidate/mel-clean-autonomy',
     deployed_sha:sha,
     content:'private code must not be logged',
   },
@@ -24,8 +24,13 @@ test('LoRA collector only accepts the exact deployed preview SHA', () => {
 test('stale SHA, missing identity and wrong environment are rejected', () => {
   let v=proof();v.result.deployed_sha='a'.repeat(40);
   assert.equal(assessLoraPreviewVersion(v,sha).code,'LORA_PREVIEW_SHA_MISMATCH');
-  v=proof();v.result.deployed_branch='main';
-  assert.equal(assessLoraPreviewVersion(v,sha).code,'LORA_PREVIEW_IDENTITY_UNVERIFIED');
+  for (const branch of ['main', 'reconcile/mel-candidate-20261014', undefined]) {
+    v=proof();v.result.deployed_branch=branch;
+    assert.equal(assessLoraPreviewVersion(v,sha).code,'LORA_PREVIEW_IDENTITY_UNVERIFIED');
+  }
+  v=proof();v.result.deployed_sha=[sha];
+  assert.equal(assessLoraPreviewVersion(v,sha).code,'LORA_PREVIEW_SHA_MISMATCH');
+  assert.equal(assessLoraPreviewVersion(proof(),[sha]).code,'LORA_PREVIEW_EXPECTED_SHA_INVALID');
   v=proof();v.result.exact_deployment_identity_known=false;
   assert.equal(assessLoraPreviewVersion(v,sha).code,'LORA_PREVIEW_IDENTITY_UNVERIFIED');
   v=proof();v.capability='echo';

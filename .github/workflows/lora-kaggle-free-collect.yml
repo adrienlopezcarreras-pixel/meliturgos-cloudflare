@@ -43,7 +43,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preview-proof:
+    # No preview environment or service credentials before GitHub confirms the
+    # exact candidate. The collector repeats this check before live code.read.
+    runs-on: ubuntu-latest
+    timeout-minutes: 46
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact candidate preview before collection
+        shell: bash
+        env:
+          PREVIEW_EXPECTED_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 43 * 60))
+          absent=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            curl --fail --silent --show-error --retry 2 --max-time 20 --connect-timeout 10 \
+              --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+              --header "Accept: application/vnd.github+json" \
+              --output "$RUNNER_TEMP/runs.json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-candidate-preview.yml/runs?head_sha=${PREVIEW_EXPECTED_SHA}&branch=candidate%2Fmel-clean-autonomy&per_page=100"
+            if node scripts/check-lora-preview-workflow-run.mjs "$RUNNER_TEMP/runs.json" "$PREVIEW_EXPECTED_SHA" > "$RUNNER_TEMP/verdict.json"; then
+              cat "$RUNNER_TEMP/verdict.json"
+              exit 0
+            fi
+            case "$(node -p 'require(process.env.RUNNER_TEMP+"/verdict.json").code')" in
+              LORA_PREVIEW_WORKFLOW_NOT_FOUND)
+                absent=$((absent + 1))
+                if [ "$absent" -ge 8 ]; then
+                  echo "LORA_PREVIEW_EXACT_SHA_NOT_SCHEDULED: require deploy-candidate-preview on candidate/mel-clean-autonomy at $PREVIEW_EXPECTED_SHA"
+                  exit 1
+                fi ;;
+              LORA_PREVIEW_WORKFLOW_NOT_SUCCESSFUL) absent=0 ;;
+              *) cat "$RUNNER_TEMP/verdict.json"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "LORA_PREVIEW_EXACT_SHA_TIMEOUT"
+          exit 1
+
   collect:
+    needs: preview-proof
     runs-on: ubuntu-latest
     environment: preview
     timeout-minutes: 240
@@ -286,7 +331,6 @@ jobs:
           done
           [[ "$READY" == "1" ]] || {
             echo "PREVIEW_AUTH_PROPAGATION_TIMEOUT"
-            cat /tmp/preview-auth-probe.json || true
             exit 1
           }
 
@@ -318,7 +362,7 @@ jobs:
               --header "Accept: application/vnd.github+json" \
               --output /tmp/mel-lora-preview-workflow-runs.json \
               --write-out '%{http_code}' \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${PREVIEW_EXPECTED_SHA}&per_page=100" || true)"
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-candidate-preview.yml/runs?head_sha=${PREVIEW_EXPECTED_SHA}&branch=candidate%2Fmel-clean-autonomy&per_page=100" || true)"
             if [ "${API_CODE}" = "401" ] || [ "${API_CODE}" = "403" ] || [ "${API_CODE}" = "404" ]; then
               echo "LORA_PREVIEW_WORKFLOW_API_AUTH_OR_SCOPE_FAILED"
               exit 1
@@ -330,6 +374,10 @@ jobs:
             fi
             if ! node scripts/check-lora-preview-workflow-run.mjs \
                 /tmp/mel-lora-preview-workflow-runs.json "$PREVIEW_EXPECTED_SHA" > /tmp/mel-lora-preview-workflow-verdict.json; then
+              if ! node -e 'const d=require("/tmp/mel-lora-preview-workflow-verdict.json");process.exit(["LORA_PREVIEW_WORKFLOW_TERMINAL_FAILURE","LORA_PREVIEW_WORKFLOW_NOT_FOUND","LORA_PREVIEW_WORKFLOW_NOT_SUCCESSFUL"].includes(d?.code)?0:1)'; then
+                echo "LORA_PREVIEW_WORKFLOW_EVIDENCE_INVALID"
+                exit 1
+              fi
               # Fail immediately if the newest exact-SHA preview already
               # completed unsuccessfully. Never mistake a failed preview for a
               # merely pending one, and never expose workflow response bodies.
