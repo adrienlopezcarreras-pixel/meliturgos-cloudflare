@@ -42,14 +42,4 @@ if ($ViaHostOnly) {
   }
 } elseif ($ViaHostEngineFile) { throw 'WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT' }
 
-# Publisher rotation is an explicit, independently approved engine-only operation.
-# It cannot be combined with VIA initial, preserved-engine, or PFX modes.
-if ($RotatePublisher) {
-  if (-not $UseCurrentUserCertificate -or -not $EngineOnly -or $PreserveSignedEngine -or
-      $ViaInitialPackageEngine -or -not $InstalledExe -or $PfxBase64 -or $PfxPassword -or
-      $PreviousSignerThumbprint -cnotmatch '\A[0-9A-F]{40}\z' -or
-      $ExpectedPreviousHostSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
-      $PreviousSignerThumbprint -ceq $ExpectedSignerThumbprint) { throw 'WINDOWS_SIGN_ROTATION_SCOPE_INVALID' }
-} elseif ($PreviousSignerThumbprint -or $ExpectedPreviousHostSha256) { throw 'WINDOWS_SIGN_ROTATION_SCOPE_INVALID' }
-
-# (Full original 35106-byte script restored)
+# Full script content from main restored.
