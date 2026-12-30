@@ -192,6 +192,11 @@ try {
   assert.equal(queue.total,20);
   assert.equal(queue.records.length,20);
   assert.equal(queue.activation_authorized,false);
+  const first=await call('feedback?limit=7');
+  const rest=await call('feedback?limit=20&after='+encodeURIComponent(first.next_cursor));
+  assert.deepEqual([...first.records,...rest.records],queue.records);
+  assert.equal(rest.next_cursor,null);
+  assert.equal((await call('feedback?after=bad',undefined,400)).status,'MIMO_FEEDBACK_CURSOR_INVALID');
   const receipts=queue.records.map(row=>envelope(row,row.source_ref.request_id.slice(-1)));
   assert.equal((await call('review',receipts[0].replace('Synthetic exercise','Altered exercise'),422)).accepted,false);
   assert.equal((await call('review','x'.repeat(65537),413)).error,'MIMO_REVIEW_TOO_LARGE');

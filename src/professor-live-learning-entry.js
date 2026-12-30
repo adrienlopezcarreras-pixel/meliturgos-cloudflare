@@ -606,7 +606,8 @@ export default {
       const auth = requireAuth(request, env);
       if (!auth.ok) return auth.response;
       const { readMimoFeedbackQueue } = await import('./learning/mimo-feedback-loop.js');
-      const result = await readMimoFeedbackQueue(env, { limit: Number(url.searchParams.get('limit') || 50) });
+      const result = await readMimoFeedbackQueue(env, { limit: Number(url.searchParams.get('limit') || 50), after:url.searchParams.get('after') || '' });
+      if (result.status === 'MIMO_FEEDBACK_CURSOR_INVALID') return json(result,400);
       return json(result, result.status === 'MIMO_FEEDBACK_QUEUE' ? 200 : 503);
     }
     if (url.pathname === '/api/learning/lora/mimo/review' && request.method === 'POST') {

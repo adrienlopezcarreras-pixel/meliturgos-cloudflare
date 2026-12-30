@@ -259,3 +259,30 @@ test('MAX3 capture requires a provisioned ledger and never runs migrations', asy
   assert.equal(correction.source_ref.command_id, 'git1');
   assert.equal(correction.source_ref.coder_command_id, 'coder1');
 });
+
+test('older incidents remain reviewable after 100 rows, ties, corrupt evidence and a concurrent insert',async t=>{
+  const sqlite=new DatabaseSync(':memory:');
+  t.after(()=>sqlite.close());
+  sqlite.exec('CREATE TABLE mentor_lessons(id TEXT PRIMARY KEY, kind TEXT, evidence_json TEXT, created_at INTEGER)');
+  const writes=sqlite.prepare('INSERT INTO mentor_lessons VALUES(?,?,?,?)');
+  function add(i,at){
+    const row=buildMimoChatFeedback({...input,requestId:'review-'+i,uncertain:true,at});
+    writes.run(row.id,MIMO_FEEDBACK_KIND,JSON.stringify(row),at);
+  }
+  for(let i=0;i<204;i++)add(i,i<50?1000:2000);
+  const statements=[],env={DB:feedbackDb(sqlite,statements)};
+  const ordered=sqlite.prepare('SELECT id FROM mentor_lessons ORDER BY created_at DESC,id DESC').all().map(row=>row.id);
+  sqlite.prepare("UPDATE mentor_lessons SET evidence_json='invalid' WHERE id=?").run(ordered[99]);
+  const first=await readMimoFeedbackQueue(env,{limit:1000});
+  assert.equal(first.records.length,99);
+  assert.match(first.next_cursor,/^2000\.[0-9a-f]{64}$/);
+  add(205,3000);
+  const second=await readMimoFeedbackQueue(env,{limit:100,after:first.next_cursor});
+  const third=await readMimoFeedbackQueue(env,{limit:100,after:second.next_cursor});
+  assert.equal(second.records.length,100);
+  assert.equal(third.next_cursor,null);
+  assert.deepEqual([...first.records,...second.records,...third.records].map(r=>r.id),ordered.filter((_,i)=>i!==99));
+  assert.ok(statements.every(sql=>/^SELECT\b/.test(sql)));
+  for(const after of ['bad',first.next_cursor+'x','9007199254740992.'+'1'.repeat(64),null,1])
+    assert.equal((await readMimoFeedbackQueue(env,{after})).status,'MIMO_FEEDBACK_CURSOR_INVALID');
+});

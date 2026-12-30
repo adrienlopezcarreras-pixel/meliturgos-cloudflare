@@ -3,6 +3,11 @@
 The owner retrieves one authenticated page from
 `GET /api/learning/lora/mimo/feedback?limit=100` and keeps the response in
 `queue.json` in a private, access-controlled directory outside the repository.
+For older incidents use the same endpoint with `&after=` and the previous
+page's URL-encoded `next_cursor`. Continue until that field is null, even
+if one page is empty after validation. Keep pages separate and point the
+tool at the page containing the chosen incident. Start a fresh scan for
+new arrivals. A malformed cursor returns HTTP 400.
 The reviewer must already have permission to inspect the relevant evidence.
 Use a trusted copy of the tool on the independent reviewer's system. The
 existing Teacher plan verdict, an answer from GPT and an observed CI success

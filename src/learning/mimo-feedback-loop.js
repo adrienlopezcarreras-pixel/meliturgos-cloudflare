@@ -157,16 +157,31 @@ export async function captureMimoMax3Feedback(env, job, options = {}) {
 
 // Read only the allowlisted queue metadata. The archive (not this endpoint)
 // owns the actual messages, and no response text or credentials can be returned.
-export async function readMimoFeedbackQueue(env, { limit = 50 } = {}) {
+export async function readMimoFeedbackQueue(env, { limit = 50, after = '' } = {}) {
+  const cursor = typeof after === 'string' && /^([1-9][0-9]{0,15})\.([0-9a-f]{64})$/.exec(after);
+  if (after !== '' && (!cursor || !Number.isSafeInteger(Number(cursor[1]))))
+    return { status:'MIMO_FEEDBACK_CURSOR_INVALID', records:[] };
   if (!env.DB?.prepare) return { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', records: [] };
   try {
     // A GET must never run migrations. An absent ledger is unavailable.
     const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM mentor_lessons WHERE kind=?')
       .bind(MIMO_FEEDBACK_KIND).first();
     const safeLimit = Math.max(1, Math.min(100, Number.isSafeInteger(limit) ? limit : 50));
-    const data = await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=? ORDER BY created_at DESC,id DESC LIMIT ?')
-      .bind(MIMO_FEEDBACK_KIND, safeLimit).all();
-    const records = (data.results || []).flatMap(row => {
+    // Seek on both sort keys. Newer inserts cannot shift an offset, and an
+    // invalid evidence row at the page boundary must not trap the reviewer.
+    const seek = cursor ? ' AND (created_at,id) < (?,?)' : '';
+    const params = cursor ? [Number(cursor[1]),'mimo-feedback:'+cursor[2]] : [];
+    const data = await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=?'+seek+' ORDER BY created_at DESC,id DESC LIMIT ?')
+      .bind(MIMO_FEEDBACK_KIND,...params,safeLimit+1).all();
+    const page = (data.results || []).slice(0,safeLimit);
+    const last = page.at(-1);
+    let next_cursor = null;
+    if (data.results?.length > safeLimit) {
+      if (!Number.isSafeInteger(last.created_at) || last.created_at <= 0 || !/^mimo-feedback:[a-f0-9]{64}$/.test(last.id))
+        return { status:'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', records:[] };
+      next_cursor = last.created_at+'.'+last.id.slice('mimo-feedback:'.length);
+    }
+    const records = page.flatMap(row => {
       try {
         const d = JSON.parse(row.evidence_json);
         if (d.schema !== 'mel.mimo-feedback/v1' || d.id !== row.id ||
@@ -184,7 +199,7 @@ export async function readMimoFeedbackQueue(env, { limit = 50 } = {}) {
           created_at:timestamp(row.created_at), private_data:d.private_data===true, training_authorized:false }];
       } catch { return []; }
     });
-    return { status:'MIMO_FEEDBACK_QUEUE', total:Number(count?.n || 0), records,
+    return { status:'MIMO_FEEDBACK_QUEUE', total:Number(count?.n || 0), records, next_cursor,
       active_training:false, activation_authorized:false };
   } catch { return {status:'MIMO_FEEDBACK_STORAGE_UNAVAILABLE',records:[]}; }
 }
