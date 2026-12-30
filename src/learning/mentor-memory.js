@@ -50,7 +50,7 @@ function experienceMetadata(row) {
 
 function isTrustedRow(row) {
   // A validator observation is never a lesson, even with missing or damaged evidence.
-  if (row?.kind === MAX2_CODER_OBSERVATION) return false;
+  if (row?.kind === MAX2_CODER_OBSERVATION || row?.kind === 'MIMO_FEEDBACK_PENDING') return false;
   const evidence = evidenceObject(row);
   if (row?.kind === EXPERIENCE_KIND) return experienceMetadata(row).validated === true;
   if (UNTRUSTED_PROPOSAL_KINDS.has(row?.kind) && String(row?.outcome || '').toUpperCase() === 'PROPOSED') return false;
@@ -418,3 +418,4 @@ export class MentorMemoryRepository {
     return scored.slice(0, Math.max(1, Math.min(20, Number(limit) || 10))).map(x => x.row);
   }
 }
+
