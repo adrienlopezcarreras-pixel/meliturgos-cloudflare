@@ -6,6 +6,7 @@ on:
       - 'candidate/mel-clean-autonomy'
       - 'fix/lora-*'
       - 'feat/mel-lora-*'
+      - 'qualification/mimo-*'
     paths:
       - 'src/learning/**'
       - 'src/evaluation/**'
@@ -38,6 +39,9 @@ on:
       - 'tests/abliteration-gpu-readiness-guidance.test.mjs'
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
+      - 'tests/mimo-feedback-loop.test.mjs'
+      - 'tests/test_mimo_feedback_bundle.py'
+      - 'scripts/build-mimo-feedback-bundle.py'
       - 'tests/test_mimo_local_artifacts.py'
       - 'tests/test_mimo_local_benchmark.py'
       - 'scripts/review-mimo-local-benchmark.py'
@@ -72,6 +76,8 @@ on:
     branches:
       - main
       - 'candidate/mel-clean-autonomy'
+      - 'qualification/mimo-*'
+      - 'qualification/mel-2.3.25-distribution-*'
     paths:
       - 'src/learning/**'
       - 'src/evaluation/**'
@@ -104,6 +110,9 @@ on:
       - 'tests/abliteration-gpu-readiness-guidance.test.mjs'
       - 'scripts/abliteration-gated-preflight.py'
       - 'tests/test_qwen_gpu_evidence.py'
+      - 'tests/mimo-feedback-loop.test.mjs'
+      - 'tests/test_mimo_feedback_bundle.py'
+      - 'scripts/build-mimo-feedback-bundle.py'
       - 'tests/test_mimo_local_artifacts.py'
       - 'tests/test_mimo_local_benchmark.py'
       - 'scripts/review-mimo-local-benchmark.py'
@@ -189,6 +198,12 @@ jobs:
 
       - name: Qwen3 GPU artifact evidence (offline)
         run: python -m unittest discover -s tests -p 'test_qwen_gpu_evidence.py' -v
+
+      - name: MiMo feedback queue and zero-cost cadence
+        run: node --test tests/mimo-feedback-loop.test.mjs
+
+      - name: MiMo synthetic feedback bundle independent signed review (offline)
+        run: python -m unittest discover -s tests -p 'test_mimo_feedback_bundle.py' -v
 
       - name: MiMo local artifact consistency (offline; no GPU or activation)
         run: python -m unittest discover -s tests -p 'test_mimo_local_artifacts.py' -v
@@ -309,3 +324,4 @@ jobs:
         run: |
           git checkout -B candidate/lora-ci-head "$GITHUB_SHA"
           npm test
+
