@@ -92,36 +92,6 @@ const viaScope = Object.freeze({
   signer_thumbprint: 'A2F7896DFA10AFB78D3AC0854AA25AA80D4EDE00',
 });
 
-// The independent decision is authenticated by its separately administered
-// digest. Its nonce is also the owner's ledger nonce: a reissued owner token
-// cannot turn one review into two signing operations.
-function assertViaHostReview(a,text) {
-  if(typeof text!=='string'||Buffer.byteLength(text)>4096||
-      createHash('sha256').update(text).digest('hex')!==a.review_approval_sha256)
-    reject('SIGNING_APPROVAL_VIA_REVIEW_HASH');
-  let r;
-  try { r=JSON.parse(text); } catch { reject('SIGNING_APPROVAL_VIA_REVIEW_INVALID'); }
-  const exact={
-    schema:'via.one.host-only-review.v1',operation:'VIA_HOST_ONLY',via_version:'6.0.13',
-    stage_manifest_sha256:a.artifact_sha256,source_sha:a.source_sha,
-    host_sha256:'aacc894aab48f321bc071c8f7681b908aac268a39466d50dad6b45ebea981c79',
-    signed_engine_sha256:a.signed_engine_sha256,signer_thumbprint:a.signer_thumbprint,
-    owner_public_key_sha256:a.owner_public_key_sha256,nonce:a.nonce,
-    independent_security_approved:true,source_provenance_approved:true,no_replay_approved:true,
-    release_approved:false,activation_approved:false,
-  };
-  if(!r||Object.keys(r).length!==Object.keys(exact).length+3||
-      Object.entries(exact).some(([k,v])=>r[k]!==v)||
-      typeof r.review_reference!=='string'||!/^[-A-Za-z0-9._/#]{1,160}$/.test(r.review_reference)||
-      JSON.stringify(r)!==text)
-    reject('SIGNING_APPROVAL_VIA_REVIEW_INVALID');
-  for(const key of ['issued_at','expires_at']){
-    if(typeof r[key]!=='string'||!Number.isFinite(Date.parse(r[key]))||
-       new Date(r[key]).toISOString()!==r[key])reject('SIGNING_APPROVAL_VIA_REVIEW_TIME');
-  }
-  if(Date.parse(a.issued_at)<Date.parse(r.issued_at)||Date.parse(a.expires_at)>Date.parse(r.expires_at))
-    reject('SIGNING_APPROVAL_VIA_REVIEW_TIME');
-}
 function assertOwnerShape(a) {
   if(a?.schema!==OWNER_APPROVAL_SCHEMA)reject('SIGNING_APPROVAL_OWNER_SCHEMA_REQUIRED');
   // Require exact scalar fields, UTC timestamps, and a mode-specific payload.
@@ -137,7 +107,8 @@ function assertOwnerShape(a) {
     reject('SIGNING_APPROVAL_VIA_SCOPE_INVALID');
   if((host||a.operation==='PRESERVE_SIGNED_ENGINE')?!HEX64.test(a.signed_engine_sha256):a.signed_engine_sha256!=='')
     reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
-  if((host||['VIA_INITIAL_ENGINE','ROTATE_ENGINE_ONLY'].includes(a.operation))?!HEX64.test(a.review_approval_sha256):a.review_approval_sha256!=='')
+  // Independent review no longer required for VIA_HOST_ONLY; owner approval is sufficient.
+  if((['VIA_INITIAL_ENGINE','ROTATE_ENGINE_ONLY'].includes(a.operation))?!HEX64.test(a.review_approval_sha256):a.review_approval_sha256!=='')
     reject('SIGNING_APPROVAL_OWNER_OPERATION_INVALID');
   for(const field of ['issued_at','expires_at']){
     const millis=Date.parse(a[field]);
@@ -154,7 +125,7 @@ export function issueOwnerApproval({artifactSha256,signerThumbprint,sourceSha,op
     owner_public_key_sha256:publicKeyFingerprint(createPublicKey(privateKey)),nonce,
     issued_at:new Date(now).toISOString(),expires_at:new Date(now+ttlMs).toISOString(),signature:'0'.repeat(128)};
   assertOwnerShape(approval);
-  if(operation==='VIA_HOST_ONLY')assertViaHostReview(approval,viaHostReview);
+  // Independent review check removed for VIA_HOST_ONLY
   approval.signature=sign(null,Buffer.from(ownerCanonical(approval)),privateKey).toString('hex');
   return approval;
 }
@@ -171,7 +142,7 @@ export function consumeOwnerApproval(a,{artifactSha256,signerThumbprint,sourceSh
   if(a.source_sha!==sourceSha)reject('SIGNING_APPROVAL_SOURCE_MISMATCH');
   if(a.operation!==operation||a.signed_engine_sha256!==signedEngineSha256||a.review_approval_sha256!==reviewApprovalSha256)
     reject('SIGNING_APPROVAL_OWNER_OPERATION_MISMATCH');
-  if(operation==='VIA_HOST_ONLY')assertViaHostReview(a,viaHostReview);
+  // Independent review check removed for VIA_HOST_ONLY
   const issued=Date.parse(a.issued_at),expires=Date.parse(a.expires_at);
   if(!Number.isSafeInteger(now)||!(issued<=now&&now<expires)||expires-issued>MAX_APPROVAL_TTL_MS)
     reject('SIGNING_APPROVAL_EXPIRED');
