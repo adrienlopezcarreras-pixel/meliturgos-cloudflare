@@ -78,6 +78,7 @@ export async function verifyGitHubActionsOidcToken(token, {
   allowedWorkflowBranches = ['main'],
   allowedEvents = [],
   requireOwnerDispatch = false,
+  requiredFirstAttemptEnvironment = null,
 } = {}) {
   const raw = String(token || '').trim();
   const parts = raw.split('.');
@@ -144,6 +145,15 @@ export async function verifyGitHubActionsOidcToken(token, {
     signingInput,
   );
   if (!verified) throw error('GITHUB_OIDC_SIGNATURE_INVALID');
+
+  if (requiredFirstAttemptEnvironment !== null) {
+    // Opt in only for jobs whose authority depends on a protected environment.
+    if (!requiredFirstAttemptEnvironment || claims.environment !== requiredFirstAttemptEnvironment ||
+        String(claims.run_attempt) !== '1' || claims.ref !== 'refs/heads/main' ||
+        !/^[0-9a-f]{40}$/.test(claims.sha || '') || claims.workflow_sha !== claims.sha ||
+        !allowedRefs.size || (claims.job_workflow_ref && claims.job_workflow_ref !== claims.workflow_ref))
+      throw error('GITHUB_OIDC_ENVIRONMENT_DENIED', 403);
+  }
 
   if (requireOwnerDispatch) {
     // GitHub's default subject changed on 15 July 2026. Match the full

@@ -81,7 +81,7 @@ test('replay under preview or a rotated key cannot create or export trusted data
   assert.equal((await exportMimoFeedbackReviews({...f.env,MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:'sha256:'+'0'.repeat(64)},f.opts)).count,0);
 });
 
-async function addReviewed(f,letters) {
+async function addReviewed(f,letters,prompts={}) {
   for(const word of letters) {
     const incident=buildMimoChatFeedback({conversationId:'conv-'+word,requestId:'req-'+word,input:'Original '+word,response:'Failed',uncertain:true});
     await persistMimoFeedback(f.env,incident,f.opts);
@@ -89,7 +89,7 @@ async function addReviewed(f,letters) {
     const p=structuredClone(f.payload);
     p.feedback_id=incident.id;p.evidence_sha256=q.records.find(x=>x.id===incident.id).evidence_sha256;
     p.lesson.feedback_id=incident.id;p.lesson.source_sha=p.evidence_sha256;p.lesson.review_id='review-'+word;
-    p.lesson.messages[1].content='Synthetic unique lesson '+word;
+    p.lesson.messages[1].content=prompts[word] ?? 'Synthetic unique lesson '+word;
     assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(p),f.opts)).accepted,true);
   }
 }
@@ -147,4 +147,23 @@ test('daily draft GET reads both latest and exact draft without migrations', asy
     assert.equal(draft.lessons_sha256, staged.lessons_sha256);
   }
   assert.ok(sql.every(query => /^SELECT\b/i.test(query)));
+});
+
+test('daily draft skips Unicode prompt collisions before sealing the original signed bytes',async t=>{
+  const f=await fixture(t);
+  const prompts={a:'Straße',b:'Strasse',c:'id ٧',d:'id 3',e:'ΟΣ',f:'οσ',g:'Deux\u0085mots',h:'deux mots'};
+  await addReviewed(f,Object.keys(prompts),prompts);
+  const opts={...f.opts,authority:async()=>true,now:200000000};
+  const pending=await stageDailyMimoReviewDraft(f.env,{...opts,minExamples:5});
+  assert.equal(pending.status,'MIMO_DAILY_DRAFT_NOT_ENOUGH_REVIEWS');
+  assert.equal(pending.ready,4);
+  assert.equal(pending.rejected,4);
+  const staged=await stageDailyMimoReviewDraft(f.env,{...opts,minExamples:4});
+  assert.equal(staged.staged,true);
+  const draft=await readDailyMimoReviewDraft(f.env,{draftId:staged.draft_id});
+  assert.equal(draft.lessons_sha256,staged.lessons_sha256);
+  const selected=draft.lessons_jsonl.trimEnd().split('\n').map(line=>JSON.parse(line).messages[1].content);
+  assert.equal(selected.length,4);
+  for(const [a,b] of [['a','b'],['c','d'],['e','f'],['g','h']])
+    assert.equal(selected.filter(text=>text===prompts[a]||text===prompts[b]).length,1);
 });

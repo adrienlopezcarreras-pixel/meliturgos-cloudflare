@@ -27,10 +27,10 @@ class BundleTest(unittest.TestCase):
           'source_sha':'b'*40,'review_id':'review-1','proof_sha256':'sha256:'+'c'*64,'synthetic':True,
           'domain':'operations','messages':row('New distinct lesson')['messages']}
         self.lessons=put('lessons.jsonl',B.canonical(self.lesson))
-    def prepare(self):
+    def prepare(self,slug='owner/private-bundle'):
         return B.prepare(base_train=self.train,base_eval=self.eval,base_manifest=self.manifest,lessons=self.lessons,holdout=self.holdout,
             pins={k:B.sha(p.read_bytes()) for k,p in [('train',self.train),('eval',self.eval),('manifest',self.manifest),('lessons',self.lessons)]},
-            output=self.root/'bundle',kaggle_slug='owner/private-bundle',kaggle_version=1)
+            output=self.root/'bundle',kaggle_slug=slug,kaggle_version=1)
     def rewrite(self,**kw):
         self.lessons.write_bytes(B.canonical({**self.lesson,**kw}))
     def test_prepare_no_manifest_no_holdout_no_raw_approval(self):
@@ -55,6 +55,33 @@ class BundleTest(unittest.TestCase):
     def test_duplicate_lesson(self):
         self.lessons.write_bytes(B.canonical(self.lesson)*2)
         with self.assertRaisesRegex(ValueError,'PROVENANCE'):self.prepare()
+    def test_strict_unicode_prompt_overlap(self):
+        for a,b in [('Straße','Strasse'),('id ٧','id 3'),('ΟΣ','οσ'),('Deux\u0085mots','deux mots')]:
+            with self.subTest(a=a,b=b):
+                def lesson(prompt,letter):
+                    messages=self.lesson['messages'].copy()
+                    messages[1]={'role':'user','content':prompt}
+                    return B.canonical(dict(self.lesson,messages=messages,review_id='review-'+letter,
+                                            feedback_id='mimo-feedback:'+letter*64))
+                self.lessons.write_bytes(lesson(a,'a')+lesson(b,'b'))
+                with self.assertRaisesRegex(ValueError,'PROMPT_OVERLAP'):self.prepare()
+    def test_reject_unroutable_dataset_before_preparation(self):
+        for slug in ['Owner/private','owner/Private','a'*65+'/private','owner/'+'b'*101]:
+            with self.subTest(slug=slug), self.assertRaisesRegex(ValueError,'PRIVATE_SLUG_REQUIRED'):
+                self.prepare(slug)
+            self.assertFalse((self.root/'bundle').exists())
+        self.assertEqual(self.prepare('a'*64+'/'+'b'*100)['status'],'DRAFT_PENDING_INDEPENDENT_REVIEW')
+    def test_signed_legacy_slug_incompatible_with_runner_is_refused(self):
+        self.prepare()
+        out=self.root/'bundle';request=out/'approval-request.json'
+        data=json.loads(request.read_bytes())
+        data['kaggle_dataset_slug']='owner/Private'
+        request.write_bytes(B.canonical(data))
+        pub,sig=self.sign(request)
+        with self.assertRaisesRegex(ValueError,'APPROVAL_SCHEMA'):
+            B.authorize(folder=out,signature=sig,public_key=pub,expected_key_sha256=B.sha(pub.read_bytes()),
+                        expected_request_sha256=B.sha(request.read_bytes()))
+        self.assertFalse((out/'manifest.json').exists())
     def sign(self,request):
         key=self.root/'key.pem';pub=self.root/'public.pem';sig=self.root/'sig.bin'
         subprocess.run(['openssl','ecparam','-name','prime256v1','-genkey','-noout','-out',str(key)],check=True,capture_output=True)

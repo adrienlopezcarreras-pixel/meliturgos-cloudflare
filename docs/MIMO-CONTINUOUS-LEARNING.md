@@ -42,17 +42,69 @@ correction in #4426. It is not a production activation or a GPU scheduler.
   the sealed digest. No external upload or GPU launch is performed.
 - Eligibility requires a reviewed private Kaggle dataset version, a new bundle,
   at least 20 new reviewed examples by default, verified free GPU quota, owner
-  opt-in, no active run, and at least 24h since last run. This pure decision
-  contract is NOT yet connected to a production dispatcher. Never rely on
-  unverified caller-provided flags or on a self-generated reviewer key.
-- Existing legacy GPU heartbeat remains fenced for MiMo. No Windows LoRA,
-  no paid compute, no background upload, no automatic adapter activation.
+  opt-in, no active run and at least 24h since the last reservation.
+  The legacy heartbeat stays fenced. Windows training, paid compute,
+  background dataset upload and automatic promotion remain excluded.
 
-## Integration gates before autonomous training can be claimed
-1. Exact integrated candidate CI and runtime/authority smoke.
-2. Independent Teacher signer configured and actual review/approval ingestion qualified (synthetic SQLite/WebCrypto tests pass).
-3. Private Kaggle version upload with exact scoped authorization and verified
-   free quota, a dedicated idempotent scheduler and observed launch/stop.
-4. Qualified multi-step training and independent blind held-out comparison;
-   no regression before separately authorized promotion. The T4 experiment
-   at #4426 proves one optimizer update, not multi-step training quality.
+## Private reviewed cycle
+
+The dedicated workflow `mimo-kaggle-reviewed.yml` is disabled by default.
+It checks eligibility at 04:37 UTC or by manual dispatch on the pinned main
+commit. Its schedule is an opportunity to submit one authorized experiment,
+never a guarantee of daily training. Missing configuration must leave ordinary
+MEL requests and the Teacher queue available.
+
+1. Complete [independent review](MIMO-TEACHER-PRIVATE-REVIEW.md). Keep owner
+   authentication, the Teacher Preview OAuth client, the P-256 lesson key and
+   the separate bundle reviewer distinct. Never treat a GPT answer or an
+   error message as a signed correction. Use the exact UTF-8 bytes of
+   `lessons_jsonl`, including final LF, from the approved daily draft.
+2. Run the existing private packager and independent authorization. Reserve
+   a lowercase owner and slug. Reconcile rejected batches against their source
+   and prepare new reviewed corrections if necessary. Do not edit sealed
+   drafts, weaken duplicate filters or remove the external holdout.
+   Only an explicitly authorized private dataset version containing exactly
+   `train.jsonl`, `eval.jsonl` and `manifest.json` is eligible. Keep the
+   lineage, approvals, holdout and key material outside the training mount.
+3. Before any activation, provision the additive ledger in
+   `scripts/sql/mimo-kaggle-cycles.sql` under the normal migration procedure.
+   Configure the Worker with the canonical MEL_GITHUB_REPOSITORY, MiMo
+   profile and signed draft review pins. Bind MEL_MIMO_KAGGLE_OWNER,
+   MEL_MIMO_KAGGLE_SOURCE_SHA (exact main HEAD) and
+   MEL_MIMO_KAGGLE_BUNDLE_KEY_SHA256 (sha256: of PEM bytes) independently in
+   the Worker and GitHub variables. Enable MEL_MIMO_KAGGLE_ENABLED in both
+   only after qualification. Only set MEL_MIMO_KAGGLE_ZERO_COST_CONFIRMED
+   in GitHub variables if runner minutes and the private T4 job are covered
+   with zero additional cost. A quota observation alone cannot attest billing.
+4. Use protected GitHub environment `preview` for the runner secrets.
+   The Worker target is the canonical internal route, never the Teacher
+   Preview relay. Store the dedicated KAGGLE_API_TOKEN only there, alongside
+   MIMO_DRAFT_ID, MIMO_APPROVAL_SHA256 (sha256: of the exact request) and
+   standard base64 MIMO_REQUEST_B64, MIMO_SIGNATURE_B64 and
+   MIMO_BUNDLE_PUBLIC_PEM_B64 for the existing packager request, detached
+   approval and pinned public key. No signing key belongs on this runner.
+   Review the protected variables and issuer before enabling the job.
+5. The runner checks signature, account, private version, three ZIP digests
+   and free GPU quota. OIDC is scoped to the repository, workflow, first
+   attempt, protected environment, exact main revision and allowed event.
+   The Worker reconstructs the signed draft and locks the reservation in D1.
+   The runner rechecks the private version, quota, remote name availability
+   and both kernel files before a single short-lived claim. The claim checks
+   owner state and maintenance again. The provider has no atomic create-only
+   operation. A STOP after this last check cannot recall an in-flight call.
+   Observe a submitted run in Kaggle and cancel there if required.
+6. Treat a timeout or unknown response as unresolved. Keep RESERVED, CLAIMED
+   or SUBMITTED locked until the owner reconciles the exact run, private
+   kernel ID and version against provider evidence. Never retry a submission
+   on an uncertain acknowledgement. COMPLETE records a provider observation
+   only. Independently check the training artifacts, holdout, runtime and
+   cost before considering a separate promotion or activation.
+
+## Integration gates
+
+The offline tests use disposable signatures, a synthetic GitHub identity,
+local D1 and a simulated provider. They do not prove external OAuth, issuer
+provisioning or a live scheduled submission. An interactive private T4
+experiment on the reviewed seed is separate from the signed daily pipeline.
+Keep promotion closed pending independent review and blind comparison,
+the exact candidate CI, real authority tests and explicit release approval.

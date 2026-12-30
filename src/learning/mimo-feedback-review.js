@@ -147,6 +147,14 @@ async function verifiedReviewRow(env,row,key) {
     return await verifyEnvelope(env,JSON.parse(row.evidence_json).envelope,source,key);
   } catch { return null; }
 }
+// Comparison only. Preserve the signed text for the digest and export.
+// Match common Python casefold differences and its decimal/whitespace classes.
+// The packager still performs the full casefold and checks all dataset splits.
+function dailyPromptKey(text) {
+  return text.normalize('NFKC').toLowerCase().replace(/ß/g,'ss').replace(/ς/g,'σ')
+    .replace(/[\p{White_Space}\u001c-\u001f]+/gu,' ').replace(/^ | $/g,'')
+    .replace(/\p{Decimal_Number}+/gu,'<n>');
+}
 export async function stageDailyMimoReviewDraft(env,{initialize=null,authority=dailyAuthority,now=Date.now(),minExamples=20}={}) {
   const fail=status=>({...reject(status),staged:false});
   if(!mimoFeedbackEnabled(env)||env.MEL_MIMO_FEEDBACK_DAILY_PREPARE==='false'||!env?.DB?.prepare
@@ -175,7 +183,7 @@ export async function stageDailyMimoReviewDraft(env,{initialize=null,authority=d
       for(const row of rows){
         const payload=await verifiedReviewRow(env,row,key);
         if(!payload||reviewIds.has(payload.lesson.review_id)){rejected++;continue;}
-        const prompt=payload.lesson.messages[1].content.normalize('NFKC').toLowerCase().replace(/\d+/g,'<n>').trim().replace(/\s+/g,' ');
+        const prompt=dailyPromptKey(payload.lesson.messages[1].content);
         if(seen.has(prompt)){rejected++;continue;}
         seen.add(prompt);reviewIds.add(payload.lesson.review_id);ids.push(row.id);lessons.push(canonical(payload.lesson)+'\n');
         if(ids.length===100)break;

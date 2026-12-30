@@ -16,6 +16,7 @@ from pathlib import Path
 SHA = re.compile(r"sha256:[0-9a-f]{64}\Z")
 ID = re.compile(r"[A-Za-z0-9_.:@/-]{1,200}\Z")
 GIT = re.compile(r"[a-f0-9]{40}\Z")
+KAGGLE_SLUG = re.compile(r"[a-z0-9_-]{1,64}/[a-z0-9_-]{1,100}")
 SECRET = re.compile(r"(bearer\s+[a-z0-9._~+/=-]{8,}|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{12,}|(?:api[_ -]?key|token|password|secret|cookie|otp)\s*[:=]\s*[^\s,;]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)",re.I)
 HOLDOUT = "sha256:3b0e49c08c7c6879abe09f25123662aba5da80d040c57783f2e51159d632e492"
 MAX_BYTES = 20_000_000
@@ -66,7 +67,7 @@ def write_new(path, data):
     path.chmod(0o600)
 
 def prepare(*, base_train, base_eval, base_manifest, lessons, holdout, pins, output, kaggle_slug, kaggle_version):
-    require(re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+",kaggle_slug),"MIMO_BUNDLE_PRIVATE_SLUG_REQUIRED")
+    require(isinstance(kaggle_slug,str) and KAGGLE_SLUG.fullmatch(kaggle_slug),"MIMO_BUNDLE_PRIVATE_SLUG_REQUIRED")
     require(type(kaggle_version) is int and kaggle_version > 0,"MIMO_BUNDLE_DATASET_VERSION_REQUIRED")
     tr=bounded(base_train,pins["train"]);ev=bounded(base_eval,pins["eval"])
     sm=bounded(base_manifest,pins["manifest"]);le=bounded(lessons,pins["lessons"])
@@ -146,7 +147,8 @@ def authorize(*, folder, signature, public_key, expected_key_sha256, expected_re
     require(raw==canonical(request) and request.get("schema")=="mel.mimo-feedback-bundle-authorization/v1"
             and request.get("purpose")=="PRIVATE_KAGGLE_TRAINING_ONLY"
             and type(request.get("kaggle_dataset_version")) is int and request["kaggle_dataset_version"]>0
-            and re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+",request.get("kaggle_dataset_slug","")),"MIMO_BUNDLE_APPROVAL_SCHEMA")
+            and isinstance(request.get("kaggle_dataset_slug"),str)
+            and KAGGLE_SLUG.fullmatch(request["kaggle_dataset_slug"]),"MIMO_BUNDLE_APPROVAL_SCHEMA")
     # Use a separately pinned independent-review public key. The signer must
     # review the exact request, including privacy/license, proof and destination.
     with tempfile.TemporaryDirectory(prefix="mimo-review-") as tmp:

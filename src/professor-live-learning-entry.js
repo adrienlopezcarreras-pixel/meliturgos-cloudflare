@@ -587,6 +587,10 @@ export async function stripLegacyNormalVisualLayers(response) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/internal/mimo-kaggle-cycle') {
+      const { handleKaggleCycle } = await import('./learning/mimo-kaggle-cycle.js');
+      return handleKaggleCycle(request, env);
+    }
     const architectureInternal=await maybeHandleArchitectureAuditInternal(request,env);
     if(architectureInternal)return architectureInternal;
     const loraTraceInternal=await maybeHandleLoraTraceInternal(request,env);
