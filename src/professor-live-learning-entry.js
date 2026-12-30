@@ -635,6 +635,13 @@ export default {
       const result=await exportMimoFeedbackReviews(env,{after:url.searchParams.get('after')||'',limit:Number(url.searchParams.get('limit')||50)});
       return json(result,result.status==='MIMO_REVIEW_EXPORT_PRIVATE_DRAFT'?200:503);
     }
+    if (url.pathname === '/api/learning/lora/mimo/daily-draft' && request.method === 'GET') {
+      const auth=requireAuth(request,env);
+      if (!auth.ok) return auth.response;
+      const { readDailyMimoReviewDraft }=await import('./learning/mimo-feedback-review.js');
+      const result=await readDailyMimoReviewDraft(env,{draftId:url.searchParams.get("draft_id")||""});
+      return json(result,result.status==='MIMO_DAILY_DRAFT_PRIVATE_JSONL'?200:503);
+    }
     if (request.method === 'GET' && url.pathname === '/api/learning/lora/free-status') {
       return freeLoraStatusResponse(request, env);
     }
@@ -704,6 +711,8 @@ export default {
     if (cron !== '17 * * * *') return;
 
     const maintenance = Promise.allSettled([
+      import('./learning/mimo-feedback-review.js').then(({stageDailyMimoReviewDraft})=>
+        stageDailyMimoReviewDraft(env,{now:timestamp})).catch(()=>null),
       ensureZeroCostBenchmarkBaseline(env).catch((error) => {
         console.error('[MEL benchmark] hourly baseline bootstrap skipped:', error?.code || error?.message || error);
         return null;

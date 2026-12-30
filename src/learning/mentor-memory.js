@@ -50,7 +50,7 @@ function experienceMetadata(row) {
 
 function isTrustedRow(row) {
   // A validator observation is never a lesson, even with missing or damaged evidence.
-  if (row?.kind === MAX2_CODER_OBSERVATION || ['MIMO_FEEDBACK_PENDING','MIMO_FEEDBACK_REVIEWED'].includes(row?.kind)) return false;
+  if (row?.kind === MAX2_CODER_OBSERVATION || ['MIMO_FEEDBACK_PENDING','MIMO_FEEDBACK_REVIEWED','MIMO_FEEDBACK_DAILY_DRAFT'].includes(row?.kind)) return false;
   const evidence = evidenceObject(row);
   if (row?.kind === EXPERIENCE_KIND) return experienceMetadata(row).validated === true;
   if (UNTRUSTED_PROPOSAL_KINDS.has(row?.kind) && String(row?.outcome || '').toUpperCase() === 'PROPOSED') return false;

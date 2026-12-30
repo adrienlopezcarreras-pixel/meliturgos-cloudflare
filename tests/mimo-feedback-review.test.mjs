@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { buildMimoChatFeedback,persistMimoFeedback, readMimoFeedbackQueue } from '../src/learning/mimo-feedback-loop.js';
-import { ingestMimoFeedbackReview, exportMimoFeedbackReviews, MIMO_REVIEW_KIND } from '../src/learning/mimo-feedback-review.js';
+import { ingestMimoFeedbackReview, exportMimoFeedbackReviews, MIMO_REVIEW_KIND, stageDailyMimoReviewDraft, readDailyMimoReviewDraft, MIMO_BATCH_KIND } from '../src/learning/mimo-feedback-review.js';
 
 function canonical(v) {
   if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
@@ -79,4 +79,46 @@ test('replay under preview or a rotated key cannot create or export trusted data
   assert.equal((await ingestMimoFeedbackReview({...f.env,MEL_RUNTIME_ENV:'preview'},e,f.opts)).accepted,false);
   assert.equal((await ingestMimoFeedbackReview(f.env,e,f.opts)).accepted,true);
   assert.equal((await exportMimoFeedbackReviews({...f.env,MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256:'sha256:'+'0'.repeat(64)},f.opts)).count,0);
+});
+
+async function addReviewed(f,letters) {
+  for(const word of letters) {
+    const incident=buildMimoChatFeedback({conversationId:'conv-'+word,requestId:'req-'+word,input:'Original '+word,response:'Failed',uncertain:true});
+    await persistMimoFeedback(f.env,incident,f.opts);
+    const q=await readMimoFeedbackQueue(f.env,{...f.opts,limit:100});
+    const p=structuredClone(f.payload);
+    p.feedback_id=incident.id;p.evidence_sha256=q.records.find(x=>x.id===incident.id).evidence_sha256;
+    p.lesson.feedback_id=incident.id;p.lesson.source_sha=p.evidence_sha256;p.lesson.review_id='review-'+word;
+    p.lesson.messages[1].content='Synthetic unique lesson '+word;
+    assert.equal((await ingestMimoFeedbackReview(f.env,await f.sign(p),f.opts)).accepted,true);
+  }
+}
+test('daily maintenance stages only twenty or more newly signed lessons, exact private JSONL, no transfer or GPU',async t=>{
+  const f=await fixture(t);const options={...f.opts,authority:async()=>true,now:200000000};
+  await addReviewed(f,'abcdefghijklmnopqrs');
+  const short=await stageDailyMimoReviewDraft(f.env,options);
+  assert.equal(short.status,'MIMO_DAILY_DRAFT_NOT_ENOUGH_REVIEWS');assert.equal(short.ready,19);
+  await addReviewed(f,'t');
+  const results=await Promise.all([stageDailyMimoReviewDraft(f.env,options),stageDailyMimoReviewDraft(f.env,options)]);
+  assert.equal(results.filter(x=>x.staged).length,1);
+  const staged=results.find(x=>x.staged);
+  assert.equal(staged.count,20);assert.equal(staged.training_authorized,false);
+  const draft=await readDailyMimoReviewDraft(f.env,f.opts);
+  assert.equal(draft.count,20);assert.equal(draft.lessons_sha256,staged.lessons_sha256);
+  assert.equal((await readDailyMimoReviewDraft(f.env,{...f.opts,draftId:staged.draft_id})).lessons_sha256,staged.lessons_sha256);
+  assert.equal(draft.lessons_jsonl.trim().split('\n').length,20);
+  assert.equal((await stageDailyMimoReviewDraft(f.env,{...options,now:options.now+1000})).status,'MIMO_DAILY_DRAFT_INTERVAL');
+  const next=await stageDailyMimoReviewDraft(f.env,{...options,now:options.now+86400000});
+  assert.equal(next.status,'MIMO_DAILY_DRAFT_NOT_ENOUGH_REVIEWS');assert.equal(next.ready,0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM mentor_lessons WHERE kind=?').get(MIMO_BATCH_KIND).n,1);
+});
+test('daily draft respects STOP and rejects mutated reviewed bytes before re-export',async t=>{
+  const f=await fixture(t);await addReviewed(f,'a');
+  const o={...f.opts,minExamples:1,authority:async()=>false,now:200000000};
+  assert.equal((await stageDailyMimoReviewDraft(f.env,o)).status,'MIMO_DAILY_DRAFT_STOPPED');
+  let checks=0;
+  assert.equal((await stageDailyMimoReviewDraft(f.env,{...o,authority:async()=>++checks===1})).status,'MIMO_DAILY_DRAFT_STOPPED');
+  assert.equal((await stageDailyMimoReviewDraft(f.env,{...o,authority:async()=>true})).staged,true);
+  f.sqlite.prepare('UPDATE mentor_lessons SET evidence_json=? WHERE kind=?').run('{}',MIMO_REVIEW_KIND);
+  assert.equal((await readDailyMimoReviewDraft(f.env,f.opts)).status,'MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
 });

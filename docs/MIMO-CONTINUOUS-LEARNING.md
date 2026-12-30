@@ -35,6 +35,11 @@ correction in #4426. It is not a production activation or a GPU scheduler.
   licenses and Kaggle destination; authorize verifies a separately pinned
   reviewer public key and signature. Keep the signer separate from the
   proposer, and configure the trusted key pin out of band.
+- Hourly Worker maintenance automatically stages at most one daily private
+  draft after at least 20 new signed reviews, honoring STOP and deduplicating
+  across batches. GET /api/learning/lora/mimo/daily-draft (optionally draft_id)
+  reconstructs the exact JSONL only after re-verifying all source signatures and
+  the sealed digest. No external upload or GPU launch is performed.
 - Eligibility requires a reviewed private Kaggle dataset version, a new bundle,
   at least 20 new reviewed examples by default, verified free GPU quota, owner
   opt-in, no active run, and at least 24h since last run. This pure decision

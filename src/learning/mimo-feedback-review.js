@@ -125,3 +125,106 @@ export async function exportMimoFeedbackReviews(env,{after='',limit=50,initializ
       lessons_jsonl:lessons.join(''),next_cursor:rows.length===size?rows.at(-1).id:null};
   } catch { return fail('MIMO_REVIEW_STORAGE_OR_FORMAT_ERROR'); }
 }
+
+// An hourly maintenance tick may stage one new daily private draft, never a
+// GPU run. A complete staged draft is immutable, reconstructible and still
+// needs the packager's independent bundle/destination approval.
+export const MIMO_BATCH_KIND='MIMO_FEEDBACK_DAILY_DRAFT';
+const DAY=86400000;
+async function dailyAuthority(env) {
+  try {
+    const {getAutonomyControl,isLegacyOwnerMaxStop}=await import('../evolution/autonomy-control.js');
+    const {readMaintenanceFence}=await import('../maintenance/maintenance-gate.js');
+    const c=await getAutonomyControl(env.DB);
+    return Boolean(c && !c.paused && !c.owner_stopped && !isLegacyOwnerMaxStop(c)
+      && !c.repair && !c.repair_invalid && Number.isSafeInteger(c.owner_control_version)
+      && c.owner_control_version>0 && !(await readMaintenanceFence(env.DB)).paused);
+  } catch { return false; }
+}
+async function verifiedReviewRow(env,row,key) {
+  try {
+    if(!/^mimo-reviewed:[a-f0-9]{64}$/.test(row.id||'')) return null;
+    const source=await sourceRow(env,'mimo-feedback:'+row.id.slice('mimo-reviewed:'.length));
+    return await verifyEnvelope(env,JSON.parse(row.evidence_json).envelope,source,key);
+  } catch { return null; }
+}
+export async function stageDailyMimoReviewDraft(env,{initialize=null,authority=dailyAuthority,now=Date.now(),minExamples=20}={}) {
+  const fail=status=>({...reject(status),staged:false});
+  if(!mimoFeedbackEnabled(env)||env.MEL_MIMO_FEEDBACK_DAILY_PREPARE==='false'||!env?.DB?.prepare
+    ||!Number.isSafeInteger(now)||now<1||!Number.isSafeInteger(minExamples)||minExamples<1||minExamples>100)
+    return fail('MIMO_DAILY_DRAFT_DISABLED');
+  const key=await reviewerKey(env);
+  if(!key) return fail('MIMO_REVIEW_INDEPENDENT_KEY_REQUIRED');
+  try {
+    await init(env,initialize);
+    if(!await authority(env))return fail('MIMO_DAILY_DRAFT_STOPPED');
+    const latest=await env.DB.prepare('SELECT id,created_at FROM mentor_lessons WHERE kind=? ORDER BY created_at DESC LIMIT 1').bind(MIMO_BATCH_KIND).first();
+    if(latest&&(!Number.isSafeInteger(latest.created_at)||now-latest.created_at<DAY))return fail('MIMO_DAILY_DRAFT_INTERVAL');
+    const damaged=await env.DB.prepare(`SELECT id FROM mentor_lessons WHERE kind=? AND
+      CASE WHEN json_valid(evidence_json) THEN COALESCE(json_type(evidence_json,'$.review_ids'),'invalid')!='array' ELSE 1 END LIMIT 1`).bind(MIMO_BATCH_KIND).first();
+    if(damaged)return fail('MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
+    // Do not select any receipt already staged. JSON membership is checked in
+    // the same existing ledger; no raw prompts are copied into batch metadata.
+    let cursor='',rows=[],lessons=[],ids=[],seen=new Set(),reviewIds=new Set(),rejected=0;
+    for(let page=0;page<10&&ids.length<100;page++){
+      const result=await env.DB.prepare(`SELECT r.id,r.evidence_json FROM mentor_lessons r
+        WHERE r.kind=? AND r.id>? AND NOT EXISTS(
+          SELECT 1 FROM mentor_lessons b,json_each(CASE WHEN json_valid(b.evidence_json) THEN b.evidence_json ELSE '{}' END,'$.review_ids') j
+          WHERE b.kind=? AND j.value=r.id)
+        ORDER BY r.id ASC LIMIT 100`).bind(MIMO_REVIEW_KIND,cursor,MIMO_BATCH_KIND).all();
+      rows=result.results||[];
+      for(const row of rows){
+        const payload=await verifiedReviewRow(env,row,key);
+        if(!payload||reviewIds.has(payload.lesson.review_id)){rejected++;continue;}
+        const prompt=payload.lesson.messages[1].content.normalize('NFKC').toLowerCase().replace(/\d+/g,'<n>').trim().replace(/\s+/g,' ');
+        if(seen.has(prompt)){rejected++;continue;}
+        seen.add(prompt);reviewIds.add(payload.lesson.review_id);ids.push(row.id);lessons.push(canonical(payload.lesson)+'\n');
+        if(ids.length===100)break;
+      }
+      if(rows.length<100)break;
+      cursor=rows.at(-1).id;
+    }
+    if(ids.length<minExamples)return {...fail('MIMO_DAILY_DRAFT_NOT_ENOUGH_REVIEWS'),ready:ids.length,rejected};
+    if(!await authority(env))return fail('MIMO_DAILY_DRAFT_STOPPED');
+    const receipt={schema:'mel.mimo-feedback-daily-draft/v1',review_ids:ids,lessons_sha256:digest(lessons.join('')),
+      count:ids.length,key_sha256:env.MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256,
+      validation:{validated:false},training_authorized:false,activation_authorized:false};
+    const id='mimo-daily-draft:'+sha256Hex(canonical(receipt));
+    const result=await env.DB.prepare(`INSERT OR IGNORE INTO mentor_lessons
+      (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at)
+      SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+        SELECT 1 FROM mentor_lessons WHERE kind=? AND created_at>?)`).bind(id,null,'MiMo daily private draft',
+      MIMO_BATCH_KIND,'Await independent corpus approval; no training or export authority.',
+      JSON.stringify(receipt),'PENDING',0,'["mimo","daily-draft"]',now,MIMO_BATCH_KIND,now-DAY).run();
+    if(Number(result?.meta?.changes)!==1)return fail('MIMO_DAILY_DRAFT_ALREADY_STAGED');
+    return {...fail('MIMO_DAILY_DRAFT_STAGED'),staged:true,draft_id:id,count:ids.length,lessons_sha256:receipt.lessons_sha256,rejected};
+  } catch {return fail('MIMO_DAILY_DRAFT_STORAGE_UNAVAILABLE');}
+}
+export async function readDailyMimoReviewDraft(env,{initialize=null,draftId=""}={}) {
+  const fail=status=>({...reject(status),lessons_jsonl:'',count:0});
+  if(!mimoFeedbackEnabled(env)||!env?.DB?.prepare)return fail('MIMO_DAILY_DRAFT_DISABLED');
+  if(draftId&&!/^mimo-daily-draft:[a-f0-9]{64}$/.test(draftId))return fail('MIMO_DAILY_DRAFT_ID_INVALID');
+  const key=await reviewerKey(env);
+  if(!key)return fail('MIMO_REVIEW_INDEPENDENT_KEY_REQUIRED');
+  try {
+    await init(env,initialize);
+    const row=draftId?await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=? AND id=?').bind(MIMO_BATCH_KIND,draftId).first():
+      await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=? ORDER BY created_at DESC LIMIT 1').bind(MIMO_BATCH_KIND).first();
+    if(!row)return fail('MIMO_DAILY_DRAFT_NOT_FOUND');
+    const d=JSON.parse(row.evidence_json);
+    if(d.schema!=='mel.mimo-feedback-daily-draft/v1'||!Array.isArray(d.review_ids)||d.review_ids.length!==d.count
+      ||d.count<1||d.count>100||new Set(d.review_ids).size!==d.count||d.key_sha256!==env.MEL_MIMO_FEEDBACK_REVIEW_PUBLIC_KEY_SHA256
+      ||row.id!=='mimo-daily-draft:'+sha256Hex(canonical(d)))return fail('MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
+    const lessons=[];
+    for(const id of d.review_ids){
+      const review=await env.DB.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE id=? AND kind=?').bind(id,MIMO_REVIEW_KIND).first();
+      const p=await verifiedReviewRow(env,review||{},key);
+      if(!p)return fail('MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
+      lessons.push(canonical(p.lesson)+'\n');
+    }
+    const raw=lessons.join('');
+    if(digest(raw)!==d.lessons_sha256)return fail('MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
+    return {...fail('MIMO_DAILY_DRAFT_PRIVATE_JSONL'),draft_id:row.id,count:d.count,
+      lessons_sha256:d.lessons_sha256,lessons_jsonl:raw,created_at:row.created_at};
+  } catch {return fail('MIMO_DAILY_DRAFT_STORAGE_UNAVAILABLE');}
+}
