@@ -367,7 +367,18 @@ async function runMax3RuntimeTickInternal(env, { repository, onlyJobId = null, f
       // No new Companion or Git command; independently observe a published
       // receipt only after the owner has opted into the read-only policy.
       const {observeMax3Ci}=await import('./git-runner.js');
-      return observeMax3Ci(env,job,{fetchImpl});
+      const observed = await observeMax3Ci(env,job,{fetchImpl});
+      if (observed.status === 'MAX3_CI_OBSERVED' && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+        try {
+          const latest = await getAutonomyControl(env.DB);
+          if (activeControl(latest) && latest.owner_control_version === control.owner_control_version &&
+              !(await readMaintenanceFence(env.DB)).paused) {
+            const { captureMimoMax3Feedback } = await import('../learning/mimo-feedback-loop.js');
+            await captureMimoMax3Feedback(env, await repository.get(job.id));
+          }
+        } catch { /* never turn an observed CI receipt into a mission failure */ }
+      }
+      return observed;
     }
     if (env.MAX3_CODER_ENABLED === 'true' && env.MAX3_ORCHESTRATOR_ENABLED === 'true') {
       // The durable journal is the attempt authority. Older missions recorded
@@ -431,6 +442,14 @@ async function runMax3RuntimeTickInternal(env, { repository, onlyJobId = null, f
           // The ledger keeps the first CODING evidence; failed attempts stay archived in the job, never rewritten.
           ...(codingEvidence ? { coder: codingEvidence } : {}),
           git: `command:${fresh.result_json.max3_git.command_id}` });
+      if (env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
+        try {
+          if (await checkAuthority()) {
+            const { captureMimoMax3Feedback } = await import('../learning/mimo-feedback-loop.js');
+            await captureMimoMax3Feedback(env, fresh);
+          }
+        } catch { /* training observations do not block approved work */ }
+      }
       return driven;
     }
     if (env.MAX3_CODER_ENABLED === 'true') {
@@ -503,3 +522,4 @@ async function runMax3RuntimeTickInternal(env, { repository, onlyJobId = null, f
     await releaseAutonomyRuntimeLease({ db: env.DB, owner: lease.owner });
   }
 }
+
