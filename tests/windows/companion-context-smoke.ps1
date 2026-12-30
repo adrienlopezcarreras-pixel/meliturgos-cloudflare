@@ -122,7 +122,8 @@ try {
   $script:CompanionContext = $via
   $MelDir = Join-Path $testRoot 'VIA ONE\Companion'
   $viaSandbox = Sovereignty-Root
-  Assert-Context ($viaSandbox -ceq (Join-Path $MelDir 'Sovereignty')) 'VIA sandbox root'
+  # TEMP may use an 8.3 alias on Windows runners. Compare full paths as for the lab.
+  Assert-Context ($viaSandbox -ceq [IO.Path]::GetFullPath((Join-Path $MelDir 'Sovereignty'))) 'VIA sandbox root'
   Assert-Context (-not [IO.Directory]::Exists((Join-Path $testRoot 'MEL'))) 'VIA sandbox leaves MEL untouched'
   $script:ResultJournal = Join-Path $MelDir 'journal.bin'
   $marker = Join-Path $MelDir 'via-local-slot-unreconciled.v1'
