@@ -3,3 +3,4 @@
 /dist/MEL-Computer-Companion.ps1 -text
 /scripts/max3-lab-command-auth.ps1 -text
 /scripts/max3-lab-command-http.ps1 -text
+/tools/via-one/evidence/via-host-6.0.13-stage.json -text

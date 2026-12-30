@@ -276,3 +276,172 @@ n'est sollicité.
 `-RotatePublisher -EngineOnly -UseCurrentUserCertificate` est une opération distincte, jamais un repli du mode normal. Elle exige `-InstalledExe` pointant sur l'ancien hôte EXE signé et valide, `-PreviousSignerThumbprint`, `-ExpectedPreviousHostSha256`, une nouvelle empreinte Authenticode différente et le manifeste/source exacts. L'hôte doit être extérieur au stage, local et sans liens, son hash et son ancien signataire sont relus avant le gate et avant la signature. L'opération `ROTATE_ENGINE_ONLY` utilise le même garde Ed25519 et le registre durable; `publisherRotationFingerprint({previousSignerThumbprint,previousHostSha256,signerThumbprint,artifactSha256,sourceSha})` (module d'approbation canonique) calcule son `reviewApprovalSha256`. Le gate dérive lui-même ce digest à partir des entrées contrôlées; il rejette un digest fourni librement, un mode normal ou VIA, une identité antérieure différente, un manifeste différent, une approbation expirée ou rejouée. Le mode normal conserve l'égalité de l'éditeur installé. Le signataire unique et tous les contrôles Authenticode restent inchangés.
 
 Le résultat de rotation est un moteur signé sur copie de qualification, jamais une installation ni une autorisation de publication. La seconde opération `PRESERVE_SIGNED_ENGINE` nécessite une autorisation distincte avec le hash exact de ce moteur, puis la chaîne canonique de finalisation et de relecture. La confiance du nouveau certificat auto-signé doit être provisionnée séparément dans un environnement isolé et explicitement approuvé; aucun changement de magasins de confiance n'est effectué par le signataire. L'empreinte publique de l'autorité doit rester protégée; l'appelant ne peut pas substituer un pin non approuvé. Le changement de confiance côté installation/production nécessite une qualification distincte, jamais le remplacement automatique de l'ancien signataire. La fixture native hébergée utilise deux certificats jetables et des copies du paquet; aucun certificat du propriétaire n'est utilisé.
+
+## VIA ONE 6.0.13 · Revue de l’hôte seul sous STOP
+
+Le mode `VIA_HOST_ONLY` couvre exclusivement l’hôte non signé de 17 150 464 octets
+issu de la construction privée 52820016418, artefact 18270800037. Le moteur
+1.5.53 intégré doit rester identique. Un autre build, y compris de la même
+version commerciale, nécessite sa propre revue. La demande
+[#4415](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4415#issuecomment-8232692103)
+ne vaut pas décision. Ce mode ne donne aucun droit de publication, d’installation ou d’activation.
+
+### Parcours de la demande de signature de qualification
+
+Le propriétaire peut confier l’analyse à un worker GPT. Le mandat de lecture
+s’arrête à la préparation du dossier et au classement des réserves. L’autorité
+indépendante garde la maîtrise de sa décision et de sa révocation. Le droit
+d’utiliser la clé Authenticode reste chez MEL-Signature. Aucun changement de
+session, résultat de CI ou rapport GPT ne transfère ce droit.
+
+| Étape | Responsable et trace attendue | Si la preuve manque |
+| --- | --- | --- |
+| 1. Identifier | Le préparateur rapproche l’EXE, les 33 ressources et le dossier avec le [service de revue](#service-local-de-revue-documentaire). | Conserver le fichier intact. Une lecture du dossier seul ne vérifie pas les octets locaux. |
+| 2. Instruire | Le worker classe les réserves. L’opérateur voit tous les constats et contrôle séparément Defender et la confiance de l’éditeur. | Fournir le rapport avec ses limites. Interdire toute inférence de confiance sur le PC à partir de la VM. |
+| 3. Mandater | Le propriétaire consigne le périmètre, le réviseur ou service acceptant la mission, la séparation réelle avec préparateur et signataire, le canal privé et le responsable de la révocation. | Conserver la demande en attente sur [#4415](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/4415#issuecomment-8233959268). |
+| 4. Décider | L’autorité examine les preuves originales et peut refuser, ajourner ou faire attester son avis pour cet hôte seul. Elle vérifie les protections de la politique machine et du registre durable. | Arrêter en l’absence d’avis attesté, en cas de révocation ou de doute sur la séparation des accès. |
+| 5. Autoriser | Le propriétaire, dans MEL-Approbation, contrôle le lot et émet son autorisation ponctuelle avec le contrat v2 dans la fenêtre valide de l’avis. | Ne pas réutiliser un reçu antérieur ou substituer un rapport à l’avis. |
+| 6. Signer et relire | MEL-Signature emploie le chemin protégé déjà existant, sur copie isolée uniquement. Conserver le reçu des octets avant et après. | En cas d’échec, isoler la copie et préserver le journal. Aucune relance automatique. |
+
+La demande porte sur l’hôte dont le SHA-256 est
+`aacc894aab48f321bc071c8f7681b908aac268a39466d50dad6b45ebea981c79`.
+L’hôte `b9d1ca23…` traité antérieurement et ses autorisations sont hors périmètre.
+La version de revue ne lance ni VIA ni un moteur autonome. Elle conserve STOP
+et ne sait pas attester à distance son état sur le poste.
+
+### Service local de revue documentaire
+
+Depuis une copie contrôlée du dépôt avec Node 22, fournir le dossier privé
+`VIA-6.0.13-revue-independante-aacc894a` extrait dans un répertoire local isolé,
+sans autre écrivain. Les 52 pièces et l’index doivent être inchangés. Dans cet
+exemple, `$dossier` et `$exe` désignent des chemins locaux absolus. Le second
+argument est facultatif. Aucune installation de dépendances n’est nécessaire.
+
+```powershell
+node .\tools\via-one\via-review.mjs "$dossier" "$exe"
+```
+
+- `EVIDENCE_CHECKED` indique la lecture de l’instantané. Seuls
+  `host_bytes_checked=true` et `resources_checked=33` confirment la comparaison
+  directe avec les octets de l’EXE. Le lecteur utilise les décalages du manifeste.
+- Le lecteur recoupe les empreintes des EVTX, les cinq paires XML, les relevés
+  Defender et les 33 journaux TAP. Il ne fait ni nouveau scan, ni décodage
+  natif EVTX, ni test serveur. Les trois protections désactivées sur la seconde
+  VM et le résultat `UnknownError` du moteur sur la VM restent visibles.
+- Le rapport sort en JSON. Le code de sortie 0 indique la fin du contrôle
+  documentaire. Le code 2 indique un refus de lecture ou de protocole.
+  `HOLD` s’applique au droit de signature dans toutes les sorties de ce service.
+  Le vérificateur de signature de #4431 reste seul compétent pour son propre contrôle.
+- Sur Windows, lancer `tools/via-one/Test-ViaReviewPrerequisites.ps1` en lecture
+  seule, dans une session où la politique d’exécution le permet. Sans paramètre,
+  le script indique la présence des trois noms de valeurs dans la vue 64 bits.
+  `-ApprovalModulePath` vérifie les octets du module local. `-EnginePath` vérifie
+  une copie externe exacte du moteur signé, extension .ps1, sans le lancer.
+  Le système peut consulter les services normaux de validation de certificats.
+  `NAMES_PRESENT` ne vérifie pas les données, les droits ou le registre durable.
+  `NOT_CHECKED` signifie que le fichier correspondant n’a pas été fourni.
+  Un module différent, un certificat non reconnu ou une politique absente
+  demandent un examen distinct. Ne modifier aucun magasin de confiance.
+
+#### Intégration du worker et suivi par l’autorité
+
+Un orchestrateur local lance `node tools/via-one/via-review.mjs --worker` avec
+les mêmes chemins. Il lit la première ligne JSON, transmet uniquement cette
+tâche au worker, écrit sa réponse compacte sur l’entrée standard puis la ferme.
+Il conserve la tâche et le rapport final en privé. Le worker renvoie
+`via.gpt.observations.v1`, le même `case_id`, le même `facts_sha256` et une
+liste `priorities` de un à trois codes proposés. Toute autre donnée est refusée.
+L’outil n’ouvre aucun port et ne sélectionne aucun fournisseur de modèle.
+`WORKER_RESPONSE_RECEIVED` signifie que la réponse a été contrôlée, sans
+attester l’identité du modèle. La lecture des pièces est répétée avant acceptation.
+Le service n’a pas besoin des clés Windows.
+
+Un opérateur séparé peut héberger `collectReview(readFacts, requestWorker, authority)`
+dans son processus de confiance. Il fixe les trois dépendances hors requête.
+`readFacts` rappelle `inspectEvidence` sur les chemins isolés. Le transport
+`requestWorker` reçoit le seul objet de tâche. L’opérateur borne ses transports
+et conserve le journal privé. Sans autorité, le rapport est disponible immédiatement.
+Le connecteur facultatif d’état suit ce contrat.
+
+- `currentIdentity()` rend à chaque lecture l’identité publique Ed25519
+  administrée par l’opérateur, avec l’empreinte SHA-256 des octets SPKI DER,
+  le périmètre `VIA_ONE_6013_REVIEW_STATUS`, la période et l’état de révocation.
+  Un retrait doit être visible à la relecture. Le dossier, le terminal de
+  commande et le worker n’ont aucun paramètre pour enregistrer une identité.
+- `requestStatus` reçoit le rapport complet et une demande aléatoire liée à
+  son empreinte. L’opérateur retourne une notification de suivi signée dans
+  son propre domaine. Les états admis sont `DEFERRED`, `DECLINED`, `REVOKED`
+  et `REVIEW_ON_FILE`. Ce dernier confirme uniquement la présence d’un dossier.
+  `EXTERNAL_STATUS_VERIFIED` décrit la notification à l’instant du contrôle.
+  La session expire en quinze minutes et ne consomme qu’une réponse par étape.
+  Toute reconnexion demande un nouvel échange. Cette durée documentaire est
+  distincte des dix minutes maximales de l’autorisation du propriétaire.
+- Cette interface n’installe aucune identité et ne remplace ni l’avis original,
+  ni son attestation sur le poste, ni le registre durable. Le mandat, la
+  séparation des opérateurs et la révocation en conditions réelles doivent être
+  qualifiés sur l’environnement retenu. Les clés des tests sont jetables.
+
+La CI de revue vérifie les contrats sur les deux systèmes. Ses cas synthétiques
+ne contiennent ni le dossier privé ni le candidat. Une revue de ce dernier exige
+l’accès aux pièces originales. Conserver le SHA du code, les sorties et leurs
+empreintes séparément du journal de signature.
+
+### Examen et autorités
+
+- Le [manifeste](../tools/via-one/evidence/via-host-6.0.13-stage.json)
+  lie l’EXE, les 33 ressources CLR, le moteur, le certificat et la provenance.
+  Le SHA-256 des octets exacts du document est
+  `3a94c3ca00499bece9e945bcdcd40a1f1dcaafe7cdb1df861b9473963c7c06a7`.
+  La copie de qualification isolée contient un seul fichier, avec son nom d’origine.
+  La preuve `external-signing-stage.json` dans le dossier parent doit être identique
+  au manifeste. Le ZIP et l’original de revue restent intacts.
+- L’avis indépendant est un document UTF-8 compact, sans BOM ni saut de ligne,
+  de schéma `via.one.host-only-review.v1`. Le réviseur y lie sa référence, sa fenêtre
+  UTC, le nonce de l’opération et l’identité complète du lot. Les champs exacts sont
+  vérifiés dans `assertViaHostReview`. Son empreinte doit provenir d’un canal
+  indépendant. Toute modification du document invalide le rapprochement.
+- Le mode exige une politique protégée en lecture seule pour les deux comptes.
+  Le signataire lit, sans les créer, les valeurs publiques
+  `OwnerPublicKeySha256`, `IndependentReviewSha256` et `LedgerDirectory` sous
+  `HKLM\SOFTWARE\MEL\WindowsSigning\VIA_HOST_ONLY` dans la vue Windows 64 bits.
+  Seule l’autorité habilitée, indépendante des préparateurs et du signataire, peut
+  y attester la décision reçue et la révoquer. La sécurité dépend de cette séparation,
+  des ACL et d’un registre durable unique. Le code ne prouve pas l’identité du réviseur
+  ni la protection physique de cette configuration. Une valeur fournie seulement
+  par le demandeur est insuffisante. L’absence de politique bloque l’opération.
+- MEL-Approbation emploie le contrat propriétaire v2, avec le texte exact de l’avis
+  dans `viaHostReview`, son empreinte dans `reviewApprovalSha256` et celle du moteur
+  signé dans `signedEngineSha256`. Le nonce commun à l’avis et à l’opération ne peut
+  être consommé qu’une fois. La fenêtre du propriétaire dure dix minutes au maximum
+  et doit être entièrement comprise dans celle de l’avis. Une autorisation moteur,
+  de rotation ou de paquet Companion est inapplicable.
+
+### Contrôles de MEL-Signature
+
+Le sélecteur `ViaHostOnly` du signataire Windows exige le certificat de l’utilisateur
+désigné et exclut le PFX, le mélange de modes et les fichiers supplémentaires.
+Le fichier `ViaHostEngineFile` est une copie de référence externe du moteur signé.
+Le signataire vérifie son identité avec la ressource intégrée et exige sa validité
+Authenticode sur le poste, avec l’éditeur épinglé. Le contrôle de l’EXE s’effectue
+sur les octets du fichier, sans chargement de l’assembly. Les empreintes et bornes
+des ressources proviennent de la lecture indépendante de la table CLR de cette compilation.
+
+La politique, l’inventaire et les deux fichiers sont de nouveau contrôlés après
+consommation par le registre et lors de la relecture. Le dossier doit rester isolé
+de tout autre écrivain pendant l’opération. Une interruption ou un échec après
+consommation ne libère jamais le nonce. Le fichier éventuellement modifié reste
+en quarantaine, sans nouvelle tentative automatique.
+
+Le reçu `via.one.host-only-readback.v1` rapporte les deux SHA-256 de l’hôte,
+le moteur, l’éditeur, les décisions et le contrôle des 33 ressources. La relecture
+exige un contenu original identique hors champs Authenticode et table de certificats.
+Elle n’atteste ni du futur ZIP ni de Defender. Les contrôles Windows sur le poste
+destinataire, l’analyse du ZIP final et de l’EXE signé, la contre-analyse indépendante,
+la recette native et les décisions de diffusion restent séparés.
+
+### Portée des essais
+
+Les tests Node utilisent des clés jetables avec des avis expirés depuis 2000.
+Les essais Windows propres à VIA vérifient les refus avec un fichier inerte, avant
+la création du certificat jetable de la suite Companion. La réussite de cette suite
+ne qualifie aucune clé réelle, l’admission physique de l’hôte ou sa publication.

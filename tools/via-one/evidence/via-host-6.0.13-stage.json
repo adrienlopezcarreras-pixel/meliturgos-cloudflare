@@ -1,0 +1,222 @@
+{
+  "schema": "via.one.host-only-stage.v1",
+  "operation": "VIA_HOST_ONLY",
+  "via_version": "6.0.13",
+  "source_sha": "fb6f59347b645c5c76ab8aea84071eb6d250ecd1",
+  "run_id": 52820016418,
+  "artifact_id": 18270800037,
+  "archive_sha256": "9d6031fc8bcf8bfa4a76d9222b9c91138ddcc512ad86a7e97e8b862cff09f26d",
+  "input_proof_sha256": "82e797382a9b6c74ba986065ac3dff8bd60f0d3dff8b3975e6832ef645a47911",
+  "component": "5643fc4cf9153a53",
+  "engine_version": "1.5.53",
+  "signed_engine_sha256": "28f3b170acee74c6ba0165a948c98662da98741d73da8ae3b419dcb0c88f413f",
+  "signer_thumbprint": "A2F7896DFA10AFB78D3AC0854AA25AA80D4EDE00",
+  "certificate_der_sha256": "19b70ba6913560e8e54ec46329399552c546bc9b7ce28e83c66d29d9946591fd",
+  "files": [
+    {
+      "name": "VIA-6.0.13-signed-engine-unsigned-host.exe",
+      "bytes": 17150464,
+      "sha256": "aacc894aab48f321bc071c8f7681b908aac268a39466d50dad6b45ebea981c79"
+    }
+  ],
+  "resources": [
+    {
+      "resource": "via.app.ico",
+      "bytes": 34494,
+      "sha256": "64d05d11e1f5f2a39460b0ee344f6321c9d02f072bb265f26bf01ac98f0b75b1",
+      "offset": 3004756
+    },
+    {
+      "resource": "via.inspect_image.py",
+      "bytes": 2753,
+      "sha256": "7ab77bdcf0d340ebc05e20b96eed37e3d0ada4df4027fd1fb8839c2655417f73",
+      "offset": 3039260
+    },
+    {
+      "resource": "via.inspect_ota_state.py",
+      "bytes": 5546,
+      "sha256": "74a9f7986e0fd2ec2065136803256c18dfb285cb7ee157f0609063fcd61af94e",
+      "offset": 3042020
+    },
+    {
+      "resource": "via.inspect_partitions.py",
+      "bytes": 2428,
+      "sha256": "b757679a063f70773ee87a37aba5048c9c61c64f1e812e1a70c3070790856ae8",
+      "offset": 3047572
+    },
+    {
+      "resource": "via.LICENSE.txt",
+      "bytes": 1487,
+      "sha256": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+      "offset": 3050004
+    },
+    {
+      "resource": "via.local_readonly_preflight.py",
+      "bytes": 6772,
+      "sha256": "2efc342b05bf1a46c41cf076b55c60f13079947907f78ecbfb5ed00b0ccba5ca",
+      "offset": 3051500
+    },
+    {
+      "resource": "via.MEL-ADB-WiFi.ps1",
+      "bytes": 9099,
+      "sha256": "92ebc515f630a31271020ada5d73e5e98d07488075d1fbe0296ebb0e89e844f1",
+      "offset": 3058276
+    },
+    {
+      "resource": "via.MEL-Android-WiFi-Pairing.ps1",
+      "bytes": 4298,
+      "sha256": "a30a88d5ecfdfbdcedc67292d1e65ea82d2bf1d697a00b04f376d4f1c3071135",
+      "offset": 3067380
+    },
+    {
+      "resource": "via.MEL-Computer-Companion.ps1",
+      "bytes": 468583,
+      "sha256": "28f3b170acee74c6ba0165a948c98662da98741d73da8ae3b419dcb0c88f413f",
+      "offset": 3071684
+    },
+    {
+      "resource": "via.MEL-Grand-Nettoyage.ps1",
+      "bytes": 5648,
+      "sha256": "1cc22bed5a13c08acbbb2755537f6e58329307a14ef0bb88e2c48f390e199a0a",
+      "offset": 3540276
+    },
+    {
+      "resource": "via.MEL-Local-AI-Benchmark.ps1",
+      "bytes": 9471,
+      "sha256": "2e0cb7e2af2260ca01bb6aa1b028eeaea7b9a6990c798ea4f629b1193e2666d7",
+      "offset": 3545932
+    },
+    {
+      "resource": "via.MEL-MINI-USB-Backup.ps1",
+      "bytes": 6513,
+      "sha256": "2da91257535394d77742117f59633b2121c3a6f8b874cdcf8531427c2c7deaab",
+      "offset": 3555412
+    },
+    {
+      "resource": "via.MEL-MINI-USB-Preflight.ps1",
+      "bytes": 6344,
+      "sha256": "9f2fb5e1be775ada8c6ddc7938080d6f04434b2e1b27657448b9525efd4f7a79",
+      "offset": 3561932
+    },
+    {
+      "resource": "via.MEL-Nettoyage-GitHub.ps1",
+      "bytes": 9945,
+      "sha256": "a02ce9739cd9f6058674e89c2c19d7c42883566e67dff5c96798ec32ee50bfb6",
+      "offset": 3568284
+    },
+    {
+      "resource": "via.MEL-Packaged-Catalog.ps1",
+      "bytes": 5296,
+      "sha256": "af45d5d610d34d6d5f37223720cd533b1d3106e743f105cff34763bfd11a6b0e",
+      "offset": 3578236
+    },
+    {
+      "resource": "via.MEL-Packaged-Local-Launch.ps1",
+      "bytes": 21565,
+      "sha256": "46e629bfb20dce9c095e9ab54b01d8b84f376eed92cdcd19d09f7d5da333ed18",
+      "offset": 3583540
+    },
+    {
+      "resource": "via.MEL-Packaged-Process-Identity.ps1",
+      "bytes": 9595,
+      "sha256": "b6a66c23db3fd0ea67a20b82b492ccc2fa8ecc451134ea3b83f24ee0fdac9537",
+      "offset": 3605116
+    },
+    {
+      "resource": "via.MEL-portrait.png",
+      "bytes": 503090,
+      "sha256": "0d87f14172ae7d4615bcb47e3c0c8cfc92478ab4efdb8a84b6588ae51033c0d2",
+      "offset": 3614716
+    },
+    {
+      "resource": "via.MEL-PowerShell-Engine.psm1",
+      "bytes": 12868,
+      "sha256": "dfb67ac911d39fcc66a33831b24b5df2b75cdf5526872435cabc26041829a390",
+      "offset": 4117812
+    },
+    {
+      "resource": "via.MEL-PowerShell-Worker.ps1",
+      "bytes": 2169,
+      "sha256": "543a0f686c3febb778bf26f3ed784597234d2dfd084672c064f457d79543802c",
+      "offset": 4130684
+    },
+    {
+      "resource": "via.MEL-Register-Catalog-App.ps1",
+      "bytes": 6784,
+      "sha256": "24379bafba5822b557aa8be6b33db9ef97cd8cc1c9c90236a58b360784a4895d",
+      "offset": 4132860
+    },
+    {
+      "resource": "via.MEL-Restaurer-Branches.ps1",
+      "bytes": 504,
+      "sha256": "850180c0f0e28c5bc176149d019a6fed119689ee346a8619385ad420169311b1",
+      "offset": 4139652
+    },
+    {
+      "resource": "via.MEL-Sauvegarde-Locale-D1.ps1",
+      "bytes": 6646,
+      "sha256": "d351d703e0284e7911c27f05b58fbaa36443ccedfa96b0e23314d681bcfd93dd",
+      "offset": 4140164
+    },
+    {
+      "resource": "via.MEL-Waveshare-Flash.ps1",
+      "bytes": 5890,
+      "sha256": "c8bd3bcd68342e95535aff57abd44cbc8ab096ae9c377a2c46be440f13268057",
+      "offset": 4146820
+    },
+    {
+      "resource": "via.Microsoft.Web.WebView2.Core.dll",
+      "bytes": 603712,
+      "sha256": "88a3b62f45225a811cdb85df6dfd95c2bff9a0e43e3b04f813b125eaca56cc9f",
+      "offset": 4152716
+    },
+    {
+      "resource": "via.Microsoft.Web.WebView2.WinForms.dll",
+      "bytes": 38488,
+      "sha256": "29fc954c3fde1749817d158f3dd5ebe9efd3b3ce9708d86092fb1e9f023a1cb0",
+      "offset": 4756436
+    },
+    {
+      "resource": "via.NOTICE.txt",
+      "bytes": 3894,
+      "sha256": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90",
+      "offset": 4794932
+    },
+    {
+      "resource": "via.Test-MEL-PowerShell-Engine.ps1",
+      "bytes": 988,
+      "sha256": "f6771da2c452a6a7af5b0faf7315718772f72aa5ef37ab03680b0eb281e9deb5",
+      "offset": 4798836
+    },
+    {
+      "resource": "via.VIA.exe",
+      "bytes": 10715136,
+      "sha256": "5022003c792a222de1efd14ae2d1ddf1273ea402c7d61dccedab51da25751c39",
+      "offset": 4799828
+    },
+    {
+      "resource": "via.VIA-Firefox.exe",
+      "bytes": 5632,
+      "sha256": "d829aea9589adb4fd1cf7946c854f4c95b4af8f164d9327debdd65ee8fd3d5e6",
+      "offset": 15514972
+    },
+    {
+      "resource": "via.VIA-Firefox.xpi",
+      "bytes": 50913,
+      "sha256": "b24dcf1c2cdd7f20053d7b4f76d0e096fd94c29d0047ec516c8e2ee69e49f37e",
+      "offset": 15520612
+    },
+    {
+      "resource": "via.VIA-ONE.html",
+      "bytes": 1376261,
+      "sha256": "9ab3483d2f96d4de59f269422bd61cbf751143ea57042e1bc500c3165ff29ed0",
+      "offset": 15571532
+    },
+    {
+      "resource": "via.WebView2Loader.dll",
+      "bytes": 165968,
+      "sha256": "462b36fd1be6ca9f7563466a89e57c41ef4a4def3e0a84fa885d203aea4a3aaf",
+      "offset": 16947804
+    }
+  ]
+}

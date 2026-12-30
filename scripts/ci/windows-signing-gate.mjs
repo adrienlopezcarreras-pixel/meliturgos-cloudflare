@@ -38,7 +38,7 @@ function readInput(path,limit,code){
 }
 const args = new Map();
 try {
-  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256','--previous-signer-thumbprint','--previous-host-sha256','--receipt-format']);
+  const allowed = new Set(['--approval','--key-file','--ledger-dir','--artifact-sha256','--thumbprint','--source-sha','--owner-public-key-sha256','--operation','--signed-engine-sha256','--review-approval-sha256','--previous-signer-thumbprint','--previous-host-sha256','--via-host-review','--receipt-format']);
   for (let i = 2; i < process.argv.length; i += 2) {
     const name=process.argv[i],value=process.argv[i+1];
     if (!allowed.has(name) || args.has(name) || !value) throw new Error('SIGNING_GATE_ARGS_INVALID');
@@ -59,6 +59,9 @@ try {
   try{approval=JSON.parse(approvalText);}catch{throw Error('SIGNING_GATE_APPROVAL_INVALID');}
   const operation=need('--operation');
   const artifactSha256=need('--artifact-sha256'),signerThumbprint=need('--thumbprint'),sourceSha=need('--source-sha');
+  const host=operation==='VIA_HOST_ONLY';
+  if(host!==args.has('--via-host-review'))throw Error('SIGNING_GATE_ARGS_INVALID');
+  const viaHostReview=host?readInput(need('--via-host-review'),4096,'SIGNING_GATE_VIA_REVIEW_INVALID'):undefined;
   const rotation=operation==='ROTATE_ENGINE_ONLY';
   if(rotation?args.has('--review-approval-sha256')||args.has('--signed-engine-sha256'):
     args.has('--previous-signer-thumbprint')||args.has('--previous-host-sha256'))
@@ -70,7 +73,7 @@ try {
   const digest=consumeApprovalPersistent(approval,{
     ledgerDir:need('--ledger-dir'),ownerPublicKey,ownerPublicKeySha256:need('--owner-public-key-sha256'),
     artifactSha256,signerThumbprint,sourceSha,
-    operation,signedEngineSha256:args.get('--signed-engine-sha256')||'',reviewApprovalSha256,
+    operation,viaHostReview,signedEngineSha256:args.get('--signed-engine-sha256')||'',reviewApprovalSha256,
   });
   // Only report the window from the verified and durably consumed object,
   // never from a second read of the caller-controlled approval file.
