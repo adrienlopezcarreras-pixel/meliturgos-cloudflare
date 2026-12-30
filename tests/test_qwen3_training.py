@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import types
+from unittest.mock import Mock
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "train-qwen3-lora.py"
@@ -485,5 +487,47 @@ class TestMiMoSnapshotIntegrity(unittest.TestCase):
         self.assertFalse(output.exists())
 
 
+class TestMimoT4OptimizerGuard(unittest.TestCase):
+    def scaler(self, enabled=True, scale=1.0):
+        s=Mock(); s.is_enabled.return_value=enabled; s.get_scale.return_value=scale; return s
+    def configure(self, old, new):
+        t=types.SimpleNamespace(accelerator=types.SimpleNamespace(scaler=old))
+        torch=types.SimpleNamespace(amp=types.SimpleNamespace(GradScaler=Mock(return_value=new)))
+        MOD.configure_t4_scaler(t,torch)
+        torch.amp.GradScaler.assert_called_once_with('cuda',init_scale=1.0,growth_interval=2000)
+        self.assertIs(t.accelerator.scaler,new)
+    def test_scale_one(self): self.configure(self.scaler(scale=65536),self.scaler())
+    def test_missing_scaler(self):
+        with self.assertRaisesRegex(RuntimeError,'SCALER_REQUIRED'): self.configure(None,self.scaler())
+    def test_disabled_scaler(self):
+        with self.assertRaisesRegex(RuntimeError,'SCALER_REQUIRED'): self.configure(self.scaler(False),self.scaler())
+    def test_new_scale_wrong(self):
+        with self.assertRaisesRegex(RuntimeError,'SCALE1_UNVERIFIED'): self.configure(self.scaler(),self.scaler(scale=65536))
+    def test_new_scaler_disabled(self):
+        with self.assertRaisesRegex(RuntimeError,'SCALE1_UNVERIFIED'): self.configure(self.scaler(),self.scaler(False))
+    def gradient(self, rows):
+        model=types.SimpleNamespace(parameters=lambda: [types.SimpleNamespace(requires_grad=True,grad=x) for x in rows])
+        class Boolean:
+            def __init__(self,val): self.val=val
+            def all(self): return self
+            def item(self): return self.val
+        torch=types.SimpleNamespace(isfinite=lambda g:Boolean(g[0]),count_nonzero=lambda g:Boolean(g[1]))
+        MOD.validate_t4_gradients(model,torch)
+    def test_finite_nonzero(self): self.gradient([(True,0),(True,1)])
+    def test_no_gradients(self):
+        with self.assertRaisesRegex(RuntimeError,'NONFINITE_OR_MISSING'): self.gradient([])
+    def test_missing_gradient(self):
+        with self.assertRaisesRegex(RuntimeError,'NONFINITE_OR_MISSING'): self.gradient([None])
+    def test_nonfinite_gradient(self):
+        with self.assertRaisesRegex(RuntimeError,'NONFINITE_OR_MISSING'): self.gradient([(False,1)])
+    def test_zero_gradient(self):
+        with self.assertRaisesRegex(RuntimeError,'ZERO_GRADIENT'): self.gradient([(True,0)])
+    def test_step_gate(self):
+        for before,after,step,skipped in [('a','a',1,False),('a','b',1,True),('a','b',2,False),('a','b',1,None)]:
+            with self.assertRaisesRegex(RuntimeError,'UPDATE_NOT_PROVED'): MOD.validate_t4_update(before,after,step,skipped)
+        MOD.validate_t4_update('a','b',1,False)
+
+
 if __name__ == "__main__":
     unittest.main()
+
