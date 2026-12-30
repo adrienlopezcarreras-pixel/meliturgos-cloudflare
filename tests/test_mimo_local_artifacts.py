@@ -146,6 +146,42 @@ class TestMimoProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"T4_PREFLIGHT_UNPROVEN"):
             self.verify()
 
+    def test_t4_multistep_receipt_chain_must_match_each_update(self):
+        res = subprocess.run(self.plan_command+["--output",str(self.root/"never-created"),
+            "--mimo-compute-profile","t4-fp16-experimental","--max-steps","2",
+            "--mimo-kaggle-multistep-consent","ISOLATED_KAGGLE_T4_EXPERIMENT_ONLY"],
+            check=True,capture_output=True)
+        self.plan_path.write_bytes(res.stdout)
+        self.proof.update(json.loads(res.stdout))
+        a,b,c = ["sha256:"+x*64 for x in "abc"]
+        self.proof.update(status="TRAINED_UNBENCHMARKED",backend="cuda",gpu_name="Tesla T4",
+            steps_executed=2,adapter_before_sha256=a,adapter_after_sha256=c,
+            finite_nonzero_gradients_observed=True,
+            optimizer_step_chain=[{"step":i,"before_sha256":x,"after_sha256":y,
+              "finite_nonzero_gradients":True,"optimizer_step_skipped":False}
+              for i,x,y in [(1,a,b),(2,b,c)]],
+            gpu_preflight={"gpu_name":"TESLA T4","free_gpu_bytes":11*1024**3,
+            "total_gpu_bytes":16*1024**3,"fp16_kernel_observed":True,"compute_capability":[7,5],
+            "backend":"cuda","torch_version":"fixture","bitsandbytes_version":"fixture",
+            "nf4_double_quant_observed":True,"nf4_forward_observed":True,"nf4_backward_observed":True})
+        self.write()
+        result = self.verify()
+        self.assertFalse(result["gpu_qualified"])
+        self.assertFalse(result["physical_training_verified"])
+        for field,value in [("before_sha256",a),("after_sha256",b),("step",1),
+                            ("step",True),("optimizer_step_skipped",True),
+                            ("finite_nonzero_gradients",False)]:
+            row = self.proof["optimizer_step_chain"][1]
+            old = row[field];row[field]=value
+            self.write()
+            with self.assertRaisesRegex(ValueError,"T4_STEP_CHAIN"):
+                self.verify()
+            row[field]=old
+        self.proof["optimizer_step_chain"].pop()
+        self.write()
+        with self.assertRaisesRegex(ValueError,"T4_STEP_CHAIN"):
+            self.verify()
+
     def test_refuses_plan_from_different_trainer_even_with_new_digest(self):
         self.plan["trainer_sha256"] = "sha256:"+"0"*64
         self.plan_path.write_text(json.dumps(self.plan))

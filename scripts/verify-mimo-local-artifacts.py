@@ -190,7 +190,17 @@ def verify(folder, plan_path, expected_plan_sha):
                            ("source_count",1,250000),("eval_source_count",1,250000),
                            ("seed",0,2**32-1),("snapshot_files",4,4096),("snapshot_bytes",1,64*1024**3)):
         check(integer(plan.get(key),low,high),"MIMO_PLAN_PARAMETER:" + key)
-    check(type(plan.get("max_steps")) is int and plan["max_steps"] == 1
+    multi = plan.get("experimental_kaggle_multistep") is True
+    if multi:
+        check(plan.get("compute_profile") == "t4-fp16-experimental"
+              and plan.get("execution_scope") == "ISOLATED_KAGGLE_T4_EXPERIMENT_ONLY"
+              and plan.get("provider_attested") is False and plan.get("zero_cost_attested") is False,
+              "MIMO_PLAN_KAGGLE_EXPERIMENT_SCOPE")
+    else:
+        check(not any(k in plan for k in ("experimental_kaggle_multistep", "execution_scope",
+                                           "provider_attested", "zero_cost_attested")),
+              "MIMO_PLAN_KAGGLE_EXPERIMENT_SCOPE")
+    check(type(plan.get("max_steps")) is int and (2 <= plan["max_steps"] <= 32 if multi else plan["max_steps"] == 1)
           and type(plan.get("examples")) is int and plan["examples"] == plan["train_examples"]
           and type(plan.get("validation_examples")) is int and plan["validation_examples"] == plan["evaluation_examples"]
           and number(plan.get("learning_rate")) and 1e-7 <= plan["learning_rate"] <= 1e-3,
@@ -211,12 +221,26 @@ def verify(folder, plan_path, expected_plan_sha):
           and proof["snapshot_verified_bytes"] == plan["snapshot_bytes"],
           "MIMO_RECEIPT_SNAPSHOT_UNPROVEN")
     check(proof.get("training_step_observed") is True
-          and type(proof.get("steps_executed")) is int and proof["steps_executed"] == 1
+          and type(proof.get("steps_executed")) is int and proof["steps_executed"] == plan["max_steps"]
           and proof.get("optimizer_update_observed") is True
           and proof.get("optimizer_step_skipped") is False
           and sha(proof.get("adapter_before_sha256")) and sha(proof.get("adapter_after_sha256"))
           and proof["adapter_before_sha256"] != proof["adapter_after_sha256"]
           and proof.get("ollama_adapter_compatibility") == "UNVERIFIED","MIMO_RECEIPT_UPDATE_UNPROVEN")
+    if multi:
+        chain = proof.get("optimizer_step_chain")
+        check(isinstance(chain, list) and len(chain) == plan["max_steps"]
+              and proof.get("finite_nonzero_gradients_observed") is True, "MIMO_RECEIPT_T4_STEP_CHAIN")
+        previous = proof["adapter_before_sha256"]
+        for index, row in enumerate(chain, 1):
+            check(isinstance(row, dict) and set(row) == {"step", "before_sha256", "after_sha256",
+                    "finite_nonzero_gradients", "optimizer_step_skipped"}
+                  and type(row["step"]) is int and row["step"] == index
+                  and row["before_sha256"] == previous and sha(row["after_sha256"])
+                  and row["after_sha256"] != previous and row["finite_nonzero_gradients"] is True
+                  and row["optimizer_step_skipped"] is False, "MIMO_RECEIPT_T4_STEP_CHAIN")
+            previous = row["after_sha256"]
+        check(previous == proof["adapter_after_sha256"], "MIMO_RECEIPT_T4_STEP_CHAIN")
     check(proof.get("cuda_available") is True and proof.get("backend") in ("rocm","cuda")
           and isinstance(proof.get("gpu_name"), str) and proof["gpu_name"].strip()
           and integer(proof.get("peak_cuda_memory_mb"),1,1024*1024)

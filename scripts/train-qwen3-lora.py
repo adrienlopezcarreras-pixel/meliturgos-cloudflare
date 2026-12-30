@@ -258,14 +258,73 @@ def validate_manifest(path: Path, dataset_digest: str):
     return manifest
 
 
+KAGGLE_MULTISTEP_CONSENT = "ISOLATED_KAGGLE_T4_EXPERIMENT_ONLY"
+KAGGLE_MULTISTEP_MAX_STEPS = 32
+
+
 def validate_t4_experiment(args):
+    multi = getattr(args, "mimo_kaggle_multistep_consent", None)
     if args.mimo_compute_profile == "bf16":
+        if multi is not None:
+            raise ValueError("MIMO_KAGGLE_MULTISTEP_REQUIRES_T4")
         return False
     if args.model_profile != "mimo":
         raise ValueError("MIMO_T4_REQUIRES_MIMO_PROFILE")
-    if args.max_steps != 1 or args.max_length > 512 or args.rank > 16:
+    if multi is not None:
+        if (multi != KAGGLE_MULTISTEP_CONSENT or not 2 <= args.max_steps <= KAGGLE_MULTISTEP_MAX_STEPS
+                or args.max_length > 512 or args.rank > 16):
+            raise ValueError("MIMO_KAGGLE_MULTISTEP_EXPERIMENT_LIMIT")
+    elif args.max_steps != 1 or args.max_length > 512 or args.rank > 16:
         raise ValueError("MIMO_T4_ONE_STEP_PILOT_LIMIT")
     return True
+
+
+def require_kaggle_multistep_workspace(args):
+    # Accident-prevention scope guard, NOT a provider attestation or cost receipt.
+    # No live use on the owner PC. The launcher must separately prove free quota.
+    input_root, working_root = Path("/kaggle/input"), Path("/kaggle/working")
+    if (os.name != "posix" or not input_root.is_dir() or not working_root.is_dir()
+            or input_root.is_symlink() or working_root.is_symlink()
+            or any(not value or not Path(value).resolve().is_relative_to(input_root)
+                   for value in (args.dataset, args.eval_dataset, args.manifest))
+            or any(not value or not any(Path(value).resolve().is_relative_to(root)
+                                       for root in (input_root, working_root))
+                   for value in (args.mimo_snapshot_manifest, args.mimo_local_snapshot))
+            or not Path(args.output).resolve().is_relative_to(working_root)
+            or Path(args.output).resolve() == working_root):
+        raise RuntimeError("MIMO_KAGGLE_MULTISTEP_WORKSPACE_REQUIRED")
+
+
+class T4StepChain:
+    """Fail closed for every optimizer update, not merely the final counter."""
+    def __init__(self, initial, expected_steps):
+        self.initial = self.last = initial
+        self.expected_steps = expected_steps
+        self.pending = False
+        self.rows = []
+
+    def pre(self, global_step, observed_before):
+        if (type(global_step) is not int or global_step != len(self.rows) or self.pending
+                or global_step >= self.expected_steps or observed_before != self.last):
+            raise RuntimeError("MIMO_T4_STEP_SEQUENCE_INVALID")
+        self.pending = True
+
+    def post(self, global_step, observed_after, skipped):
+        if (not self.pending or type(global_step) is not int
+                or global_step != len(self.rows) + 1 or global_step > self.expected_steps):
+            raise RuntimeError("MIMO_T4_STEP_SEQUENCE_INVALID")
+        validate_mimo_update(self.last, observed_after, global_step, skipped, global_step)
+        self.rows.append({"step": global_step, "before_sha256": self.last,
+                          "after_sha256": observed_after, "finite_nonzero_gradients": True,
+                          "optimizer_step_skipped": False})
+        self.last = observed_after
+        self.pending = False
+
+    def finish(self, final, global_step):
+        if (self.pending or type(global_step) is not int or global_step != self.expected_steps
+                or len(self.rows) != self.expected_steps or final != self.last):
+            raise RuntimeError("MIMO_T4_STEP_CHAIN_INCOMPLETE")
+        return list(self.rows)
 
 
 def t4_gpu_preflight(torch):
@@ -451,6 +510,7 @@ def parse_args(argv=None):
     ap.add_argument("--output")
     ap.add_argument("--mimo-gpu-preflight-only", action="store_true", help="Synthetic NF4 GPU kernel probe; no model or training")
     ap.add_argument("--mimo-gpu-consent", help="Explicit consent for isolated GPU probe only")
+    ap.add_argument("--mimo-kaggle-multistep-consent", help="Separate bounded Kaggle experiment; never a deployment authorization")
     ap.add_argument("--dry-run", action="store_true", help="Validate only, no model download or GPU")
     ap.add_argument("--max-steps", type=int, default=50)
     ap.add_argument("--max-length", type=int, default=512)
@@ -467,8 +527,13 @@ def parse_args(argv=None):
 def run(argv=None):
     args = parse_args(argv)
     if args.mimo_gpu_preflight_only:
+        if args.mimo_kaggle_multistep_consent is not None:
+            raise ValueError("MIMO_KAGGLE_MULTISTEP_PROBE_CONFLICT")
         return standalone_mimo_gpu_probe(args)
     t4 = validate_t4_experiment(args)
+    multi = args.mimo_kaggle_multistep_consent is not None
+    if multi and not args.dry_run:
+        require_kaggle_multistep_workspace(args)
     dataset = Path(args.dataset).resolve()
     source_manifest = Path(args.manifest).resolve()
     output = Path(args.output).resolve()
@@ -557,6 +622,10 @@ def run(argv=None):
                      "experimental_only": t4, "gradient_accumulation_steps": 1 if t4 else 8})
     if t4:
         plan["experimental_initial_loss_scale"] = 1.0
+    if multi:
+        plan.update({"experimental_kaggle_multistep": True,
+                     "execution_scope": KAGGLE_MULTISTEP_CONSENT,
+                     "provider_attested": False, "zero_cost_attested": False})
     if snapshot_files is not None:
         plan.update({"snapshot_manifest_sha256": args.mimo_snapshot_manifest_sha256,
                      "snapshot_files": len(snapshot_files),
@@ -670,6 +739,7 @@ def run(argv=None):
                       train_dataset=train_ds, eval_dataset=eval_ds,
                       data_collator=PaddedCausalCollator())
     gradient_checks = []
+    step_chain = T4StepChain(before, args.max_steps) if multi else None
     if t4:
         configure_t4_scaler(trainer, torch)
 
@@ -677,6 +747,13 @@ def run(argv=None):
             def on_pre_optimizer_step(self, args, state, control, model=None, **kwargs):
                 validate_t4_gradients(model, torch)
                 gradient_checks.append(True)
+                if step_chain is not None:
+                    step_chain.pre(state.global_step, trainable_fingerprint(model, torch))
+
+            def on_step_end(self, args, state, control, model=None, **kwargs):
+                if step_chain is not None:
+                    step_chain.post(state.global_step, trainable_fingerprint(model, torch),
+                                    getattr(trainer.accelerator, "optimizer_step_was_skipped", None))
 
         trainer.add_callback(VerifyT4Gradient())
     baseline = trainer.evaluate()
@@ -687,9 +764,12 @@ def run(argv=None):
         after_fingerprint = trainable_fingerprint(model, torch, t4=t4)
         skipped = getattr(trainer.accelerator, "optimizer_step_was_skipped", None)
         if t4:
-            if gradient_checks != [True]:
+            if gradient_checks != [True] * args.max_steps:
                 raise RuntimeError("MIMO_T4_GRADIENT_CHECK_NOT_PROVED")
-            validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+            if step_chain is None:
+                validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+            else:
+                plan["optimizer_step_chain"] = step_chain.finish(after_fingerprint, trainer.state.global_step)
             plan["finite_nonzero_gradients_observed"] = True
         validate_mimo_update(before, after_fingerprint, trainer.state.global_step, skipped, args.max_steps)
         plan.update({"adapter_before_sha256": before, "adapter_after_sha256": after_fingerprint,
