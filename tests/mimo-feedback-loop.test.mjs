@@ -286,3 +286,46 @@ test('older incidents remain reviewable after 100 rows, ties, corrupt evidence a
   for(const after of ['bad',first.next_cursor+'x','9007199254740992.'+'1'.repeat(64),null,1])
     assert.equal((await readMimoFeedbackQueue(env,{after})).status,'MIMO_FEEDBACK_CURSOR_INVALID');
 });
+
+test('time, retry and token limits never become financial decisions in chat or MAX3',()=>{
+  for(const error of ['TOKEN_BUDGET_EXCEEDED','MENTOR_TIME_BUDGET_EXHAUSTED','ATTEMPT_BUDGET_EXHAUSTED',
+    'WORKERS_AI_NEURON_BUDGET_UNAVAILABLE','MODULE_LAB_INSPECTION_BUDGET_EXCEEDED','QUOTA_OR_BUDGET']){
+    const failedTools=[{status:'FAILED',error}];
+    assert.equal(buildMimoCostReport(failedTools),null,error);
+    assert.equal(buildMimoChatFeedback({...input,failedTools}).state,'WAIT_VERIFIED_CORRECTION',error);
+    const j=structuredClone(job);
+    j.result_json.max3_checkpoint.attempts[0].failure_kind=error;
+    assert.equal(buildMimoMax3Feedback(j)[0].state,'WAIT_VERIFIED_CORRECTION',error);
+  }
+});
+
+test('missing proof of zero cost and monetary denials produce a scoped report',()=>{
+  for(const code of ['ZERO_EURO_ADDED_COST_NOT_ZERO','ZERO_EURO_ADDED_COST_UNKNOWN','ZERO_EURO_COST_UNKNOWN',
+    'ZERO_EURO_BUDGET_EXCEEDED','IMAGE_ANALYSIS_ZERO_COST_PROOF_REQUIRED','PAID_PROVIDER_DISABLED_FREE_ONLY',
+    'PAYMENT_REQUIRED','PRICING_CHANGE_REQUIRES_BUDGET_REVIEW_BEFORE_USE','BILLING_UNAVAILABLE']){
+    const failedTools=[{capability:'media.generate',status:'FAILED',code}];
+    const report=buildMimoCostReport(failedTools);
+    assert.equal(report?.status,'WAIT_OWNER_COST_REPORT',code);
+    assert.equal(buildMimoChatFeedback({...input,failedTools}).state,report.status,code);
+    assert.deepEqual(report.blocked_capabilities,['media.generate']);
+    assert.equal(report.expense_authorized,false);
+    assert.equal(report.other_tasks_blocked,false);
+    assert.equal(report.estimated_amount,null);
+    assert.equal(report.cost_verified,false);
+  }
+});
+
+test('monetary tool code survives generic errors and bounded reasons without exposing raw text',()=>{
+  const noisy=Array.from({length:30},(_,i)=>({status:'FAILED',error:'GENERIC_FAILURE_'+i}));
+  for(const error of ['TOOL_FAILED','private text to discard']){
+    const failedTools=[...noisy,{status:'FAILED',error,code:'ZERO_EURO_COST_UNKNOWN',capability:'media.generate'}];
+    const report=buildMimoCostReport(failedTools);
+    const incident=buildMimoChatFeedback({...input,failedTools});
+    assert.equal(report?.status,'WAIT_OWNER_COST_REPORT');
+    assert.equal(incident.state,report.status);
+    assert.equal(incident.reasons.length,24);
+    assert.equal(JSON.stringify([incident,report]).includes('private text'),false);
+    assert.deepEqual(report.blocked_capabilities,['media.generate']);
+  }
+  assert.equal(buildMimoCostReport([{status:'FAILED',error:'payment required by external provider'}]),null);
+});
