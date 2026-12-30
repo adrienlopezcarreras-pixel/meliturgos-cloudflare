@@ -1,5 +1,6 @@
 # MEL — Index d’expérience développement
 
+- `codex-mimo-observation-contexte-20261230` — Exclure les observations avant de limiter les leçons et garder les lectures sans migration.
 - `codex-via-companion-profil-hote-20261230` — Vérifier le profil et l’identité de l’appareil derrière un signal de disponibilité du moteur.
 - `codex-teacher-decouverte-sous-stop-20261229` — Permettre au client MCP de découvrir le fournisseur avant le consentement.
 - `codex-mimo-separation-par-question-20261229` — Détecter les questions communes aux corpus d’entraînement et d’évaluation.

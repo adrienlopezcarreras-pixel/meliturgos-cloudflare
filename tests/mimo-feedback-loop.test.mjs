@@ -1,6 +1,7 @@
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
+import { MentorMemoryRepository, MAX2_CODER_OBSERVATION } from '../src/learning/mentor-memory.js';
 import {
   mimoFeedbackEnabled, buildMimoChatFeedback, buildMimoGptAdviceFeedback, buildMimoCostReport,
   buildMimoMax3Feedback, persistMimoFeedback, captureMimoMax3Feedback,
@@ -175,4 +176,86 @@ test('monetary block produces a scoped owner report with no invented price or pa
   assert.equal(cost.other_tasks_blocked,false);
   assert.equal(buildMimoCostReport([{status:'FAILED',error:'TOKEN_BUDGET_EXCEEDED'}]),null);
   assert.equal(buildMimoCostReport([{status:'SUCCEEDED',error:'PAYMENT_REQUIRED'}]),null);
+});
+
+function feedbackDb(sqlite, statements = []) {
+  return { prepare(sql) {
+    statements.push(sql);
+    const stmt = sqlite.prepare(sql);
+    const bind = (...args) => ({
+      run: () => ({ success:true, meta:{ changes:stmt.run(...args).changes } }),
+      first: () => stmt.get(...args),
+      all: () => ({ results:stmt.all(...args) }),
+    });
+    return { bind, ...bind() };
+  } };
+}
+
+for (const backend of ['SQLite', 'fallback']) {
+  test(backend + ' excludes MiMo observations and daily drafts before the trusted recall limit', async t => {
+    const sqlite = backend === 'SQLite' ? new DatabaseSync(':memory:') : null;
+    if (sqlite) t.after(() => sqlite.close());
+    const memory = new MentorMemoryRepository(sqlite ? feedbackDb(sqlite) : null);
+    await memory.remember({ id:'trusted', lesson:'use verified historical evidence', created_at:1 });
+    await memory.remember({ kind:MAX2_CODER_OBSERVATION, lesson:'coder observation', created_at:2 });
+    for (const kind of [MIMO_FEEDBACK_KIND, 'MIMO_FEEDBACK_REVIEWED', 'MIMO_FEEDBACK_DAILY_DRAFT']) {
+      for (let i=0; i<10; i++) await memory.remember({ kind, lesson:'observation', created_at:i+3 });
+      assert.equal((await memory.recent({ kind })).length, 10);
+      assert.deepEqual((await memory.context('evidence', { limit:1 })).map(row => row.id), ['trusted']);
+    }
+  });
+}
+
+test('queue GET never migrates a missing or existing ledger', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  const statements = [];
+  const env = { DB:feedbackDb(sqlite, statements) };
+  const missing = await readMimoFeedbackQueue(env);
+  assert.equal(missing.status, 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get().n, 0);
+  sqlite.exec('CREATE TABLE mentor_lessons(id TEXT, kind TEXT, evidence_json TEXT, created_at INTEGER)');
+  const empty = await readMimoFeedbackQueue(env);
+  assert.equal(empty.status, 'MIMO_FEEDBACK_QUEUE');
+  assert.equal(empty.total, 0);
+  assert.ok(statements.every(sql => /^\s*SELECT\b/i.test(sql)));
+});
+
+test('MAX3 correction requires valid, independent Git and coder command links', () => {
+  for (const field of ['git', 'coder']) {
+    for (const id of [undefined, null, '', 'bad id', 'X'.repeat(201), 23]) {
+      const current = structuredClone(job);
+      const r = current.result_json;
+      if (field === 'git') r.max3_git_result.command_id = r.max3_ci_observation.command_id = id;
+      else r.max3_coder_result.command_id = r.max3_coder.command_id = id;
+      assert.deepEqual(buildMimoMax3Feedback(current).map(row => row.source), ['MAX3']);
+    }
+  }
+  const current = structuredClone(job);
+  const r = current.result_json;
+  r.max3_coder_result.command_id = r.max3_coder.command_id = r.max3_git_result.command_id;
+  assert.equal(buildMimoMax3Feedback(current).length, 1);
+});
+
+test('MAX3 capture requires a provisioned ledger and never runs migrations', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  const statements = [];
+  const env = { ...config, DB:feedbackDb(sqlite, statements) };
+  const missing = await captureMimoMax3Feedback(env, job);
+  assert.deepEqual(missing.map(row => row.status), Array(2).fill('MIMO_FEEDBACK_STORAGE_UNAVAILABLE'));
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sqlite_master').get().n, 0);
+  await new MentorMemoryRepository(env.DB).init();
+  statements.length = 0;
+  const first = await captureMimoMax3Feedback(env, job);
+  const retry = await captureMimoMax3Feedback(env, job);
+  assert.deepEqual(first.map(row => row.recorded), [true, true]);
+  assert.deepEqual(retry.map(row => row.recorded), [false, false]);
+  assert.equal(statements.length, 4);
+  assert.ok(statements.every(sql => /^INSERT OR IGNORE INTO mentor_lessons/.test(sql)));
+  const queue = await readMimoFeedbackQueue(env);
+  assert.equal(queue.total, 2);
+  const correction = queue.records.find(row => row.source === 'MAX3_CORRECTION_CANDIDATE');
+  assert.equal(correction.source_ref.command_id, 'git1');
+  assert.equal(correction.source_ref.coder_command_id, 'coder1');
 });

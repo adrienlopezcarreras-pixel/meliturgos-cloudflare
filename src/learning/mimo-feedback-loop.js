@@ -104,15 +104,17 @@ export function buildMimoMax3Feedback(job, { at } = {}) {
   });
   const observation = result.max3_ci_observation;
   const final = cp.attempts.at(-1), commit = result.max3_git_result, coder = result.max3_coder_result;
+  const gitId = ref(commit?.command_id), coderId = ref(coder?.command_id);
   // Green here only means a candidate now warrants independent Teacher review.
   if (failed.length && final?.result === 'COMMITTED' && final.tests_ok === true
       && observation?.status === 'MAX3_CI_OBSERVED' && observation.verified === true
       && GIT_SHA.test(commit?.commit_sha || '') && observation.commit_sha === commit.commit_sha
-      && observation.command_id === commit.command_id && coder?.command_id === result.max3_coder?.command_id
+      && gitId && coderId && gitId !== coderId
+      && observation.command_id === gitId && coderId === result.max3_coder?.command_id
       && typeof coder?.text === 'string' && coder.text.trim()) {
     failed.push(incident({ source: 'MAX3_CORRECTION_CANDIDATE',
-      source_ref: { job_id: jobId, commit_sha: commit.commit_sha, command_id: ref(commit.command_id),
-        coder_command_id: ref(coder.command_id) },
+      source_ref: { job_id: jobId, commit_sha: commit.commit_sha, command_id: gitId,
+        coder_command_id: coderId },
       reasons: ['MAX3_CORRECTION_CI_OBSERVED'], fingerprints: {
         response_sha256: digest(coder.text), advice_sha256: typeof cp.advice === 'string' && cp.advice ? digest(cp.advice) : null,
         ci_sha256: digest(json(observation)), failed_ids_sha256: digest(json(failed.map(row => row.id))),
@@ -130,11 +132,8 @@ export async function persistMimoFeedback(env, receipt, { initialize = null } = 
       || receipt.schema !== 'mel.mimo-feedback/v1' || receipt.training_authorized !== false
       || receipt.validation?.validated !== false) return { status: 'MIMO_FEEDBACK_INVALID', recorded: false };
   try {
+    // The main schema owns the ledger. Runtime capture must not migrate D1.
     if (initialize) await initialize();
-    else {
-      const { MentorMemoryRepository } = await import('./mentor-memory.js');
-      await new MentorMemoryRepository(env.DB).init();
-    }
     const result = await env.DB.prepare(`INSERT OR IGNORE INTO mentor_lessons
       (id,job_id,goal,kind,lesson,evidence_json,outcome,score,tags_json,created_at)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(receipt.id, receipt.source_ref?.job_id || null,
@@ -158,14 +157,10 @@ export async function captureMimoMax3Feedback(env, job, options = {}) {
 
 // Read only the allowlisted queue metadata. The archive (not this endpoint)
 // owns the actual messages, and no response text or credentials can be returned.
-export async function readMimoFeedbackQueue(env, { limit = 50, initialize = null } = {}) {
+export async function readMimoFeedbackQueue(env, { limit = 50 } = {}) {
   if (!env.DB?.prepare) return { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', records: [] };
   try {
-    if (initialize) await initialize();
-    else {
-      const { MentorMemoryRepository } = await import('./mentor-memory.js');
-      await new MentorMemoryRepository(env.DB).init();
-    }
+    // A GET must never run migrations. An absent ledger is unavailable.
     const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM mentor_lessons WHERE kind=?')
       .bind(MIMO_FEEDBACK_KIND).first();
     const safeLimit = Math.max(1, Math.min(100, Number.isSafeInteger(limit) ? limit : 50));

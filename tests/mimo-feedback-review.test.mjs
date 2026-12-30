@@ -122,3 +122,29 @@ test('daily draft respects STOP and rejects mutated reviewed bytes before re-exp
   f.sqlite.prepare('UPDATE mentor_lessons SET evidence_json=? WHERE kind=?').run('{}',MIMO_REVIEW_KIND);
   assert.equal((await readDailyMimoReviewDraft(f.env,f.opts)).status,'MIMO_DAILY_DRAFT_RECONCILIATION_REQUIRED');
 });
+
+test('reviewed GET reads a provisioned ledger without invoking migrations', async t => {
+  const f = await fixture(t);
+  const result = await ingestMimoFeedbackReview(f.env, await f.sign(), f.opts);
+  assert.equal(result.accepted, true);
+  const sql = [];
+  const DB = { prepare(query) { sql.push(query); return f.env.DB.prepare(query); } };
+  const exported = await exportMimoFeedbackReviews({ ...f.env, DB });
+  assert.equal(exported.count, 1);
+  assert.ok(sql.every(query => /^SELECT\b/i.test(query)));
+});
+
+test('daily draft GET reads both latest and exact draft without migrations', async t => {
+  const f = await fixture(t);
+  await addReviewed(f, 'a');
+  const staged = await stageDailyMimoReviewDraft(f.env, { ...f.opts, minExamples:1, authority:async()=>true });
+  assert.equal(staged.staged, true);
+  const sql = [];
+  const DB = { prepare(query) { sql.push(query); return f.env.DB.prepare(query); } };
+  for (const draftId of ['', staged.draft_id]) {
+    const draft = await readDailyMimoReviewDraft({ ...f.env, DB }, { draftId });
+    assert.equal(draft.status, 'MIMO_DAILY_DRAFT_PRIVATE_JSONL');
+    assert.equal(draft.lessons_sha256, staged.lessons_sha256);
+  }
+  assert.ok(sql.every(query => /^SELECT\b/i.test(query)));
+});

@@ -6,6 +6,7 @@ const MAX_LESSON = 8000;
 const MAX_EVIDENCE = 12000;
 const EXPERIENCE_KIND = 'EXPERIENCE';
 export const MAX2_CODER_OBSERVATION = 'MAX2_CODER_OBSERVATION';
+const MIMO_OBSERVATIONS = ['MIMO_FEEDBACK_PENDING', 'MIMO_FEEDBACK_REVIEWED', 'MIMO_FEEDBACK_DAILY_DRAFT'];
 const UNTRUSTED_PROPOSAL_KINDS = new Set(['CODE_PROPOSAL', 'REPAIR_PROPOSAL']);
 const SHA_RE = /^[a-f0-9]{40}$/i;
 
@@ -50,7 +51,7 @@ function experienceMetadata(row) {
 
 function isTrustedRow(row) {
   // A validator observation is never a lesson, even with missing or damaged evidence.
-  if (row?.kind === MAX2_CODER_OBSERVATION || ['MIMO_FEEDBACK_PENDING','MIMO_FEEDBACK_REVIEWED','MIMO_FEEDBACK_DAILY_DRAFT'].includes(row?.kind)) return false;
+  if (row?.kind === MAX2_CODER_OBSERVATION || MIMO_OBSERVATIONS.includes(row?.kind)) return false;
   const evidence = evidenceObject(row);
   if (row?.kind === EXPERIENCE_KIND) return experienceMetadata(row).validated === true;
   if (UNTRUSTED_PROPOSAL_KINDS.has(row?.kind) && String(row?.outcome || '').toUpperCase() === 'PROPOSED') return false;
@@ -340,12 +341,13 @@ export class MentorMemoryRepository {
     return { ...updated, trust: 'VALIDATED' };
   }
 
-  async recent({ limit = 12, kind = null, outcome = null, omitCoderObservations = false } = {}) {
+  async recent({ limit = 12, kind = null, outcome = null, omitCoderObservations = false, omitMimoObservations = false } = {}) {
     const boundedLimit = Math.max(1, Math.min(500, Number(limit) || 12));
     await this.init();
     if (!this.db) {
       return fallback
         .filter(x => !omitCoderObservations || x.kind !== MAX2_CODER_OBSERVATION)
+        .filter(x => !omitMimoObservations || !MIMO_OBSERVATIONS.includes(x.kind))
         .filter(x => !kind || x.kind === kind)
         .filter(x => !outcome || x.outcome === outcome)
         .slice(0, boundedLimit)
@@ -355,6 +357,7 @@ export class MentorMemoryRepository {
     const clauses = [];
     const args = [];
     if (omitCoderObservations) { clauses.push('kind<>?'); args.push(MAX2_CODER_OBSERVATION); }
+    if (omitMimoObservations) { clauses.push('kind NOT IN (?,?,?)'); args.push(...MIMO_OBSERVATIONS); }
     if (kind) { clauses.push('kind=?'); args.push(String(kind)); }
     if (outcome) { clauses.push('outcome=?'); args.push(String(outcome)); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -407,11 +410,12 @@ export class MentorMemoryRepository {
   }
 
   async context(goal, { limit = 10 } = {}) {
-    // Exclude MAX2 feedback before LIMIT so repeated attempts cannot hide
-    // older lessons. Only previousCoderFeedback reads it for a matching contract.
+    // Exclude MAX2 and MiMo observations before LIMIT so repeated attempts
+    // cannot hide older lessons. Their dedicated readers still see them.
     const rows = await this.recent({
       limit: Math.max(10, Math.min(200, Number(limit) * 8 || 80)),
       omitCoderObservations: true,
+      omitMimoObservations: true,
     });
     const trusted = rows.filter(row => isTrustedRow(row) && !isRetiredCouncilExperience(row));
     const scored = relevance(goal, trusted);

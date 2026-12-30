@@ -74,6 +74,7 @@ import {codeDiagnosticIntent,diagnoseChatCodeAccess} from './chat-code-diagnosti
 import {observeReply,lessonForConversation} from '../diagnostics/core-learning.js';
 import { isRoadmapStatusQuestion, roadmapChatStatus } from '../diagnostics/roadmap-chat.js';
 import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learning/chat-lora-binding.js';
+import { buildMimoChatFeedback, buildMimoCostReport, buildMimoGptAdviceFeedback, mimoFeedbackEnabled, persistMimoFeedback } from '../learning/mimo-feedback-loop.js';
 import { requireActiveQwen3Lora, runQwen3LoraInference, qwen3LoraReceipt } from '../learning/qwen3-lora-inference.js';
 import { localChatRequired, localChatError, localChatJson, professorCodeMode } from './chat-local-policy.js';
 import { collectChatMedia } from './chat-media.js';
@@ -726,6 +727,18 @@ async function runNativeInferenceCore({ env, messages, text, signal, parallel = 
   // A fallback is permitted only through the approved Qwen3 service, never
   // an unrelated model from the generic cloud router.
   return runQwen3LoraInference({env, active:qwenAdapter, messages, deadlineAt});
+}
+
+// Only a metadata receipt outlives the turn. D1 must not delay the stream's
+// done event, the local JSON adapter, or the normal chat response.
+function queueMimoFeedback(env, options, receipt) {
+  if (!receipt) return null;
+  const task = Promise.resolve().then(() => persistMimoFeedback(env, receipt)).catch(() => {});
+  try {
+    const ctx = typeof options?.waitUntil === 'function' ? options : options?.ctx;
+    ctx?.waitUntil?.(task);
+  } catch { /* Best effort if the execution context has already closed. */ }
+  return { status: 'MIMO_FEEDBACK_PENDING', recorded: false };
 }
 
 export async function handleNativeChat(request, env, options = {}) {
@@ -1960,6 +1973,25 @@ export async function handleNativeChat(request, env, options = {}) {
         max_tokens: voiceGenerationTokenBudget(activeInferenceSettings),
       }
     : activeInferenceSettings;
+  // Both JSON and NDJSON use the same normalized turn key as the archive.
+  const captureMimoChat = (user, response, { quality, evidence = response, truncated, unavailable, cost } = {}) => {
+    if (!user?.id || user.conflict || releaseSmoke || approvalReplay || !mimoFeedbackEnabled(env)) return null;
+    try {
+      const assessment = quality ?? assessResponseQuality({
+        userText: activeTaskText, responseText: response, focus: conversationFocus,
+        codeAccess, developmentQueued, toolResults, recent,
+      });
+      return queueMimoFeedback(env, options, buildMimoChatFeedback({
+        conversationId, requestId: clientMessageId || user.id, input: text, response,
+        quality: truncated ? { ok: false, issues: [...assessment.issues, { code: 'RESPONSE_TRUNCATED' }] } : assessment,
+        failedTools: toolResults.filter(row => row?.status === 'FAILED'),
+        consultations: toolResults.filter(row => row?.capability === 'chatgpt.consult.request' && row?.status === 'SUCCEEDED').map(row => row.result),
+        uncertain: responseAdmitsUncertainty(evidence), inferenceUnavailable: Boolean(unavailable),
+        negativeFeedback: Boolean(negativeFeedbackRecovery), costRequiresOwner: Boolean(cost),
+        privateData: privateConnectedDataRequest(activeTaskText) || privateConnectedDataRequest(text),
+      }));
+    } catch { return { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', recorded: false }; }
+  };
   // Long answers stream to the browser as they are written instead of waiting
   // for one complete JSON reply (which made long answers hit the browser
   // timeout). Only for plain conversation: tool results, voice, explicit comparison
@@ -2011,8 +2043,10 @@ export async function handleNativeChat(request, env, options = {}) {
       modelOrder: localOnly ? null : await rankedStreamModels(env).catch(() => null),
       archive: async (fullText, meta = {}) => {
         if (!service) return false;
-        await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-        await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } });
+        const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
+        if (user?.conflict) return false;
+        const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } });
+        if (assistant?.id) captureMimoChat(user, fullText, { truncated: meta.truncated === true, unavailable: meta.error });
         return true;
       },
     });
@@ -2452,7 +2486,6 @@ export async function handleNativeChat(request, env, options = {}) {
   let mimoCostReport = null;
   if (!releaseSmoke && !approvalReplay && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
     try {
-      const { buildMimoCostReport } = await import('../learning/mimo-feedback-loop.js');
       mimoCostReport = buildMimoCostReport(toolResults);
       if (mimoCostReport) responseText += '\n\n' + mimoCostReport.text;
     } catch { /* Cost reporting is advisory and does not change action authority. */ }
@@ -2492,45 +2525,28 @@ export async function handleNativeChat(request, env, options = {}) {
   }
 
   let archiveSaved = false;
+  let mimoFeedback = null;
   if (service) {
     try {
-      await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-      await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } });
+      const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
+      if (user?.conflict) throw new Error('ARCHIVE_TURN_CONFLICT');
+      const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } });
       archiveSaved = true;
-    } catch { archiveSaved = false; }
-  }
-
-  // MiMo learning capture is opt-in via the MiMo profile, metadata-only,
-  // and never an admission gate for a normal response or an external action.
-  let mimoFeedback = null;
-  if (archiveSaved && !approvalReplay && !releaseSmoke && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {
-    try {
-      const { buildMimoChatFeedback, persistMimoFeedback } = await import('../learning/mimo-feedback-loop.js');
-      const incident = buildMimoChatFeedback({
-        conversationId,
-        requestId: String(body.client_message_id ?? body.message_id ?? body.request_id ?? ''),
-        input: activeTaskText, response: responseText, quality: effectiveQualityAssessment,
-        failedTools: toolResults.filter(row => row?.status === 'FAILED'),
-        consultations: toolResults.filter(row => row?.capability === 'chatgpt.consult.request' && row?.status === 'SUCCEEDED').map(row => row.result),
-        uncertain: responseAdmitsUncertainty(evidenceAlignedResponseText),
-        inferenceUnavailable: ai.inference_unavailable === true,
-        negativeFeedback: Boolean(negativeFeedbackRecovery),
-        costRequiresOwner: Boolean(mimoCostReport),
-        privateData: privateConnectedDataRequest(activeTaskText),
+      if (assistant?.id) mimoFeedback = captureMimoChat(user, responseText, {
+        quality: effectiveQualityAssessment, evidence: evidenceAlignedResponseText,
+        truncated: ai.truncated === true, unavailable: ai.inference_unavailable === true, cost: mimoCostReport,
       });
-      if (incident) mimoFeedback = await persistMimoFeedback(env, incident);
-    } catch { mimoFeedback = { status: 'MIMO_FEEDBACK_STORAGE_UNAVAILABLE', recorded: false }; }
+    } catch { archiveSaved = false; }
   }
   if (archiveSaved && !approvalReplay && env.MELITURGOS_USER) {
     try {
       const advice = await createChatGPTConsultationService({db:env.DB,owner:String(env.MELITURGOS_USER)}).archiveAnswered({conversationId});
       responseText += advice.map(item => '\n\n'+item.text).join('');
-      if (!releaseSmoke && env.MEL_LORA_TRAINING_PROFILE === 'mimo' && advice.length) {
+      if (!releaseSmoke && mimoFeedbackEnabled(env) && advice.length) {
         try {
-          const { buildMimoGptAdviceFeedback, persistMimoFeedback } = await import('../learning/mimo-feedback-loop.js');
           for (const item of advice) {
             const receipt = buildMimoGptAdviceFeedback({ conversationId, consultationId: item.id, answer: item.text });
-            await persistMimoFeedback(env, receipt);
+            queueMimoFeedback(env, options, receipt);
           }
         } catch { /* advisory delivery remains independent of learning capture */ }
       }

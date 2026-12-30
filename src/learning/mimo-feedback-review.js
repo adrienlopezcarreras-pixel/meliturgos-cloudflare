@@ -98,7 +98,7 @@ export async function ingestMimoFeedbackReview(env,envelope,{initialize=null,now
     return {...reject('MIMO_REVIEW_STAGED_PRIVATE_CORPUS'),accepted:true,feedback_id:id,review_id:payload.lesson.review_id};
   } catch { return reject('MIMO_REVIEW_STORAGE_OR_FORMAT_ERROR'); }
 }
-export async function exportMimoFeedbackReviews(env,{after='',limit=50,initialize=null}={}) {
+export async function exportMimoFeedbackReviews(env,{after='',limit=50}={}) {
   const fail=status=>({...reject(status),lessons_jsonl:'',count:0});
   if (!mimoFeedbackEnabled(env)||!env?.DB?.prepare||!ID.test(env.MELITURGOS_USER||'')) return fail('MIMO_REVIEW_UNAVAILABLE');
   if (after && !/^mimo-reviewed:[a-f0-9]{64}$/.test(after)) return fail('MIMO_REVIEW_CURSOR_INVALID');
@@ -106,7 +106,6 @@ export async function exportMimoFeedbackReviews(env,{after='',limit=50,initializ
   if(!key) return fail('MIMO_REVIEW_INDEPENDENT_KEY_REQUIRED');
   const size=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:50));
   try {
-    await init(env,initialize);
     const result=await env.DB.prepare('SELECT id,evidence_json FROM mentor_lessons WHERE kind=? AND id>? ORDER BY id ASC LIMIT ?')
       .bind(MIMO_REVIEW_KIND,after,size).all();
     const rows=result.results||[],lessons=[];
@@ -200,14 +199,13 @@ export async function stageDailyMimoReviewDraft(env,{initialize=null,authority=d
     return {...fail('MIMO_DAILY_DRAFT_STAGED'),staged:true,draft_id:id,count:ids.length,lessons_sha256:receipt.lessons_sha256,rejected};
   } catch {return fail('MIMO_DAILY_DRAFT_STORAGE_UNAVAILABLE');}
 }
-export async function readDailyMimoReviewDraft(env,{initialize=null,draftId=""}={}) {
+export async function readDailyMimoReviewDraft(env,{draftId=""}={}) {
   const fail=status=>({...reject(status),lessons_jsonl:'',count:0});
   if(!mimoFeedbackEnabled(env)||!env?.DB?.prepare)return fail('MIMO_DAILY_DRAFT_DISABLED');
   if(draftId&&!/^mimo-daily-draft:[a-f0-9]{64}$/.test(draftId))return fail('MIMO_DAILY_DRAFT_ID_INVALID');
   const key=await reviewerKey(env);
   if(!key)return fail('MIMO_REVIEW_INDEPENDENT_KEY_REQUIRED');
   try {
-    await init(env,initialize);
     const row=draftId?await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=? AND id=?').bind(MIMO_BATCH_KIND,draftId).first():
       await env.DB.prepare('SELECT id,evidence_json,created_at FROM mentor_lessons WHERE kind=? ORDER BY created_at DESC LIMIT 1').bind(MIMO_BATCH_KIND).first();
     if(!row)return fail('MIMO_DAILY_DRAFT_NOT_FOUND');

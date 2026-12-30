@@ -1,5 +1,20 @@
 export const DEVELOPMENT_EXPERIENCE_PACK = Object.freeze([
   Object.freeze({
+    id: "codex-mimo-observation-contexte-20261230",
+    source: "codex",
+    domain: "learning",
+    task: "Préserver le rappel des leçons quand les observations en attente se multiplient.",
+    input: "Une file de retours partage la table des leçons vérifiées. Son volume récent peut dépasser la limite de lecture du contexte.",
+    before: "Trier et limiter avant le filtrage écartait les leçons plus anciennes. La lecture de la file initialisait aussi le schéma.",
+    after: "Écarter les retours à examiner, les avis et les brouillons avant la limite, en SQL et en mémoire. Sur une base non initialisée, signaler une file indisponible sans lancer de migration depuis une consultation.",
+    rationale: "Tester avec suffisamment de retours pour remplir toute la fenêtre. Une leçon antérieure doit rester accessible. Vérifier séparément que la lecture ne crée aucune table.",
+    tests: ["tests/mimo-feedback-loop.test.mjs", "tests/mimo-feedback-review.test.mjs"],
+    tags: ["mimo", "mémoire", "sqlite", "qualification"],
+    validated: true,
+    quality: 1,
+    created_at: 1798629565000,
+  }),
+  Object.freeze({
     id: "codex-via-companion-profil-hote-20261230",
     source: "codex",
     domain: "companion",
