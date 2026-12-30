@@ -598,6 +598,13 @@ export default {
     if (request.method === 'GET' && url.pathname === '/api/learning/progress') {
       return liveLearningProgressResponse(request, env);
     }
+    if (request.method === 'GET' && url.pathname === '/api/learning/lora/mimo/feedback') {
+      const auth = requireAuth(request, env);
+      if (!auth.ok) return auth.response;
+      const { readMimoFeedbackQueue } = await import('./learning/mimo-feedback-loop.js');
+      const result = await readMimoFeedbackQueue(env, { limit: Number(url.searchParams.get('limit') || 50) });
+      return json(result, result.status === 'MIMO_FEEDBACK_QUEUE' ? 200 : 503);
+    }
     if (request.method === 'GET' && url.pathname === '/api/learning/lora/free-status') {
       return freeLoraStatusResponse(request, env);
     }
