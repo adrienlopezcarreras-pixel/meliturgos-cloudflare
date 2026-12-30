@@ -403,6 +403,25 @@ def trainable_fingerprint(model, torch, *, t4=True):
     return "sha256:" + h.hexdigest()
 
 
+def configure_t4_scaler(trainer, torch):
+    """The one-step FP16 pilot must start at scale 1, never disable AMP."""
+    original = getattr(trainer.accelerator, "scaler", None)
+    if original is None or not original.is_enabled():
+        raise RuntimeError("MIMO_T4_FP16_SCALER_REQUIRED")
+    trainer.accelerator.scaler = torch.amp.GradScaler("cuda", init_scale=1.0, growth_interval=2000)
+    scaler = trainer.accelerator.scaler
+    if not scaler.is_enabled() or scaler.get_scale() != 1.0:
+        raise RuntimeError("MIMO_T4_FP16_SCALE1_UNVERIFIED")
+
+
+def validate_t4_gradients(model, torch):
+    gradients = [p.grad for p in model.parameters() if p.requires_grad]
+    if not gradients or any(g is None or not torch.isfinite(g).all().item() for g in gradients):
+        raise RuntimeError("MIMO_T4_NONFINITE_OR_MISSING_GRADIENT")
+    if not any(torch.count_nonzero(g).item() for g in gradients):
+        raise RuntimeError("MIMO_T4_ZERO_GRADIENT")
+
+
 def validate_t4_update(before, after, global_step, skipped):
     if global_step != 1 or skipped is not False or before == after:
         raise RuntimeError("MIMO_T4_OPTIMIZER_UPDATE_NOT_PROVED")
@@ -536,6 +555,8 @@ def run(argv=None):
     if mimo:
         plan.update({"compute_profile": args.mimo_compute_profile,
                      "experimental_only": t4, "gradient_accumulation_steps": 1 if t4 else 8})
+    if t4:
+        plan["experimental_initial_loss_scale"] = 1.0
     if snapshot_files is not None:
         plan.update({"snapshot_manifest_sha256": args.mimo_snapshot_manifest_sha256,
                      "snapshot_files": len(snapshot_files),
@@ -548,7 +569,7 @@ def run(argv=None):
 
     try:
         import torch
-        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig, Trainer, TrainingArguments
+        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig, Trainer, TrainerCallback, TrainingArguments
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         from datasets import Dataset
     except ImportError as exc:
@@ -648,6 +669,16 @@ def run(argv=None):
     trainer = Trainer(model=model, args=TrainingArguments(**kwargs),
                       train_dataset=train_ds, eval_dataset=eval_ds,
                       data_collator=PaddedCausalCollator())
+    gradient_checks = []
+    if t4:
+        configure_t4_scaler(trainer, torch)
+
+        class VerifyT4Gradient(TrainerCallback):
+            def on_pre_optimizer_step(self, args, state, control, model=None, **kwargs):
+                validate_t4_gradients(model, torch)
+                gradient_checks.append(True)
+
+        trainer.add_callback(VerifyT4Gradient())
     baseline = trainer.evaluate()
     if mimo and not math.isfinite(float(baseline.get("eval_loss", float("nan")))):
         raise RuntimeError("MIMO_T4_BASELINE_LOSS_NOT_FINITE" if t4 else "MIMO_BASELINE_LOSS_NOT_FINITE")
@@ -656,7 +687,10 @@ def run(argv=None):
         after_fingerprint = trainable_fingerprint(model, torch, t4=t4)
         skipped = getattr(trainer.accelerator, "optimizer_step_was_skipped", None)
         if t4:
+            if gradient_checks != [True]:
+                raise RuntimeError("MIMO_T4_GRADIENT_CHECK_NOT_PROVED")
             validate_t4_update(before, after_fingerprint, int(trainer.state.global_step), skipped)
+            plan["finite_nonzero_gradients_observed"] = True
         validate_mimo_update(before, after_fingerprint, trainer.state.global_step, skipped, args.max_steps)
         plan.update({"adapter_before_sha256": before, "adapter_after_sha256": after_fingerprint,
                      "optimizer_step_skipped": skipped, "optimizer_update_observed": True})
