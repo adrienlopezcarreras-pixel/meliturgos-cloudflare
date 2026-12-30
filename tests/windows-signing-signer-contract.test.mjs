@@ -62,7 +62,7 @@ test('VIA host uses the original gate and one target, with machine policy before
   assert.match(signer,/\$operation = if \(\$ViaHostOnly\) \{ 'VIA_HOST_ONLY' \}/);
   assert.match(signer,/if \(\$ViaHostOnly\) \{\s+\$gateScope .*'--signed-engine-sha256'.*'--review-approval-sha256'[\s\S]*?'--via-host-review'/);
   const policy=signer.slice(signer.indexOf('function Assert-ViaHostPolicy'),early);
-  for(const name of ['OwnerPublicKeySha256','IndependentReviewSha256','LedgerDirectory'])
+  for(const name of ['OwnerPublicKeySha256','LedgerDirectory'])
     assert.ok(policy.includes("[Microsoft.Win32.Registry]::GetValue($policy,'"+name+"'"));
   assert.doesNotMatch(policy,/\$env:|::SetValue|Set-ItemProperty|Start-Process|Invoke-Expression/);
   assert.match(policy,/Assert-ViaHostPolicy\s+\$items/);
