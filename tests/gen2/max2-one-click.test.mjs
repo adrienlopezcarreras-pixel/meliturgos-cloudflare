@@ -151,7 +151,12 @@ test('expired one-click renewal rechecks the owner, lease, maintenance and missi
 
 test('production one-click policy requires the private device binding and never accepts a replacement from request input',async()=>{
  const {readFile}=await import('node:fs/promises');
- const {vars}=JSON.parse(await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8'));
+ const {vars:production}=JSON.parse(await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8'));
+ assert.equal(production.MEL_AUTONOMY_ENGINE,'MAX3_ONLY');
+ assert.equal(readMax2OneClickPolicy(production),null);
+ assert.equal(readMax2OneClickPolicy({...production,MEL_MAX2_ONE_CLICK_DEVICE_ID:'pc-test-1'}),null);
+ // Exercise the historical binding independently of the production selector.
+ const vars={...production,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
  const manifest=JSON.parse(vars.MEL_MAX2_ONE_CLICK_LOCAL_MODELS);
  const name='MEL_MAX2_ONE_CLICK_DEVICE_ID';
  assert.equal(Object.hasOwn(manifest,'deviceId'),false);
