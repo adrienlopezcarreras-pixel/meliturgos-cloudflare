@@ -77,7 +77,9 @@ function exactShaReusableAlternative(registry, layer, deployedSha, { now = Date.
   const sha = String(deployedSha || '').trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(sha)) return null;
   const rows = eligibleAlternatives(registry, layer, { maxAddedCostEur: 0, now });
-  return rows.find((row) => String(row?.proof?.source_sha || '').trim().toLowerCase() === sha) || null;
+  return rows.find((row) => String(row?.proof?.source_sha || '').trim().toLowerCase() === sha
+    && (layer !== 'ai' || (row.low_refusal === true
+      && row.provider !== 'local-companion-ai' && row.endpoint_class !== 'paired-windows-localhost-ai'))) || null;
 }
 
 function exactDeployedBranch(env = {}) {
@@ -718,7 +720,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
       }, { status: 400, headers: { 'cache-control': 'no-store' } });
     }
     const refreshers = {
-      ai: runConfiguredAiCandidateValidationRuntime,
+      ai: (runtimeEnv, options) =>
+        runConfiguredAiCandidateValidationRuntime(runtimeEnv, { ...options, sourceSha: deployedSha }),
       ai_local: (runtimeEnv, options) =>
         runCompanionAiPrevalidationRuntime(runtimeEnv, { ...options, sourceSha: deployedSha }),
       source_control: (runtimeEnv, options) =>
@@ -839,6 +842,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         && (!requiresPrevalidatedResult || Number(row?.prevalidated || 0) > 0);
       const concreteFailureCode = row?.reason
         || row?.results?.find?.(result=>result?.status==='BLOCKED')?.code
+        || row?.results?.find?.(result=>result?.status==='BLOCKED')?.reason
         || row?.results?.find?.(result=>result?.status==='BLOCKED')?.validation_status
         || null;
       const verifiedRow = {
@@ -870,8 +874,12 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     // Coverage still rejects stale/incomplete registry evidence.
     const store = new D1AlternativeRegistryStore(env.DB);
     const registry = await store.load();
-    const coverage = sovereigntyCoverageFromRegistry(registry, { now });
-    const architecture = liveTechnicalSovereigntyReport(registry, { maxAutonomy: true, now });
+    // Keep the registry intact. Both consumers must agree on AI coverage,
+    // otherwise a stale SHA can make the downstream workflow skip its refresh.
+    const ai = exactShaReusableAlternative(registry, 'ai', deployedSha, { now });
+    const scoped = { ...registry, layers: { ...registry.layers, ai: ai ? [ai] : [] } };
+    const coverage = sovereigntyCoverageFromRegistry(scoped, { now });
+    const architecture = liveTechnicalSovereigntyReport(scoped, { maxAutonomy: true, now });
     const layers = {};
     for (const [id, row] of Object.entries(coverage.coverage || {})) {
       layers[id] = {

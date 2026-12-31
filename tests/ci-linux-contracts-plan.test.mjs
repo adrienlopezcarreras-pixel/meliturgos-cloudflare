@@ -2,7 +2,7 @@ import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2InventoryExactPaths,labWorkerInventoryExactPaths,labMissionDraftExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {isReleaseRehearsal,families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2InventoryExactPaths,labWorkerInventoryExactPaths,labMissionDraftExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,mainAdditionalQualificationPaths,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 import {authenticatedProofPaths,authenticatedProofOrchestration} from '../scripts/ci/main-authenticated-proof-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
@@ -889,5 +889,21 @@ test('offline MAX3 mission draft has its own Linux contract, also retained in mi
   const mixed=select([path,'src/core/config.js']);
   assert.ok(mixed.tests.includes(labMissionDraftExactPaths[1]));
   assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[0]));assert.ok(mixed.syntax.includes(labMissionDraftExactPaths[2]));
+ }
+});
+
+test('release rehearsals add the four specialized jobs without allowing promotion',()=>{
+ const workflow=readFileSync('.github/workflows/linux-contracts-ci.yml','utf8');
+ const full=readFileSync('.github/workflows/full-candidate-ci.yml','utf8');
+ assert.ok(full.includes("      - 'qualification/mel-lora-sov-stop-*'"));
+ assert.ok(full.slice(full.indexOf('  request-promotion:')).includes("if: github.ref == 'refs/heads/candidate/mel-clean-autonomy' &&"));
+ assert.ok(workflow.includes('const rehearsal=isReleaseRehearsal(process.env);'));
+ const env={CI_EVENT:'pull_request',CI_BASE_REF:'main',CI_HEAD_REPO:'owner/repo',GITHUB_REPOSITORY:'owner/repo',CI_HEAD_REF:'qualification/mel-lora-sov-stop-ec230611'};
+ assert.equal(isReleaseRehearsal(env),true);
+ for(const change of [{CI_EVENT:'workflow_dispatch'},{CI_BASE_REF:'other'},{CI_HEAD_REPO:'fork/repo'},{CI_HEAD_REPO:''},{CI_HEAD_REF:'main'},{CI_HEAD_REF:env.CI_HEAD_REF+'/other'}]){
+  assert.equal(isReleaseRehearsal({...env,...change}),false);
+ }
+ for(const output of ['bridge_windows','oauth','evidence_roadmap','evidence_r2']){
+  assert.ok(workflow.includes(output+": ${{ steps.plan.outputs."+output+" == 'true' || steps.plan.outputs.release_rehearsal == 'true' }}"));
  }
 });

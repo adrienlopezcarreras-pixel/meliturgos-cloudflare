@@ -1320,15 +1320,24 @@ test('release bootstrap sovereignty proof reads only sanitized 10-layer status a
   )`).run();
   await DB.prepare('INSERT INTO mel_alternative_registry(id,registry_json,updated_at) VALUES(?,?,?)')
     .bind('technical-sovereignty-alternatives',JSON.stringify({all}),now).run();
-  const response=await maybeHandleReleaseLaunchBootstrap(
+  const check=sha=>maybeHandleReleaseLaunchBootstrap(
     new Request('https://mel.test/api/internal/release-launch-bootstrap',{
       method:'POST',
       headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
       body:JSON.stringify({phase:'sovereignty-proof'}),
     }),
-    {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,DB,MEL_DEPLOYED_GIT_SHA:'b'.repeat(40)},
+    {MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,DB,MEL_DEPLOYED_GIT_SHA:sha},
     {setControl:async()=>{throw new Error('sovereignty proof must not touch autonomy control');}},
   );
+  const stale=await check('b'.repeat(40));
+  assert.equal(stale.status,409);
+  const old=await stale.json();
+  assert.equal(old.done_verified_eligible,false);
+  assert.equal(old.ai_low_refusal_ready,false);
+  assert.equal(old.layers.ai.ready,false);
+  assert.equal(old.covered_layers.includes('ai'),false);
+  assert.equal(old.autonomy_started,false);
+  const response=await check(proof.source_sha);
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.ok,true);

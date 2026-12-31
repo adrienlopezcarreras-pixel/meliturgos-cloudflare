@@ -6,6 +6,8 @@ on:
       - 'tools/via-one/via-review*.mjs'
       - 'tools/via-one/Test-ViaReviewPrerequisites.ps1'
       - 'tests/via-review.test.mjs'
+      - 'tools/via-one/via-decision-*.mjs'
+      - 'tests/via-decision-*.test.mjs'
 permissions:
   contents: read
 
@@ -28,7 +30,7 @@ jobs:
       - name: Review protocol and unchanged signing contracts
         run: |
           git rev-parse HEAD
-          node --test --test-reporter=tap tests/via-review.test.mjs tests/windows-signing-approval.test.mjs tests/windows-signing-signer-contract.test.mjs
+          node --test --test-reporter=tap tests/via-review.test.mjs tests/via-decision-register.test.mjs tests/via-decision-authority.test.mjs tests/via-decision-directory.test.mjs tests/windows-signing-approval.test.mjs tests/windows-signing-signer-contract.test.mjs
       - name: Observe Windows policy names and check public module bytes
         if: runner.os == 'Windows'
         shell: pwsh

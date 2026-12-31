@@ -20,6 +20,8 @@ on:
       # LoRA quota preflight requires independent full-suite proof before owner Council.
       # Does not qualify this branch for candidate promotion.
       - 'fix/lora-kaggle-zero-gpu-quota-guard-*'
+      # Exact-HEAD release rehearsals. The promotion job remains candidate-only.
+      - 'qualification/mel-lora-sov-stop-*'
   workflow_dispatch:
 
 permissions:
