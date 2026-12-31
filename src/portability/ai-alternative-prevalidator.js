@@ -4,15 +4,20 @@ import {
   parseHttpChatProviderDescriptors,
 } from '../augmentio/http-chat-adapter.js';
 import { createAlternativeRegistry } from './prevalidated-alternative-registry.js';
+import { finiteCost } from '../augmentio/zero-euro-governor.js';
 
 function clean(v,max=300){return String(v||'').trim().slice(0,max);}
 
 function zeroCostVerified(descriptor={}){
   const p=descriptor.costProvenance||{};
-  return Number(descriptor.estimatedCost)===0
+  return finiteCost(descriptor.estimatedCost)===0
     && p?.verified===true
-    && Number(p?.addedCost)===0
-    && p?.authorization?.approved===true;
+    && finiteCost(p?.addedCost)===0
+    && (p.added_cost===undefined || finiteCost(p.added_cost)===0)
+    && p?.authorization?.approved===true
+    && (p.authorization.adapter_id===undefined || p.authorization.adapter_id===descriptor.id)
+    && (p.authorization.provider===undefined || p.authorization.provider===descriptor.providerId)
+    && (p.authorization.model===undefined || p.authorization.model===descriptor.modelId);
 }
 
 export async function prevalidateConfiguredAiAlternatives({
@@ -21,14 +26,21 @@ export async function prevalidateConfiguredAiAlternatives({
   now=Date.now(),
   ttlMs=30*24*60*60*1000,
   fetchImpl=fetch,
+  candidateId=null,
+  sourceSha=env?.MEL_DEPLOYED_GIT_SHA,
 }={}){
-  const descriptors=parseHttpChatProviderDescriptors(env);
+  const descriptors=parseHttpChatProviderDescriptors(env)
+    .filter(row=>candidateId===null || row.id===candidateId);
   const currentRows=Array.isArray(registry?.all)?registry.all:[];
-  const byId=new Map(currentRows.map(row=>[row.id,row]));
+  const byId=new Map(currentRows.filter(row=>row.layer==='ai').map(row=>[row.id,row]));
   const results=[];
 
   for(const descriptor of descriptors){
     const id=descriptor.id;
+    if(!id || id.length>200 || descriptors.filter(row=>row.id===id).length!==1){
+      results.push({id,status:'INVALID_DESCRIPTOR',code:!id||id.length>200?'AI_CANDIDATE_ID_INVALID':'AI_CANDIDATE_ID_DUPLICATE'});
+      continue;
+    }
     if(!zeroCostVerified(descriptor)){
       results.push({id,status:'SKIPPED_COST_NOT_VERIFIED_ZERO'});
       continue;
@@ -98,7 +110,7 @@ export async function prevalidateConfiguredAiAlternatives({
         verified_at:new Date(now).toISOString(),
         expires_at:new Date(now+ttlMs).toISOString(),
         evidence_ref:`runtime://ai-prevalidation/${id}/${new Date(now).toISOString()}`,
-        source_sha:clean(env?.MEL_DEPLOYED_GIT_SHA,80)||null,
+        source_sha:clean(sourceSha,80)||null,
       },
     });
     results.push({
@@ -116,7 +128,7 @@ export async function prevalidateConfiguredAiAlternatives({
     });
   }
 
-  const next=createAlternativeRegistry([...byId.values()],{now});
+  const next=createAlternativeRegistry([...currentRows.filter(row=>row.layer!=='ai'),...byId.values()],{now});
   return {
     ok:true,
     checked_at:new Date(now).toISOString(),

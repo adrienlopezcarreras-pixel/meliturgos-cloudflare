@@ -4,6 +4,14 @@ import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 // Shared Linux validation: no deployment, no credentials. Keep original family contracts.
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
 import {selectAuthenticatedProofs} from './main-authenticated-proof-plan.mjs';
+
+// A release rehearsal opts into more read-only evidence, never into promotion.
+export function isReleaseRehearsal(env) {
+  return env.CI_EVENT === 'pull_request' && env.CI_BASE_REF === 'main'
+    && Boolean(env.CI_HEAD_REPO) && env.CI_HEAD_REPO === env.GITHUB_REPOSITORY
+    && /^qualification\/mel-lora-sov-stop-[a-f0-9]{8,40}$/.test(env.CI_HEAD_REF || '');
+}
+
 export const families = [
   {
     "name": "companion-auth-bootstrap-ci",

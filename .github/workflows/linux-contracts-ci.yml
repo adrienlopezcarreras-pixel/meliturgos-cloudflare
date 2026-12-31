@@ -641,11 +641,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     outputs:
-      bridge_windows: ${{ steps.plan.outputs.bridge_windows }}
-      oauth: ${{ steps.plan.outputs.oauth }}
-      evidence_roadmap: ${{ steps.plan.outputs.evidence_roadmap }}
+      bridge_windows: ${{ steps.plan.outputs.bridge_windows == 'true' || steps.plan.outputs.release_rehearsal == 'true' }}
+      oauth: ${{ steps.plan.outputs.oauth == 'true' || steps.plan.outputs.release_rehearsal == 'true' }}
+      evidence_roadmap: ${{ steps.plan.outputs.evidence_roadmap == 'true' || steps.plan.outputs.release_rehearsal == 'true' }}
       evidence_binder: ${{ steps.plan.outputs.evidence_binder }}
-      evidence_r2: ${{ steps.plan.outputs.evidence_r2 }}
+      evidence_r2: ${{ steps.plan.outputs.evidence_r2 == 'true' || steps.plan.outputs.release_rehearsal == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -664,13 +664,17 @@ jobs:
           CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_PR_NUMBER: ${{ github.event.pull_request.number }}
           CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CI_HEAD_REF: ${{ github.head_ref }}
         run: |
           node --test tests/ci-linux-contracts-plan.test.mjs tests/gen2-17-ci-concurrency.test.mjs
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync,writeFileSync} from 'node:fs';
-          import {selectPlan,selectCampaigns,selectEvidenceCampaigns,bridgeExactPaths} from './scripts/ci/linux-contracts-plan.mjs';
+          import {selectPlan,selectCampaigns,selectEvidenceCampaigns,bridgeExactPaths,isReleaseRehearsal} from './scripts/ci/linux-contracts-plan.mjs';
           const manual=process.env.CI_EVENT==='workflow_dispatch';
+          // Only add coverage. Keep the existing path-based plan for all jobs.
+          const rehearsal=isReleaseRehearsal(process.env);
+          appendFileSync(process.env.GITHUB_OUTPUT,'release_rehearsal='+rehearsal+'\n');
           let changed=[];
           if(manual){
             // A manual run on a PR branch still needs the exact source diff;

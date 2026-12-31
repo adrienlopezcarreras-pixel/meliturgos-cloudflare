@@ -50,6 +50,16 @@ test('rotation checks the old signed host and exact hash, then binds both to the
   assert.match(signer,/WINDOWS_SIGN_LOCAL_INSTALLED_PUBLISHER_MISMATCH/);
 });
 
+test('VIA host rejects missing review input or malformed digest before reading the stage', () => {
+  const start = signer.indexOf('if ($ViaHostOnly) {');
+  const stop = signer.indexOf("throw 'WINDOWS_SIGN_VIA_HOST_MODE_CONFLICT'", start);
+  const read = signer.indexOf('Get-ViaHostEvidence $false');
+  assert.ok(start >= 0 && start < stop && stop < read);
+  const guard = signer.slice(start, stop).replace(/^\s*#.*$/gm, '');
+  assert.match(guard, /-not\s+\$ViaIndependentApproval\s+-or\b/);
+  assert.ok(guard.includes("$ExpectedViaApprovalSha256 -cnotmatch '\\A[0-9a-f]{64}\\z'"));
+});
+
 test('VIA host uses the original gate and one target, with machine policy before and after the operation',()=>{
   const early=signer.indexOf('$viaHostInput = Get-ViaHostEvidence $false');
   const key=signer.indexOf('Cert:\\CurrentUser\\My');

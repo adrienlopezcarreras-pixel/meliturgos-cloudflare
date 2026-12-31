@@ -20,8 +20,8 @@ GREEN="4b1453616a25f5f223ebf2b48ee0b2b5cc43389e19b5accdaa8de21ba7700808"
 XPI="via.VIA-Firefox.xpi"
 # These are release-specific independently observed identities, NOT CLI inputs.
 PREVIOUS_SIGNED="919325050bba1480f9a14156831bc2a8c0129502eae86b177de0ee2ba6eb4aa6"
-APPROVED_SIGNED_SHA=None
-APPROVED_RECEIPT_SHA=None
+APPROVED_SIGNED_SHA="b24dcf1c2cdd7f20053d7b4f76d0e096fd94c29d0047ec516c8e2ee69e49f37e"
+APPROVED_RECEIPT_SHA="473ce806fd38f94b352050530a9f2df399ee18063bbafa07fd396f4ee7adb875"
 
 def valid_digest(s):return isinstance(s,str) and re.fullmatch(r"[0-9a-f]{64}",s) is not None
 def unique(pairs):

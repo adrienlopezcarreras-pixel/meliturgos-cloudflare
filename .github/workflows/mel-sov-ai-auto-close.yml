@@ -36,12 +36,17 @@ jobs:
           set -euo pipefail
 
           release_transition_active() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?per_page=20" > release-transition.json
-            node - <<'NODE'
-          const d=require('./release-transition.json');
-          const active=(d.workflow_runs||[]).some(r=>['queued','in_progress','waiting','pending'].includes(String(r?.status||'')));
-          process.exit(active?0:1);
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?per_page=20" > release-transition.json 2>/dev/null || { echo "RELEASE_STATE_UNAVAILABLE" >&2; exit 46; }
+            local state
+            state="$(node - <<'NODE'
+          let d;
+          try { d=JSON.parse(require('fs').readFileSync('./release-transition.json','utf8')); } catch {}
+          if (!Array.isArray(d?.workflow_runs)) process.exit(1);
+          const active=d.workflow_runs.some(r=>['queued','in_progress','waiting','pending'].includes(String(r?.status||'')));
+          process.stdout.write(active?'active':'idle');
           NODE
+            )" || { echo "RELEASE_STATE_INVALID" >&2; exit 46; }
+            [ "$state" = "active" ]
           }
 
           if release_transition_active; then
@@ -52,7 +57,7 @@ jobs:
           OIDC_RESPONSE="$(curl --silent --show-error --fail --retry 3 --retry-all-errors --retry-delay 2 --max-time 30 \
             --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=meliturgos-worker")"
-          OIDC_TOKEN="$(printf '%s' "${OIDC_RESPONSE}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(!j.value)process.exit(2);process.stdout.write(j.value)})')"
+          OIDC_TOKEN="$(printf '%s' "${OIDC_RESPONSE}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let j;try{j=JSON.parse(s)}catch{process.exit(2)}if(typeof j?.value!=="string"||!j.value||/[\r\n]/.test(j.value))process.exit(2);process.stdout.write(j.value)})')"
           echo "::add-mask::${OIDC_TOKEN}"
 
           call_proof() {
@@ -69,8 +74,58 @@ jobs:
           reason_from() {
             local file="$1"
             FILE="$file" node - <<'NODE'
-          const fs=require('fs');let d={};try{d=JSON.parse(fs.readFileSync(process.env.FILE,'utf8'))}catch{}
-          process.stdout.write(String(d?.refresh?.reason||d?.refresh?.status||d?.code||d?.status||'UNKNOWN').slice(0,180));
+          const fs=require('fs');
+          let d;
+          try { d=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
+          // Never emit arbitrary provider errors, identifiers, secrets or response bodies.
+          const allowed=new Set([
+            'BOOTSTRAP_AUTH_REQUIRED','BOOTSTRAP_SCOPE_DENIED','DB_NOT_CONFIGURED','D1_NOT_BOUND',
+            'NO_ALTERNATE_AI_CONFIG','INTERVAL_NOT_DUE','REFRESH_FAILED','ADAPTER_NOT_AVAILABLE',
+            'RESOLUTION_FAILED','DESCRIPTOR_INCOMPLETE','CONFIG_REQUIRED','CREDENTIAL_REQUIRED',
+            'ZERO_COST_PROOF_REQUIRED','ZERO_EURO_PROVENANCE_REQUIRED','ZERO_EURO_ADDED_COST_UNKNOWN',
+            'ZERO_EURO_ADDED_COST_NOT_ZERO','ZERO_EURO_AUTHORIZATION_REQUIRED','ZERO_EURO_COST_UNKNOWN',
+            'ZERO_EURO_BUDGET_EXCEEDED','VALIDATION_EXCEPTION','AI_LIVE_PROOF_FAILED',
+            'LOCAL_ONLY_CLOUD_INFERENCE_DENIED','OWNER_STOP','SAFETY_STOP',
+            'AI_CANDIDATE_ID_INVALID','AI_CANDIDATE_ID_DUPLICATE','AI_CANDIDATE_MISMATCH',
+            'SKIPPED_COST_NOT_VERIFIED_ZERO','INVALID_DESCRIPTOR','LIVE_SMOKE_FAILED',
+            'UNEXPECTED_RESPONSE','HTTP_CHAT_PROVIDER_ERROR','HTTP_CHAT_EMPTY_RESPONSE',
+            'HTTP_CHAT_SECRET_REQUIRED','GEMINI_API_KEY_REQUIRED','GEMINI_PROVIDER_ERROR',
+            'GEMINI_EMPTY_RESPONSE','AI_PROOF_SHA_MISMATCH','AI_SOVEREIGNTY_BLOCKED',
+            'AI_SOVEREIGNTY_NOOP','LIVE_PROOF_SKIPPED','LIVE_PREVALIDATION_REQUIRED',
+            'MEL_SOV_01_INCOMPLETE','MEL_SOV_01_REFRESH_STEP_FAILED',
+          ]);
+          const refresh=d?.refresh;
+          const blocked=Array.isArray(refresh?.results)
+            ? refresh.results.slice(0,20).filter(row=>row?.status==='BLOCKED') : [];
+          const details=blocked.map(row=>[row.code,row.reason,row.validation_status].find(x=>allowed.has(x)))
+            .filter(Boolean);
+          const fallback=[refresh?.reason,refresh?.verification_reason,d?.code,refresh?.status,d?.status]
+            .find(x=>allowed.has(x));
+          process.stdout.write(details.length ? [...new Set(details)].join(',') : fallback||'UNKNOWN');
+          NODE
+          }
+
+          # Run the same full check before an early exit and after a refresh.
+          complete_proof() {
+            FILE="$1" HTTP_CODE="$2" EXPECTED_SHA="${3:-}" node - <<'NODE'
+          const fs=require('fs');
+          let d;
+          try { d=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
+          const sha=typeof d?.deployed_sha==='string'?d.deployed_sha.toLowerCase():'';
+          const ok=process.env.HTTP_CODE==='200'
+            && d?.ok===true
+            && d?.status==='MEL_SOV_01_DONE_VERIFIED_ELIGIBLE'
+            && d?.phase==='sovereignty-proof'
+            && d?.done_verified_eligible===true
+            && d?.fully_covered===true && d?.architecture_fully_sovereign===true
+            && d?.ai_low_refusal_ready===true
+            && d?.ready_layer_count===10 && d?.layer_count===10
+            && /^[0-9a-f]{40}$/.test(sha)
+            && (!process.env.EXPECTED_SHA||sha===process.env.EXPECTED_SHA)
+            && d?.secret_values_exposed===false
+            && d?.autonomy_started===false
+            && d?.owner_launch_required===true;
+          process.exit(ok?0:1);
           NODE
           }
 
@@ -79,18 +134,26 @@ jobs:
           # sovereignty; it must lead to the scoped AI repair, not end the run.
           valid_incomplete_proof() {
             BEFORE_CODE="$BEFORE_CODE" node - <<'NODE'
-          const d=require('./sov-before.json');
+          let d;
+          try { d=JSON.parse(require('fs').readFileSync('./sov-before.json','utf8')); } catch {}
           process.exit(process.env.BEFORE_CODE==='409'
             && d?.ok===true
             && d?.status==='MEL_SOV_01_INCOMPLETE'
             && d?.phase==='sovereignty-proof'
             && d?.done_verified_eligible===false
-            && /^[a-f0-9]{40}$/i.test(String(d?.deployed_sha||''))
+            && typeof d?.deployed_sha==='string' && /^[a-f0-9]{40}$/i.test(d.deployed_sha)
+            && typeof d?.ai_low_refusal_ready==='boolean'
+            && d?.owner_launch_required===true
             && d?.secret_values_exposed===false
             && d?.autonomy_started===false ? 0 : 1);
           NODE
           }
-          if [ "$BEFORE_CODE" != "200" ] && ! valid_incomplete_proof; then
+          if [ "$BEFORE_CODE" = "200" ]; then
+            if ! complete_proof sov-before.json "$BEFORE_CODE"; then
+              echo "MEL_SOV_AI_INITIAL_PROOF_FAILED http=200 reason=INVALID_COMPLETION_PROOF"
+              exit 46
+            fi
+          elif ! valid_incomplete_proof; then
             BEFORE_REASON="$(reason_from sov-before.json)"
             if release_transition_active; then
               echo "MEL_SOV_AI_SUPERSEDED_BY_ACTIVE_RELEASE"
@@ -101,12 +164,12 @@ jobs:
               exit 0
             fi
             echo "MEL_SOV_AI_INITIAL_PROOF_FAILED http=$BEFORE_CODE reason=$BEFORE_REASON"
-            test ! -s sov-before.json || cat sov-before.json
             exit 46
           fi
 
           TARGET_SHA="$(node - <<'NODE'
-          const d=require('./sov-before.json');
+          let d;
+          try { d=JSON.parse(require('fs').readFileSync('./sov-before.json','utf8')); } catch {}
           const sha=String(d?.deployed_sha||'').toLowerCase();
           if(!/^[0-9a-f]{40}$/.test(sha)) throw new Error('SOV_DEPLOYED_SHA_INVALID');
           process.stdout.write(sha);
@@ -124,7 +187,6 @@ jobs:
           const exact=String(d?.deployed_sha||'').toLowerCase()===expected;
           console.log('SOV_DONE='+(d?.done_verified_eligible===true&&exact?'1':'0'));
           console.log('AI_LOW_REFUSAL_READY='+(d?.ai_low_refusal_ready===true?'1':'0'));
-          console.log('SOV_STATUS='+String(d?.status||d?.code||'UNKNOWN').replace(/[^A-Za-z0-9_.:-]/g,'_').slice(0,180));
           NODE
           }
 
@@ -155,11 +217,14 @@ jobs:
 
             if [ "$CONFIGURED_AI_CODE" = "200" ]; then
               TARGET_SHA="$TARGET_SHA" node - <<'NODE'
-          const d=require('./sov-ai-configured.json');
+          let d;
+          try { d=JSON.parse(require('fs').readFileSync('./sov-ai-configured.json','utf8')); } catch {}
           const expected=String(process.env.TARGET_SHA||'').toLowerCase();
-          if(d?.ok!==true||d?.status!=='MEL_SOV_01_REFRESH_STEP_VERIFIED') throw new Error('AI_CONFIGURED_REFRESH_NOT_VERIFIED');
-          if(String(d?.deployed_sha||'').toLowerCase()!==expected) throw new Error('AI_CONFIGURED_REFRESH_SHA_CHANGED');
-          if(d?.secret_values_exposed!==false||d?.autonomy_started!==false) throw new Error('AI_CONFIGURED_REFRESH_SAFETY_FAILED');
+          if(d?.ok!==true||d?.status!=='MEL_SOV_01_REFRESH_STEP_VERIFIED'||d?.phase!=='sovereignty-proof'||
+             d?.refresh_target!=='ai'||d?.refresh?.ok!==true||d.refresh.verified!==true||d.refresh.skipped!==false||
+             !Number.isInteger(d.refresh.prevalidated)||d.refresh.prevalidated<1) throw new Error('AI_CONFIGURED_REFRESH_NOT_VERIFIED');
+          if(typeof d?.deployed_sha!=='string'||d.deployed_sha.toLowerCase()!==expected) throw new Error('AI_CONFIGURED_REFRESH_SHA_CHANGED');
+          if(d?.secret_values_exposed!==false||d?.autonomy_started!==false||d?.owner_launch_required!==true) throw new Error('AI_CONFIGURED_REFRESH_SAFETY_FAILED');
           NODE
               AI_REFRESH_OK=1
               echo "MEL_SOV_AI_ALWAYS_ON_PREVALIDATED"
@@ -181,34 +246,11 @@ jobs:
             exit 0
           fi
 
-          TARGET_SHA="$TARGET_SHA" FINAL_CODE="$FINAL_CODE" node - <<'NODE'
-          const d=require('./sov-final.json');
-          const expected=String(process.env.TARGET_SHA||'').toLowerCase();
-          const ok=Number(process.env.FINAL_CODE)===200
-            && d?.ok===true
-            && d?.status==='MEL_SOV_01_DONE_VERIFIED_ELIGIBLE'
-            && d?.done_verified_eligible===true
-            && d?.ai_low_refusal_ready===true
-            && Number(d?.ready_layer_count||0)===10
-            && Number(d?.layer_count||0)===10
-            && String(d?.deployed_sha||'').toLowerCase()===expected
-            && d?.secret_values_exposed===false
-            && d?.autonomy_started===false;
-          if(!ok){
-            console.error('MEL_SOV_AI_FINAL_GATE_NOT_CLOSED',JSON.stringify({
-              http:Number(process.env.FINAL_CODE),
-              status:d?.status||d?.code||null,
-              done_verified_eligible:d?.done_verified_eligible===true,
-              ai_low_refusal_ready:d?.ai_low_refusal_ready===true,
-              ready_layer_count:Number(d?.ready_layer_count||0),
-              layer_count:Number(d?.layer_count||0),
-              deployed_sha:String(d?.deployed_sha||'').toLowerCase(),
-              expected_sha:expected,
-            }));
-            process.exit(45);
-          }
-          console.log('MEL_SOV_AI_CLOSED_10_OF_10');
-          NODE
+          if ! complete_proof sov-final.json "$FINAL_CODE" "$TARGET_SHA"; then
+            echo "MEL_SOV_AI_FINAL_GATE_NOT_CLOSED http=$FINAL_CODE reason=$FINAL_REASON"
+            exit 45
+          fi
+          echo "MEL_SOV_AI_CLOSED_10_OF_10"
       - name: Summary
         if: always()
         shell: bash
@@ -218,5 +260,4 @@ jobs:
           echo '- Non-AI layers are not revalidated here' >> "$GITHUB_STEP_SUMMARY"
           echo '- Owner-PC / Ollama is optional and is never auto-started by this gate' >> "$GITHUB_STEP_SUMMARY"
           echo '- Global AI coverage requires an always-on prevalidated alternative' >> "$GITHUB_STEP_SUMMARY"
-          echo '- The workflow fails if SOV 10/10 is not actually closed' >> "$GITHUB_STEP_SUMMARY"
-          echo '- Green means MEL_SOV_AI_CLOSED_10_OF_10 or already closed without owner-device dependency' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Only CLOSED_10_OF_10 or ALREADY_CLOSED confirms this proof. A deferred run proves nothing.' >> "$GITHUB_STEP_SUMMARY"

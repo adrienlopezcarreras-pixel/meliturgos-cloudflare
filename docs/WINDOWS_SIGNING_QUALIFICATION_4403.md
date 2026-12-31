@@ -309,6 +309,11 @@ L’hôte `b9d1ca23…` traité antérieurement et ses autorisations sont hors p
 La version de revue ne lance ni VIA ni un moteur autonome. Elle conserve STOP
 et ne sait pas attester à distance son état sur le poste.
 
+Le [registre de l’autorité de décision](VIA_AUTHORITY_6013.md) permet à un
+opérateur distinct de consigner le mandat, la décision et la révocation.
+Il conserve les contrôles du mode hôte seul. La console locale ne peut pas
+s’attribuer une identité de réviseur.
+
 ### Service local de revue documentaire
 
 Depuis une copie contrôlée du dépôt avec Node 22, fournir le dossier privé
