@@ -76,3 +76,11 @@ test('plan only admits reviewed tests, and edits require closed dependencies',()
   for (const change of [{status:'BLOCKED_HUMAN'},{proof_recipe_only:true},{test_paths:['tests/../bad.test.mjs']}])
     assert.deepEqual(cloudPlan([{...row,...change}]),[]);
 });
+test('the cloud endpoint refuses missing identity before accessing storage',async()=>{
+  const {cloudRequest}=await import('../src/max3/cloud-api.js');
+  const url='https://example.org/api/dev-bridge/max3-cloud';
+  assert.equal((await cloudRequest(new Request(url),env)).status,405);
+  const post=headers=>cloudRequest(new Request(url,{method:'POST',headers,body:'{}'}),env);
+  assert.equal((await post({})).status,403);
+  assert.equal((await post({'x-mel-github-oidc':'invalid'})).status,403);
+});

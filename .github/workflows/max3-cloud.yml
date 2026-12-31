@@ -29,6 +29,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --test tests/max3*.test.mjs
       - name: Roadmap baseline
+        env:
+          MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: '1'
         run: |
           node --input-type=module <<'JS'
           import {cloudPlan} from './src/max3/cloud-plan.js';

@@ -1,5 +1,4 @@
 import { authorizeGitHubActionsOidcRequest } from '../security/github-actions-oidc.js';
-import { getAutonomyControl, autonomyControlCasValues } from '../evolution/autonomy-control.js';
 import { cloudReady, cloudStep } from './cloud.js';
 import { cloudPlan } from './cloud-plan.js';
 
@@ -15,6 +14,7 @@ export async function cloudRequest(request, env) {
       actor.run_id <= 0 || actor.repository !== env.MEL_GITHUB_REPOSITORY)
     return reply({status:'DENIED'},403);
   const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : env.MEL_DEPLOYED_GIT_SHA;
+  const { getAutonomyControl, autonomyControlCasValues } = await import('../evolution/autonomy-control.js');
   const control = await getAutonomyControl(env.DB);
   if (!cloudReady(env,control,sha) || actor.sha !== sha) return reply({status:'STOPPED'});
   const body = await request.json().catch(()=>null);

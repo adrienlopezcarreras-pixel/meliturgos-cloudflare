@@ -59,7 +59,8 @@ if (action === 'claim') {
     }
   }
   await check();
-  execFileSync(process.execPath,['--test',...task.tests],{stdio:'inherit',timeout:600000});
+  execFileSync(process.execPath,['--test',...task.tests],{stdio:'inherit',timeout:600000,
+    env:{...env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
   await check();
   if (patch) writeFileSync('max3.patch',patch);
   const outcome = patch ? 'PROPOSAL_TESTED' : 'TESTED';

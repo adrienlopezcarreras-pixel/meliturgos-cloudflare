@@ -27,7 +27,14 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
   const args = [key, seen, status, raw];
   const base = prefix + sha + ':';
   if (body?.action === 'claim') {
-    for (const id of ids) {
+    // One read when the queue is empty, independent of roadmap length.
+    const next = await db.prepare(`SELECT t.value AS id FROM json_each(?) t
+      LEFT JOIN dev_bridge_state s ON s.bridge_id=? || t.value
+      WHERE s.bridge_id IS NULL OR (s.status='CLOUD_RUNNING' AND s.last_seen<=?
+        AND json_extract(s.metadata_json,'$.attempt')<3)
+      ORDER BY t.key LIMIT 1`).bind(JSON.stringify(ids),base,now-ttl).first();
+    if (next && ids.includes(next.id)) {
+      const id = next.id;
       const row = await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,last_seen,metadata_json)
         SELECT ?,'CLOUD_RUNNING',?,json_object('run',?,'attempt',1,'version',?)
         WHERE ${fence} AND NOT EXISTS (SELECT 1 FROM dev_bridge_state
