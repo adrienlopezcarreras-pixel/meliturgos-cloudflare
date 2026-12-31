@@ -106,7 +106,8 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $report.engine = Read-ViaFileStatus $EnginePath '.ps1' '28f3b170acee74c6ba0165a948c98662da98741d73da8ae3b419dcb0c88f413f'
     }
     if ($PSBoundParameters.ContainsKey('ApprovalModulePath')) {
-        $report.approval_module = Read-ViaFileStatus $ApprovalModulePath '.mjs' '8263554c8198b705241bb32c61422c49b68b33865b86aeaaf44fbdfe5bfcf089'
+        # Observation only: public module at 4c3f976da, not an authorization to sign.
+        $report.approval_module = Read-ViaFileStatus $ApprovalModulePath '.mjs' '4018a8069bd6bcf9d41acc38f8ce7ef828b9c181563d26ce3527bc0472c6bb36'
     }
 }
 Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $report -Depth 3 -Compress
