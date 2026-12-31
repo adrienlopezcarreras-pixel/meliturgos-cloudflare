@@ -359,8 +359,9 @@ test('direct legacy Teacher entry cannot start an autonomous cloud council in MA
 test('canonical production configuration keeps MAX2 retired and preserves legacy receipts without authorizing execution',async()=>{
  const {readFile}=await import('node:fs/promises');
  const config=JSON.parse(await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8'));
- const vars=config.vars;
- assert.equal(vars.MEL_AUTONOMY_ENGINE,'MAX2_ONLY');
+ assert.equal(config.vars.MEL_AUTONOMY_ENGINE,'MAX3_ONLY');
+ assert.equal(config.vars.MAX3_ASSIGNMENT_ENABLED,'false');
+ for(const vars of [config.vars, {...config.vars,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'}]){
  assert.equal(vars.MEL_MAX2_RETIRED,'true');
  assert.equal(vars.MEL_MAX2_RUNTIME_ENABLED,'true');
  assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED,'true');
@@ -401,6 +402,7 @@ test('canonical production configuration keeps MAX2 retired and preserves legacy
  assert.equal(result.cloudFallbackAllowed,false);
  assert.deepEqual(job,before);
  assert.equal(calls,0);
+ }
 });
 
 test('an unchanged local grant refreshes after its clock expires and a stopped grant does not', async () => {

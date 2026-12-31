@@ -21,7 +21,9 @@ export function isMax2LocalOnly(env, dag = null) {
   // The canonical production engine selector is also a local-only veto,
   // even without a request-scoped green PC marker. Direct MAX2 callers
   // must not enter the metered lane when the PC is offline or unselected.
-  if (env?.MEL_AUTONOMY_ENGINE === 'MAX2_ONLY' || requestLocalMarker(env) ||
+  // Legacy admission must also stop before inspecting AI bindings under MAX3.
+  if (env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY' ||
+      env?.MEL_AUTONOMY_ENGINE === 'MAX2_ONLY' || requestLocalMarker(env) ||
       dag?.max2_execution_policy === 'LOCAL_ONLY') return true;
   // Unreadable DAG state is not evidence that metered execution is safe.
   // Treat it as a local-only veto, not as permission to execute locally.
