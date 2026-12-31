@@ -8,6 +8,7 @@ import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../
 import { prepareRoadmapTask } from './roadmap-task.js';
 import { Max3MissionJournal, prepareMax3Mission } from './mission-journal.js';
 
+import { cloudEnabled, cloudReady } from './cloud.js';
 const MAX3_MAX_ATTEMPTS = 4;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const activeControl = control => control && !control.paused && !control.owner_stopped &&
@@ -329,6 +330,12 @@ export async function runMax3RuntimeTick(env, options = {}) {
 }
 
 async function runMax3RuntimeTickInternal(env, { repository, onlyJobId = null, fetchImpl = fetch, driver = null, consult = null } = {}) {
+  if (cloudEnabled(env)) {
+    const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : env.MEL_DEPLOYED_GIT_SHA;
+    const ready = env.DB && cloudReady(env,await getAutonomyControl(env.DB),sha) &&
+      (await readMaintenanceFence(env.DB)).paused === false;
+    return { status:ready?'MAX3_CLOUD_WAITING_FOR_RUNNER':'PAUSED', advanced:false, paused:!ready };
+  }
   if (!enabled(env)) return { status: 'MAX3_ASSIGNMENT_DISABLED', advanced: false };
   if (!env.DB || !repository) return { status: 'MAX3_STORAGE_UNAVAILABLE', advanced: false };
   const control = await getAutonomyControl(env.DB);

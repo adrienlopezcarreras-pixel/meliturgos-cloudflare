@@ -32,7 +32,7 @@ function jsonError(code, status) {
 export function isOidcBridgeCall(request) {
   let path = '';
   try { path = new URL(request.url).pathname; } catch { return false; }
-  return (path === '/api/dev-bridge/claim' || path === '/api/dev-bridge/result' || path === '/api/dev-bridge/precommit')
+  return (path === '/api/dev-bridge/max3-cloud' || path === '/api/dev-bridge/claim' || path === '/api/dev-bridge/result' || path === '/api/dev-bridge/precommit')
     && !request.headers.get('authorization')
     && String(request.headers.get('x-mel-github-oidc') || '').trim() !== '';
 }

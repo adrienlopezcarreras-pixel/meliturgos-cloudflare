@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { cloudReady, cloudStep } from '../src/max3/cloud.js';
+import { cloudPlan } from '../src/max3/cloud-plan.js';
+import { isOidcBridgeCall } from '../src/core/dev-bridge-auth.js';
+
+const sha='a'.repeat(40);
+const env={MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_ASSIGNMENT_ENABLED:'false',MAX3_CLOUD_ENABLED:'true'};
+const owner={source:'owner-ui-launch-gate',reason:'owner-max-autonomy',max_autonomy:true,paused:false,
+  owner_control_version:4,launch_approved_sha:sha,launch_gate_digest:'b'.repeat(64),status:'MAX_AUTONOMY'};
+const actor={run_id:3,sha};
+const snapshot=['mel-autonomy-control',20,owner.status,owner.source,JSON.stringify(owner)];
+const ids=['MEL-LIFE-01','MEL-AUDIT-02'];
+const claim={action:'claim',version:4};
+const finish={action:'finish',id:ids[0],version:4,outcome:'TESTED'};
+function fixture(t) {
+  const sql=new DatabaseSync(':memory:');
+  t.after(()=>sql.close());
+  sql.exec('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,last_seen INTEGER,status TEXT,metadata_json TEXT);CREATE TABLE dev_jobs(status TEXT)');
+  sql.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').run(snapshot[0],20,owner.status,snapshot[4]);
+  const db={prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args)})})};
+  return {sql,step:(body=claim,run_id=3,now=100)=>cloudStep(db,{...actor,run_id},body,snapshot,ids,now)};
+}
+test('cloud requires owner approval for this exact revision, with no device execution',()=>{
+  assert.ok(cloudReady(env,owner,sha));
+  for (const change of [{paused:true},{repair:{}},{repair_invalid:true},{owner_stopped:true},{max_autonomy:false},
+    {source:'owner-ui'},{launch_gate_digest:null},{owner_control_version:0},{launch_approved_sha:'c'.repeat(40)}])
+    assert.equal(cloudReady(env,{...owner,...change},sha),false);
+  for(const change of [{MAX3_ASSIGNMENT_ENABLED:'true'},{MAX3_CLOUD_ENABLED:'false'},{MEL_AUTONOMY_ENGINE:'MAX2_ONLY'}])
+    assert.equal(cloudReady({...env,...change},owner,sha),false);
+});
+test('dedicated bridge accepts only the OIDC request shape for verification',()=>{
+  const call=headers=>isOidcBridgeCall(new Request('https://example.org/api/dev-bridge/max3-cloud',{headers}));
+  assert.equal(call({}),false);
+  assert.equal(call({'x-mel-github-oidc':'x',authorization:'Bearer x'}),false);
+  assert.equal(call({'x-mel-github-oidc':'x'}),true);
+});
+test('single flight, one claim per run, no forged or duplicate completion',async t=>{
+  const {step}=fixture(t);
+  assert.equal((await step()).id,ids[0]);
+  assert.equal((await step(claim,4)).status,'IDLE');
+  assert.equal((await step(finish,4)).status,'DENIED');
+  for(const change of [{version:9},{outcome:'DONE_VERIFIED'},{id:'other'}])
+    assert.equal((await step({...finish,...change})).status,'DENIED');
+  assert.equal((await step(finish)).status,'RECORDED');
+  assert.equal((await step(finish)).status,'DENIED');
+  assert.equal((await step()).status,'IDLE');
+  assert.equal((await step(claim,4)).id,ids[1]);
+});
+for(const [reason,query] of [
+  ['STOP',"UPDATE dev_bridge_state SET metadata_json='{}' WHERE bridge_id='mel-autonomy-control'"],
+  ['maintenance',"INSERT INTO dev_bridge_state VALUES('mel-global-maintenance-fence',1,'PAUSED','{}')"],
+  ['device',"INSERT INTO dev_jobs VALUES('MAX3_ASSIGNED')"]])
+  test(reason+' blocks both admission and completion',async t=>{
+    const a=fixture(t),b=fixture(t);
+    await a.step();
+    a.sql.exec(query);b.sql.exec(query);
+    assert.equal((await a.step(finish)).status,'DENIED');
+    assert.equal((await b.step()).status,'IDLE');
+  });
+test('expired claims are bounded and old receipts are rejected',async t=>{
+  const {step}=fixture(t);
+  for(let n=0;n<3;n++) assert.equal((await step(claim,3+n,100+n*2000000)).id,ids[0]);
+  assert.equal((await step(finish,3,4000200)).status,'DENIED');
+  assert.equal((await step(claim,6,6000100)).id,ids[1]);
+});
+test('plan only admits reviewed tests, and edits require closed dependencies',()=>{
+  const plan=cloudPlan();
+  assert.ok(plan.length>0);
+  assert.equal(new Set(plan.map(t=>t.id)).size,plan.length);
+  const row={mode:'IMPLEMENT',id:ids[0],status:'IN_PROGRESS',contract_revision:'1',
+    code_paths:['src/continuity/life-contingency.js'],test_paths:['tests/life-contingency.test.mjs'],depends_on:['P']};
+  assert.equal(cloudPlan([row])[0].edit,null);
+  assert.ok(cloudPlan([row,{id:'P',status:'DONE_VERIFIED'}])[0].edit);
+  for (const change of [{status:'BLOCKED_HUMAN'},{proof_recipe_only:true},{test_paths:['tests/../bad.test.mjs']}])
+    assert.deepEqual(cloudPlan([{...row,...change}]),[]);
+});
+test('the cloud endpoint refuses missing identity before accessing storage',async()=>{
+  const {cloudRequest}=await import('../src/max3/cloud-api.js');
+  const url='https://example.org/api/dev-bridge/max3-cloud';
+  assert.equal((await cloudRequest(new Request(url),env)).status,405);
+  const post=headers=>cloudRequest(new Request(url,{method:'POST',headers,body:'{}'}),env);
+  assert.equal((await post({})).status,403);
+  assert.equal((await post({'x-mel-github-oidc':'invalid'})).status,403);
+});
