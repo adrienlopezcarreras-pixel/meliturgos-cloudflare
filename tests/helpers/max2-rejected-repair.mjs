@@ -9,6 +9,17 @@ export async function verifyRejectedRepairQuarantine(f,job){
  assert.equal(job.optional_context.roadmap_id,null);
  assert.equal(evaluateFailureHygiene([job]).code,'UNSCOPED_FAILED_WORK_REQUIRES_REVIEW');
  const read=async()=>getAutonomyLaunchReadiness(env,{repository:f.canonical});
+ const retired={...env,MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MEL_MAX2_RETIRED:'true'};
+ const {localTeacherEnabled}=await import('../../src/evolution/max2-local-teacher-review.js');
+ assert.equal(localTeacherEnabled(retired),false);
+ const readRetired=async(overrides={})=>getAutonomyLaunchReadiness({...retired,...overrides},{repository:f.canonical});
+ const historical=await readRetired();
+ assert.equal(historical.failure_hygiene.quarantined_repair_count,1);
+ assert.equal(historical.failure_hygiene.unbounded_failed_count,0);
+ assert.equal(historical.launch_ready,false);
+ for(const overrides of [{MEL_MAX2_RETIRED:'false'},{MEL_MAX2_LOCAL_TEACHER_ENABLED:'false'},{MEL_AUTONOMY_ENGINE:'UNKNOWN'}]){
+  assert.equal((await readRetired(overrides)).failure_hygiene.code,'UNSCOPED_FAILED_WORK_REQUIRES_REVIEW');
+ }
  const view=await read();
  const hygiene=view.failure_hygiene;
  assert.equal(hygiene.ok,true,JSON.stringify(hygiene));
@@ -21,6 +32,9 @@ export async function verifyRejectedRepairQuarantine(f,job){
  assert.deepEqual(await f.canonical.get(job.id),job);
 
  const rejected=async()=>{
+  const invalid=await readRetired();
+  assert.equal(invalid.failure_hygiene.code,'UNSCOPED_FAILED_WORK_REQUIRES_REVIEW');
+  assert.equal(invalid.launch_ready,false);
   const stopped=await read();
   assert.equal(stopped.failure_hygiene.code,'UNSCOPED_FAILED_WORK_REQUIRES_REVIEW');
   assert.equal(stopped.launch_ready,false);
