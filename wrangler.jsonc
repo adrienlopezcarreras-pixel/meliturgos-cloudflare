@@ -64,6 +64,7 @@
   ],
   "vars": {
     "MEL_AUTONOMY_ENGINE": "MAX3_ONLY",
+    "MAX3_CLOUD_ENABLED": "true",
     "MAX3_ASSIGNMENT_ENABLED": "false",
     "MAX3_CODER_ENABLED": "false",
     "MAX3_ORCHESTRATOR_ENABLED": "false",

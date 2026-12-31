@@ -1,0 +1,100 @@
+name: MAX3 Cloud
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/max3-cloud.yml'
+      - 'src/max3/**'
+      - 'scripts/max3-cloud.mjs'
+      - 'tests/max3-cloud.test.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: max3-cloud-${{ github.event.pull_request.number || 'production' }}
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test tests/max3*.test.mjs
+      - name: Roadmap baseline
+        run: |
+          node --input-type=module <<'JS'
+          import {cloudPlan} from './src/max3/cloud-plan.js';
+          import {execFileSync} from 'node:child_process';
+          const tests = [...new Set(cloudPlan().flatMap(t=>t.tests))];
+          if (!tests.length) throw Error('No tests');
+          execFileSync(process.execPath,['--test',...tests],{stdio:'inherit'});
+          JS
+  claim:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      task: ${{ steps.claim.outputs.task }}
+      version: ${{ steps.claim.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: claim
+        run: node scripts/max3-cloud.mjs claim
+  test:
+    needs: claim
+    if: needs.claim.outputs.task != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    outputs:
+      outcome: ${{ steps.test.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: test
+        env:
+          TASK: ${{ needs.claim.outputs.task }}
+          VERSION: ${{ needs.claim.outputs.version }}
+        run: node scripts/max3-cloud.mjs run
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: max3-${{ needs.claim.outputs.task }}
+          path: |
+            max3-report.json
+            max3.patch
+          if-no-files-found: error
+  finish:
+    needs: [claim, test]
+    if: always() && needs.claim.outputs.task != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          TASK: ${{ needs.claim.outputs.task }}
+          VERSION: ${{ needs.claim.outputs.version }}
+          OUTCOME: ${{ needs.test.outputs.outcome }}
+          RESULT: ${{ needs.test.result }}
+        run: node scripts/max3-cloud.mjs finish

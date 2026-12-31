@@ -135,6 +135,10 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
   // Only the cloud bridge workflow's claim/result calls may use OIDC.
   let bridgeIdentity=null;
   const oidcBridge = bridge && isOidcBridgeCall(request);
+  if (path === '/api/dev-bridge/max3-cloud') {
+    if (!oidcBridge) return Response.json({code:'GITHUB_OIDC_TOKEN_REQUIRED'},{status:401});
+    return import('../max3/cloud-api.js').then(m=>m.cloudRequest(request,env));
+  }
   if (bridge && !oidcBridge) {
     const denied = authorizeDevBridge(request, env || {});
     if (denied) return denied;

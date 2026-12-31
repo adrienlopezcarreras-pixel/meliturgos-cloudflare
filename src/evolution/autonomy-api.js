@@ -103,9 +103,10 @@ function safeRoadmapItem(item) {
 }
 
 // Configuration observation only; neither a readiness receipt nor an owner grant.
+import { cloudEnabled, cloudReady } from '../max3/cloud.js';
 const max3Runtime = env => env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY';
 const runtimeDisabledReason = env => max3Runtime(env)
-  ? (env?.MAX3_ASSIGNMENT_ENABLED === 'true' ? null : 'MAX3_ASSIGNMENT_DISABLED')
+  ? (cloudEnabled(env) || env?.MAX3_ASSIGNMENT_ENABLED === 'true' ? null : 'MAX3_ASSIGNMENT_DISABLED')
   : max2OnlyDisabledReason(env);
 
 function readRuntimeConfiguration(env, control) {
@@ -119,7 +120,7 @@ function readRuntimeConfiguration(env, control) {
   const retired = max2ProductionRetired(env);
   return {
     engine: retired ? MAX2_RETIRED : max3Runtime(env) ? 'MAX3_ONLY' : max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
-    runtime_enabled: !retired && (max3Runtime(env) ? env?.MAX3_ASSIGNMENT_ENABLED === 'true' : env?.MEL_MAX2_RUNTIME_ENABLED === 'true'),
+    runtime_enabled: !retired && (max3Runtime(env) ? runtimeDisabledReason(env) === null : env?.MEL_MAX2_RUNTIME_ENABLED === 'true'),
     local_runtime_enabled: !retired && !max3Runtime(env) && env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
     disabled_reason: retired ? MAX2_RETIRED : runtimeDisabledReason(env),
     deployed_sha: deployed,
@@ -248,6 +249,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const control = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
     return Response.json({
       ok: true,
+      ...(cloudEnabled(env) && url.searchParams.get('max3_cloud') === '1' ? {
+        cloud_ready: cloudReady(env,control,readRuntimeConfiguration(env,control).deployed_sha)
+          && (await readMaintenanceFence(env.DB)).paused === false,
+      } : {}),
       paused: control.paused === true,
       max_autonomy: control.max_autonomy === true,
       owner_override: control.owner_override === true,

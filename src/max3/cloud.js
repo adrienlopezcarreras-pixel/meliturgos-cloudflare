@@ -1,0 +1,52 @@
+// The cloud runner has no device grant or repository write authority.
+export const cloudEnabled = env => env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY' &&
+  env.MAX3_CLOUD_ENABLED === 'true' && env.MAX3_ASSIGNMENT_ENABLED === 'false';
+
+export function cloudReady(env, control, sha) {
+  return cloudEnabled(env) && /^[a-f0-9]{40}$/.test(sha) &&
+    control?.paused === false && control.max_autonomy === true &&
+    control.status === 'MAX_AUTONOMY' && !control.owner_stopped &&
+    control.source === 'owner-ui-launch-gate' && control.reason === 'owner-max-autonomy' &&
+    !control.repair && !control.repair_invalid && !control.max2_cutover &&
+    Number.isSafeInteger(control.owner_control_version) && control.owner_control_version > 0 &&
+    control.launch_approved_sha === sha && /^[a-f0-9]{64}$/.test(control.launch_gate_digest);
+}
+
+const prefix = 'max3-cloud:';
+const ttl = 30 * 60 * 1000;
+const outcomes = ['TESTED', 'PROPOSAL_TESTED', 'FAILED'];
+// Single atomic admission, including exact owner snapshot and maintenance fence.
+// Expired claims can be retried twice. Old runners cannot finish a newer claim.
+export async function cloudStep(db, identity, body, snapshot, ids, now = Date.now()) {
+  const {sha, run_id:run} = identity;
+  const [key, seen, status,, raw] = snapshot;
+  const fence = `EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=?
+    AND status=? AND metadata_json=?) AND NOT EXISTS (SELECT 1 FROM dev_bridge_state
+    WHERE bridge_id='mel-global-maintenance-fence' AND upper(status)='PAUSED')
+    AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE status='MAX3_ASSIGNED')`;
+  const args = [key, seen, status, raw];
+  const base = prefix + sha + ':';
+  if (body?.action === 'claim') {
+    for (const id of ids) {
+      const row = await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,last_seen,metadata_json)
+        SELECT ?,'CLOUD_RUNNING',?,json_object('run',?,'attempt',1,'version',?)
+        WHERE ${fence} AND NOT EXISTS (SELECT 1 FROM dev_bridge_state
+          WHERE bridge_id GLOB 'max3-cloud:*' AND ((status='CLOUD_RUNNING' AND last_seen>?)
+          OR json_extract(metadata_json,'$.run')=?))
+        ON CONFLICT(bridge_id) DO UPDATE SET last_seen=excluded.last_seen,
+          metadata_json=json_set(excluded.metadata_json,'$.attempt',json_extract(dev_bridge_state.metadata_json,'$.attempt')+1)
+        WHERE dev_bridge_state.status='CLOUD_RUNNING' AND dev_bridge_state.last_seen<=?
+          AND json_extract(dev_bridge_state.metadata_json,'$.attempt')<3
+        RETURNING bridge_id`).bind(base+id,now,run,body.version,...args,now-ttl,run,now-ttl).first();
+      if (row) return {status:'CLAIMED',id,version:body.version};
+    }
+    return {status:'IDLE'};
+  }
+  if (body?.action !== 'finish' || !ids.includes(body.id) || !outcomes.includes(body.outcome))
+    return {status:'DENIED'};
+  const row = await db.prepare(`UPDATE dev_bridge_state SET status=?,last_seen=? WHERE bridge_id=?
+    AND status='CLOUD_RUNNING' AND last_seen>? AND json_extract(metadata_json,'$.run')=?
+    AND json_extract(metadata_json,'$.version')=? AND ${fence} RETURNING bridge_id`)
+    .bind('CLOUD_'+body.outcome,now,base+body.id,now-ttl,run,body.version,...args).first();
+  return {status:row ? 'RECORDED' : 'DENIED'};
+}
