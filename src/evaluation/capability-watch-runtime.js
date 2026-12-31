@@ -1,3 +1,6 @@
+import { requiresLocalInference } from '../augmentio/inference-policy.js';
+import { backgroundNeuronBudgetExhausted } from '../augmentio/neuron-budget.js';
+import { localPcModelReady } from '../models/local-pc-model.js';
 import { migrate } from '../persistence/migrations.js';
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
 import { runPersistedCapabilityWatch, normalizeCapabilityWatchState } from './capability-watch.js';
@@ -228,6 +231,24 @@ export async function reconcileDiscoveryJobs(env, ledger, {
   return { ...reconciled, resumed };
 }
 
+// Cross-model advice is optional. Do not send the same observation to the
+// owner's PC under several model names or consume the owner's reserve.
+// This check can only defer work. The bus still enforces admission on every call.
+async function comparisonDeferral(env, bus) {
+  if (requiresLocalInference(env)) return 'SKIPPED_LOCAL_ONLY';
+  if (typeof env.AI?.run !== 'function') return 'DEFERRED_UNAVAILABLE';
+  if (env.AI.__melLocalPc || env.MEL_INFERENCE === 'local-pc') return 'DEFERRED_PC_FIRST';
+  if (env.AI.__melNeuronBudget) {
+    if (await backgroundNeuronBudgetExhausted(env)) return 'DEFERRED_BUDGET';
+    const pc = await localPcModelReady(env);
+    if (pc.reason === 'COMPANION_DEVICE_LOOKUP_FAILED') return 'DEFERRED_UNAVAILABLE';
+    if (pc.ok) return 'DEFERRED_PC_FIRST';
+  }
+  const route = await bus.refreshHealth('augmentio.fanout');
+  if (route.health === 'PROTECTED') return 'DEFERRED_ZERO_COST';
+  return route.enabled && route.health === 'HEALTHY' ? null : 'DEFERRED_UNAVAILABLE';
+}
+
 function watchEvaluator(env) {
   return async ({ target }) => {
     const started = Date.now();
@@ -266,13 +287,11 @@ function watchEvaluator(env) {
         ? detectCapabilitiesFromSources(target, research)
         : [];
 
-      let crossAi = {
-        status: sources.length ? 'UNAVAILABLE' : 'SKIPPED_NO_SOURCES',
-        providers_attempted: [],
-        candidates: [],
-        best: null,
-      };
-      if (sources.length > 0) {
+      const deferred = sources.length
+        ? await comparisonDeferral(env, runtime.bus).catch(() => 'DEFERRED_UNAVAILABLE')
+        : 'SKIPPED_NO_SOURCES';
+      let comparisonStatus = deferred;
+      if (!deferred) {
         try {
           const prompt = [
             'Tu participes à la veille générale de MELITURGOS.',
@@ -288,7 +307,7 @@ function watchEvaluator(env) {
             `SOURCES: ${JSON.stringify(sources)}`,
             'Réponds avec: NOUVEAUTES, ALTERNATIVES_A_EXISTANT, IMPACT_ROADMAP, TESTS_A_FAIRE, RISQUES, VERDICT_PROVISOIRE.',
           ].join('\n');
-          const advisory = await runtime.bus.execute(
+          await runtime.bus.execute(
             'augmentio.fanout',
             {
               capability: 'GENERAL',
@@ -302,31 +321,11 @@ function watchEvaluator(env) {
             },
             busContext(env),
           );
-          crossAi = {
-            status: 'COMPLETE',
-            providers_attempted: Array.isArray(advisory?.providersAttempted) ? advisory.providersAttempted : [],
-            candidates: Array.isArray(advisory?.candidates)
-              ? advisory.candidates.slice(0, 4).map(row => ({
-                  provider: row?.provider || null,
-                  model: row?.model || null,
-                  text: String(row?.text || '').slice(0, 5000),
-                  confidence: Number(row?.confidence || 0),
-                }))
-              : [],
-            best: advisory?.best ? {
-              provider: advisory.best.provider || null,
-              model: advisory.best.model || null,
-              text: String(advisory.best.text || '').slice(0, 6000),
-            } : null,
-          };
-        } catch (error) {
-          crossAi = {
-            status: 'DEGRADED',
-            error: String(error?.code || error?.message || 'CROSS_AI_WATCH_UNAVAILABLE').slice(0, 180),
-            providers_attempted: [],
-            candidates: [],
-            best: null,
-          };
+          comparisonStatus = 'COMPLETE';
+        } catch {
+          // Failed dispatches remain in the bus audit. Never store provider
+          // responses or raw errors in the persisted watch snapshot.
+          comparisonStatus = 'DEGRADED';
         }
       }
 
@@ -340,7 +339,7 @@ function watchEvaluator(env) {
           source_class: String(target?.metadata?.source_class || 'official'),
           verification_policy: String(target?.metadata?.verification_policy || 'SOURCE_AND_TEST_BEFORE_INTEGRATION'),
           detected_capabilities: detectedCapabilities,
-          cross_ai: crossAi,
+          cross_ai: { status: comparisonStatus },
           performed_at: research?.provenance?.query_performed_at || new Date().toISOString(),
         },
       };

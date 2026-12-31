@@ -29,6 +29,11 @@ function normalizeThreshold(value) {
 function boundedText(value, max = 1200) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
+const COMPARISON_STATUSES = new Set([
+  'COMPLETE', 'DEGRADED', 'SKIPPED_NO_SOURCES', 'SKIPPED_LOCAL_ONLY',
+  'DEFERRED_UNAVAILABLE', 'DEFERRED_PC_FIRST', 'DEFERRED_BUDGET', 'DEFERRED_ZERO_COST',
+]);
+
 function compactEvidence(value) {
   if (value == null) return null;
   if (typeof value === 'string') return boundedText(value, 4000);
@@ -38,6 +43,7 @@ function compactEvidence(value) {
     url: boundedText(source?.url, 500),
   })) : [];
   return {
+    ...(COMPARISON_STATUSES.has(value.cross_ai?.status) ? { cross_ai: { status: value.cross_ai.status } } : {}),
     summary: boundedText(value.summary, 1800),
     citations_count: Math.max(0, Math.trunc(finiteNumber(value.citations_count, sources.length))),
     sources,
