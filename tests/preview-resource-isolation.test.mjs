@@ -200,7 +200,10 @@ test('isolated preview keeps MAX2 retired while preserving resource isolation', 
   assert.equal(preview.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
   assert.notEqual(preview.MEL_MAX2_LOCAL_PUBLICATION_ENABLED, 'true');
   assert.notEqual(preview.MEL_MAX2_REPAIR_RUNTIME_ENABLED, 'true');
-  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX2_ONLY');
+  assert.equal(production.MEL_AUTONOMY_ENGINE, 'MAX3_ONLY');
+  assert.equal(production.MAX3_ASSIGNMENT_ENABLED, 'false');
+  const { max2LegacyExecutionRetired } = await import('../src/evolution/max2-retirement.js');
+  assert.equal(max2LegacyExecutionRetired(production), true);
   assert.equal(production.MEL_MAX2_RETIRED, 'true');
   assert.equal(production.MEL_MAX2_RUNTIME_ENABLED, 'true');
   assert.equal(production.MEL_MAX2_LOCAL_RUNTIME_ENABLED, 'true');
