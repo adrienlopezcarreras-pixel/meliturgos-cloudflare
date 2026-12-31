@@ -40,11 +40,16 @@ jobs:
           $module = Join-Path $env:RUNNER_TEMP 'review-public.mjs'
           node -e "require('fs').writeFileSync(process.argv[1], require('child_process').execFileSync('git',['show','HEAD:scripts/ci/windows-signing-approval.mjs']),{flag:'wx'})" "$module"
           if ($LASTEXITCODE -ne 0) { throw 'PUBLIC_BYTES_UNAVAILABLE' }
+          $changed = Join-Path $env:RUNNER_TEMP 'review-public-modified.mjs'
+          Copy-Item -LiteralPath $module -Destination $changed
+          [IO.File]::AppendAllText($changed, "// deliberate one-file change")
           foreach ($shell in 'powershell.exe','pwsh.exe') {
             $r = & $shell -NoProfile -NonInteractive -File $probe -ApprovalModulePath $module | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $r.scope -ne 'OBSERVATION_ONLY' -or
                 $r.policy64.state -ne 'ABSENT' -or $r.approval_module -ne 'HASH_MATCH' -or
                 $r.engine -ne 'NOT_CHECKED') { throw 'OBSERVATION_FAILED' }
+            $altered = & $shell -NoProfile -NonInteractive -File $probe -ApprovalModulePath $changed | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 2 -or $altered.approval_module -ne 'HASH_MISMATCH') { throw 'ALTERED_MODULE_NOT_REJECTED' }
             $bad = & $shell -NoProfile -NonInteractive -File $probe -EnginePath $probe | ConvertFrom-Json
             if ($LASTEXITCODE -ne 2 -or $bad.engine -ne 'HASH_MISMATCH') { throw 'MISMATCH_NOT_REJECTED' }
             $rel = & $shell -NoProfile -NonInteractive -File $probe -EnginePath '.\untrusted.ps1' | ConvertFrom-Json
