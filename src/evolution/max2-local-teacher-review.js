@@ -434,7 +434,12 @@ export async function verifyHistoricalTeacherRefusal(env,job){
 
 async function verifyLocalTeacherReceipt({env,job,intent,policy},expected,snapshot=null){
  try{
-  if(!localTeacherEnabled(env)||!isMax2LocalTeacherRequest(job))return false;
+  // A retired engine cannot approve plans. Under MAX3 only the historical
+  // refusal verifier may read an already failed job and its original receipt.
+  const historicalRefusal=expected==='REJECT'&&job?.status==='FAILED'&&job.error==='TEACHER_REJECT'&&
+    env?.MEL_AUTONOMY_ENGINE==='MAX3_ONLY'&&env.MEL_MAX2_RETIRED==='true'&&
+    env.MEL_MAX2_LOCAL_TEACHER_ENABLED==='true';
+  if((!historicalRefusal&&!localTeacherEnabled(env))||!isMax2LocalTeacherRequest(job))return false;
   const bridge=job.result_json.teacher_bridge,request=bridge.request,review=bridge.review;
   const spec=policy?.modelSpecs?.[0],messages=buildLocalTeacherMessages({...job,status:'WAITING_TEACHER'});
   const records=job.result_json[field];
