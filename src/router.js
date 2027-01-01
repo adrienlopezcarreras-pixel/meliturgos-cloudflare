@@ -8,6 +8,7 @@ import { maybeHandleMailOAuthApi } from "./api/mail-oauth-api.js";
 import { maybeHandleConnectionSettingsApi } from "./api/connection-settings-api.js";
 import { runtimeCapabilityPermissions } from "./security/runtime-permissions.js";
 import { json, html } from "./core/http.js";
+import { roadmapSummary as readRegistrySummary } from './roadmap/master-roadmap.js';
 import { createGen2Runtime } from "./core/orchestrator/gen2-runtime.js";
 import handleResearch from "./api/research-api.js";
 import handleAugmentio from "./api/augmentio-api.js";
@@ -194,7 +195,9 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
     // through ?refresh=1 on the capabilities endpoint instead of blocking boot.
     const refresh = url.searchParams.get("refresh") === "1";
     const capabilities = refresh ? await runtime.bus.refreshHealthAll() : runtime.bus.list();
-    const roadmap = await runtime.bus.execute("roadmap.read", {}, capabilityContext(env));
+    // A summary must not run software proofs or create execution evidence.
+    // The full roadmap endpoint retains the audit and production checks.
+    const roadmapSummary = readRegistrySummary();
     const healthyStates = new Set(["HEALTHY","ONLINE"]);
     const badStates = new Set(["ERROR","FAILED","FAIL","DOWN","UNHEALTHY","BROKEN","BLOCKED"]);
     const unavailableStates = new Set(["OFFLINE","UNAVAILABLE","DISABLED"]);
@@ -218,7 +221,6 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
     const degraded = capabilities.filter(row => !waitsForPc(row) && degradedStates.has(normalizedCapabilityState(row))).length;
     const functional = healthy + protectedCount;
     const active = functional;
-    const roadmapSummary = roadmap?.summary || {};
     const roadmapBlocked = Number(roadmapSummary?.by_status?.BLOCKED_HUMAN || 0)
       + Number(roadmapSummary?.by_status?.BLOCKED_EXTERNAL || 0);
     const deployedBranch = typeof MEL_DEPLOYED_GIT_BRANCH !== "undefined"
@@ -271,7 +273,7 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
         },
         {
           id:"roadmap",
-          label:"Roadmap",
+          label:"Feuille de route · avancement déclaré",
           status: roadmapBlocked > 0 ? "WARN" : "OK",
           detail: Number(roadmapSummary.percent_complete || 0)+"% · "+roadmapBlocked+" blocage(s)"
         },
