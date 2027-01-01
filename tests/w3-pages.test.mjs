@@ -108,5 +108,9 @@ test('WORK distinguishes a cut stream from an acknowledged cycle',async t=>{
 test('Veille discloses possible handoff and distinguishes a read from an actual run',async t=>{
  const w=await isolated(t,'/veille',async()=>Response.json({ok:true,catalog:{targets:[]},state:{run_count:0,last_run_at:null},discoveries:null}));
  assert.match(w.document.body.textContent,/peut transmettre des découvertes au Mentor/);
- assert.match(w.document.getElementById('actionState').textContent,/date non vérifiée/);
+ assert.equal(w.document.getElementById('actionState').textContent,'Veille actualisée.');
+ assert.match(w.document.getElementById('watchDates').textContent,/date non vérifiée/);
+ w.fetch=async()=>Response.json({ok:false},{status:503});
+ await assert.rejects(w.load());
+ assert.equal(w.document.getElementById('watchDates').textContent,'');
 });
