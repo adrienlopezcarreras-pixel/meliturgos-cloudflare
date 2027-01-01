@@ -75,11 +75,24 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
       ELSE 'ADMISSION_CHANGED' END AS reason`).bind(...args,now-ttl,run).first();
     return {status:'IDLE',reason:block.reason};
   }
+  if(body?.action==='verify-proposal'){
+    if(body.id!=='MEL-AUDIT-06' || !ids.includes(body.id) || !/^[a-f0-9]{64}$/.test(body.digest))
+      return {status:'DENIED'};
+    const receipt=await db.prepare(`SELECT bridge_id FROM dev_bridge_state WHERE bridge_id=?
+      AND status='CLOUD_PROPOSAL_TESTED' AND last_seen>? AND json_extract(metadata_json,'$.run')=?
+      AND json_extract(metadata_json,'$.version')=? AND json_extract(metadata_json,'$.digest')=?
+      AND ${fence}`).bind(base+body.id,now-ttl,run,body.version,body.digest,...args).first();
+    return {status:receipt?'VERIFIED':'DENIED'};
+  }
   if (body?.action !== 'finish' || !ids.includes(body.id) || !outcomes.includes(body.outcome))
     return {status:'DENIED'};
-  const row = await db.prepare(`UPDATE dev_bridge_state SET status=?,last_seen=? WHERE bridge_id=?
+  const digest=body.digest??null;
+  if(digest!==null && (body.outcome!=='PROPOSAL_TESTED'||body.id!=='MEL-AUDIT-06'||
+      typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest)))return {status:'DENIED'};
+  const row = await db.prepare(`UPDATE dev_bridge_state SET status=?,last_seen=?,
+    metadata_json=CASE WHEN ? IS NULL THEN metadata_json ELSE json_set(metadata_json,'$.digest',?) END WHERE bridge_id=?
     AND status='CLOUD_RUNNING' AND last_seen>? AND json_extract(metadata_json,'$.run')=?
     AND json_extract(metadata_json,'$.version')=? AND ${fence} RETURNING bridge_id`)
-    .bind('CLOUD_'+body.outcome,now,base+body.id,now-ttl,run,body.version,...args).first();
+    .bind('CLOUD_'+body.outcome,now,digest,digest,base+body.id,now-ttl,run,body.version,...args).first();
   return {status:row ? 'RECORDED' : 'DENIED'};
 }

@@ -1,3 +1,5 @@
+import {catalogChange, changeDigest} from '../src/max3/cloud-catalog-change.mjs';
+import {publishProposal} from '../src/max3/cloud-publish.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { cloudPlan } from '../src/max3/cloud-plan.js';
@@ -47,9 +49,20 @@ if (action === 'claim') {
   } else if (!['IDLE','STOPPED'].includes(result.status)) throw Error('CLAIM_DENIED');
 } else if (action === 'finish') {
   const outcome = env.RESULT === 'success' ? env.OUTCOME : 'FAILED';
-  const result = await rpc({action,id:env.TASK,version:Number(env.VERSION),outcome});
+  const result = await rpc({action,id:env.TASK,version:Number(env.VERSION),outcome,digest:outcome==='PROPOSAL_TESTED' && env.CHANGE_DIGEST || undefined});
   if (result.status !== 'RECORDED') throw Error('RECEIPT_NOT_RECORDED');
   console.log(env.TASK,outcome);
+} else if(action==='publish'){
+  const task=plan.find(t=>t.id===env.TASK);
+  const verify=async()=>{
+    await check();
+    const receipt=await rpc({action:'verify-proposal',id:env.TASK,version:Number(env.VERSION),digest:env.CHANGE_DIGEST});
+    if(receipt.status!=='VERIFIED')throw Error('RECEIPT_NOT_VERIFIED');
+  };
+  const api=(path,body)=>json('https://api.github.com/repos/'+env.GITHUB_REPOSITORY+path,{
+    method:body?'POST':'GET',headers:{authorization:'Bearer '+env.GH_TOKEN,'content-type':'application/json'},
+    body:body?JSON.stringify(body):undefined});
+  console.log(await publishProposal({task,env,verify,api,read:path=>readFileSync(path,'utf8')}));
 } else if (action === 'run') {
   const task = plan.find(t=>t.id===env.TASK);
   if (!task || execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==env.GITHUB_SHA)
@@ -57,7 +70,13 @@ if (action === 'claim') {
   await check();
   const c = task.edit;
   let patch = '';
-  if (c) {
+  const files=catalogChange(task,path=>readFileSync(path,'utf8'));
+  const diff=()=>execFileSync('git',['diff','--',...files.map(f=>f.path)],{encoding:'utf8'});
+  if(files){
+    for(const f of files) writeFileSync(f.path,f.content);
+    patch=diff();
+    if(!patch)throw Error('EMPTY_PATCH');
+  } else if (c) {
     const source = readFileSync(c.path,'utf8');
     const lines = source.split('\n');
     const targets = lines.filter(l=>l.trim()===c.before);
@@ -70,12 +89,23 @@ if (action === 'claim') {
     }
   }
   await check();
-  execFileSync(process.execPath,['--test',...task.tests],{stdio:'inherit',timeout:600000,
-    env:{...env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
+  const testEnv={...env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'};
+  for(const name of ['GITHUB_OUTPUT','GITHUB_ENV','GITHUB_PATH','GITHUB_STATE','GITHUB_STEP_SUMMARY']) delete testEnv[name];
+  const tap=execFileSync(process.execPath,['--test','--test-reporter=tap',...task.tests],{
+    stdio:files?['ignore','pipe','inherit']:'inherit',encoding:'utf8',timeout:600000,maxBuffer:8388608,env:testEnv});
+  if(files){
+    process.stdout.write(tap);
+    if(!/^ok \d+ - MAX3 catalog boolean eligibility\r?$/m.test(tap) ||
+       !/^# skipped 0\r?$/m.test(tap) || !/^# cancelled 0\r?$/m.test(tap))throw Error('REGRESSION_NOT_PROVEN');
+  }
   await check();
+  if(files){
+    if(diff()!==patch || files.some(f=>readFileSync(f.path,'utf8')!==f.content)) throw Error('TESTED_CONTENT_CHANGED');
+    output('digest',changeDigest(files));
+  }
   if (patch) writeFileSync('max3.patch',patch);
   const outcome = patch ? 'PROPOSAL_TESTED' : 'TESTED';
   writeFileSync('max3-report.json',JSON.stringify({sha:env.GITHUB_SHA,run:env.GITHUB_RUN_ID,
-    id:task.id,revision:task.revision,tests:task.tests,outcome},null,2));
+    id:task.id,revision:task.revision,tests:task.tests,digest:files?changeDigest(files):undefined,outcome},null,2));
   output('outcome',outcome);
 } else throw Error('UNKNOWN_ACTION');

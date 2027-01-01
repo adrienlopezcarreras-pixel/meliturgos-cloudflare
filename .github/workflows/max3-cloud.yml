@@ -64,6 +64,7 @@ jobs:
     timeout-minutes: 16
     outputs:
       outcome: ${{ steps.test.outputs.outcome }}
+      digest: ${{ steps.test.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -100,5 +101,26 @@ jobs:
           TASK: ${{ needs.claim.outputs.task }}
           VERSION: ${{ needs.claim.outputs.version }}
           OUTCOME: ${{ needs.test.outputs.outcome }}
+          CHANGE_DIGEST: ${{ needs.test.outputs.digest }}
           RESULT: ${{ needs.test.result }}
         run: node scripts/max3-cloud.mjs finish
+  propose:
+    needs: [claim, test, finish]
+    if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.test.outputs.outcome == 'PROPOSAL_TESTED' && needs.test.outputs.digest != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          TASK: ${{ needs.claim.outputs.task }}
+          VERSION: ${{ needs.claim.outputs.version }}
+          OUTCOME: ${{ needs.test.outputs.outcome }}
+          CHANGE_DIGEST: ${{ needs.test.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/max3-cloud.mjs publish
