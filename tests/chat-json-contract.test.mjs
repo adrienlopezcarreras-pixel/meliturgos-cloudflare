@@ -45,18 +45,18 @@ test('weekly chat audit shares the protocol boundary and honors documented examp
  const example=row('{"name":"code.read","arguments":{"path":"src/index.js"}}','Donne un exemple JSON d’appel de l’outil code.read');
  assert.deepEqual(auditChat([example],{now}),[]);
  const queries=[];
- let chatBounds;
+ let chatWindow;
  const db={prepare(sql){
    queries.push(sql);
-   if(!sql.includes('mel_response_quality_events'))throw Error('unmeasured fixture source');
-   return {bind(...bounds){
-     chatBounds=bounds;
-     return {async all(){return {results:[example]};}};
-   }};
+   const chat=sql.includes('mel_response_quality_events');
+   return {
+     bind(...values){ if(chat) chatWindow=values; return this; },
+     async all(){return {results:chat?[example]:[]};},
+   };
  }};
  const report=await runDomainAudit(db,{now});
+ assert.deepEqual(chatWindow,[now-7*86400000,now]);
  assert.equal(report.measurement_complete,false);assert.equal(report.ok,false);
- assert.deepEqual(chatBounds,[now-7*24*60*60*1000,now]);
  assert.equal(report.unmeasured_sources.includes('chat'),false);
  assert.deepEqual(report.findings,[]);assert.ok(queries.find(sql=>sql.includes('mel_response_quality_events')).includes('user_excerpt'));
 });
