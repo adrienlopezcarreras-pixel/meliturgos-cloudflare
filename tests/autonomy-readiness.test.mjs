@@ -481,3 +481,17 @@ test('manifest priorities are computed from proofs, business indicators stay rep
   assert.equal(byId['MEL-FOUNDER-06'].blocking, false);
   assert.deepEqual(report.blocking_pending.map(row => row.roadmap_id), ['MEL-FOUNDER-02', 'MEL-FOUNDER-03']);
 });
+
+test('missing, duplicate or regressed priorities cannot be closed by an older receipt',async()=>{
+  const {manifest01FoundationPrerequisites:report,MANIFEST_01_FOUNDATION:rows}=await import('../src/roadmap/manifest-01-acceptance.js');
+  const verifiedIds=rows.map(r=>r.roadmap_id);
+  const items=verifiedIds.map(id=>({id,status:'DONE_VERIFIED',external_acceptance:{status:'DONE_VERIFIED'}}));
+  for(const changed of [items.slice(1),[...items,items[0]],...['REGRESSED','BLOCKED_EXTERNAL','BLOCKED_HUMAN','UNMEASURED'].map(status=>[{...items[0],status},...items.slice(1)])]){
+    const summary=report(changed,{verifiedIds});
+    assert.equal(summary.all_verified,false);
+    assert.equal(summary.ready,false);
+    assert.equal(summary.verified_count,3);
+    assert.equal(summary.priorities[0].acceptance_source,null);
+  }
+  assert.equal(report(items,{verifiedIds}).priorities.at(-1).acceptance_source,'EXTERNAL_ACCEPTANCE');
+});
