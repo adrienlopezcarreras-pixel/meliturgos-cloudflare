@@ -8,6 +8,8 @@ on:
       - '.github/workflows/max3-cloud.yml'
       - 'src/max3/**'
       - 'scripts/max3-cloud.mjs'
+      - 'scripts/max3-cloud-wake.mjs'
+      - 'tests/max3-cloud-wake.test.mjs'
       - 'tests/max3-cloud.test.mjs'
 permissions:
   contents: read
@@ -40,7 +42,7 @@ jobs:
           execFileSync(process.execPath,['--test',...tests],{stdio:'inherit'});
           JS
   claim:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/mel-2026-09-10-r3-3'))
     permissions:
       contents: read
       id-token: write
@@ -84,7 +86,7 @@ jobs:
           if-no-files-found: error
   finish:
     needs: [claim, test]
-    if: always() && needs.claim.outputs.task != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: always() && needs.claim.outputs.task != '' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/mel-2026-09-10-r3-3'))
     permissions:
       contents: read
       id-token: write

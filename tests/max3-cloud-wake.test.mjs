@@ -29,3 +29,47 @@ test('no retry on an ambiguous dispatch', async () => {
   await assert.rejects(wakeMax3(env, read, () => { calls++; throw Error('timeout'); }, now), /timeout/);
   assert.equal(calls, 1);
 });
+
+import {matchesCloudRunner, releaseBranch} from '../src/max3/cloud-runner.js';
+const live = 'b'.repeat(40);
+const split = async p => p.includes('/release/') ? {object:{sha:live}} : read(p);
+test('main can advance while the relay targets only the canonical release', async () => {
+  const calls = [];
+  const result = await wakeMax3(env, async p => {
+    if (p.includes('/runs?')) {
+      assert.ok(p.includes('branch='+encodeURIComponent(releaseBranch)+'&event=workflow_dispatch'));
+      return {workflow_runs:[{...old,head_sha:env.GITHUB_SHA,created_at:new Date(now).toISOString()}]};
+    }
+    return split(p);
+  }, job => calls.push(job), now);
+  assert.equal(result,'requested-release');
+  assert.deepEqual(calls,[{workflow:'max3-cloud.yml',ref:releaseBranch,inputs:{}}]);
+});
+test('release movement, stale watcher and active or recent release runs suppress dispatch',async()=>{
+  let reads=0;
+  await wakeMax3(env,async p=>p.includes('/release/') && ++reads>1 ? read(p) : split(p),deny,now);
+  await wakeMax3(env,async p=>p.endsWith('/main') ? {object:{sha:live}} : split(p),deny,now);
+  for(const item of [{status:'queued'},{...old,head_sha:live,created_at:new Date(now).toISOString()}])
+    await wakeMax3(env,async p=>p.includes('/runs?')?{workflow_runs:[item]}:split(p),deny,now);
+});
+test('only the exact workflow/ref pair may dispatch on release, schedules stay on main',()=>{
+  const repository=env.GITHUB_REPOSITORY;
+  const runner=(name,event_name='workflow_dispatch')=>({repository,run_id:42,event_name,
+    ref:'refs/heads/'+name,workflow_ref:repository+'/.github/workflows/max3-cloud.yml@refs/heads/'+name});
+  assert.ok(matchesCloudRunner(runner('main','schedule'),repository));
+  assert.ok(matchesCloudRunner(runner(releaseBranch),repository));
+  for (const actor of [runner('dev'),runner(releaseBranch,'schedule'),runner('main','pull_request'),
+    {...runner(releaseBranch),ref:env.GITHUB_REF},{...runner('main'),repository:'fork'},
+    {...runner('main'),run_id:0}]) assert.equal(matchesCloudRunner(actor,repository),false);
+});
+
+import {cloudReady} from '../src/max3/cloud.js';
+test('only the live approved revision is ready and owner STOP still wins',()=>{
+  const flags={MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_CLOUD_ENABLED:'true',MAX3_ASSIGNMENT_ENABLED:'false'};
+  const owner={source:'owner-ui-launch-gate',reason:'owner-max-autonomy',max_autonomy:true,paused:false,
+    owner_control_version:4,launch_approved_sha:live,launch_gate_digest:'c'.repeat(64),status:'MAX_AUTONOMY'};
+  assert.equal(cloudReady(flags,owner,live),true);
+  assert.equal(cloudReady(flags,owner,env.GITHUB_SHA),false);
+  for(const stop of [{paused:true},{owner_stopped:true},{max_autonomy:false},{repair:true}])
+    assert.equal(cloudReady(flags,{...owner,...stop},live),false);
+});
