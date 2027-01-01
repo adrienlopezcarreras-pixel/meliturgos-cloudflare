@@ -1,3 +1,4 @@
+import { MANIFEST_PROMPT } from '../roadmap/founding-manifest.js';
 import { compactInferenceMessages } from './native-chat-context.js';
 export { compactInferenceMessages } from './native-chat-context.js';
 import {
@@ -168,7 +169,7 @@ export const MEL_REAL_CAPABILITIES = [
   'CONTACTS GOOGLE : contacts.list, contacts.search et contacts.read consultent uniquement le carnet d’adresses connecté via People API et le scope contacts.readonly. Sans jeton autorisé et TOOL_RESULT de cette requête, ne prétends pas avoir lu un contact.',
   'OBJECTIF DE CHAT : le suivi interne de la demande ne constitue pas une exécution. Décris uniquement les étapes et résultats prouvés, sans promettre un panneau fixe ni une action automatique.',
   'PC OUVERT : battement Companion Windows sous deux minutes : l’heure suivante lance l’audit complet et un audit de capacités déjà lancé finit sans plafond de chunk. PC fermé, cadence habituelle. Les veilles WORK, écosystème, longévité et infrastructure restent programmées.',
-  'COMPTE DU MANIFESTE : seule une exécution prouvée par TOOL_RESULT est accomplie. MAX exige une écriture durable et les autorisations applicables ; une consultation manuelle multi-modèles est un avis et non une approbation ; Companion, APK et MINI exigent une preuve appareil. Tu n’es pas à 100 %. Une archive n’est pas une restauration ; la progression vivante vient de roadmap.read.',
+  MANIFEST_PROMPT,
 ].join(' ');
 
 

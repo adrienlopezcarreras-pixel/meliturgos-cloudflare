@@ -350,7 +350,7 @@ function renderCapabilitySummary(caps){
 }
 async function loadRoadmapData(force=false){
   if(!force&&roadmapCache&&Date.now()-roadmapCacheAt<PANEL_TTL_MS)return roadmapCache;
-  roadmapCache=await jfetch('/api/gen2/roadmap');
+  roadmapCache=await jfetch('/api/gen2/roadmap?snapshot=1');
   roadmapCacheAt=Date.now();
   return roadmapCache;
 }
@@ -1260,15 +1260,50 @@ async function loadSkills(force=false){
 }
 qs('#refreshSkills').onclick=()=>{panelLoadedAt.delete('skills');loadSkills(true).then(()=>panelLoadedAt.set('skills',Date.now())).catch(()=>{})};
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function loadRoadmap(force=false){const box=qs('#roadmapList');box.textContent='Chargement…';try{const d=await loadRoadmapData(force);renderRoadmapSummary(d);renderRoadmap();return d}catch(error){roadmapCache=null;renderRoadmapSummary(null);box.textContent='Feuille de route indisponible. Réessayez avec Actualiser les preuves.';throw error}}
+function renderFoundingManifest(data){
+  let host=qs('#rmPrinciples');
+  if(!host){
+    const list=qs('#roadmapList');
+    if(!list?.parentNode)return;
+    const panel=document.createElement('details');
+    panel.className='phase';panel.id='rmManifest';
+    const title=document.createElement('summary');
+    title.textContent='Manifeste fondateur de MEL';
+    host=document.createElement('div');host.id='rmPrinciples';
+    panel.appendChild(title);panel.appendChild(host);
+    list.parentNode.insertBefore(panel,list);
+  }
+  host.textContent='';
+  const audit=data?.truth?.available===true && data.truth.manifest;
+  if(!audit?.observed){host.textContent='Preuves du manifeste indisponibles.';return}
+  const add=(parent,tag,text)=>{
+    const el=document.createElement(tag);el.textContent=text;parent.appendChild(el);return el;
+  };
+  add(host,'p','Révision '+audit.revision+' · '+audit.verified+' / '+audit.active+' objectifs actifs terminés avec preuve et prérequis · '+audit.historical+' historiques hors périmètre.');
+  add(host,'p','Les principes se recoupent. Les tests indiqués décrivent la couverture logicielle. La conformité dépend aussi des preuves métier et des essais réels.');
+  if(audit.incomplete.length)add(host,'p','Preuve enregistrée mais objectif ou prérequis encore ouvert · '+audit.incomplete.join(', '));
+  if(audit.pendingExternal.length)add(host,'p','Validations externes en attente · '+audit.pendingExternal.join(', '));
+  if(audit.unmapped.length)add(host,'p','Objectifs à rattacher · '+audit.unmapped.join(', '));
+  for(const rule of audit.principles){
+    const block=add(host,'details','');
+    add(block,'summary',rule.title+' · '+rule.verified+' / '+rule.total+' dans les phases associées');
+    add(block,'p',rule.promise);
+    if(rule.gap)add(block,'p','Reste à qualifier · '+rule.gap);
+    add(block,'p','Phases · '+rule.phases.join(', '));
+    add(block,'small',rule.tests.join(' · ')).style.overflowWrap='anywhere';
+  }
+}
+async function loadRoadmap(force=false){renderFoundingManifest(null);const box=qs('#roadmapList');box.textContent='Chargement…';try{const d=await loadRoadmapData(force);renderRoadmapSummary(d);renderFoundingManifest(d);renderRoadmap();return d}catch(error){roadmapCache=null;renderRoadmapSummary(null);box.textContent='Feuille de route indisponible. Réessayez avec Actualiser les preuves.';throw error}}
 function truthTag(t,declared){
   if(!t)return statusTag(declared);
   const labels={VERIFIED_LIVE:['good','Vérifié en production'],PARTIAL_LIVE:['warn','Partiellement prouvé'],BROKEN:['bad','En échec'],UNPROVEN:['warn','Preuve récente manquante'],DECLARED:['warn','Déclaré, sans preuve']};
   const [kind,label]=labels[t.truth]||['warn',String(t.truth||'?')];
-  const failed=(t.proofs||[]).filter(p=>p.ok===0&&p.ko>0).map(p=>p.id+(p.error?' ('+p.error+')':''));
+  const failed=(t.proofs||[]).filter(p=>p.ko>0&&(!p.ok||Number(p.last_ko||0)>=Number(p.last_ok||0))).map(p=>p.id+(p.error?' ('+p.error+')':''));
   const missing=(t.proofs||[]).filter(p=>p.ok===0&&p.ko===0).map(p=>p.id);
   const title=[t.last_proof_at?'Dernière preuve : '+new Date(t.last_proof_at).toLocaleString('fr-FR'):'',failed.length?'Échecs : '+failed.join(', '):'',missing.length?'Sans preuve dans la fenêtre courante : '+missing.join(', '):'','Statut déclaré : '+declared].filter(Boolean).join(' · ');
-  return '<span class="tag '+kind+'" title="'+esc(title)+'">'+esc(label)+'</span>';
+  return '<span class="tag '+kind+'" title="'+esc(title)+'">'+esc(label)+'</span>'+
+    (t.required_outcome?'<p class="road-next">À prouver · '+esc(t.required_outcome)+'</p>':'')+
+    (t.reason==='COUNCIL_RETIRED'?'<p class="road-next">Historique · hors périmètre actif</p>':'');
 }
 function renderRoadmap(){if(!roadmapCache)return;const sf=qs('#rmStatus').value,pf=qs('#rmPriority').value,box=qs('#roadmapList');box.innerHTML='';const fragment=document.createDocumentFragment();let rendered=0;for(const phase of roadmapCache.phases||[]){const items=(phase.items||[]).filter(item=>matchesRoadmapStatus(item,sf,roadmapCache.truth)&&(!pf||item.priority===pf));if(!items.length)continue;const ph=document.createElement('section');ph.className='phase';ph.innerHTML='<h3><span>'+esc(phase.title)+'</span><span class="tag">'+items.length+' étape(s)</span></h3>';for(const item of items){const row=document.createElement('div');row.className='road-item';row.innerHTML='<div class="road-id">'+esc(item.id)+' · '+esc(item.priority)+'</div><div><div class="road-title">'+esc(item.title)+'</div><div class="road-next">'+esc(item.next||'—')+'</div></div><div class="road-status">'+truthTag(roadmapCache.truth?.items?.[item.id],item.status)+'</div>';ph.appendChild(row)}fragment.appendChild(ph);rendered+=items.length}box.appendChild(fragment);if(!rendered)box.textContent=sf.startsWith('proof:')&&!roadmapCache.truth?.available?'Preuves indisponibles.':'Aucune étape pour ces filtres.'}
 qs('#rmRefresh').onclick=async function(){this.disabled=true;try{await loadRoadmap(true)}catch{}finally{this.disabled=false}};

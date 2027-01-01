@@ -26,6 +26,7 @@ function isolatedRoadmap(t){
     copyFileSync(new URL('src/diagnostics/'+name,root),join(base,'diagnostics',name));
   const dir=join(base,'roadmap');
   mkdirSync(dir);
+  copyFileSync(new URL('src/roadmap/founding-manifest.js',root),join(dir,'founding-manifest.js'));
   return dir;
 }
 const roadmap = flattenRoadmap();

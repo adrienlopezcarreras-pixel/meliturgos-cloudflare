@@ -4,12 +4,8 @@ import { flattenRoadmap, ROADMAP_STATUSES } from './master-roadmap.js';
 // Founder priority 4 covers physical Companion/Android/MINI acceptance. It must
 // remain honestly unverified while hardware is absent, but MUST NOT deadlock
 // cloud development, MAX or the manifesto accounting job.
-export const MANIFEST_01_FOUNDATION = Object.freeze([
-  Object.freeze({ priority: 0, roadmap_id: 'MEL-FOUNDER-01', proof: 'REAL_TOOL_RESULT', blocking: true }),
-  Object.freeze({ priority: 1, roadmap_id: 'MEL-FOUNDER-02', proof: 'PERSISTENT_RUNTIME_PROGRESS', blocking: true }),
-  Object.freeze({ priority: 2, roadmap_id: 'MEL-FOUNDER-03', proof: 'MISSING_CAPABILITY_TO_VERIFIED_DELIVERY', blocking: true }),
-  Object.freeze({ priority: 4, roadmap_id: 'MEL-FOUNDER-06', proof: 'REAL_DEVICE_ACCEPTANCE', blocking: false }),
-]);
+import { MANIFEST_01_FOUNDATION } from './founding-manifest.js';
+export { MANIFEST_01_FOUNDATION };
 
 // MEL-MANIFEST-01: statuses come from proofs. `verifiedIds` are roadmap ids
 // holding an accepted exact-SHA code receipt; business indicators (at most
@@ -64,6 +60,8 @@ export function manifest01FoundationPrerequisites(roadmap = flattenRoadmap(), { 
   return {
     schema: 'mel.manifest-01-foundation-prerequisites.v2',
     roadmap_id: 'MEL-MANIFEST-01',
+    // Compatibility field for the planner. Never use as business acceptance.
+    readiness_scope: 'FOUNDER_PREREQUISITES_ONLY',
     ready: blockingPending.length === 0,
     reportable,
     account_status: reportable ? (pending.length ? 'ACCOUNT_RECORDED_PENDING_PRIORITIES' : 'ALL_PRIORITIES_VERIFIED') : 'ACCOUNT_SOURCE_INCOMPLETE',

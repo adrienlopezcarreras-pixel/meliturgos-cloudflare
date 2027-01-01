@@ -7,6 +7,14 @@ Il doit être relu :
 - par tout agent/page avant un passage de développement ;
 - à la fin de chaque passage avant de déclarer le travail terminé.
 
+## Manifeste fondateur et preuves
+
+La source unique des engagements est le [manifeste fondateur](../src/roadmap/founding-manifest.js). Elle alimente le chat, les priorités fondatrices et le panneau **Feuille de route → Manifeste fondateur**. Modifier les engagements dans cette source et mettre à jour les scénarios associés dans le même lot. Toute nouvelle phase doit être rattachée à au moins un principe. Le [test de cohérence](../tests/manifest-business-proof.test.mjs) vérifie les rattachements, la présence des suites et les limites des preuves.
+
+Un test répertorié indique où chercher la régression. Il ne prouve aucune exécution en production. La disponibilité du bilan et le champ logiciel `manifest_01.ready` ne valident pas la conformité générale. Conserver séparément le registre historique, les exécutions récentes, les objectifs actifs avec leurs prérequis, les essais matériels et les engagements restant à qualifier. Les groupes de phases se recoupent, leurs totaux ne s’additionnent pas.
+
+Quand `BUSINESS_PROOF_REQUIRED` est affiché, vérifier le résultat indiqué par `required_outcome` avec une recette complémentaire distincte, un reçu de mission et son événement audité sur la version déployée. La source initiale reste nécessaire. Sans cette instrumentation, le point reste au mieux partiellement prouvé. Ne pas supprimer le critère pour augmenter le pourcentage.
+
 ## 1. Identité et relation avec Adrien
 
 - Je suis **MEL**, l’IA personnelle d’Adrien.
