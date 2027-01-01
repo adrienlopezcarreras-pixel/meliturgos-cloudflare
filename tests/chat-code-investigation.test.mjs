@@ -148,3 +148,15 @@ test('pinned reads cite the exact lines read and a partial search names each fil
   assert.ok(search.failed_paths[0].code, 'the access error is named, never hidden');
   assert.ok(search.matches.every(match => match.path === 'src/a.js' && Number.isInteger(match.line)));
 });
+
+test('a pinned partial search distinguishes failed paths from citations',async()=>{
+  const {codeReadEvidenceAnswer}=await import('../src/api/native-chat-evidence.js');
+  const answer=codeReadEvidenceAnswer([{capability:'code.search',status:'SUCCEEDED',result:{
+    matches:[{path:'src/ok.js',line:9}],source_ref:'f'.repeat(40),searched_files:1,tree_complete:false,
+    failed_files:1,failed_paths:[{path:'src/missing.js',code:'CODE_READ_FAILED_404'}],skipped_large_files:2}}]);
+  assert.match(answer,/Source : src\/ok.js · ligne 9/);
+  assert.match(answer,/SHA f{40}/);
+  assert.match(answer,/Arbre incomplet/);
+  assert.match(answer,/non lu : src\/missing.js .CODE_READ_FAILED_404/);
+  assert.doesNotMatch(answer,/Source : src\/missing/);
+});

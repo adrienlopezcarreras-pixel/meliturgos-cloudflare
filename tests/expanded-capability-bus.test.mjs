@@ -151,3 +151,21 @@ test('deliverCapability registers a new capability on the bus', async () => {
   assert.equal(desc.id, 'test.missing');
   assert.equal(desc.enabled, true);
 });
+test('two dispatches overlapping a health probe reserve one key and preserve rejection identity', async () => {
+  const {CapabilityBus} = await import('../src/capabilities/capability-bus.js');
+  const audit = [];
+  const bus = new CapabilityBus({audit:async event=>audit.push(event)});
+  const schema = {type:'object',properties:{},additionalProperties:false};
+  let calls = 0;
+  bus.discover({id:'test.race',name:'race',category:'test',version:'1',provider:'test',description:'test',
+    input_schema:schema,output_schema:schema,risk:'LOW',permissions:[],health:'OK',enabled:true},
+    async()=>{calls++;return {};},async()=> 'OK');
+  const run = () => bus.executeDetailed('test.race',{}, {...context,idempotencyKey:'once'});
+  const results = await Promise.allSettled([run(),run()]);
+  assert.equal(calls,1);
+  const denied = results.find(r=>r.status==='rejected').reason;
+  assert.equal(denied.code,'CAPABILITY_REPLAY_REFUSED');
+  assert.equal(denied.execution_id,audit.find(row=>row.status==='DENIED').id);
+  await assert.rejects(bus.executeDetailed('test.race',{unexpected:true},context),
+    e=>e.execution_id===audit.at(-1).id && audit.at(-1).status==='DENIED');
+});

@@ -21,7 +21,7 @@ export const CHAT_PRIVATE_READ_SOURCE = String.raw`
         return [when(item.start?.dateTime||item.start?.date),clean(item.summary)||'Événement sans titre'].filter(Boolean).join(' · ');
       }
       if(key==='messages'&&item.metadata_error)return 'Objet indisponible'+
-        (/^GMAIL_METADATA_FAILED(?:_NETWORK|_TIMEOUT|_AUTH)?$/.test(String(item.metadata_error))?' · '+item.metadata_error:'');
+        (/^GMAIL_(?:AUTH_REQUIRED|METADATA_FAILED(?:_NETWORK|_TIMEOUT|_AUTH|_INVALID_RESPONSE|_RATE_LIMITED)?)$/.test(String(item.metadata_error))?' · '+item.metadata_error:'');
       if(key==='messages')return typeof item.subject!=='string'?'Objet indisponible':
         [when(item.received_at),clean(item.subject)||'Message sans objet'].filter(Boolean).join(' · ');
       if(key==='files')return clean(item.name)||'Nom indisponible';

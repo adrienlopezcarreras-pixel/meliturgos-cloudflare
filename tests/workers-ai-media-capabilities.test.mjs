@@ -161,6 +161,7 @@ test('Moondream performs exact-model image analysis with Cloudflare image-to-tex
   });
   assert.equal(result.ok, true);
   assert.equal(result.capability, 'media.image.analyze');
+  assert.equal(result.coverage.scope,'FULL');
   assert.equal(result.model, WORKERS_AI_VISION_MODEL);
   assert.equal(result.engine, 'workers-ai-moondream3.1');
   assert.equal(result.analysis, 'Une image de test observable.');
@@ -350,6 +351,8 @@ test('video analysis uses Moondream only for storyboard vision and never for tex
 
   assert.equal(result.ok, true);
   assert.equal(result.capability, 'media.video.analyze');
+  assert.equal(result.coverage.scope,'PARTIAL');
+  assert.equal(result.coverage.error,result.transcript_status);
   assert.equal(result.visual_analysis, 'Deux scènes visibles dans le storyboard.');
   assert.equal(result.transcript, null);
   assert.match(result.summary, /Analyse visuelle : Deux scènes visibles/);

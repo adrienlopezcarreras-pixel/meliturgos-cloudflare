@@ -4,7 +4,7 @@ import {createGitHubCodeReader,registerGitHubCodeCapabilities,looksLikeSymbol} f
 import {CapabilityBus} from '../src/capabilities/capability-bus.js';
 const PIN='c'.repeat(40),target='src/api/chat-media-intent.js';
 function fixture({truncated=false,treeUnavailable=false,missing=false,manyMatches=false}={}){
- const files=Object.fromEntries(Array.from({length:80},(_,i)=>['docs/note-'+String(i).padStart(3,'0')+'.md','General documentation.']));
+ const files=Object.fromEntries(Array.from({length:80},(_,i)=>['docs/inferChatMediaCapability-note-'+String(i).padStart(3,'0')+'.md','General documentation.']));
  files[target]=manyMatches?Array(50).fill('inferChatMediaCapability').join('\n'):'export function inferChatMediaCapability(text) { return null; }';
  files['src/other.js']='export const other = true;';
  const reads=[];

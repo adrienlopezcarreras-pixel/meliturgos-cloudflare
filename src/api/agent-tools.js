@@ -1,3 +1,4 @@
+import { connectedDiscussionOnly } from './connected-data-intent.js';
 import { toolFailureDetails } from './tool-failure-details.js';
 export { toolFailureDetails, missingCapabilityShouldBeLearned } from './tool-failure-details.js';
 import { extractWorkersAIText } from '../augmentio/workers-ai-adapter.js';
@@ -242,8 +243,9 @@ export async function executeLeakedReads({ bus, text, already = [], context = {}
   for (const action of pending.slice(0, 3)) {
     try {
       if (!hasChatBudget(deadlineAt, 1)) throw chatDeadlineError();
-      const result = await raceChatDeadline(bus.execute(action.tool, action.input, context), deadlineAt);
-      results.push({ capability: action.tool, status: 'SUCCEEDED', result: summarize(result) });
+      const execution_id = crypto.randomUUID();
+      const result = await raceChatDeadline(bus.execute(action.tool, action.input, {...context, executionId:execution_id}), deadlineAt);
+      results.push({ capability: action.tool, status: 'SUCCEEDED', execution_id, result: summarize(result) });
     } catch (error) {
       results.push({ capability: action.tool, status: 'FAILED', ...toolFailureDetails(error) });
       if (error?.code === 'CHAT_DEADLINE_EXCEEDED') break;
@@ -289,7 +291,7 @@ function agentObservation(row) {
 
 /** Runs the tool loop. Returns rows in the native-chat toolResults format. */
 export async function runAgentToolLoop({ env, bus, text, recent = [], context = {}, summarize = x => x, now = () => Date.now(), deadlineAt = null, initialResults = [], allowedTools = null }) {
-  if (isToolProtocolExampleRequest(text)) return [];
+  if (isToolProtocolExampleRequest(text) || connectedDiscussionOnly(text)) return [];
   const initial = Array.isArray(initialResults) ? initialResults : [];
   if (!wantsAgentTools(text) && !initial.length) return [];
   if (allowedTools !== null && !Array.isArray(allowedTools)) return [];
@@ -333,12 +335,13 @@ export async function runAgentToolLoop({ env, bus, text, recent = [], context = 
       continue;
     }
     try {
-      const execution = bus.execute(action.tool, action.input, context);
+      const execution_id = crypto.randomUUID();
+      const execution = bus.execute(action.tool, action.input, {...context, executionId:execution_id});
       // Reads can stop waiting safely. Never race a mutation into an ambiguous
       // failure which a caller might then retry while it still takes effect.
       const result = await (isAgentReadTool(bus, action.tool)
         ? raceChatDeadline(execution, plannerDeadline, now()) : execution);
-      results.push({ capability: action.tool, input: action.input, status: 'SUCCEEDED', result: summarize(result) });
+      results.push({ capability: action.tool, input: action.input, status: 'SUCCEEDED', execution_id, result: summarize(result) });
     } catch (error) {
       results.push({ capability: action.tool, input: action.input, status: 'FAILED', ...toolFailureDetails(error) });
       if (error?.code === 'CHAT_DEADLINE_EXCEEDED') break;
