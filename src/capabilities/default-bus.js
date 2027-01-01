@@ -1180,21 +1180,31 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   });
 
   bus.discover({
+    id: 'roadmap.snapshot.read', name: 'État courant de la feuille de route', category: 'diagnostic', version: '1.0.0', provider: 'core',
+    description: 'Read existing roadmap evidence without running the software proofs.',
+    input_schema: { type: 'object', additionalProperties: false },
+    output_schema: { type: 'object', additionalProperties: true },
+    risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
+  }, async () => {
+    const payload = getRoadmapPayload();
+    payload.source.deployed_sha = deployedSha;
+    try {
+      payload.truth = await computeRoadmapTruth(env?.DB, payload.phases, { deployedSha });
+    } catch {
+      payload.truth = { available: false, reason: 'ROADMAP_TRUTH_FAILED' };
+    }
+    payload.ok = payload.truth.available === true;
+    return payload;
+  });
+
+  bus.discover({
     id: 'roadmap.read', name: 'Feuille de route MEL', category: 'planning', version: '1.0.0', provider: 'core',
     description: 'Returns the complete product roadmap and truthful implementation statuses.',
     input_schema: { type: 'object', additionalProperties: false },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
-  }, async (_input, context) => {
+  }, async () => {
     const payload = getRoadmapPayload();
-    // A snapshot audits the read itself, never runs the software proofs.
-    if (context?.roadmapSnapshot === true) {
-      payload.source.deployed_sha = deployedSha;
-      try { payload.truth = await computeRoadmapTruth(env?.DB, payload.phases, { deployedSha }); }
-      catch { payload.truth = { available:false, reason:'ROADMAP_TRUTH_FAILED' }; }
-      payload.ok = payload.truth.available === true;
-      return payload;
-    }
     // Opening the roadmap re-runs the bounded software proofs. Each success
     // is a real capability_bus row, so the journal can show them without a
     // model call. A failed proof does not hide the roadmap.
