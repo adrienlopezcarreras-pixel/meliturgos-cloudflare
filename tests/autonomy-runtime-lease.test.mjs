@@ -178,3 +178,23 @@ test('MEL-MANIFEST-02: the checkpoint survives in D1', async () => {
     assert.equal(await lease.pendingAutonomyCheckpoint({ db }), null);
   } finally { db.close(); }
 });
+
+for (const backend of ['memory','D1']) {
+  test('maintenance fences new admissions and live renewals but allows release on '+backend, async t => {
+    const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+    const {MAINTENANCE_FENCE_ID}=await import('../src/maintenance/maintenance-gate.js');
+    const db=backend==='D1'?sqliteD1({maintenanceFence:true}):null;
+    t.after(()=>db?.close());
+    const memoryStore=new Map();
+    const args={db,memoryStore,owner:'runner',now:100};
+    assert.equal((await tryAcquireAutonomyRuntimeLease(args)).acquired,true);
+    if(db)await db.prepare("INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,101,'PAUSED','{}')").bind(MAINTENANCE_FENCE_ID).run();
+    else memoryStore.set(MAINTENANCE_FENCE_ID,{status:'PAUSED'});
+    assert.equal(await renewAutonomyRuntimeLease({...args,now:102}),false);
+    assert.equal(await releaseAutonomyRuntimeLease(args),true);
+    assert.equal((await tryAcquireAutonomyRuntimeLease({...args,now:103})).acquired,false);
+    if(db)await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind(MAINTENANCE_FENCE_ID).run();
+    else memoryStore.delete(MAINTENANCE_FENCE_ID);
+    assert.equal((await tryAcquireAutonomyRuntimeLease({...args,owner:'next',now:104})).acquired,true);
+  });
+}
