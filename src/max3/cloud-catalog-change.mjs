@@ -36,3 +36,43 @@ test('MAX3 catalog boolean eligibility', async () => {
 export function changeDigest(changes) {
   return digest(JSON.stringify(changes.map(({path,content})=>[path,digest(content)])));
 }
+
+function transposition(a,b) {
+  if(a.length!==b.length||a.length<6)return false;
+  const i=[...a].findIndex((c,j)=>c!==b[j]);
+  return i>=0&&i+1<a.length&&a[i]===b[i+1]&&a[i+1]===b[i]&&a.slice(i+2)===b.slice(i+2);
+}
+
+// The implementation and the consuming test must independently agree on
+// the module. Preserve the existing export for other callers. No model input.
+export function missionChange(task,read) {
+  if(!task?.canEdit||task.blockedBy?.length||!task.code?.length||!task.tests?.length)return null;
+  const catalog=catalogChange(task,read);
+  if(catalog&&task.code.includes(catalog[0].path))
+    return {files:catalog,name:'MAX3 catalog boolean eligibility',title:'Refuser les indicateurs ambigus du catalogue'};
+  const candidates=[];
+  for(const path of task.code){
+    const source=read(path);
+    const exports=[...source.matchAll(/^export (?:async )?function ([a-zA-Z_]\w*)\s*\(/gm)].map(m=>m[1]);
+    for(const testPath of task.tests){
+      const tests=read(testPath);
+      const spec=posix.relative(posix.dirname(testPath),path);
+      for(const match of tests.matchAll(/^import\s*\{([\w,\s]+)\}\s*from\s*['"]([^'"]+)['"];?\s*$/gm)){
+        if(match[2]!==spec)continue;
+        for(const target of match[1].split(',').map(s=>s.trim())){
+          if(!/^[a-zA-Z_]\w+$/.test(target)||source.includes(target))continue;
+          for(const original of exports.filter(e=>transposition(e,target))){
+            const name='MAX3 export '+target;
+            if(tests.includes(name))continue;
+            const regression="\nimport {test as max3ExportTest} from 'node:test';\n"+
+              "max3ExportTest('"+name+"',()=>{if(typeof "+target+"!=='function')throw Error('MISSING_FUNCTION')});\n";
+            candidates.push({name,title:'Rétablir l’export '+target,missing:target,files:[
+              {path,content:source+'\nexport { '+original+' as '+target+' };\n'},
+              {path:testPath,content:tests+regression}]});
+          }
+        }
+      }
+    }
+  }
+  return candidates.length===1?candidates[0]:null;
+}

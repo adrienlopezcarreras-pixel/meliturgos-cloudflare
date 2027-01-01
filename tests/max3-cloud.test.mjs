@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { cloudReady, cloudStep } from '../src/max3/cloud.js';
-import { cloudPlan } from '../src/max3/cloud-plan.js';
+import { cloudPlan, cloudCoverage } from '../src/max3/cloud-plan.js';
 import { isOidcBridgeCall } from '../src/core/dev-bridge-auth.js';
 
 const sha='a'.repeat(40);
@@ -122,7 +122,7 @@ test('proposal publication requires exact live receipt, owner version, lease and
   const {sql}=fixture(t);
   const known=['MEL-AUDIT-06'];
   const run=(body,run_id=8,now=100)=>cloudStep({prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args)})})},
-    {...actor,run_id},body,snapshot,known,now);
+    {...actor,run_id},body,snapshot,known,now,known);
   const verify={action:'verify-proposal',id:known[0],digest:'f'.repeat(64),version:4};
   assert.equal((await run(claim)).status,'CLAIMED');
   assert.equal((await run(verify)).status,'DENIED');
@@ -135,4 +135,15 @@ test('proposal publication requires exact live receipt, owner version, lease and
   assert.equal((await run(verify,8,1800100)).status,'DENIED');
   sql.exec("INSERT INTO dev_bridge_state VALUES('mel-global-maintenance-fence',100,'PAUSED','{}')");
   assert.equal((await run(verify)).status,'DENIED');
+});
+
+test('full registry coverage keeps missing proofs distinct from work authorization',async()=>{
+  const {flattenRoadmap}=await import('../src/roadmap/master-roadmap.js');
+  const rows=flattenRoadmap(), coverage=cloudCoverage(rows);
+  assert.deepEqual(coverage.map(r=>r.id),rows.map(r=>r.id));
+  assert.equal(coverage.filter(r=>['BASELINE_ONLY','IMPLEMENT'].includes(r.route)).length,cloudPlan().length);
+  assert.ok(coverage.every(r=>r.route!=='VERIFIED'));
+  const closed=coverage.find(r=>r.route==='RECHECK');
+  assert.equal(cloudCoverage(rows,{available:true,items:{[closed.id]:{truth:'VERIFIED_LIVE'}}}).find(r=>r.id===closed.id).route,'VERIFIED');
+  for(const t of cloudPlan())assert.equal(t.canEdit,t.blockedBy.length===0);
 });

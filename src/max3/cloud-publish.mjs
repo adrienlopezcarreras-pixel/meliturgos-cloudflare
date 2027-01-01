@@ -1,4 +1,4 @@
-import {catalogChange, changeDigest} from './cloud-catalog-change.mjs';
+import {missionChange, changeDigest} from './cloud-catalog-change.mjs';
 const repo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 export async function publishProposal({task,env,read,verify,api}) {
   const sha=env.GITHUB_SHA, run=env.GITHUB_RUN_ID;
@@ -6,7 +6,7 @@ export async function publishProposal({task,env,read,verify,api}) {
     !['workflow_dispatch','schedule'].includes(env.GITHUB_EVENT_NAME) ||
     !/^[a-f0-9]{40}$/.test(sha) || !/^[1-9]\d*$/.test(run) ||
     env.OUTCOME!=='PROPOSAL_TESTED' || task?.id!==env.TASK) throw Error('PUBLICATION_REFUSED');
-  const files=catalogChange(task,read);
+  const change=missionChange(task,read),files=change?.files;
   if(!files || changeDigest(files)!==env.CHANGE_DIGEST) throw Error('TESTED_CONTENT_MISMATCH');
   const ref='fix/max3-'+task.id.toLowerCase()+'-'+sha;
   async function guard(){
@@ -23,7 +23,7 @@ export async function publishProposal({task,env,read,verify,api}) {
   const tree=await api('/git/trees',{base_tree:base.tree.sha,
     tree:files.map(({path,content})=>({path,mode:'100644',type:'blob',content}))});
   if(!/^[a-f0-9]{40}$/.test(tree.sha) || tree.sha===base.tree.sha) throw Error('INVALID_TREE');
-  const title='MAX3 · '+task.id+' · Refuser les indicateurs ambigus du catalogue';
+  const title='MAX3 · '+task.id+' · '+change.title;
   const refs=await api('/git/matching-refs/heads/'+ref);
   if(!Array.isArray(refs)) throw Error('REF_LOOKUP_FAILED');
   const branch=refs.find(r=>r.ref==='refs/heads/'+ref);

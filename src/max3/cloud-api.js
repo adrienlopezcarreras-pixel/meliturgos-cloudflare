@@ -22,7 +22,8 @@ export async function cloudRequest(request, env) {
   const body = await request.json().catch(()=>null);
   if (!body || (body.action !== 'claim' && body.version !== control.owner_control_version))
     return reply({status:'DENIED'},409);
+  const plan=cloudPlan();
   const result = await cloudStep(env.DB,actor,{...body,version:control.owner_control_version},
-    autonomyControlCasValues(control,{exact:true}),cloudPlan().map(t=>t.id));
+    autonomyControlCasValues(control,{exact:true}),plan.map(t=>t.id),Date.now(),plan.filter(t=>t.canEdit).map(t=>t.id));
   return reply(result,result.status==='DENIED'?409:200);
 }

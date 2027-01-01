@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {catalogChange,changeDigest} from '../src/max3/cloud-catalog-change.mjs';
+import {catalogChange,missionChange,changeDigest} from '../src/max3/cloud-catalog-change.mjs';
 import {publishProposal} from '../src/max3/cloud-publish.mjs';
 
 const path='scripts/workers-ai-catalog-diff.mjs';
-const task={id:'MEL-AUDIT-06',edit:{path},tests:['tests/workers-ai-catalog-proposals.test.mjs']};
+const task={canEdit:true,code:[path],blockedBy:[],id:'MEL-AUDIT-06',edit:{path},tests:['tests/workers-ai-catalog-proposals.test.mjs']};
 const line='    if (row.retired || row.deleted || row.authorized === false || row.enabled === false';
 const read=p=>p===path?line:'';
 const sha='a'.repeat(40), tree='b'.repeat(40), commit='c'.repeat(40);
@@ -69,4 +69,37 @@ test('generated test resolves the actual catalog module relative to its own dire
   const resolved=new URL(JSON.parse(spec),target);
   assert.equal(resolved.href,new URL('../'+path,import.meta.url).href);
   assert.equal(typeof (await import(resolved.href)).benchmarkProposals,'function');
+});
+
+test('other contracts can restore one missing export and publish a tested two-file change',async t=>{
+  const {mkdtempSync,mkdirSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {spawnSync}=await import('node:child_process');
+  const root=mkdtempSync(join(tmpdir(),'max3-export-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  for(const name of ['scripts','tests'])mkdirSync(join(root,name));
+  const other={...task,id:'MEL-TEST-42',edit:null};
+  const source='export function buildReprot(){return 42;}';
+  const spec=['..',path].join('/');
+  const tests="import {buildReport} from '"+spec+"';\nif(buildReport()!==42)throw Error('wrong value');\n";
+  const get=p=>p===path?source:tests;
+  const change=missionChange(other,get);
+  assert.equal(change.missing,'buildReport');
+  const childEnv={...process.env};delete childEnv.NODE_TEST_CONTEXT;
+  const run=()=>spawnSync(process.execPath,['--test','--test-reporter=tap',other.tests[0]],{cwd:root,encoding:'utf8',env:childEnv});
+  for(const f of change.files)writeFileSync(join(root,f.path),get(f.path));
+  const red=run();
+  assert.equal(red.status,1);
+  assert.match(red.stdout,/does not provide an export named 'buildReport'/);
+  for(const f of change.files)writeFileSync(join(root,f.path),f.content);
+  const green=run();
+  assert.equal(green.status,0,green.stdout);
+  assert.match(green.stdout,/ok 1 - MAX3 export buildReport/);
+  const result=await fixture({task:other,read:get,env:{...env,TASK:other.id,CHANGE_DIGEST:changeDigest(change.files)}}).go();
+  assert.equal(result.status,'PULL_REQUEST');
+  assert.equal(missionChange({...other,blockedBy:['P']},get),null);
+  assert.equal(missionChange({...other,canEdit:false},get),null);
+  assert.equal(missionChange(other,p=>p===path?source+ "\nexport function biuldReport(){}":tests),null);
+  assert.equal(missionChange(other,p=>change.files.find(f=>f.path===p).content),null);
 });

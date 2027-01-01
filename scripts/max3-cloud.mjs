@@ -1,8 +1,9 @@
-import {catalogChange, changeDigest} from '../src/max3/cloud-catalog-change.mjs';
+import {missionChange, changeDigest} from '../src/max3/cloud-catalog-change.mjs';
 import {publishProposal} from '../src/max3/cloud-publish.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { cloudPlan } from '../src/max3/cloud-plan.js';
+import { assertRoadmapCodeChanges } from '../src/roadmap/roadmap-code-contracts.js';
+import { cloudPlan, cloudCoverage } from '../src/max3/cloud-plan.js';
 import { validAuditReplacement } from '../src/max3/audit-edit-contracts.js';
 
 const env = process.env;
@@ -70,7 +71,23 @@ if (action === 'claim') {
   await check();
   const c = task.edit;
   let patch = '';
-  const files=catalogChange(task,path=>readFileSync(path,'utf8'));
+  const change=missionChange(task,path=>readFileSync(path,'utf8'));
+  const files=change?.files;
+  if(files)assertRoadmapCodeChanges({requested_by:'mel-autonomy',optional_context:{
+    roadmap_id:task.id,roadmap_contract_revision:task.revision}},files);
+  const testEnv={...env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'};
+  for(const name of ['GITHUB_OUTPUT','GITHUB_ENV','GITHUB_PATH','GITHUB_STATE','GITHUB_STEP_SUMMARY']) delete testEnv[name];
+  if(change?.missing){
+    let reproduced=false;
+    try{
+      execFileSync(process.execPath,['--test','--test-reporter=tap',files[1].path],{
+        encoding:'utf8',stdio:'pipe',timeout:120000,env:testEnv});
+    }catch(error){
+      reproduced=error.status===1&&String(error.stdout).includes("does not provide an export named '"+change.missing+"'");
+    }
+    if(!reproduced)throw Error('DEFECT_NOT_REPRODUCED');
+    await check();
+  }
   const diff=()=>execFileSync('git',['diff','--',...files.map(f=>f.path)],{encoding:'utf8'});
   if(files){
     for(const f of files) writeFileSync(f.path,f.content);
@@ -89,13 +106,11 @@ if (action === 'claim') {
     }
   }
   await check();
-  const testEnv={...env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'};
-  for(const name of ['GITHUB_OUTPUT','GITHUB_ENV','GITHUB_PATH','GITHUB_STATE','GITHUB_STEP_SUMMARY']) delete testEnv[name];
   const tap=execFileSync(process.execPath,['--test','--test-reporter=tap',...task.tests],{
     stdio:files?['ignore','pipe','inherit']:'inherit',encoding:'utf8',timeout:600000,maxBuffer:8388608,env:testEnv});
   if(files){
     process.stdout.write(tap);
-    if(!/^ok \d+ - MAX3 catalog boolean eligibility\r?$/m.test(tap) ||
+    if(!tap.split(/\r?\n/).some(line=>/^ok \d+ - /.test(line)&&line.replace(/^ok \d+ - /,'')===change.name) ||
        !/^# skipped 0\r?$/m.test(tap) || !/^# cancelled 0\r?$/m.test(tap))throw Error('REGRESSION_NOT_PROVEN');
   }
   await check();
@@ -106,6 +121,6 @@ if (action === 'claim') {
   if (patch) writeFileSync('max3.patch',patch);
   const outcome = patch ? 'PROPOSAL_TESTED' : 'TESTED';
   writeFileSync('max3-report.json',JSON.stringify({sha:env.GITHUB_SHA,run:env.GITHUB_RUN_ID,
-    id:task.id,revision:task.revision,tests:task.tests,digest:files?changeDigest(files):undefined,outcome},null,2));
+    id:task.id,revision:task.revision,coverage:cloudCoverage(),tests:task.tests,digest:files?changeDigest(files):undefined,outcome},null,2));
   output('outcome',outcome);
 } else throw Error('UNKNOWN_ACTION');

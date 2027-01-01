@@ -30,7 +30,7 @@ const ttl = 30 * 60 * 1000;
 const outcomes = ['TESTED', 'PROPOSAL_TESTED', 'FAILED'];
 // Single atomic admission, including exact owner snapshot and maintenance fence.
 // Expired claims can be retried twice. Old runners cannot finish a newer claim.
-export async function cloudStep(db, identity, body, snapshot, ids, now = Date.now()) {
+export async function cloudStep(db, identity, body, snapshot, ids, now = Date.now(), editable = []) {
   const {sha, run_id:run} = identity;
   const [key, seen, status,, raw] = snapshot;
   const fence = `EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=?
@@ -76,7 +76,7 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
     return {status:'IDLE',reason:block.reason};
   }
   if(body?.action==='verify-proposal'){
-    if(body.id!=='MEL-AUDIT-06' || !ids.includes(body.id) || !/^[a-f0-9]{64}$/.test(body.digest))
+    if(!editable.includes(body.id) || !ids.includes(body.id) || typeof body.digest!=='string' || !/^[a-f0-9]{64}$/.test(body.digest))
       return {status:'DENIED'};
     const receipt=await db.prepare(`SELECT bridge_id FROM dev_bridge_state WHERE bridge_id=?
       AND status='CLOUD_PROPOSAL_TESTED' AND last_seen>? AND json_extract(metadata_json,'$.run')=?
@@ -87,7 +87,7 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
   if (body?.action !== 'finish' || !ids.includes(body.id) || !outcomes.includes(body.outcome))
     return {status:'DENIED'};
   const digest=body.digest??null;
-  if(digest!==null && (body.outcome!=='PROPOSAL_TESTED'||body.id!=='MEL-AUDIT-06'||
+  if(digest!==null && (body.outcome!=='PROPOSAL_TESTED'||!editable.includes(body.id)||
       typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest)))return {status:'DENIED'};
   const row = await db.prepare(`UPDATE dev_bridge_state SET status=?,last_seen=?,
     metadata_json=CASE WHEN ? IS NULL THEN metadata_json ELSE json_set(metadata_json,'$.digest',?) END WHERE bridge_id=?
