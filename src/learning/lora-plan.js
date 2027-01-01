@@ -210,5 +210,19 @@ export function assertLoraPromotionGuard({ plan, artifact, approval, baseline, c
     || !isSupportedCloudflareLoraPair(artifact?.base_model, artifact?.runtime_model)) {
     throw Object.assign(new Error('LORA_ADAPTER_INCOMPATIBLE'), { code: 'LORA_ADAPTER_INCOMPATIBLE' });
   }
-  return assertAdapterActivationEvidence({ plan, artifact, approval, baseline, candidate });
+  const evidence = assertAdapterActivationEvidence({ plan, artifact, approval, baseline, candidate });
+  // A nested receipt must not contradict the top-level proof.
+  const expected = { base_model: plan.base_model, runtime_model: plan.runtime_model,
+    dataset_digest: evidence.dataset_digest, suite_digest: evidence.suite_digest };
+  for (const row of [baseline, candidate]) {
+    const fields = row === baseline ? expected : { ...expected, artifact_digest: evidence.artifact.digest,
+      training_manifest_digest: evidence.training_manifest_digest, approval_id: evidence.approval.approval_id,
+      finetune_id: evidence.artifact.finetune_id };
+    for (const source of [row, row.metadata, row.provenance]) {
+      if (source && Object.entries(fields).some(([key, value]) => Object.hasOwn(source, key) && source[key] !== '' && source[key] !== value)) {
+        throw Object.assign(new Error('LORA_BENCHMARK_IDENTITY_CONFLICT'), { code:'LORA_BENCHMARK_IDENTITY_CONFLICT' });
+      }
+    }
+  }
+  return { ...evidence, before: benchmarkOverall(baseline), after: benchmarkOverall(candidate) };
 }

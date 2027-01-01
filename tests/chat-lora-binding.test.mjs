@@ -178,3 +178,20 @@ test('Mistral adapter and Qwen model are never confused; absence, quota and fail
     assert.equal(refusal.kind, null);
   }
 });
+
+test('ambiguous selection and contradictory provider metadata cannot attest a model', async () => {
+  const { resolveLoraMode, QWEN_LORA_BASE } = await import('../src/learning/chat-lora-binding.js');
+  const qwen = { base_model:QWEN_LORA_BASE, adapter_id:'q1' };
+  for (const input of [{ adapter:active, qwen }, { qwen:{} }, { qwen:{ ...qwen, adapter_id:' ' } },
+    { adapter:{ ...active, adapter:{ finetune_id:'other' } } }]) {
+    const receipt = resolveLoraMode(input);
+    assert.equal(receipt.ok, false);
+    assert.equal(receipt.fallback, 'NONE');
+  }
+  const exact = { provider:'workers-ai', model:active.runtime_model, finetune_id:active.finetune_id };
+  assert.equal(chatLoraReceipt(active, exact).applied, true);
+  for (const mismatch of [{ ok:false }, { fallback:true }, { error:'QUOTA' },
+    { finetune_id:'other' }, { effective_model:QWEN_LORA_BASE }]) {
+    assert.equal(chatLoraReceipt(active, { ...exact, ...mismatch }), null);
+  }
+});

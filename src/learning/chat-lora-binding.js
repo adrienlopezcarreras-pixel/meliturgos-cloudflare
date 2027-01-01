@@ -14,7 +14,11 @@ export function requireChatLora(active) {
   const base = active?.base_model || active?.adapter?.base_model;
   const runtime = active?.runtime_model || active?.adapter?.runtime_model;
   const finetune = active?.finetune_id || active?.adapter?.finetune_id;
-  if (!base || !runtime || !finetune || CLOUDFLARE_LORA_MODEL_PAIRS[base] !== runtime) {
+  const conflict = ['base_model','runtime_model','finetune_id'].some(key =>
+    active?.[key] != null && active?.adapter?.[key] != null && active[key] !== active.adapter[key]);
+  if (conflict || typeof finetune !== 'string' || !finetune.trim() || finetune.trim() !== finetune
+      || typeof base !== 'string' || !Object.hasOwn(CLOUDFLARE_LORA_MODEL_PAIRS, base)
+      || CLOUDFLARE_LORA_MODEL_PAIRS[base] !== runtime) {
     throw Object.assign(new Error('LORA_COMPATIBLE_ACTIVE_ADAPTER_REQUIRED'), { code:'LORA_COMPATIBLE_ACTIVE_ADAPTER_REQUIRED' });
   }
   return { plan_id:active.plan_id || null, base_model:base, runtime_model:runtime, finetune_id:finetune };
@@ -23,6 +27,9 @@ export function requireChatLora(active) {
 export function chatLoraReceipt(active, inference) {
   try {
     const adapter = requireChatLora(active);
+    if (inference?.ok === false || inference?.error || inference?.fallback === true
+        || (inference?.finetune_id != null && inference.finetune_id !== adapter.finetune_id)
+        || (inference?.effective_model != null && inference.effective_model !== adapter.runtime_model)) return null;
     return inference?.provider === 'workers-ai' && inference?.model === adapter.runtime_model
       ? { ...adapter, applied:true }
       : null;
@@ -53,6 +60,10 @@ export function resolveLoraMode({ adapter = null, qwen = null, quota = null, fai
   if (qwen && loraModeKind(qwen) === 'MISTRAL_ADAPTER') return refuse('LORA_MODE_ADAPTER_KIND_MISMATCH', 'adaptateur Mistral proposé comme modèle Qwen');
   if (quota?.exhausted === true) return refuse('LORA_MODE_QUOTA_EXHAUSTED', quota.detail || quota.code);
   if (failure) return refuse('LORA_MODE_PROVIDER_FAILED', failure?.code || failure?.message || failure);
+  if (qwen && (adapter || loraModeKind(qwen) !== 'QWEN_MODEL' || typeof qwen.adapter_id !== 'string'
+      || !qwen.adapter_id.trim() || qwen.adapter_id.trim() !== qwen.adapter_id)) {
+    return refuse('LORA_MODE_ADAPTER_INVALID', 'identité du modèle ambiguë ou incomplète');
+  }
   if (adapter) {
     try { return { ok: true, kind: 'MISTRAL_ADAPTER', adapter: requireChatLora(adapter), code: null, fallback: 'NONE' }; }
     catch (error) { return refuse(String(error?.code || 'LORA_MODE_ADAPTER_INVALID'), 'adaptateur Mistral incompatible'); }
