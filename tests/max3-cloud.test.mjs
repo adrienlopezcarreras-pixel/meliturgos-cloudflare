@@ -24,6 +24,8 @@ function fixture(t) {
 }
 test('cloud requires owner approval for this exact revision, with no device execution',()=>{
   assert.ok(cloudReady(env,owner,sha));
+  assert.ok(cloudReady(env,{...owner,source:'verified-release-restore'},sha),
+    'an approved verified release may restore the exact-SHA MAX3 grant');
   for (const change of [{paused:true},{repair:{}},{repair_invalid:true},{owner_stopped:true},{max_autonomy:false},
     {source:'owner-ui'},{launch_gate_digest:null},{owner_control_version:0},{launch_approved_sha:'c'.repeat(40)}])
     assert.equal(cloudReady(env,{...owner,...change},sha),false);
@@ -69,6 +71,8 @@ test('plan only admits reviewed tests, and edits require closed dependencies',()
   const plan=cloudPlan();
   assert.ok(plan.length>0);
   assert.equal(new Set(plan.map(t=>t.id)).size,plan.length);
+  const uiAudit=plan.find(t=>t.id==='MEL-UI-AUDIT-03');
+  assert.equal(uiAudit?.priority,'P2','MEL-UI-AUDIT-03 stays in the low-priority tail');
   const row={mode:'IMPLEMENT',id:ids[0],status:'IN_PROGRESS',contract_revision:'1',
     code_paths:['src/continuity/life-contingency.js'],test_paths:['tests/life-contingency.test.mjs'],depends_on:['P']};
   assert.equal(cloudPlan([row])[0].edit,null);

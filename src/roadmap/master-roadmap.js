@@ -242,7 +242,7 @@ export const MASTER_ROADMAP = Object.freeze([
   phase('P18', 'Audit interface et fonctionnalités — acceptation réelle', [
     codeItem("MEL-UI-AUDIT-01", 'IN_PROGRESS', 'P0'),
     codeItem("MEL-UI-AUDIT-02", 'PLANNED', 'P0'),
-    codeItem("MEL-UI-AUDIT-03", 'PLANNED', 'P0'),
+    codeItem("MEL-UI-AUDIT-03", 'PLANNED', 'P2'),
     codeItem("MEL-UI-AUDIT-04", 'PLANNED', 'P0'),
     codeItem("MEL-UI-AUDIT-05", 'PLANNED', 'P1'),
     codeItem("MEL-UI-AUDIT-06", 'PLANNED', 'P0'),
