@@ -254,7 +254,11 @@ test('roadmap snapshot reads existing evidence without running proofs or caching
   assert.equal(payload.source.deployed_sha,env.MEL_DEPLOYED_GIT_SHA);
   assert.equal(payload.truth.total,flattenRoadmap().length);
   assert.equal(payload.truth.counts.VERIFIED_LIVE,0);
-  assert.equal((await d.prepare('SELECT count(*) AS n FROM audit_logs').first()).n,0);
+  const events=(await d.prepare('SELECT action,details_json FROM audit_logs').all()).results;
+  for(const event of events){
+    assert.equal(event.action,'capability_bus');
+    assert.equal(JSON.parse(event.details_json).capability,'roadmap.read');
+  }
   env.DB = null;
   assert.equal((await read()).status,503);
 });

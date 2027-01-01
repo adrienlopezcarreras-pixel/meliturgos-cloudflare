@@ -1185,8 +1185,16 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     input_schema: { type: 'object', additionalProperties: false },
     output_schema: { type: 'object', additionalProperties: true },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
-  }, async () => {
+  }, async (_input, context) => {
     const payload = getRoadmapPayload();
+    // A snapshot audits the read itself, never runs the software proofs.
+    if (context?.roadmapSnapshot === true) {
+      payload.source.deployed_sha = deployedSha;
+      try { payload.truth = await computeRoadmapTruth(env?.DB, payload.phases, { deployedSha }); }
+      catch { payload.truth = { available:false, reason:'ROADMAP_TRUTH_FAILED' }; }
+      payload.ok = payload.truth.available === true;
+      return payload;
+    }
     // Opening the roadmap re-runs the bounded software proofs. Each success
     // is a real capability_bus row, so the journal can show them without a
     // model call. A failed proof does not hide the roadmap.

@@ -1,5 +1,3 @@
-import { getRoadmapPayload } from './roadmap/master-roadmap.js';
-import { computeRoadmapTruth } from './roadmap/roadmap-truth.js';
 import { requiresLocalInference } from './augmentio/inference-policy.js';
 import { councilHttpFailureDetails } from './models/model-council-evidence.js';
 import { conversationRoutes } from "./api/routes/conversations.js";
@@ -128,17 +126,9 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
 
   if (path === "/api/gen2/roadmap" && request.method === "GET") {
     const headers = { "cache-control": "private, no-store" };
-    // Observe existing receipts without executing the software proof suite.
     if (url.searchParams.get("snapshot") === "1") {
-      const payload = getRoadmapPayload();
-      const deployedSha = deployedCodeIdentity(env).sha;
-      payload.source.deployed_sha = deployedSha;
-      try {
-        payload.truth = await computeRoadmapTruth(env.DB, payload.phases, { deployedSha });
-      } catch {
-        payload.truth = { available: false, reason: "ROADMAP_TRUTH_FAILED" };
-      }
-      payload.ok = payload.truth.available;
+      const runtime = createGen2Runtime({ env });
+      const payload = await runtime.bus.execute("roadmap.read", {}, { ...capabilityContext(env), roadmapSnapshot: true });
       return json(payload, payload.ok ? 200 : 503, headers);
     }
     const runtime = createGen2Runtime({ env });
