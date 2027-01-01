@@ -218,3 +218,43 @@ test('even recent Council successes or accepted legacy code receipts cannot rece
     assert.deepEqual(classifyRoadmapItem(id,evidence),{truth:'UNPROVEN',reason:'COUNCIL_RETIRED',last_proof_at:null,proofs:[]});
   }
 });
+
+test('latest failures carry their own error and future or malformed rows cannot certify work', async t => {
+  const d = await db();
+  t.after(() => d.close());
+  await exec(d, 'augmentio.fanout', 'FAILED', 200, 'ZZ_OLD');
+  await exec(d, 'augmentio.fanout', 'FAILED', 100, 'AA_NEW');
+  await exec(d, 'augmentio.fanout', 'SUCCEEDED', -5);
+  await d.prepare("INSERT INTO audit_logs(action,details_json,created_at) VALUES('capability_bus','bad',?)").bind(now).run();
+  for (const [age, error] of [[200,'ZZ_OLD'],[100,'AA_NEW'],[-1,null]]) {
+    await d.prepare('INSERT INTO computer_commands(id,plan_json,status,created_at,finished_at,error_code) VALUES(?,?,?,?,?,?)')
+      .bind(String(age),JSON.stringify({steps:[{action:'ui.snapshot'}]}),error?'FAILED':'SUCCEEDED',now-300,now-age,error).run();
+  }
+  const {items} = await computeRoadmapTruth(d, MASTER_ROADMAP, {now});
+  for (const id of ['MEL-AUG-01','GEN2-30']) {
+    assert.equal(items[id].truth, 'BROKEN');
+    const proof = items[id].proofs.find(p => p.ko);
+    assert.deepEqual([proof.ok,proof.ko,proof.error,proof.last_ko],[0,2,'AA_NEW',now-100]);
+  }
+  await exec(d,'augmentio.fanout','FAILED',1,null);
+  assert.equal((await computeRoadmapTruth(d,MASTER_ROADMAP,{now})).items['MEL-AUG-01'].proofs[0].error,null);
+});
+
+test('roadmap snapshot reads existing evidence without running proofs or caching', async t => {
+  const router = (await import('../src/router.js')).default;
+  const d = await db();
+  t.after(() => d.close());
+  const env = { DB:d, MELITURGOS_USER:'fixture', MELITURGOS_PASSWORD:'isolated', MEL_DEPLOYED_GIT_SHA:'a'.repeat(40) };
+  const read = () => router.fetch(new Request('https://mel.test/api/gen2/roadmap?snapshot=1',
+    {headers:{authorization:'Basic '+btoa('fixture:isolated')}}),env,{});
+  const response = await read();
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('cache-control'),/no-store/);
+  const payload = await response.json();
+  assert.equal(payload.source.deployed_sha,env.MEL_DEPLOYED_GIT_SHA);
+  assert.equal(payload.truth.total,flattenRoadmap().length);
+  assert.equal(payload.truth.counts.VERIFIED_LIVE,0);
+  assert.equal((await d.prepare('SELECT count(*) AS n FROM audit_logs').first()).n,0);
+  env.DB = null;
+  assert.equal((await read()).status,503);
+});
