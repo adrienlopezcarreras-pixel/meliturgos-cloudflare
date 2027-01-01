@@ -50,7 +50,7 @@ test('watch runs outlive the request: the server starts them in the background a
   ]);
   assert.equal((entry.match(/ctx\.waitUntil\(run\.catch/g) || []).length, 2);
   assert.match(entry, /started: true \}, 202\)/);
-  assert.match(page, /if\(d\.started\)\{[^}]*followRun\(\)/);
+  assert.match(page, /if\(d\.started===true\)\{[^}]*followRun\(\)/);
   assert.match(page, /Réponse serveur invalide \(HTTP '\+r\.status/);
 });
 

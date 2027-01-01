@@ -17,11 +17,13 @@ test('ShardVault exposes new search and validated activation controls', async ()
 });
 
 
-test('ShardVault UI distinguishes seven external targets from internal fallbacks and exposes code sync', async () => {
+test('ShardVault UI distinguishes configured external targets from internal fallbacks and exposes code sync', async () => {
   const response=await handleShardVaultStatus(new Request('https://example.test/shardvault'),{});
   const html=await response.text();
   assert.match(html,/Dépôts externes actifs/);
-  assert.match(html,/Fallbacks internes · hors quota 7\/7/);
+  assert.match(html,/Fallbacks internes · hors quota externe/);
+  assert.match(html,/Math\.min\(7,s\.total_shards\)/);
+  assert.doesNotMatch(html,/7\/7 externes validés/);
   assert.match(html,/Copie ShardVault externe/);
   assert.match(html,/\/api\/gen2\/shardvault\/code-sync/);
   const page=fs.readFileSync(new URL('../src/pages/shardvault-status.js',import.meta.url),'utf8');

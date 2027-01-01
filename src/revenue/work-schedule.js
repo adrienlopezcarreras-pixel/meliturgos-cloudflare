@@ -10,6 +10,7 @@ import { queueTaskmarketSubmission, refreshTaskmarketSubmissions } from './taskm
 import { reviewSubmissionOutcomes } from './work-lessons.js';
 import { ensureTaskmarketWalletImport } from './taskmarket-cloud.js';
 
+export const MEL_WORK_SCHEDULE_MINUTE = 29;
 export const MEL_WORK_SCHEDULE_HOURS = Object.freeze([0, 6, 12, 18]);
 export const MEL_WORK_MAX_DAILY_DRAFTS = 4;
 const RETRYABLE = new Set(['COMPANION_OFFLINE', 'DAILY_LIMIT_REACHED', 'QUEUE_FAILED', 'LEGAL_ACCEPTANCE_REQUIRED', 'CLOUD_SUBMIT_FAILED']);
@@ -76,5 +77,5 @@ export async function runScheduledMelWork(env, { now = new Date(), run = streamD
 
 /** A WORK cycle gets its own per-minute invocation, at minute 29 of each scheduled hour. */
 export function isDedicatedWorkMinute(date) {
-  return date.getUTCMinutes() === 29 && MEL_WORK_SCHEDULE_HOURS.includes(date.getUTCHours());
+  return date.getUTCMinutes() === MEL_WORK_SCHEDULE_MINUTE && MEL_WORK_SCHEDULE_HOURS.includes(date.getUTCHours());
 }
