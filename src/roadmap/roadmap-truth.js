@@ -1,3 +1,4 @@
+import { REQUIRED_OUTCOMES, manifestCoverage } from './founding-manifest.js';
 import {readAuditedCi} from '../diagnostics/core-release-evidence.js';
 import {key as readerKey} from '../diagnostics/core-reader-sample.js';
 // Vérité de la roadmap : chaque élément « DONE_VERIFIED » est confronté aux
@@ -288,8 +289,16 @@ export function classifyRoadmapItem(itemId, evidence) {
   if (proofs.length && proven.length === proofs.length) truth = ROADMAP_TRUTH.VERIFIED_LIVE;
   else if (proven.length) truth = ROADMAP_TRUTH.PARTIAL_LIVE;
   else if (executed.length) truth = ROADMAP_TRUTH.BROKEN;
+  // The generic audit remains visible, but cannot prove a different outcome.
+  // supplementary is built only by bindRuntimeReceipts from the deployed SHA.
+  const outcome = REQUIRED_OUTCOMES[itemId];
+  const receipt = evidence.supplementary?.get(itemId);
+  const missingOutcome = outcome && !(receipt?.proof_scope === 'SOFTWARE_RUNTIME_RECERTIFICATION'
+    && receipt.job_id && /^[a-f0-9]{40}$/.test(receipt.deployed_sha || '') && proven.includes(receipt));
+  if (missingOutcome && truth === ROADMAP_TRUTH.VERIFIED_LIVE) truth = ROADMAP_TRUTH.PARTIAL_LIVE;
   const lastProof = proven.reduce((max, p) => Math.max(max, p.last_ok || 0), 0) || null;
-  return { truth, last_proof_at: lastProof ? new Date(lastProof).toISOString() : null, proofs };
+  return { truth, ...(missingOutcome ? { reason:'BUSINESS_PROOF_REQUIRED', required_outcome:outcome } : {}),
+    last_proof_at: lastProof ? new Date(lastProof).toISOString() : null, proofs };
 }
 
 // A direct diagnostic, including an isolated probe, is not an autonomy
@@ -376,6 +385,7 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
     computed_at: new Date(now).toISOString(),
     total,
     counts,
+    manifest: manifestCoverage(phases || [], {available:true, items, total}),
     verified_live_percent: total ? Math.round((counts.VERIFIED_LIVE / total) * 100) : 0,
     items,
   };

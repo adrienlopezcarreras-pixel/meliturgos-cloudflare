@@ -1,3 +1,4 @@
+import { REQUIRED_OUTCOMES } from './founding-manifest.js';
 import { ROADMAP_PROOF_SOURCES } from './roadmap-truth.js';
 import { isRemovedCouncilRoadmapId } from './removed-council.js';
 
@@ -18,6 +19,7 @@ export function proofRecipeContract(id, parentContract = null) {
     code_paths: ['src/capabilities/default-bus.js', 'src/roadmap/runtime-recertification.js', 'src/roadmap/roadmap-truth.js'],
     test_paths: [`tests/roadmap-recertification-${target.toLowerCase()}.test.mjs`],
     acceptance: [
+      ...(REQUIRED_OUTCOMES[target] ? [REQUIRED_OUTCOMES[target]+' Utiliser un diagnostic complémentaire distinct lié à cet objectif et à la version déployée.'] : []),
       `Implémenter une recette auditable pour le comportement du point parent ${target}, reliée au bus canonique et aux sources de vérité du point. Exercer le vrai comportement décrit par son objectif et ses cas négatifs, pas seulement le registre ni un résultat constant. Sources actuelles : ${JSON.stringify(sources)}.`,
       'La recette est sans mutation réelle, appel payant ni action physique automatique. Une preuve externe, un matériel, un compte ou une autorisation absents doivent produire un blocage typé, jamais ok=true. Les tests de simulation ne certifient pas un appareil réel.',
       'La livraison de cette instrumentation ne valide pas le point parent : seule sa vérification réelle ultérieure, fraîche, liée au SHA déployé et à un audit SUCCEEDED, peut le rendre vert. Conserver les prérequis et refus existants.',

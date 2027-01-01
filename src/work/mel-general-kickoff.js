@@ -103,7 +103,12 @@ export function buildSubstantialMelNodes(text) {
   const source = String(text || '');
   if (source.length > MAX_PROMPT || !source.trim()) throw new Error('MEL_GOAL_LENGTH_INVALID');
   const chunks = [];
-  for (let offset = 0; offset < source.length; offset += CHUNK) chunks.push(source.slice(offset, offset + CHUNK));
+  for (let offset = 0; offset < source.length;) {
+    let end = Math.min(source.length, offset + CHUNK);
+    if (end < source.length && /[\uD800-\uDBFF]/.test(source[end-1]) && /[\uDC00-\uDFFF]/.test(source[end])) end--;
+    chunks.push(source.slice(offset, end));
+    offset = end;
+  }
   const nodes = [];
   const entryCount = chunks.length;
   chunks.forEach((part, index) => {
