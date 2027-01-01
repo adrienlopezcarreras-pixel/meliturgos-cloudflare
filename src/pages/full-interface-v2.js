@@ -1445,7 +1445,7 @@ function renderAutonomy(state){
   const historyNote=qs('#nextMissionFeedback'),history=state?.history_deferral;
   if(historyNote){
     const reason=history?.reason;
-    historyNote.textContent=!history?'':reason==='ALREADY_DEFERRED'?'UI-03 en attente, priorité basse.':
+    historyNote.textContent=!history||state?.runtime_configuration?.engine==='MAX3_ONLY'?'':reason==='ALREADY_DEFERRED'?'UI-03 en attente, priorité basse.':
       reason?'Report UI-03 bloqué · '+reason:'UI-03 · contrôle des travaux requis avant report.';
   }
   // Only a complete, observed snapshot can arm launch controls. Never merge

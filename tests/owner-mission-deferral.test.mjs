@@ -96,3 +96,19 @@ test('wrong ID, STOP and uncertain handoffs never authorize a report',async t=>{
   assert.deepEqual(await repo.get(target),job);
   assert.equal(events.length,0);
 });
+
+test('owner endpoint requires authentication, JSON and the exact durable revision',async t=>{
+  const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+  const {repo,events}=fixture(t);
+  const env={MELITURGOS_USER:'test',MELITURGOS_PASSWORD:'pw',DB:repo.db};
+  const url='https://mel.example/api/gen2/autonomy/defer-history';
+  const headers={'content-type':'application/json',authorization:'Basic '+btoa('test:pw')};
+  const send=(data,overrides={})=>maybeHandleAutonomyApi(new Request(url,
+    {method:'POST',headers,body:JSON.stringify(data),...overrides}),env,{repository:repo});
+  assert.equal((await send(body,{headers:{}})).status,401);
+  assert.equal((await send(body,{headers:{...headers,'content-type':'text/plain'}})).status,415);
+  assert.equal((await send({...body,expected_updated_at:99})).status,409);
+  assert.equal(events.length,0);
+  assert.equal((await (await send(body)).json()).code,'MISSION_DEFERRED');
+  assert.equal(events.length,1);
+});
