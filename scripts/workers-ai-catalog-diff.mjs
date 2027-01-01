@@ -11,6 +11,17 @@ function explicitZero(value) {
   return price === 0 || (typeof price === 'string' && /^0(?:\.0+)?$/.test(price.trim()));
 }
 
+function registryIds() {
+  return standardRegistry.list().flatMap(model => [model.id, model.model_id]);
+}
+
+function validateIds(ids, code) {
+  if (!Array.isArray(ids) || [...ids].some(id => typeof id !== 'string' || !id || id.trim() !== id)) {
+    throw new Error(code);
+  }
+  return ids;
+}
+
 function catalogCandidates(catalog, registered, requireZeroPrice) {
   const excluded = new Set(registered);
   const candidates = new Set();
@@ -38,14 +49,34 @@ function catalogCandidates(catalog, registered, requireZeroPrice) {
   return [...candidates].filter(name => !excluded.has(name)).sort();
 }
 
+// Additional catalog fields can veto a candidate even when its price
+// property is zero. Apply each veto to the whole model, in either order.
+function eligibleModels(catalog, excluded, requireZeroPrice) {
+  if (!Array.isArray(catalog?.result) || (catalog.success !== undefined && catalog.success !== true)) return [];
+  const blocked = new Set(excluded);
+  for (const row of catalog.result) {
+    if (!row) continue;
+    if (row.retired || row.deleted || row.authorized === false || row.enabled === false
+        || row.paid || row.requires_paid_plan || (row.active !== undefined && row.active !== true)
+        || (row.status !== undefined && !/^(active|available)$/i.test(row.status))
+        || (row.price !== undefined && !explicitZero(row.price))) blocked.add(row.name);
+  }
+  return catalogCandidates(catalog, blocked, requireZeroPrice);
+}
+
 // A descriptive inventory may include an unpriced model. The scheduled
 // architecture audit and benchmark proposals below require explicit pricing.
 export function newCatalogModels(catalog, registered = []) {
-  return catalogCandidates(catalog, registered, false);
+  return eligibleModels(catalog, registered, false);
 }
 
 export function benchmarkProposals(catalog, { registered = [], measured = [] } = {}) {
-  return catalogCandidates(catalog, [...registered, ...measured], true)
+  const excluded = [
+    ...validateIds(registryIds(), 'REGISTERED_MODEL_IDS_REQUIRED'),
+    ...validateIds(registered, 'REGISTERED_MODEL_IDS_REQUIRED'),
+    ...validateIds(measured, 'MEASURED_MODEL_IDS_REQUIRED'),
+  ];
+  return eligibleModels(catalog, excluded, true)
     .map(model => ({ id: `benchmark:${model}`, kind: 'BENCHMARK_PROPOSAL', model, status: 'PROPOSED' }));
 }
 
@@ -54,9 +85,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const files = args.filter(arg => arg !== '--proposals');
   if (files.length < 1 || files.length > 2) throw new Error('CATALOG_ARGUMENTS_INVALID');
   const catalog = JSON.parse(await readFile(files[0], 'utf8'));
-  const registered = standardRegistry.list().map(m => m.id);
   const measured = files[1] ? JSON.parse(await readFile(files[1], 'utf8')) : [];
-  if (!Array.isArray(measured) || measured.some(id => typeof id !== 'string')) throw new Error('MEASURED_MODEL_IDS_REQUIRED');
-  const proposals = benchmarkProposals(catalog, { registered, measured });
+  const proposals = benchmarkProposals(catalog, { measured });
   process.stdout.write(JSON.stringify(args.includes('--proposals') ? proposals : proposals.map(p => p.model)) + '\n');
 }
