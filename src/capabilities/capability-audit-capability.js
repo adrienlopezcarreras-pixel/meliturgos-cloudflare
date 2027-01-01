@@ -30,9 +30,23 @@ export function registerCapabilityAuditCapability(bus, env = {}) {
       requestId: context.requestId || crypto.randomUUID(),
       waitUntil: context.waitUntil,
     };
-    // In read‑only mode (or when a custom stub is provided) we must not start a
-    // persistent stress test that would mutate state or incur paid calls.
-    if (input.deep === true && env?.DB && !env?.READ_ONLY) {
+    // No executable samples, health probes or durable jobs in read-only mode.
+    // The inventory gets no reference to execute(), refreshHealth() or DB.
+    if (env?.READ_ONLY) {
+      const inventory = { list: () => bus.list() };
+      if (typeof bus.contract === 'function') inventory.contract = id => bus.contract(id);
+      const report = await auditRuntimeCapabilities({ bus: inventory }, { deep: false, strict: input.strict === true });
+      if (input.deep !== true) return report;
+      const counts = {};
+      for (const row of report.capabilities) {
+        row.truth_status = row.contract_valid === true && row.truth_status === 'EXISTANT_NON_TESTE'
+          ? 'VERIF_DECLARATIVE' : 'REFUSEE';
+        row.auto_execution_blocked = 'READ_ONLY';
+        counts[row.truth_status] = (counts[row.truth_status] || 0) + 1;
+      }
+      return { ...report, counts, read_only: true };
+    }
+    if (input.deep === true && env?.DB) {
       const starter = env._startPersistentCapabilityStress || startPersistentCapabilityStress;
       return starter({ bus, db: env.DB, context: auditContext, strict: input.strict === true });
     }

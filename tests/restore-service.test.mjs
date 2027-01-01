@@ -460,3 +460,27 @@ test('generic isolated restore cannot activate a snapshot with unqualified histo
    {owner:true,permissions:['backup:restore']}),/RESTORE_HISTORICAL_REPLAY_FENCE_RECONCILIATION_REQUIRED/);
  assert.deepEqual(calls,[]);
 });
+
+test('isolated verification pins the original even if the caller changes it during restore', async () => {
+  const { verifyIsolatedRestore } = await import('../src/backup/restore-service.js');
+  const original = patrimonyFixture();
+  const result = await verifyIsolatedRestore(original, { isolated: true, async restore(copy) {
+    for (const data of [original, copy]) data.tables[0].rows[0].extra = 'changed';
+    return copy;
+  } });
+  assert.equal(result.identical, false);
+  assert.equal(result.tables[original.tables[0].name].fingerprint_match, false);
+});
+
+test('isolated restore rejects SQLite aliases before writes and cannot certify lost isolation', async () => {
+  const { verifyIsolatedRestore } = await import('../src/backup/restore-service.js');
+  const data = patrimonyFixture();
+  data.tables.push({ ...data.tables[0], name: data.tables[0].name.toUpperCase() });
+  data.tableCount++;
+  const target = { isolated: true, async restore(copy) { this.isolated = false; return copy; } };
+  assert.equal((await verifyIsolatedRestore(data, target)).code, 'RESTORE_D1_DUPLICATE_TABLE');
+  assert.equal(target.isolated, true);
+  const result = await verifyIsolatedRestore(patrimonyFixture(), target);
+  assert.equal(result.code, 'RESTORE_ISOLATION_LOST');
+  assert.equal(result.production_written, null);
+});

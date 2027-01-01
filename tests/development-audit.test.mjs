@@ -124,3 +124,23 @@ test('MEL-AUDIT-02 refresh removes stale findings without creating a new mission
   const stored = await db.prepare('SELECT COUNT(*) AS count FROM mel_development_audit_reports').first();
   assert.equal(stored.count, 1);
 });
+
+test('weekly snapshot counts distinct jobs and survives malformed or late observations',async t=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  const jobs=['DONE_VERIFIED','BLOCKED','TESTED','PROPOSAL_TESTED'].map((status,i)=>
+    job({id:'job-'+i,status,optional_context:{roadmap_id:'MEL-LIFE-01'}}));
+  const report=auditDevelopment({now:NOW,jobs:[...jobs,...jobs]});
+  assert.equal(report.summary.jobs,4);
+  assert.equal(report.summary.completed,1);
+  assert.equal(report.summary.blocked,1);
+  assert.equal(report.findings.filter(row=>row.code==='MISSION_LOOP').length,1);
+  await persistWeeklyDevelopmentAudit(db,report,{now:NOW});
+  for(const partial of [{findings:[null]},{findings:[{code:' '}]},{measurement_complete:false,findings:[]}])
+    await assert.rejects(persistWeeklyDevelopmentAudit(db,partial,{now:NOW+1}),/AUDIT_INCOMPLETE/);
+  const old=await persistWeeklyDevelopmentAudit(db,{findings:[]},{now:NOW-10});
+  assert.equal(old.reason,'STALE_SNAPSHOT');
+  const saved=await db.prepare("SELECT COUNT(*) AS n FROM mel_development_audit_findings WHERE code='MISSION_LOOP'").first();
+  assert.equal(saved.n,1);
+});

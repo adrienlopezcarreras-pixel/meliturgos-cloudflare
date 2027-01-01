@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/diagnostics/development-audit.js'
       - 'tests/development-audit.test.mjs'
+      - 'scripts/workers-ai-catalog-diff.mjs'
+      - 'tests/workers-ai-catalog-proposals.test.mjs'
       - '.github/workflows/reconciled-development-audit-ci.yml'
   workflow_dispatch:
 jobs:

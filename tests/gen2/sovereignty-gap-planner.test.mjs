@@ -63,3 +63,21 @@ test('all ten fresh alternatives closes the sovereignty gap plan',()=>{
   assert.equal(plan.blocked_count,0);
   assert.equal(plan.next_layer,null);
 });
+
+test('five expired fallback proofs require external revalidation even with working primary backups', () => {
+  const expired = ['runtime','source_control','database','ci_cd','backup_restore'];
+  const fresh = ['ai','storage','secrets_identity','scheduler','observability'];
+  const registry = createAlternativeRegistry([...fresh,...expired].map(layer => ({
+    layer, id:'alt.'+layer, provider:'fixture', added_cost_eur:0,
+    proof: fresh.includes(layer) ? proof : { ...proof, expires_at:new Date(now).toISOString() },
+  })), { now });
+  const plan = planSovereigntyGapClosure({ registry, now });
+  assert.equal(plan.covered_count, 5);
+  assert.deepEqual(plan.blocked_layers.map(row => row.layer), expired);
+  for (const row of plan.blocked_layers) {
+    assert.equal(row.blocking_reason, 'PROOF_EXPIRED');
+    assert.equal(row.next_action, 'REVALIDATE_PROVIDER');
+    assert.deepEqual(row.live_alternatives, []);
+    assert.deepEqual(row.configured_alternatives, ['alt.'+row.layer]);
+  }
+});

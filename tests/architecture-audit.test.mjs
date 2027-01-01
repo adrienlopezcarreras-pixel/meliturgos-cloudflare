@@ -81,3 +81,17 @@ test('an exact-SHA report is stored once; an invalid identity or a replay adds n
   assert.deepEqual(after, first, 'a replay changes neither the report nor its date');
   assert.deepEqual(architectureFindings(after, { now }).map(f => f.code), ['ARCH_FILE_TOO_LARGE']);
 });
+
+test('concurrent submissions store once and an earlier commit cannot displace the latest', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const report = { schema:'mel.architecture-audit/v1' };
+  const sha = '1'.repeat(40), other = '2'.repeat(40);
+  await assert.rejects(storeArchitectureReport(db, { ...report, source_sha:other }, {sha}), /IDENTITY_INVALID/);
+  const receipts = await Promise.all([10,11].map(now => storeArchitectureReport(db, report, {sha, now})));
+  assert.deepEqual(receipts.map(r => r.status).sort(), ['ARCHITECTURE_REPORT_ALREADY_STORED','ARCHITECTURE_REPORT_STORED']);
+  await storeArchitectureReport(db, report, {sha:other, now:12});
+  assert.equal((await storeArchitectureReport(db, report, {sha, now:13})).status, 'ARCHITECTURE_REPORT_ALREADY_STORED');
+  assert.equal((await readArchitectureReport(db)).source_sha, other);
+  assert.equal((await readArchitectureReport(db)).received_at, 12);
+});

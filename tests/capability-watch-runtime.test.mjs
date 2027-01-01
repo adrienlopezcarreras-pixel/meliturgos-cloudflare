@@ -23,6 +23,7 @@ test('two concurrent admissions of the same discovery create one job and the wat
   ]);
   assert.equal(enqueued, 1);
   assert.equal(a.job_id, b.job_id);
+  assert.equal([a,b].filter(row=>row.created).length,1,'one creator receipt per admission');
   await admitDiscoveryCandidate({}, { fingerprint: 'fp-2' }, {}, queue);
   assert.equal(enqueued, 2, 'another discovery is admitted normally');
   assert.equal(discoveryHandoffAllowed({ roadmapMissionAvailable: true }), false);
@@ -92,6 +93,7 @@ test('owner intent is saved on a paused DB without starting development, then re
   const results = await Promise.all(Array.from({ length: 10 }, () => watch.applyEcosystemProposalDecision(env, options)));
   assert.equal(count, 1);
   assert.ok(results.every(row => row.handoff?.job_id === 'only-job' && row.production_activation_allowed === false));
+  assert.equal(results.filter(row=>row.handoff.created).length,1);
   const saved = await env.DB.prepare('SELECT state_json FROM capability_watch_state WHERE id=?').bind(identity).first();
   assert.equal(JSON.parse(saved.state_json).items[0].handoff.job_id, 'only-job');
 });
