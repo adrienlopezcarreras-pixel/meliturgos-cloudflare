@@ -36,7 +36,8 @@ export async function readMax3CloudActivity(env, control, now = Date.now()) {
       receipts.push({id, status, at: row.last_seen, run_id: run, attempt});
     }
     return {enabled: true, available: true, sha, launch_authorized: launchAuthorized, counts,
-      last_receipt_at: receipts[0]?.at ?? null, receipts: receipts.slice(0, 20)};
+      last_receipt_at: receipts.find(row => !['RUNNING','CLAIM_STALE'].includes(row.status))?.at ?? null,
+      receipts: receipts.slice(0, 20)};
   } catch {
     // An unreadable store is unknown, never zero or successful.
     return unavailable;

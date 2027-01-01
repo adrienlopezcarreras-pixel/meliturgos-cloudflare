@@ -26,9 +26,15 @@ test('cloud requires owner approval for this exact revision, with no device exec
   assert.ok(cloudReady(env,owner,sha));
   assert.ok(cloudReady(env,{...owner,source:'verified-release-restore'},sha),
     'an approved verified release may restore the exact-SHA MAX3 grant');
+  const releaseOwner={...owner,source:'owner-release-command',reason:'owner-start-after-verified-release'};
+  assert.ok(cloudReady(env,releaseOwner,sha),'the verified owner release command authorizes this exact SHA');
   for (const change of [{paused:true},{repair:{}},{repair_invalid:true},{owner_stopped:true},{max_autonomy:false},
-    {source:'owner-ui'},{launch_gate_digest:null},{owner_control_version:0},{launch_approved_sha:'c'.repeat(40)}])
+    {source:'owner-ui'},{launch_gate_digest:null},{owner_control_version:0},{launch_approved_sha:'c'.repeat(40)},
+    {source:'owner-release-command'},{reason:'owner-start-after-verified-release'}])
     assert.equal(cloudReady(env,{...owner,...change},sha),false);
+  for (const change of [{paused:true},{owner_stopped:true},{repair:{}},{launch_gate_digest:null},
+    {owner_control_version:0},{launch_approved_sha:'c'.repeat(40)},{reason:'owner-delivery-17'}])
+    assert.equal(cloudReady(env,{...releaseOwner,...change},sha),false);
   for(const change of [{MAX3_ASSIGNMENT_ENABLED:'true'},{MAX3_CLOUD_ENABLED:'false'},{MEL_AUTONOMY_ENGINE:'MAX2_ONLY'}])
     assert.equal(cloudReady({...env,...change},owner,sha),false);
 });

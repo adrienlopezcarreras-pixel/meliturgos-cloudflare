@@ -31,8 +31,10 @@ test('real claim and finish receipts are counted once on the current deployment'
   assert.equal((await read()).counts.claimed,0);
   assert.equal((await step({action:'claim',version:4},100,now-200)).id,ids[0]);
   assert.equal((await read()).counts.running,1);
+  assert.equal((await read()).last_receipt_at,null);
   assert.equal((await step({action:'finish',id:ids[0],version:4,outcome:'TESTED'},100,now-100)).status,'RECORDED');
   assert.equal((await step({action:'claim',version:4},101,now-80)).id,ids[1]);
+  assert.equal((await read()).last_receipt_at,now-100);
   assert.equal((await step({action:'finish',id:ids[1],version:4,outcome:'FAILED'},101,now-60)).status,'RECORDED');
   assert.equal((await step({action:'claim',version:4},102,now-40)).id,ids[2]);
   assert.equal((await step({action:'finish',id:ids[2],version:4,outcome:'PROPOSAL_TESTED'},102,now-20)).status,'RECORDED');
@@ -49,10 +51,12 @@ test('stale or superseded claims never count as currently running, and STOP pres
   const {step,read}=fixture(t);
   await step({action:'claim',version:4},100,now-100);
   assert.equal((await read()).counts.running,1);
+  assert.equal((await read()).last_receipt_at,null);
   for(const ctl of [{...owner,paused:true},{...owner,owner_control_version:5}]){
     const stale=await read(ctl);
     assert.equal(stale.counts.running,0);
     assert.equal(stale.counts.claim_stale,1);
+    assert.equal(stale.last_receipt_at,null);
   }
   assert.equal((await read(owner,now+30*60*1000)).counts.claim_stale,1);
   await step({action:'finish',id:ids[0],version:4,outcome:'TESTED'},100,now-50);

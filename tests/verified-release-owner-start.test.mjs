@@ -5,6 +5,7 @@ import {sqliteD1} from './helpers/sqlite-d1.mjs';
 import {getAutonomyControl,setAutonomyControl} from '../src/evolution/autonomy-control.js';
 import {maybeHandleReleaseLaunchBootstrap} from '../src/evolution/release-launch-bootstrap.js';
 import {REPAIR_RELEASE_GATES} from '../src/evolution/verified-repair-release.js';
+import {cloudReady} from '../src/max3/cloud.js';
 
 const SHA='a'.repeat(40),REPOSITORY='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const ROOT=`https://api.github.com/repos/${REPOSITORY}/actions/runs/99`;
@@ -125,6 +126,18 @@ test('matching explicit owner command persists a new owner intent after proven h
  const stopped=await setAutonomyControl(f.DB,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
  const again=await invoke(f,{body:{owner_start:false}});
  assert.equal(again.body.resumed,false);assert.deepEqual(await getAutonomyControl(f.DB),stopped);
+});
+test('a verified owner release command with a launch digest is accepted by MAX3 Cloud',async t=>{
+ const f=await fixture(t);
+ const result=await invoke(f,{prepare:async()=>({ok:true,readiness:{
+  launch_ready:true,candidate_sha:SHA,gate_digest:'c'.repeat(64),
+ }})});
+ const control=await getAutonomyControl(f.DB);
+ assert.equal(result.body.owner_started,true);
+ const env={MEL_AUTONOMY_ENGINE:'MAX3_ONLY',MAX3_CLOUD_ENABLED:'true',MAX3_ASSIGNMENT_ENABLED:'false'};
+ assert.equal(cloudReady(env,control,SHA),true);
+ assert.equal(cloudReady(env,{...control,owner_stopped:true},SHA),false);
+ assert.equal(cloudReady(env,control,'b'.repeat(40)),false);
 });
 test('already-active MAX is idempotent after proofs and does not churn owner intent',async t=>{
  const f=await fixture(t);
