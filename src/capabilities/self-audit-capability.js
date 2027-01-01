@@ -60,7 +60,7 @@ export function registerSelfAuditCapabilities(bus, env = {}) {
     category: 'diagnostic',
     version: '1.0.0',
     provider: 'core',
-    description: 'Executes capability.audit with deep=true and returns counts of called, refused, and failed capabilities.',
+    description: 'Counts attempted executions (including failures), refusals, failures and declarative checks. Read-only mode never executes samples.',
     input_schema: { type: 'object', additionalProperties: false },
     output_schema: {
       type: 'object',
