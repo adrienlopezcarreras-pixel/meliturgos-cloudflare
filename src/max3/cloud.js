@@ -13,6 +13,17 @@ export function cloudReady(env, control, sha) {
     control.launch_approved_sha === sha && /^[a-f0-9]{64}$/.test(control.launch_gate_digest);
 }
 
+// Return only stable, non-sensitive categories to the authenticated runner.
+export function cloudStopReason(env, control, sha) {
+  if (control?.owner_stopped || control?.reason === 'OWNER_STOP') return 'OWNER_STOP';
+  if (!cloudEnabled(env)) return 'CLOUD_DISABLED';
+  if (!/^[a-f0-9]{40}$/.test(sha)) return 'DEPLOYMENT_UNKNOWN';
+  if (control?.reason === 'NEW_RELEASE_AWAITING_OWNER_LAUNCH') return 'AWAITING_OWNER_LAUNCH';
+  if (control?.paused) return 'PAUSED';
+  if (control?.launch_approved_sha && control.launch_approved_sha !== sha) return 'APPROVAL_SHA_MISMATCH';
+  return cloudReady(env,control,sha) ? null : 'CONTROL_NOT_READY';
+}
+
 const prefix = 'max3-cloud:';
 const ttl = 30 * 60 * 1000;
 const outcomes = ['TESTED', 'PROPOSAL_TESTED', 'FAILED'];
@@ -48,7 +59,20 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
         RETURNING bridge_id`).bind(base+id,now,run,body.version,...args,now-ttl,run,now-ttl).first();
       if (row) return {status:'CLAIMED',id,version:body.version};
     }
-    return {status:'IDLE'};
+    if (!next) return {status:'IDLE',reason:ids.length ? 'NO_ELIGIBLE_TASK' : 'EMPTY_PLAN'};
+    // Diagnostic snapshot only. The atomic admission above remains authoritative.
+    const block = await db.prepare(`SELECT CASE
+      WHEN NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND last_seen=?
+        AND status=? AND metadata_json=?) THEN 'CONTROL_CHANGED'
+      WHEN EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-global-maintenance-fence'
+        AND upper(status)='PAUSED') THEN 'MAINTENANCE'
+      WHEN EXISTS (SELECT 1 FROM dev_jobs WHERE status='MAX3_ASSIGNED') THEN 'DEVICE_BUSY'
+      WHEN EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id GLOB 'max3-cloud:*'
+        AND status='CLOUD_RUNNING' AND last_seen>?) THEN 'CLOUD_BUSY'
+      WHEN EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id GLOB 'max3-cloud:*'
+        AND json_extract(metadata_json,'$.run')=?) THEN 'RUN_ALREADY_USED'
+      ELSE 'ADMISSION_CHANGED' END AS reason`).bind(...args,now-ttl,run).first();
+    return {status:'IDLE',reason:block.reason};
   }
   if (body?.action !== 'finish' || !ids.includes(body.id) || !outcomes.includes(body.outcome))
     return {status:'DENIED'};

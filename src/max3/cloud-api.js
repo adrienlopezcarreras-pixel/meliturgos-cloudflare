@@ -1,6 +1,6 @@
 import { cloudBranches, matchesCloudRunner } from './cloud-runner.js';
 import { authorizeGitHubActionsOidcRequest } from '../security/github-actions-oidc.js';
-import { cloudReady, cloudStep } from './cloud.js';
+import { cloudStopReason, cloudStep } from './cloud.js';
 import { cloudPlan } from './cloud-plan.js';
 
 export async function cloudRequest(request, env) {
@@ -16,7 +16,8 @@ export async function cloudRequest(request, env) {
   const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : env.MEL_DEPLOYED_GIT_SHA;
   const { getAutonomyControl, autonomyControlCasValues } = await import('../evolution/autonomy-control.js');
   const control = await getAutonomyControl(env.DB);
-  if (!cloudReady(env,control,sha)) return reply({status:'STOPPED',reason:'CONTROL_NOT_READY'});
+  const reason = cloudStopReason(env,control,sha);
+  if (reason) return reply({status:'STOPPED',reason});
   if (actor.sha !== sha) return reply({status:'STOPPED',reason:'RUNNER_SHA_MISMATCH'});
   const body = await request.json().catch(()=>null);
   if (!body || (body.action !== 'claim' && body.version !== control.owner_control_version))

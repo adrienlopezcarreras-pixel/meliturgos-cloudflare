@@ -1,4 +1,4 @@
-import { wakeMax3 } from './max3-cloud-wake.mjs';
+import { createWakePoll } from './max3-cloud-wake.mjs';
 import { reconcileRelayClaims } from './github-action-relay-reconciliation.mjs';
 import { findStaleQueuedRuns } from './github-action-relay-stale-queue.mjs';
 
@@ -332,15 +332,13 @@ async function main() {
     }
   };
   await drain();
-  // One independent check per production watcher. Never delay its handover.
-  if (WATCH_SECONDS > 0 && BASE_URL === 'https://meliturgos.adrien-lopezcarreras.workers.dev') {
-    try {
-      const wake = await wakeMax3(process.env, githubJson, dispatch);
-      console.log('MAX3 wake:', wake);
-    } catch {
-      console.warn('MAX3_WAKE_UNAVAILABLE');
-    }
-  }
+  const pollWake = createWakePoll(process.env, githubJson, dispatch);
+  const checkWake = async () => {
+    if (WATCH_SECONDS <= 0 || BASE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.dev') return;
+    const wake = await pollWake();
+    if (wake) console.log('MAX3 wake:', wake);
+  };
+  await checkWake();
   // Drain ordinary work first; a failed recovery must not stop the watcher.
   const until = Date.now() + WATCH_SECONDS * 1000;
   try {
@@ -366,6 +364,8 @@ async function main() {
     } catch (error) {
       console.error(`GitHub relay watch degraded: ${String(error?.code || error?.message || error)}`);
     }
+    // Leave room for the four bounded GitHub reads and one dispatch.
+    if (until - Date.now() > 5 * 60_000 + POLL_MS) await checkWake();
   }
   if (WATCH_SECONDS > 0) {
     // Hand over to the next watcher (workflow_dispatch from GITHUB_TOKEN is allowed).
