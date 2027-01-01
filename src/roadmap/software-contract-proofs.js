@@ -110,31 +110,57 @@ function proveDomainFindings() {
   return { ok: true };
 }
 
+// Isolated receipt model for the software probe. The corresponding SQLite
+// regression exercises the actual SQL and transaction, never production D1.
 function memoryDb() {
-  const rows = new Map();
+  const receipts = new Set();
+  let latest = null;
   const statement = (sql, args = []) => ({
+    sql, args,
     bind(...next) { return statement(sql, next); },
     async first() {
-      if (String(sql).includes('source_sha')) {
-        const row = rows.get('latest');
-        return row ? { source_sha: row.sha } : null;
-      }
-      return null;
+      if (!sql.startsWith('SELECT source_sha FROM mel_architecture_audit')) fail('ARCHITECTURE_PROBE_READ_INVALID');
+      return latest ? { source_sha: latest } : null;
     },
     async run() {
-      if (args.length >= 3) rows.set('latest', { sha: args[2], at: args[3], body: args[1] });
+      if (!sql.startsWith('CREATE TABLE IF NOT EXISTS')) fail('ARCHITECTURE_PROBE_WRITE_INVALID');
     },
   });
-  return { prepare(sql) { return statement(sql); } };
+  const result = changes => ({ success:true, meta:{ changes:Number(changes) } });
+  return {
+    prepare: sql => statement(sql),
+    async batch(statements) {
+      const [seed, write, remember] = statements;
+      const [key, , sha, , guard] = write.args;
+      if (statements.length !== 3 || !seed.sql.includes('SELECT source_sha FROM mel_architecture_audit')
+          || !write.sql.startsWith('INSERT INTO mel_architecture_audit') || !write.sql.includes('WHERE NOT EXISTS')
+          || !remember.sql.startsWith('INSERT OR IGNORE INTO mel_architecture_receipts')
+          || seed.args[0] !== key || !sha || guard !== sha || remember.args[0] !== sha) {
+        fail('ARCHITECTURE_PROBE_BATCH_INVALID');
+      }
+      const seeded = latest !== null && !receipts.has(latest);
+      if (latest) receipts.add(latest);
+      const inserted = !receipts.has(sha);
+      if (inserted) latest = sha;
+      receipts.add(sha);
+      return [result(seeded), result(inserted), result(inserted)];
+    },
+  };
 }
 
 async function proveArchitectureReport() {
   const db = memoryDb();
   const report = { schema: 'mel.architecture-audit/v1', source_files: 1, max_lines: 1500 };
   const sha = 'a'.repeat(40);
-  await storeArchitectureReport(db, report, { sha, now: 1_000 });
+  const first = await storeArchitectureReport(db, report, { sha, now: 1_000 });
+  if (first.status !== 'ARCHITECTURE_REPORT_STORED') fail('ARCHITECTURE_STORE_PROOF_FAILED');
   const replay = await storeArchitectureReport(db, report, { sha, now: 9_000 });
   if (replay.status !== 'ARCHITECTURE_REPORT_ALREADY_STORED') fail('ARCHITECTURE_REPLAY_PROOF_FAILED');
+  const next = await storeArchitectureReport(db, report, { sha:'b'.repeat(40), now:10_000 });
+  const stale = await storeArchitectureReport(db, report, { sha, now:11_000 });
+  if (next.status !== 'ARCHITECTURE_REPORT_STORED' || stale.status !== 'ARCHITECTURE_REPORT_ALREADY_STORED') {
+    fail('ARCHITECTURE_STALE_REPLAY_PROOF_FAILED');
+  }
   let refused = false;
   try { await storeArchitectureReport(db, report, { sha: 'not-a-sha', now: 2_000 }); }
   catch (error) { refused = error?.message === 'ARCHITECTURE_REPORT_IDENTITY_INVALID'; }

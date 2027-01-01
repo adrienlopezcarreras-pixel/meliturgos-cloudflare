@@ -62,3 +62,35 @@ test('only a measured gap opens one idempotent evolution and the previous compet
     assert.equal(activeCompetenceVersion(item), '1.1.0', 'switches only after verified delivery');
   } finally { db.close?.(); }
 });
+
+test('only an authorized exact verified version can enter the canonical bus once',async t=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {CapabilityBus}=await import('../src/capabilities/capability-bus.js');
+  const {initializeEvolutionStorage,openEvolutionFromMeasuredGap,changeEvolutionStatus,registerVerifiedEvolution}=await import('../src/roadmap/evolution-storage.js');
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  await initializeEvolutionStorage(db);
+  const owner='demo',context={owner,permissions:['capabilities.manage']};
+  const bus=new CapabilityBus(),sha='d'.repeat(40);
+  const gap={capability:'demo.report',next_version:'1.0.0',evidence:[{metric:'available',measured:0,expected:1}]};
+  const {item}=await openEvolutionFromMeasuredGap(db,owner,gap);
+  const record={id:gap.capability,name:'demo',category:'test',version:gap.next_version,provider:'test',
+    description:'test',input_schema:{type:'object'},output_schema:{type:'object'},risk:'LOW',permissions:[],health:'HEALTHY',enabled:true};
+  const args={id:item.id,revision:1,sha,record,execute:async()=>({ok:true})};
+  const register=(changes={},ctx=context)=>registerVerifiedEvolution(db,ctx,bus,{...args,...changes});
+  await assert.rejects(register(),/NOT_VERIFIED/);
+  for(const status of ['TRIAGED','APPROVED','IN_PROGRESS','IMPLEMENTED','TESTING'])
+    args.revision=(await changeEvolutionStatus(db,owner,item.id,args.revision,status)).revision;
+  const proof={sha,ci_passed:true,real_test_passed:true,environment:'candidate',reference:'run 1'};
+  await assert.rejects(changeEvolutionStatus(db,owner,item.id,args.revision,'DONE_VERIFIED',{...proof,ci_passed:false}),/MISSING_VERIFICATION/);
+  args.revision=(await changeEvolutionStatus(db,owner,item.id,args.revision,'DONE_VERIFIED',proof)).revision;
+  await assert.rejects(register({},{owner,permissions:[]}),/PERMISSION_DENIED/);
+  await assert.rejects(register({revision:1}),/CONFLICT/);
+  await assert.rejects(register({sha:'e'.repeat(40)}),/NOT_VERIFIED/);
+  await assert.rejects(register({record:{...record,version:'2.0.0'}}),/NOT_VERIFIED/);
+  assert.equal(bus.list().length,0);
+  const attempts=await Promise.allSettled([register(),register()]);
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(bus.describe(record.id).version,'1.0.0');
+  assert.equal(bus.list().length,1);
+});
