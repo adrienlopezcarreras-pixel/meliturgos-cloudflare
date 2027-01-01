@@ -31,8 +31,10 @@ test('real claim and finish receipts are counted once on the current deployment'
   assert.equal((await read()).counts.claimed,0);
   assert.equal((await step({action:'claim',version:4},100,now-200)).id,ids[0]);
   assert.equal((await read()).counts.running,1);
+  assert.equal((await read()).last_receipt_at,null);
   assert.equal((await step({action:'finish',id:ids[0],version:4,outcome:'TESTED'},100,now-100)).status,'RECORDED');
   assert.equal((await step({action:'claim',version:4},101,now-80)).id,ids[1]);
+  assert.equal((await read()).last_receipt_at,now-100);
   assert.equal((await step({action:'finish',id:ids[1],version:4,outcome:'FAILED'},101,now-60)).status,'RECORDED');
   assert.equal((await step({action:'claim',version:4},102,now-40)).id,ids[2]);
   assert.equal((await step({action:'finish',id:ids[2],version:4,outcome:'PROPOSAL_TESTED'},102,now-20)).status,'RECORDED');
@@ -49,10 +51,12 @@ test('stale or superseded claims never count as currently running, and STOP pres
   const {step,read}=fixture(t);
   await step({action:'claim',version:4},100,now-100);
   assert.equal((await read()).counts.running,1);
+  assert.equal((await read()).last_receipt_at,null);
   for(const ctl of [{...owner,paused:true},{...owner,owner_control_version:5}]){
     const stale=await read(ctl);
     assert.equal(stale.counts.running,0);
     assert.equal(stale.counts.claim_stale,1);
+    assert.equal(stale.last_receipt_at,null);
   }
   assert.equal((await read(owner,now+30*60*1000)).counts.claim_stale,1);
   await step({action:'finish',id:ids[0],version:4,outcome:'TESTED'},100,now-50);
@@ -103,4 +107,21 @@ test('activity panel isolates cloud receipts from old jobs and honors STOP',asyn
   const api=await readFile(new URL('../src/evolution/autonomy-activity.js',import.meta.url),'utf8');
   assert.match(api,/readMax3CloudActivity\(env, control, now\)/);
   assert.match(api,/max3_cloud: max3Cloud/);
+});
+
+test('receipt date survives truncation and equal timestamps have stable ordering',async t=>{
+  const {sql,read}=fixture(t);
+  const insert=sql.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)');
+  sql.exec('CREATE INDEX by_id ON dev_bridge_state(bridge_id DESC,last_seen,status,metadata_json)');
+  for(let i=21;i>=0;i--){
+    const id='MEL-CHECK-'+String(i).padStart(2,'0');
+    insert.run('max3-cloud:'+sha+':'+id,i===21?now-100:now,i===21?'CLOUD_TESTED':'CLOUD_RUNNING',
+      JSON.stringify({run:100+i,version:4,attempt:1}));
+  }
+  const report=await read({...owner,paused:true});
+  assert.equal(report.counts.claim_stale,21);
+  assert.equal(report.counts.tested,1);
+  assert.equal(report.last_receipt_at,now-100);
+  assert.deepEqual(report.receipts.map(row=>row.id),
+    Array.from({length:20},(_,i)=>'MEL-CHECK-'+String(i).padStart(2,'0')));
 });

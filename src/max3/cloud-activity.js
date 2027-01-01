@@ -15,7 +15,7 @@ export async function readMax3CloudActivity(env, control, now = Date.now()) {
   const prefix = 'max3-cloud:' + sha + ':';
   try {
     const result = await env.DB.prepare(
-      'SELECT bridge_id,status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id GLOB ? ORDER BY last_seen DESC LIMIT ?'
+      'SELECT bridge_id,status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id GLOB ? ORDER BY last_seen DESC, bridge_id ASC LIMIT ?'
     ).bind(prefix + '*', MAX_RECEIPTS + 1).all();
     if (!Array.isArray(result?.results) || result.results.length > MAX_RECEIPTS) return unavailable;
     const counts = {claimed: 0, running: 0, tested: 0, proposal_tested: 0, failed: 0, claim_stale: 0};
@@ -36,7 +36,8 @@ export async function readMax3CloudActivity(env, control, now = Date.now()) {
       receipts.push({id, status, at: row.last_seen, run_id: run, attempt});
     }
     return {enabled: true, available: true, sha, launch_authorized: launchAuthorized, counts,
-      last_receipt_at: receipts[0]?.at ?? null, receipts: receipts.slice(0, 20)};
+      last_receipt_at: receipts.find(row => !['RUNNING','CLAIM_STALE'].includes(row.status))?.at ?? null,
+      receipts: receipts.slice(0, 20)};
   } catch {
     // An unreadable store is unknown, never zero or successful.
     return unavailable;

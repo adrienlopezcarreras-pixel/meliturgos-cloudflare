@@ -29,7 +29,8 @@ test('routine release defers external proofs and explicit full certification pre
   assert.match(deep,/PUBLICATION_ONLY — LIVE AI CERTIFICATION DEFERRED/);
   assert.match(wf,/Record full functional certification for this release\s+id: certification\s+if: success\(\) && env\.FULL_RELEASE_CERTIFICATION == 'true'/);
   assert.match(wf,/Keep MAX disabled after hardening release\s+if: success\(\) && \(env\.PREVIOUS_MAX_AUTONOMY != 'true' \|\| env\.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true'\)/);
-  assert.match(wf,/Re-enable MAX 100% after verified autonomous release\s+id: restore_max\s+if: success\(\) && env\.PREVIOUS_MAX_AUTONOMY == 'true' && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+  assert.match(wf,/Report MAX pending post-release health\s+if: success\(\) && env\.PREVIOUS_MAX_AUTONOMY == 'true'/);
+  assert.doesNotMatch(wf.split('\n  post-release-health:')[0],/release_restore=true|gen2-42-owner-max/);
   assert.match(wf,/full-autonomy-certification:\s+name: full-autonomy-certification\s+needs: \[deploy, post-release-health\]\s+if: needs\.deploy\.outputs\.full_certification == 'true'/);
   assert.match(wf,/resume-verified-repair:\s+name: resume-verified-repair\s+needs: \[deploy, post-release-health, full-autonomy-certification\]\s+if: needs\.full-autonomy-certification\.result == 'success'/);
 });

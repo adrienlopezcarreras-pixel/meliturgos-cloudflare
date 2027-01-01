@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifyRepairRelease, REPAIR_RELEASE_GATES} from '../src/evolution/verified-repair-release.js';
+import {verifyNativeOwnerRelease, verifyRepairRelease, REPAIR_RELEASE_GATES} from '../src/evolution/verified-repair-release.js';
 
 const REPOSITORY='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const SHA='a'.repeat(40);
@@ -113,4 +113,27 @@ test('a successful routine publication with skipped certification cannot release
  const rows=REPAIR_RELEASE_GATES.map(name=>({name,status:'completed',conclusion:name==='full-autonomy-certification'?'skipped':'success'}));
  const result=await verifyRepairRelease({oidc:{ok:true,identity},deployedSha:sha,token:'fixture',fetchImpl:async url=>Response.json(String(url).includes('/jobs?')?{total_count:rows.length,jobs:rows}:{id:99,head_sha:sha,repository:{full_name:repository},path:'.github/workflows/deploy-cloudflare-release.yml',event:'workflow_dispatch'})});
  assert.equal(result.ok,false);assert.equal(result.reason,'HEALTH_GATE_NOT_SUCCESSFUL');
+});
+
+test('native owner verification uses the same fixed Worker-safe GitHub transport and exact grant',async()=>{
+ const f=fixture(),calls=[],owner='adrienlopezcarreras-pixel',version=123;
+ f.oidc.identity.event_name='workflow_dispatch';
+ f.oidc.identity.actor=owner;
+ f.run.actor={login:owner};
+ f.jobs.jobs.find(job=>job.name==='deploy').steps=[
+  {name:'Confirm native owner grant version '+version,status:'completed',conclusion:'success'}];
+ f.jobs.jobs.find(job=>job.name==='full-autonomy-certification').conclusion='skipped';
+ f.jobs.jobs.find(job=>job.name==='resume-verified-repair').status='completed';
+ f.jobs.jobs.find(job=>job.name==='resume-verified-repair').conclusion='skipped';
+ f.jobs.jobs.push({name:'owner-start-after-native-health',status:'in_progress',conclusion:null});
+ f.jobs.total_count++;
+ const result=await verifyNativeOwnerRelease({...f,ownerVersion:version,
+  fetchImpl:workersFetch(calls,url=>Response.json(url===ROOT?f.run:f.jobs))});
+ assert.equal(result.ok,true);
+ assert.equal(result.status,'OWNER_RELEASE_NATIVE_HEALTH_VERIFIED');
+ assert.deepEqual(calls.map(row=>row.url),[ROOT,ROOT+'/jobs?per_page=100']);
+ const forged=await verifyNativeOwnerRelease({...f,ownerVersion:version+1,
+  fetchImpl:workersFetch([],url=>Response.json(url===ROOT?f.run:f.jobs))});
+ assert.equal(forged.ok,false);
+ assert.equal(forged.reason,'OWNER_GRANT_UNPROVEN');
 });

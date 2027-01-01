@@ -258,17 +258,18 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   assert.doesNotMatch(binderBlock, /release-launch-bootstrap/);
 });
 
-test('automatic releases preserve owner MAX state and manual releases can request guarded restoration', async () => {
+test('releases preserve owner MAX choice without restoring before health proofs', async () => {
   const source = await readExpandedReleaseWorkflow();
-  assert.match(source, /OWNER_MAX_AUTORELEASE: \$\{\{ github\.event_name != 'workflow_dispatch' && 'false' \|\| \(inputs\.owner_max_autorelease && 'true' \|\| 'false'\) \}\}/, 'automatic releases preserve owner-disabled MAX while manual release honors its owner selection');
+  assert.match(source, /OWNER_MAX_AUTORELEASE: \$\{\{ github\.event_name != 'workflow_dispatch' && 'false' \|\| \(inputs\.owner_max_autorelease && 'true' \|\| 'false'\) \}\}/, 'legacy manual option is passed to the preflight rejection');
   const browser = source.indexOf('      - name: Prove real production browser.execute');
   const safeStop = source.indexOf('      - name: Keep MAX disabled after hardening release');
-  const max = source.indexOf('      - name: Re-enable MAX 100% after verified autonomous release');
-  assert.ok(browser >= 0 && safeStop > browser && max > safeStop, 'safe-stop must run after live proofs and before any optional MAX re-enable');
+  const max = source.indexOf('      - name: Report MAX pending post-release health');
+  assert.ok(browser >= 0 && safeStop > browser && max > safeStop);
   assert.ok(source.includes("if: success() && (env.PREVIOUS_MAX_AUTONOMY != 'true' || env.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true')"), 'safe stop unless the owner-predeploy choice is active and no MAX2 reauthorization is required');
-  assert.equal(source.split("if: success() && env.PREVIOUS_MAX_AUTONOMY == 'true' && env.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'").length - 1, 1);
+  assert.doesNotMatch(source.split('\n  post-release-health:')[0],/release_restore=true|gen2-42-owner-max/);
   assert.match(source.slice(source.indexOf('      - name: Automatic rollback on failed production verification')), /PREDEPLOY_MAX2_REAUTH_REQUIRED:-false/,'rollback must also preserve the MAX2 reauthorization barrier');
-  assert.match(source, /if: success\(\) && steps\.restore_max\.outputs\.restored == 'true'/, 'kick only after an actual restore');
+  assert.match(source, /owner_max_autorelease cannot prove post-release health/);
+  assert.match(source, /POSTDEPLOY_MAX_PAUSE_NOT_VERIFIED/);
   assert.match(source, /'PREVIOUS_MAX_AUTONOMY='\+String\(maxAutonomy\)/, 'pre-deploy MAX state comes from the captured control (a paused owner stays paused)');
   assert.match(source, /paused=true, max_autonomy=false/);
 });
@@ -310,7 +311,7 @@ test('durable production reads absorb transient transport resets with bounded re
 test('browser live proof uses MEL-owned deterministic public content', async () => {
   const source = await readExpandedReleaseWorkflow();
   const start = source.indexOf('      - name: Prove real production browser.execute');
-  const end = source.indexOf('      - name: Re-enable MAX 100% after verified autonomous release', start);
+  const end = source.indexOf('      - name: Report MAX pending post-release health', start);
   const block = source.slice(start, end);
   assert.match(block, /https:\/\/meliturgos\.adrien-lopezcarreras\.workers\.dev\/about/);
   assert.match(block, /Assistant personnel connecté/);

@@ -11,6 +11,7 @@ import { maybeHandleReleaseLaunchBootstrap } from '../src/evolution/release-laun
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../src/evolution/autonomy-runtime-lease.js';
 import { preparePredeployRelease } from '../release-tools/predeploy-backup-binder/worker.js';
 import { releaseOutcomeComment } from '../scripts/release-outcome-ledger.mjs';
+import { validateReleaseMaxProofGates } from '../scripts/release-max-proof-gates.mjs';
 
 const SHA='a'.repeat(40), OLD='b'.repeat(40), TOKEN='c'.repeat(64);
 const env=(db,deployedSha=SHA)=>({DB:db,MEL_DEPLOYED_GIT_SHA:deployedSha,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN});
@@ -52,6 +53,48 @@ test('retirement release requires the owner manual approval, including for push 
    {GITHUB_ACTOR:'other'},
    {GITHUB_TRIGGERING_ACTOR:'other'},
  ]) assert.notEqual(run(values).status,0,JSON.stringify(values));
+});
+
+test('legacy early MAX restore is rejected before checkout and production mutation',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const step=workflow.split('      - name: Require explicit production approval\n')[1]?.split('\n      - name:')[0];
+ const script=step.split('        run: |\n')[1].split('\n').map(line=>line.slice(10)).join('\n');
+ const run=legacy=>spawnSync('bash',['-c',script],{encoding:'utf8',env:{...process.env,
+  GITHUB_EVENT_NAME:'workflow_dispatch',AUTONOMOUS_DISPATCH:'false',APPROVAL:'DEPLOY_APPROVED',
+  FULL_RELEASE_CERTIFICATION:'false',COMPANION_DESKTOP_RELEASE:'false',
+  OWNER_MAX_AUTORELEASE:legacy,RELEASE_BRANCH:'release/test',EXPECTED_SHA:SHA}});
+ assert.equal(run('false').status,0);
+ const rejected=run('true');
+ assert.notEqual(rejected.status,0);
+ assert.match(rejected.stdout,/owner_max_autorelease cannot prove post-release health/);
+});
+
+test('native start requires an explicit owner command for the exact release and current predeploy version',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ const preflight=workflow.split('      - name: Require explicit production approval\n')[1].split('\n      - name:')[0];
+ const preflightScript=preflight.split('        run: |\n')[1].split('\n').map(line=>line.slice(10)).join('\n');
+ const base={GITHUB_EVENT_NAME:'workflow_dispatch',AUTONOMOUS_DISPATCH:'false',APPROVAL:'DEPLOY_APPROVED',
+  FULL_RELEASE_CERTIFICATION:'false',COMPANION_DESKTOP_RELEASE:'false',OWNER_MAX_AUTORELEASE:'false',
+  OWNER_START:'true',GITHUB_ACTOR:'owner',GITHUB_REPOSITORY_OWNER:'owner',GITHUB_REF:'refs/heads/main',
+  EXPECTED_SHA:SHA,GITHUB_SHA:SHA,EXPECTED_OWNER_CONTROL_VERSION:'123',RELEASE_BRANCH:'release/test'};
+ const pre=values=>spawnSync('bash',['-c',preflightScript],{env:{...process.env,...base,...values}});
+ assert.equal(pre({}).status,0);
+ for(const values of [{GITHUB_ACTOR:'other'},{GITHUB_REF:'refs/heads/other'},{GITHUB_SHA:OLD},
+  {EXPECTED_OWNER_CONTROL_VERSION:'0'},{EXPECTED_OWNER_CONTROL_VERSION:'00123'},{AUTONOMOUS_DISPATCH:'true'}])
+  assert.notEqual(pre(values).status,0,JSON.stringify(values));
+
+ const step=workflow.split('      - name: Confirm native owner grant version ')[1].split('\n      - name:')[0];
+ assert.match(step,/if: github\.event_name == 'workflow_dispatch' && inputs\.owner_start_after_verified_release && !inputs\.full_certification/);
+ const script=step.split('        run: |\n')[1].split('\n').map(line=>line.slice(10)).join('\n');
+ const dir=mkdtempSync(join(tmpdir(),'mel-owner-grant-'));
+ try{
+  for(const [ownerVersion,expected,accepted] of [[123,'123',true],[124,'123',false],[null,'123',false],
+    ['123','123',false],[123,'9007199254740992',false]]){
+   writeFileSync(join(dir,'predeploy-autonomy-control.json'),JSON.stringify({owner_control_version:ownerVersion}));
+   const result=spawnSync('bash',['-c',script],{cwd:dir,env:{...process.env,EXPECTED_OWNER_CONTROL_VERSION:expected}});
+   assert.equal(result.status===0,accepted,JSON.stringify({ownerVersion,expected}));
+  }
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
 test('retirement blocks automatic Worker rollback before D1 or Cloudflare mutation',()=>{
@@ -119,7 +162,7 @@ test('successful release with MAX deliberately off does not remember an automati
  assert.equal(rememberedReleaseMax(await getAutonomyControl(db)),false);
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/const maxAutonomy=rememberedReleaseMax\(d\) \|\| d\.max_remembered===true/);
- assert.match(workflow,/id: restore_max\s+if: success\(\) && env\.PREVIOUS_MAX_AUTONOMY == 'true' && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+ assert.doesNotMatch(workflow.split('\n  post-release-health:\n')[0],/release_restore=true/);
 }));
 
 test('mocked release bootstrap repeats across SHAs and respects a later STOP',()=>usingDb(async db=>{
@@ -251,8 +294,21 @@ test('two concurrent restore attempts cannot both write control or execute the f
  assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='AUTONOMY_CONTROL_CHANGED').length,1);
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/group: mel-launch-bootstrap-token\s+cancel-in-progress: false/);
- assert.match(workflow,/if: success\(\) && steps.restore_max.outputs.restored == 'true'/);
+ assert.doesNotMatch(workflow.split('\n  post-release-health:\n')[0],/steps\.restore_max\.outputs/);
 }));
+
+test('release proof contract rejects early restore and missing post-health dependency',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ assert.doesNotThrow(()=>validateReleaseMaxProofGates(workflow));
+ assert.throws(()=>validateReleaseMaxProofGates(workflow.replace('      - name: Report MAX pending post-release health',
+  '      - name: Unsafe\n        run: echo release_restore=true\n      - name: Report MAX pending post-release health')),/RELEASE_EARLY_MAX_RESTORE_FORBIDDEN/);
+ assert.throws(()=>validateReleaseMaxProofGates(workflow.replace(
+  'needs: [deploy, post-release-health, full-autonomy-certification]',
+  'needs: [deploy, full-autonomy-certification]')),/RELEASE_MAX_POST_HEALTH_GATE_MISSING/);
+ assert.throws(()=>validateReleaseMaxProofGates(workflow.replace(
+  "needs.full-autonomy-certification.result == 'skipped'",
+  "needs.full-autonomy-certification.result != 'success'")),/RELEASE_NATIVE_OWNER_GATE_MISSING/);
+});
 
 test('replayed restore never runs the initial tick twice',()=>usingDb(async db=>{
  await owner(db);await pause(db,true);let ticks=0;const tick=async()=>{ticks++;return {ok:true};};
@@ -360,7 +416,7 @@ test('MAX2 migration release gates suppress both generic restart and rollback re
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/PREDEPLOY_MAX2_REAUTH_REQUIRED=.*required/);
  assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true'/);
- assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+ assert.doesNotMatch(workflow.split('\n  post-release-health:\n')[0],/release_restore=true/);
  assert.ok(workflow.includes('${PREDEPLOY_MAX2_REAUTH_REQUIRED:-false}'));
 });
 

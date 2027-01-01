@@ -1,5 +1,28 @@
 # [Codex] Reprise MAX après interruption de release
 
+## Garde actuelle
+
+Le choix MAX mémorisé n'autorise pas à lui seul un nouveau SHA. Le workflow
+vérifie que MAX est en pause après publication et ne le réactive pas avant
+`post-release-health`. L'ancienne option `owner_max_autorelease` est refusée
+avant toute mutation : elle ne prouve ni le contrôle propriétaire courant,
+ni la santé post-release. Avec `owner_start_after_verified_release`, le
+propriétaire autorise explicitement le SHA exact et la version de contrôle
+observée avant publication. Après les preuves natives obligatoires, un
+callback OIDC vérifie indépendamment le run et le succès de l'étape qui
+porte cette même version ; un STOP plus récent ou concurrent reste prioritaire.
+Une pause de sécurité, un rollback ou une pause de provenance inconnue
+empêche aussi la reprise ; une modification concurrente échoue en CAS.
+La readiness de lancement reste obligatoire. La reprise ne lance pas elle-même
+une mission : le relais Cloud existant doit la réveiller.
+
+La certification complète et la libération d'une réparation gardent leurs
+gates distincts, y compris les connecteurs. Une reprise après seules preuves
+natives ne certifie pas les connecteurs facultatifs. Sans autorisation explicite
+du nouveau SHA, MAX reste en pause. Le parcours doit encore être qualifié en
+production sur plusieurs releases ; ce document ne prouve ni publication ni
+exécution réelle, locale ou Cloud.
+
 ## Preuves lues le 21 octobre 2026
 
 - Run officiel 39644271604 : completed/cancelled, SHA 66ce41672dea3e19c4dbc7afc594087471684558. Le job deploy a déployé le Worker, vérifié son identité et Workers AI. L'étape de préparation/preuve d'autonomie a été annulée ; restauration MAX, dispatch GEN2-42 et rollback ont été ignorés. Le gate post-release a été ignoré.
@@ -16,17 +39,17 @@ Le workflow restaure MAX uniquement après ses preuves réussies. Une annulation
 
 La correction conserve `max_remembered` séparément de l'exécution effective, dans les métadonnées de contrôle déjà existantes. Elle ne crée ni table ni second moteur de reprise. Le binder et le bootstrap préservent la préférence uniquement pour une pause de release reconnue ; une pause propriétaire, un arrêt de sécurité et un rollback restent prioritaires. La capture officielle relit cette préférence après les preuves, y compris lors d'une migration depuis un Worker dont l'ancien endpoint public ne l'exposait pas.
 
-La restauration existante reçoit `release_restore=true`, exige une readiness positive sur le SHA réellement déployé et utilise une écriture conditionnelle : un changement propriétaire concurrent empêche le premier tick. Un rejeu après activation ne relance pas ce premier tick. Le kick GEN2-42 dépend d'une restauration effective. Le bail runtime et la sérialisation GitHub existants ne sont ni supprimés ni forcés. Council, sauvegardes et provenance zéro coût restent inchangés.
+Le bootstrap historique `release_restore=true` exige une readiness positive sur le SHA déployé et une écriture conditionnelle. Il ne constitue pas à lui seul une preuve post-release et le workflow ne l'utilise plus avant le gate de santé. Le bail runtime et la sérialisation GitHub existants ne sont ni supprimés ni forcés.
 
 Le journal d'issue existant signale `RECOVERY_REQUIRED` pour une annulation, sans mutation D1. L'interface ne prétend plus que toute pause de release implique une mise en production encore active ou une reprise certaine.
 
 ## Limite volontaire et reprise autorisée
 
-Une annulation pendant une preuve ne devient jamais une approbation. Ce correctif permet de récupérer le choix MAX lors d'une NOUVELLE release officielle entièrement vérifiée ; il ne réactive pas automatiquement le SHA interrompu, ne relance pas un workflow annulé et ne contourne aucune preuve manquante. Si l'ancienne version a déjà perdu la préférence dans D1, elle ne peut pas être inventée : l'option propriétaire explicite du workflow officiel reste nécessaire.
+Une annulation pendant une preuve ne devient jamais une approbation. La préférence mémorisée ne réactive pas automatiquement le SHA interrompu et ne remplace ni la preuve de santé ni l'autorisation du nouveau SHA.
 
-Après revue/CI de la PR Codex, le propriétaire doit autoriser séparément sa fusion et son déploiement via l'unique workflow officiel. Ne pas lancer cette procédure tant qu'une release est active/en attente. Utiliser la branche release et le SHA complet exact autorisés ; sauvegarde et restauration isolée doivent passer. Si nécessaire et expressément souhaité par le propriétaire, utiliser l'entrée existante `owner_max_autorelease=true` pour réaffirmer le choix MAX perdu. Une pause propriétaire ou de sécurité plus récente est conservée même avec cette entrée.
+Après revue/CI de la PR, le propriétaire doit autoriser séparément le SHA exact via l'unique workflow officiel. Ne pas lancer cette procédure tant qu'une release est active/en attente. La sauvegarde et la restauration isolée doivent passer ; un STOP propriétaire plus récent reste prioritaire.
 
-Ne pas supprimer de verrou ni mettre à jour D1 pour débloquer cette étape. Attendre tous les gates de production, la restauration MAX et le kick GEN2-42. Relire ensuite le contrôle D1 via la route authentifiée et vérifier paused=false, max_autonomy=true, launch_approved_sha égal au SHA servi. Prouver des cycles GEN2-42 qui avancent réellement, un Council réel et l'examen des objectifs roadmap MEL-FOUNDER-01. Aucun de ces résultats de production n'est revendiqué par les tests locaux.
+Ne pas supprimer de verrou ni mettre à jour D1 pour débloquer cette étape. Après les gates et une commande propriétaire valide, vérifier paused=false, max_autonomy=true et launch_approved_sha égal au SHA servi, puis prouver des cycles réels. Aucun de ces résultats de production n'est revendiqué par les tests locaux.
 
 ## Validation
 
