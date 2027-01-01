@@ -1843,9 +1843,24 @@ async function refreshPcMode(){
 }
 function activityTime(ms){const n=Number(ms||0);if(!n)return '—';const d=new Date(n),now=Date.now(),min=Math.round((now-n)/60000);const hm=d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});return min<1?hm+' (à l’instant)':min<60?hm+' (il y a '+min+' min)':min<1440?hm+' (il y a '+Math.round(min/60)+' h)':d.toLocaleDateString('fr-FR')+' '+hm}
 function activitySection(title,body){return '<div class="act-sec"><div class="act-title">'+esc(title)+'</div>'+body+'</div>'}
+function max3CloudActivityMarkup(cloud){
+  if(cloud?.enabled!==true)return '';
+  if(cloud.available!==true)return activitySection('MAX3 Cloud','<div class="act-kv">Registre des contrôles cloud indisponible. Aucun résultat ne peut être confirmé.</div>');
+  const counts=cloud.counts||{},labels={RUNNING:'prise en charge récente',TESTED:'tests réussis',PROPOSAL_TESTED:'proposition testée · livraison à confirmer',FAILED:'échec',CLAIM_STALE:'prise en charge ancienne ou non actuelle'};
+  const receipts=(cloud.receipts||[]).map(r=>{
+    const run=Number(r.run_id);
+    const link=Number.isSafeInteger(run)&&run>0?' · <a href="https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/'+esc(run)+'" target="_blank" rel="noopener noreferrer">GitHub #'+esc(run)+'</a>':'';
+    return '<div class="act-ev"><span class="muted">'+esc(activityTime(r.at))+'</span> <b>'+esc(r.id)+'</b> · '+esc(labels[r.status]||'état inconnu')+link+'</div>';
+  }).join('');
+  return activitySection('MAX3 Cloud · contrôles enregistrés',
+    '<div class="act-kv">Version des preuves : '+esc(String(cloud.sha||'').slice(0,12))+' · dernier reçu : '+esc(activityTime(cloud.last_receipt_at))+'</div>'
+    +'<div class="act-kv">Missions prises en charge : '+esc(counts.claimed??'—')+' · récentes : '+esc(counts.running??'—')+' · contrôles réussis : '+esc(counts.tested??'—')+' · propositions testées : '+esc(counts.proposal_tested??'—')+' · échecs : '+esc(counts.failed??'—')+' · prises en charge anciennes ou non actuelles : '+esc(counts.claim_stale??'—')+'</div>'
+    +(receipts||'<div class="muted">Aucun reçu pour cette version.</div>')
+    +'<div class="muted">Un contrôle réussi ne constitue pas une preuve de livraison de code.</div>');
+}
 function activityMarkup(a){
   if(!a||a.ok!==true)return 'Activité indisponible.';
-  const c=a.control||{},wd=a.watchdog||{},wc=wd.counters||{},pc=a.pc_executor,fmtW=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
+  const c=a.control||{},wd=a.watchdog||{},wc=wd.counters||{},pc=a.pc_executor,cloud=a.max3_cloud,cloudMode=cloud?.enabled===true,fmtW=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
   const active=Array.isArray(a.jobs)?a.jobs.filter(job=>job.queue_state==='ACTIVE'):[];
   const selected=active.length===1?active[0]:null;
   const at=Date.parse(wd.last_tick_at),now=Date.now();
@@ -1867,23 +1882,30 @@ function activityMarkup(a){
     else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');
   }else if(a.survival?.active===true)mode='⚡ Mode survie. Un message dans le chat permet de revenir au mode normal.';
   else if(c.max_autonomy){
-    if((live&&wd.tripped)||(current&&wd.status==='BLOCKED'))mode='⚡ MAX · bloqué';
+    if(cloudMode){
+      if(cloud.available!==true)mode='⚡ MAX3 Cloud · registre indisponible';
+      else if(!cloud.launch_authorized)mode='⚡ MAX3 Cloud · autorisation à confirmer';
+      else if(cloud.counts?.running>0)mode='⚡ MAX3 Cloud · prise en charge récente';
+      else if(cloud.last_receipt_at)mode='⚡ MAX3 Cloud · dernier reçu enregistré, prochain cycle à confirmer';
+      else mode='⚡ MAX3 Cloud · en attente du premier reçu';
+    }else if((live&&wd.tripped)||(current&&wd.status==='BLOCKED'))mode='⚡ MAX · bloqué';
     else if(current&&wd.status==='WAITING_EXTERNAL')mode='⚡ MAX · en attente';
     else if(current&&wd.status==='ADVANCING'&&Date.parse(wd.last_advanced_at)===at)mode='⚡ MAX · progression mesurée';
     else mode='⚡ MAX · progression à confirmer';
   }
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
-    +'<div class="act-kv">Garde-fou de progression : <b>'+esc(guard)+'</b>'+(live&&wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
-    +'<div class="act-kv">Dernier cycle : '+esc(wd.last_tick_at?activityTime(Date.parse(wd.last_tick_at)):'—')+' · dernière étape : '+esc(wd.last_advanced_at?activityTime(Date.parse(wd.last_advanced_at)):'aucune mesurée')+' · dernière livraison : '+esc(wd.last_delivered_at?activityTime(Date.parse(wd.last_delivered_at)):'aucune')+'</div>'
+    +'<div class="act-kv">'+(cloudMode?'Ancien garde-fou de progression':'Garde-fou de progression')+' : <b>'+esc(guard)+'</b>'+(live&&wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
+    +'<div class="act-kv">'+(cloudMode?'Ancien cycle MAX':'Dernier cycle')+' : '+esc(wd.last_tick_at?activityTime(Date.parse(wd.last_tick_at)):'—')+' · dernière étape : '+esc(wd.last_advanced_at?activityTime(Date.parse(wd.last_advanced_at)):'aucune mesurée')+' · dernière livraison : '+esc(wd.last_delivered_at?activityTime(Date.parse(wd.last_delivered_at)):'aucune')+'</div>'
     +(live&&wd.status==='LEASE_BUSY'
       ?(wd.last_advanced_at
         ?'<div class="act-kv">Le cycle précédent n’a pas encore rendu le bail. Les travaux suivants attendent.</div>'
         :'<div class="act-kv">Le bail est pris, mais aucune étape n’a été écrite. Les travaux en file ne sont pas encore partis.</div>')
       :(showReason&&wd.last_block_reason?'<div class="act-kv">'+reasonLabel+esc(autonomyReasonText(wd.last_block_reason))+'</div>':''))
-    +'<div class="act-kv">Compteurs MAX : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
+    +'<div class="act-kv">'+(cloudMode?'Anciens compteurs MAX':'Compteurs MAX')+' : '+esc(wc.jobs_created??'—')+' créés · '+esc(wc.jobs_completed??'—')+' terminés · '+esc(wc.blocked_ticks??'—')+' cycles bloqués</div>'
     +'<div class="act-kv">Companion : '+(pc?(pc.online?'connecté':'hors ligne'):'état indisponible')+'</div>'
     +(c.launch_approved_sha?'<div class="act-kv">Version autorisée : '+esc(String(c.launch_approved_sha).slice(0,12))+'</div>':''));
+  h+=max3CloudActivityMarkup(cloud);
   if(a.supervision?.lines?.length){
     const entries=Object.values(a.supervision.cycles||{}).map(c=>{
       const labels={FAILED:'échec',BLOCKED:'bloqué',WAITING:'en attente',UNKNOWN:'inconnu',SKIPPED:'non exécuté',RUNNING:'en cours',PAUSED:'en pause',REPORTED:'retour reçu'};
@@ -1915,8 +1937,8 @@ function activityMarkup(a){
   const queuedSlot=(a.scheduler_slot?.reserved===true&&a.scheduler_slot.status==='QUEUED')
     ?'<div class="act-kv">Créneau MAX réservé par <strong>'+esc(a.scheduler_slot.roadmap_id||a.scheduler_slot.mission_id)
       +'</strong> (QUEUED), mais aucune exécution n’a commencé. La prochaine mission attend la reprise de ce cycle ; ne pas créer une deuxième exécution.</div>':'';
-  h+=activitySection('Missions — En cours ('+executing.length+'/1) · À venir ('+fmtN(a.counts?.waiting)+')',
-    '<div class="act-kv">'+Object.entries(by).map(([k,v])=>esc(k)+' : '+esc(v)).join(' · ')+'</div>'+queuedSlot
+  h+=activitySection((cloudMode?'Missions du superviseur historique — En cours (':'Missions — En cours (')+executing.length+'/1) · À venir ('+fmtN(a.counts?.waiting)+')',
+    (cloudMode?'<div class="muted">Cette file historique est distincte des contrôles MAX3 Cloud ci-dessus.</div>':'')+'<div class="act-kv">'+Object.entries(by).map(([k,v])=>esc(k)+' : '+esc(v)).join(' · ')+'</div>'+queuedSlot
     +'<div class="act-queue-columns" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px"><div><strong>En cours ('+executing.length+'/1)</strong>'+(executing.length?'': '<div class="muted">Aucune mission en exécution</div>')+executing.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</div><div><details class="act-waiting-passive"><summary><strong>À venir ('+fmtN(a.counts?.waiting)+')</strong></summary><div class="muted">File passive : aucun appel IA, aucun jeton, aucun retry.</div>'+awaiting.map(j=>'<div class="act-kv">'+esc(j.roadmap_id||j.id)+' · '+esc(j.status)+'</div>').join('')+'</details>'+passiveRoadmapPanel+'</div></div>'
     +(!jobsKnown?'<div class="muted">Historique d’activité non chargé.</div>':!a.jobs.length?'<div class="muted">Aucune activité récente observée.</div>':'')+(a.jobs||[]).filter(j=>j.queue_state!=='WAITING').slice(0,12).map(j=>{
       const needsOriginal=j.status==='COMPLETED'&&(j.pipeline||[]).some(s=>s.key==='original-proof'&&s.state==='blocked');
