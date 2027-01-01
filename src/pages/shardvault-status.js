@@ -84,7 +84,7 @@ async function activateEndpoint(endpointId,btn){
   if(!r.ok||d.ok!==true||d.endpoint_id!==endpointId||!['ACTIVATED','ALREADY_ACTIVE'].includes(d.status)||
      !d.snapshot_id||!Number.isSafeInteger(d.used_fragments)||d.used_fragments<1||
      !Array.isArray(d.active_endpoint_ids)||!d.active_endpoint_ids.includes(endpointId))throw Error('Reçu d’activation non confirmé');
-  const current=await load();
+  const current=await load(d.snapshot_id);
   if(!current?.includes(endpointId))throw Error('Dépôt absent du dernier état vérifié');
   $('searchStatus').className='ok';
   $('searchStatus').textContent=(d.status==='ALREADY_ACTIVE'?'Dépôt déjà actif : ':'Dépôt activé : ')+endpointId+' · '+fmt(d.used_fragments)+' fragment(s) dans '+d.snapshot_id+'.';
@@ -103,7 +103,7 @@ function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
  bindPreferenceButtons();
 }
 ${shardVaultStatusPresentation.toString()}
-async function load(){
+async function load(expectedSnapshot){
  $('refresh').disabled=true;
  try{
   const r=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}),d=await r.json();
@@ -146,6 +146,7 @@ async function load(){
    $('searchStatus').textContent=p.available?'Aucune exploration enregistrée.':'État des recherches non vérifié.';
   }
   $('raw').textContent=JSON.stringify(d,null,2);
+  if(typeof expectedSnapshot==='string'&&l?.snapshot_id!==expectedSnapshot)return null;
   return confirmed;
  }catch(e){$('summary').innerHTML=card('Erreur',e.message,'bad');$('raw').textContent=String(e);for(const id of ['snapshotInfo','endpoints','codeBackup','searchStatus'])$(id).textContent='État non vérifié.';$('results').innerHTML=''}
  finally{$('refresh').disabled=false}
@@ -156,8 +157,12 @@ async function snapshot(){
   const r=await fetch('/api/gen2/shardvault/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
   const d=await r.json();
   if(!r.ok||d.ok!==true||d.skipped||!d.snapshot_id||!Number.isSafeInteger(d.shards)||d.shards<1)throw new Error(d.reason||d.error||'Sauvegarde non confirmée');
-  $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+(d.snapshot_id||'snapshot')+' · '+fmt(d.shards)+' fragments.';
-  await load();
+  if(typeof d.snapshot_id!=='string'||!await load(d.snapshot_id)){
+   $('searchStatus').className='warn';
+   $('searchStatus').textContent='Sauvegarde non confirmée dans le dernier état. Vérifier avant de relancer.';
+   return;
+  }
+  $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+d.snapshot_id+' · '+fmt(d.shards)+' fragments.';
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Sauvegarde échouée : '+e.message}
  finally{b.disabled=false;b.textContent='Sauvegarder maintenant'}
 }

@@ -37,7 +37,7 @@ async function isolated(t,path,handler){
  const w=dom.window;
  t.after(()=>w.close());
  w.fetch=handler;
- for(const script of w.document.scripts) w.eval(script.textContent);
+ for(const script of w.document.scripts) if(!script.type||script.type==='text/javascript') w.eval(script.textContent);
  await turn();
  return w;
 }
@@ -174,4 +174,46 @@ test('ShardVault preference alone cannot prove activation, even after a mismatch
  delete state.last_discovery;
  await w.load();
  assert.equal(button(),null);
+});
+
+test('ShardVault keeps a snapshot receipt only when the latest snapshot matches',async t=>{
+ const state={ok:true,enabled:true,status:'ONLINE',scheme:{total_shards:5},
+  latest:{snapshot_id:'old'},selected_endpoints:[]};
+ const w=await isolated(t,'/shardvault',async(path,opts)=>Response.json(
+  opts?.method==='POST'?{ok:true,snapshot_id:'new',shards:5}:state));
+ const status=w.document.getElementById('searchStatus');
+ await w.snapshot();
+ assert.match(status.textContent,/non confirmée/);
+ state.latest.snapshot_id='new';
+ await w.snapshot();
+ assert.equal(status.className,'ok');
+ assert.match(status.textContent,/Sauvegarde créée.*new/);
+});
+
+test('Contingency covers all 127 outages, events and reset without network',async t=>{
+ const calls=[];
+ const w=await isolated(t,'/test/contingence',async path=>{calls.push(path)});
+ const el=id=>w.document.getElementById(id);
+ const boxes=[...w.document.querySelectorAll('[data-part]')];
+ assert.equal(boxes.length,7);
+ const change=node=>node.dispatchEvent(new w.Event('change',{bubbles:true}));
+ for(let mask=1;mask<128;mask++){
+  boxes.forEach((box,i)=>box.checked=Boolean(mask & (1<<i)));
+  change(boxes[0]);
+  assert.match(el('outage').textContent,/Contre-mesures prévues/);
+ }
+ el('ready').click();
+ assert.match(el('migration').textContent,/Aucune activation exécutée/);
+ for(const option of el('life').options){
+  if(!option.value)continue;
+  el('life').value=option.value;
+  change(el('life'));
+  assert.ok(el('event').textContent.startsWith(option.value));
+ }
+ el('reset').click();
+ assert.ok(boxes.every(box=>!box.checked));
+ assert.equal(el('ready').checked,false);
+ assert.equal(el('life').value,'');
+ assert.match(el('outage').textContent,/Aucune panne simulée/);
+ assert.deepEqual(calls,[]);
 });
