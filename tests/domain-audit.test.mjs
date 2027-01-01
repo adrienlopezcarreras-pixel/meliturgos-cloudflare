@@ -197,3 +197,35 @@ test('stale or malformed architecture evidence cannot establish complete measure
   sha = 'a'.repeat(40);
   assert.equal((await runDomainAudit(db,{now:NOW})).ok,true);
 });
+
+test('only a verified system snapshot with matching restoration metadata clears the backup finding', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  await db.prepare('CREATE TABLE backup_objects(object_key TEXT, metadata_json TEXT, created_at INTEGER)').run();
+  const meta = { verified:true, restoreVerified:true, integritySha256:'a'.repeat(64),
+    restoreIntegritySha256:'a'.repeat(64), restoreDeployedGitSha:'b'.repeat(40) };
+  const add = (data, at=NOW) => db.prepare('INSERT INTO backup_objects VALUES(?,?,?)')
+    .bind('backups/system/fixture', JSON.stringify(data), at).run();
+  await add({ ...meta, restoreVerified:false });
+  await add({ ...meta, restoreIntegritySha256:'c'.repeat(64) });
+  await add(meta, NOW+1);
+  const stale = async () => (await runDomainAudit(db,{now:NOW})).findings.some(row => row.code==='BACKUP_STALE');
+  assert.equal(await stale(), true);
+  await add(meta);
+  assert.equal(await stale(), false);
+});
+
+test('D1 clock boundaries count only overdue pending memory and expired sessions', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  await db.prepare('CREATE TABLE memory_candidates(status TEXT,created_at INTEGER)').run();
+  await db.prepare('CREATE TABLE web_sessions(expires_at INTEGER)').run();
+  await db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<101) INSERT INTO memory_candidates SELECT 'PENDING', ? FROM n")
+    .bind(NOW-168*H).run();
+  await db.prepare('INSERT INTO web_sessions VALUES(?)').bind(NOW).run();
+  const findings = async now => (await runDomainAudit(db,{now})).findings.map(row => row.code);
+  assert.deepEqual(await findings(NOW), []);
+  assert.deepEqual(await findings(NOW+1), ['MEMORY_UNCONSOLIDATED','SECURITY_EXPIRED_SESSIONS_KEPT']);
+});

@@ -73,14 +73,15 @@ export function auditWork(cycles = [], { now = Date.now() } = {}) {
 /** Core, memory and security (MEL-AUDIT-05): recurring runtime errors,
  * unconsolidated memory, expired sessions still stored, stale backups. */
 export function auditCore({ errors = [], memory = {}, sessions = {}, lastBackupAt } = {}, { now = Date.now() } = {}) {
+  if (!Number.isSafeInteger(now) || now <= 0) throw new RangeError('DOMAIN_AUDIT_TIME_INVALID');
   const findings = [];
   // MEL-AUDIT-05: raw rows are measured against the injected clock, so a test
   // (or a replay) decides exactly what is old or expired, never the wall clock.
   if (Array.isArray(memory.candidates)) {
     const pending = memory.candidates.filter(row => String(row?.status || 'PENDING').toUpperCase() === 'PENDING');
-    memory = { pending: pending.length, pending_old: pending.filter(row => time(row?.created_at) < now - WEEK_MS).length };
+    memory = { pending: pending.length, pending_old: pending.filter(row => time(row?.created_at) > 0 && time(row.created_at) < now - WEEK_MS).length };
   }
-  if (Array.isArray(sessions.rows)) sessions = { expired: sessions.rows.filter(row => time(row?.expires_at) < now).length };
+  if (Array.isArray(sessions.rows)) sessions = { expired: sessions.rows.filter(row => time(row?.expires_at) > 0 && time(row.expires_at) < now).length };
   for (const row of errors) {
     if (Number(row?.n) >= 10) findings.push({ code: 'CORE_RECURRING_ERROR', detail: row.n + ' fois cette semaine : ' + String(row.path || '—') + ' ' + String(row.error || row.status || '').slice(0, 120) });
   }
@@ -129,7 +130,16 @@ export async function runDomainAudit(db, { now = Date.now() } = {}) {
       WHERE timestamp > ? AND (response_status >= 500 OR error_message IS NOT NULL) GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 20`, weekAgo),
     one('memory', "SELECT count(*) AS pending, sum(CASE WHEN created_at < ? THEN 1 ELSE 0 END) AS pending_old FROM memory_candidates WHERE status = 'PENDING'", weekAgo),
     one('sessions', 'SELECT count(*) AS expired FROM web_sessions WHERE expires_at < ?', now),
-    one('backup', 'SELECT max(created_at) AS last FROM backup_objects'),
+    one('backup', `SELECT max(created_at) AS last FROM backup_objects
+      WHERE object_key LIKE 'backups/system/%' AND created_at BETWEEN 1 AND ?
+      AND CASE WHEN json_valid(metadata_json) THEN
+        json_type(metadata_json,'$.verified')='true' AND json_type(metadata_json,'$.restoreVerified')='true'
+        AND length(json_extract(metadata_json,'$.integritySha256'))=64
+        AND lower(json_extract(metadata_json,'$.integritySha256')) NOT GLOB '*[^0-9a-f]*'
+        AND lower(json_extract(metadata_json,'$.integritySha256'))=lower(json_extract(metadata_json,'$.restoreIntegritySha256'))
+        AND length(json_extract(metadata_json,'$.restoreDeployedGitSha'))=40
+        AND lower(json_extract(metadata_json,'$.restoreDeployedGitSha')) NOT GLOB '*[^0-9a-f]*'
+      END`, now),
     measure('architecture', () => readArchitectureReport(db), null),
   ]);
   // A stale or malformed architecture report cannot prove that a previously
