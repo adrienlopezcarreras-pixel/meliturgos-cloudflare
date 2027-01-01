@@ -1,3 +1,4 @@
+import { wakeMax3 } from './max3-cloud-wake.mjs';
 import { reconcileRelayClaims } from './github-action-relay-reconciliation.mjs';
 import { findStaleQueuedRuns } from './github-action-relay-stale-queue.mjs';
 
@@ -331,6 +332,15 @@ async function main() {
     }
   };
   await drain();
+  // One independent check per production watcher. Never delay its handover.
+  if (WATCH_SECONDS > 0 && BASE_URL === 'https://meliturgos.adrien-lopezcarreras.workers.dev') {
+    try {
+      const wake = await wakeMax3(process.env, githubJson, dispatch);
+      console.log('MAX3 wake:', wake);
+    } catch {
+      console.warn('MAX3_WAKE_UNAVAILABLE');
+    }
+  }
   // Drain ordinary work first; a failed recovery must not stop the watcher.
   const until = Date.now() + WATCH_SECONDS * 1000;
   try {
