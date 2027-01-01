@@ -785,7 +785,7 @@ try{
     return true;
    })()`);
    if(!ready)return false;
-   let last=null,stable=0;
+   let last=null,stable=0,stableSince=0;
    for(let frame=0;frame<60;frame++){
     const point=await evaluate(`(async()=>{
      await new Promise(resolve=>requestAnimationFrame(resolve));
@@ -794,11 +794,11 @@ try{
     })()`);
     if(!point){last=null;stable=0;continue;}
     if(!last||last.x!==point.x||last.y!==point.y){
-     stable=0;last=point;
+     stable=0;last=point;stableSince=performance.now();
      await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
      continue;
     }
-    if(++stable<5)continue;
+    if(++stable<5||performance.now()-stableSince<160)continue;
     const armed=await evaluate(`(()=>{
      const input=document.querySelector('${selector}');
      if(!input||input.disabled||input.checked===${expected}||document.elementFromPoint(${point.x},${point.y})!==input)return false;
