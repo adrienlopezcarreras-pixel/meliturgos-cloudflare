@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Read-only, exhaustive ledger: source mappings are NOT runtime certifications.
 import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
-import { ROADMAP_PROOF_SOURCES } from '../src/roadmap/roadmap-truth.js';
+import { ROADMAP_PROOF_SOURCES, ROADMAP_TRUTH } from '../src/roadmap/roadmap-truth.js';
 
 export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources = ROADMAP_PROOF_SOURCES, runtimeTruth = null) {
   const runtimeAvailable = runtimeTruth?.available === true;
@@ -16,11 +16,20 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
     const hasRuntimeMapping = capabilities.length > 0 || (source?.computerActions?.length || 0) > 0;
     const runtime = runtimeAvailable ? runtimeTruth.items?.[item.id] : null;
     if (runtimeAvailable && !runtime) throw new Error('ROADMAP_RUNTIME_ITEM_MISSING: '+item.id);
+    if (runtimeAvailable && !Object.values(ROADMAP_TRUTH).includes(runtime.truth))
+      throw new Error('ROADMAP_RUNTIME_UNKNOWN_STATUS: '+item.id);
+    // Keep individual evidence and dependency readiness separate.
+    const dependencies = (item.depends_on || []).map(id => ({
+      id, truth: runtimeAvailable ? runtimeTruth.items?.[id]?.truth || 'MISSING' : 'NOT_EVALUATED',
+    }));
     if (runtime?.truth === 'VERIFIED_LIVE') {
+      if (source?.external_receipt_required)
+        throw new Error('ROADMAP_EXTERNAL_RECEIPT_REQUIRED: '+item.id);
       const proofs = runtime.proofs;
       if (!Array.isArray(proofs) || proofs.length === 0 ||
           !proofs.every(p => p && ['capability','computer','max-delivery'].includes(p.kind) &&
-            typeof p.id === 'string' && p.id.trim() && Number(p.ok) > 0) ||
+            typeof p.id === 'string' && p.id.trim() && Number.isSafeInteger(p.ok) && p.ok > 0 &&
+            (!(p.ko > 0) || (Number.isFinite(p.last_ko) && Number.isFinite(p.last_ok) && p.last_ok > p.last_ko))) ||
           !Number.isFinite(Date.parse(runtime.last_proof_at))) {
         throw new Error('ROADMAP_VERIFIED_WITHOUT_VALID_RECEIPT: '+item.id);
       }
@@ -48,6 +57,8 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
       id: item.id,
       title: item.title,
       declared_status: item.status,
+      dependencies,
+      required_external_receipt: source?.external_receipt_required || null,
       priority: item.priority,
       source_mapping: hasRuntimeMapping ? 'MAPPED_NOT_CERTIFIED' : 'NO_SOURCE',
       required_runtime_capabilities: capabilities,
@@ -57,6 +68,8 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
       verified_live: runtime?.truth === 'VERIFIED_LIVE',
     };
   });
+  if (runtimeAvailable && Object.keys(runtimeTruth.items || {}).length !== rows.length)
+    throw new Error('ROADMAP_RUNTIME_EXTRA_ITEM');
   const orphanMappings = Object.keys(sources).filter(id => !seen.has(id)).sort();
   return {
     schema:'mel.complete-roadmap-evidence-ledger/v1',
@@ -64,6 +77,9 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
     disclaimer:runtimeAvailable ? 'Runtime proof reflects supplied D1 audit evidence; source mappings and historical declared statuses alone never certify production.' : 'Declared DONE_VERIFIED and source mappings do not prove live execution. No D1 audit logs or production receipts were evaluated.',
     summary:{
       total:rows.length,
+      declared_complete:rows.filter(x=>x.declared_status==='DONE_VERIFIED').length,
+      declared_and_verified:runtimeAvailable ? rows.filter(x=>x.declared_status==='DONE_VERIFIED' && x.verified_live).length : null,
+      with_unverified_dependencies:runtimeAvailable ? rows.filter(x=>x.dependencies.some(d=>d.truth!=='VERIFIED_LIVE')).length : null,
       mapped_not_certified:rows.filter(x=>x.source_mapping==='MAPPED_NOT_CERTIFIED').length,
       without_source:rows.filter(x=>x.source_mapping==='NO_SOURCE').length,
       verified_live:rows.filter(x=>x.verified_live).length,
