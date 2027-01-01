@@ -51,6 +51,9 @@ test('every visible full-mode control is linked to its handler and receives a PA
     assert.equal(control?.mutating,true,id);
     assert.deepEqual(control?.api,['/api/gen2/autonomy/max'],id);
   }
+  for (const id of ['melFullNextMission', 'melFullDeleteMission']) {
+    assert.equal(controls.find(c => c.id === id)?.mutating, true, id);
+  }
   const receipt = controlReceipt(controls);
   assert.equal(receipt.mutations_performed, 0);
   assert.equal(receipt.pass + receipt.blocked + receipt.fail, controls.length);
