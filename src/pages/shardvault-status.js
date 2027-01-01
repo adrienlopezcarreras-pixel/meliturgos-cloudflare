@@ -71,7 +71,7 @@ const $=id=>document.getElementById(id),qsa=s=>[...document.querySelectorAll(s)]
 const fmt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString('fr-FR'):'—';
 function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function card(label,value,state=''){return '<div class="card"><small>'+safe(label)+'</small><div class="big '+state+'">'+safe(value)+'</div></div>'}
-function endpointRow(e,selectable=false,preferredId=null){const where=e.backend==='r2'?(safe(e.bucket||'R2')+' · '+safe(e.key_prefix||'')):e.backend==='d1'?('D1 · '+safe(e.key_prefix||'shardvault_objects')):(safe(e.operatorDomain||'—')+' · '+safe(e.providerId||'—')+' · '+safe(e.jurisdiction||'—')+(e.expectedRetentionDays?' · rétention '+fmt(e.expectedRetentionDays)+' j':''));const active=e.active===true;const used=Number(e.used_fragments||0);const qualified=e.evidenceVerification==='reviewed_documentation_plus_live_roundtrip';const badges=(active?'<span class="tag ok">ACTIF</span>':'')+(used?'<span class="tag ok">UTILISÉ '+fmt(used)+' fragment'+(used>1?'s':'')+'</span>':'')+(qualified?'<span class="tag ok">QUALIFIÉE · test E/L réel</span>':'');const action=selectable?('<button class="preferBtn" data-endpoint="'+safe(e.id)+'" '+(active?'disabled':'')+'>'+(active?'ACTIVÉ':'Utiliser ce dépôt')+'</button>'):'';return '<div class="row"><div><b>'+safe(e.id)+'</b><div class="muted">'+where+(e.verifiedAt?' · vérifiée '+safe(e.verifiedAt):'')+'</div></div><div>'+badges+'<span class="tag">'+safe(e.backend||'http')+'</span><span class="tag">'+(e.autonomous?'autonome':'configuré')+'</span><span class="tag">score '+fmt(e.score)+'</span>'+action+'</div></div>'}
+function endpointRow(e,selectable=false,preferredId=null){const where=e.backend==='r2'?(safe(e.bucket||'R2')+' · '+safe(e.key_prefix||'')):e.backend==='d1'?('D1 · '+safe(e.key_prefix||'shardvault_objects')):(safe(e.operatorDomain||'—')+' · '+safe(e.providerId||'—')+' · '+safe(e.jurisdiction||'—')+(e.expectedRetentionDays?' · rétention '+fmt(e.expectedRetentionDays)+' j':''));const active=e.active===true;const used=Number(e.used_fragments||0);const qualified=e.evidenceVerification==='reviewed_documentation_plus_live_roundtrip';const badges=(preferredId&&e.id===preferredId?'<span class="tag">PRÉFÉRÉ</span>':'')+(active?'<span class="tag ok">ACTIF</span>':'')+(used?'<span class="tag ok">UTILISÉ '+fmt(used)+' fragment'+(used>1?'s':'')+'</span>':'')+(qualified?'<span class="tag ok">QUALIFIÉE · test E/L réel</span>':'');const action=selectable?('<button class="preferBtn" data-endpoint="'+safe(e.id)+'" '+(active?'disabled':'')+'>'+(active?'ACTIVÉ':'Utiliser ce dépôt')+'</button>'):'';return '<div class="row"><div><b>'+safe(e.id)+'</b><div class="muted">'+where+(e.verifiedAt?' · vérifiée '+safe(e.verifiedAt):'')+'</div></div><div>'+badges+'<span class="tag">'+safe(e.backend||'http')+'</span><span class="tag">'+(e.autonomous?'autonome':'configuré')+'</span><span class="tag">score '+fmt(e.score)+'</span>'+action+'</div></div>'}
 function bindPreferenceButtons(){
  qsa('.preferBtn').forEach(btn=>btn.onclick=()=>activateEndpoint(btn.dataset.endpoint,btn));
 }
@@ -81,9 +81,13 @@ async function activateEndpoint(endpointId,btn){
  try{
   const r=await fetch('/api/gen2/shardvault/activate',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({endpoint_id:endpointId})});
   const d=await r.json();
-  if(!r.ok||d.ok===false)throw new Error(d.status||d.error||('HTTP '+r.status));
-  $('searchStatus').className='ok';$('searchStatus').textContent='Dépôt ACTIVÉ : '+endpointId+' · '+fmt(d.used_fragments)+' fragment(s) écrit(s) dans '+safe(d.snapshot_id||'le nouveau snapshot')+'.';
-  await load();
+  if(!r.ok||d.ok!==true||d.endpoint_id!==endpointId||!['ACTIVATED','ALREADY_ACTIVE'].includes(d.status)||
+     !d.snapshot_id||!Number.isSafeInteger(d.used_fragments)||d.used_fragments<1||
+     !Array.isArray(d.active_endpoint_ids)||!d.active_endpoint_ids.includes(endpointId))throw Error('Reçu d’activation non confirmé');
+  const current=await load(d.snapshot_id);
+  if(!current?.includes(endpointId))throw Error('Dépôt absent du dernier état vérifié');
+  $('searchStatus').className='ok';
+  $('searchStatus').textContent=(d.status==='ALREADY_ACTIVE'?'Dépôt déjà actif : ':'Dépôt activé : ')+endpointId+' · '+fmt(d.used_fragments)+' fragment(s) dans '+d.snapshot_id+'.';
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Activation impossible : '+e.message;btn.disabled=false;btn.textContent=old}
 }
 function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
@@ -93,13 +97,13 @@ function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
  const sources=(d.internet_sources||[]).map(x=>'<div class="row"><span>'+safe(x.id||x.kind||'source')+'</span><span class="muted">'+safe(x.status||'—')+(x.leads!=null?' · '+fmt(x.leads)+' pistes':'')+(x.error?' · '+safe(x.error):'')+'</span></div>').join('');
  const leads=(d.leads||[]).slice(0,40).map(x=>'<div class="row"><span>'+safe(x.name||'piste')+'</span><span class="muted">'+safe(x.summary||x.url||'à vérifier')+'</span></div>').join('');
  const activeSet=new Set((activeIds||[]).map(String));
- const sel=(d.selected||[]).map(e=>endpointRow({...e,active:activeSet.has(String(e.id||''))||String(e.id||'')===String(preferredId||'')},true,preferredId)).join('')||'<div class="muted">Aucune nouvelle cible durable n’a encore satisfait tous les contrôles.</div>';
+ const sel=(d.selected||[]).map(e=>endpointRow({...e,active:activeSet.has(String(e.id||''))},true,preferredId)).join('')||'<div class="muted">Aucune nouvelle cible durable n’a encore satisfait tous les contrôles.</div>';
  const rej=(d.rejected||[]).slice(0,25).map(x=>'<div class="row"><span>'+safe(x.id||x.source||'candidat')+'</span><span class="muted">'+safe(x.reason||'rejeté')+'</span></div>').join('');
  $('results').innerHTML='<h3>Sources Internet parcourues</h3>'+(sources||'<div class="muted">Aucune source chargée.</div>')+'<h3>Nouvelles pistes trouvées</h3>'+(leads||'<div class="muted">Aucune piste générique.</div>')+'<h3>Cibles compatibles retenues</h3>'+sel+'<h3>Rejets techniques</h3>'+(rej||'<div class="muted">Aucun rejet.</div>');
  bindPreferenceButtons();
 }
 ${shardVaultStatusPresentation.toString()}
-async function load(){
+async function load(expectedSnapshot){
  $('refresh').disabled=true;
  try{
   const r=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}),d=await r.json();
@@ -134,9 +138,16 @@ async function load(){
    (ext.snapshot_id?'<div class="row"><span>Snapshot code</span><span class="muted">'+safe(ext.snapshot_id)+'</span></div>':'')+
    (code.key?'<div class="row"><span>Objet cache R2</span><span class="muted">'+safe(code.bucket||'')+' / '+safe(code.key)+'</span></div>':'');
   const actualActiveIds=(d.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).map(e=>e.id);
-  if(p.available&&d.last_discovery)renderDiscovery(d.last_discovery,'Dernière exploration automatique',d.preferred_endpoint?.endpoint_id||null,actualActiveIds);
-  else if(!p.available){$('results').innerHTML='';$('searchStatus').textContent='État des recherches non vérifié.';}
+  const confirmed=p.available&&d.status==='ONLINE'&&d.latest?.snapshot_id?actualActiveIds:null;
+  if(p.available&&d.last_discovery)renderDiscovery(d.last_discovery,'Dernière exploration automatique',d.preferred_endpoint?.endpoint_id||null,confirmed||[]);
+  else{
+   $('results').innerHTML='';
+   $('searchStatus').className='muted';
+   $('searchStatus').textContent=p.available?'Aucune exploration enregistrée.':'État des recherches non vérifié.';
+  }
   $('raw').textContent=JSON.stringify(d,null,2);
+  if(typeof expectedSnapshot==='string'&&l?.snapshot_id!==expectedSnapshot)return null;
+  return confirmed;
  }catch(e){$('summary').innerHTML=card('Erreur',e.message,'bad');$('raw').textContent=String(e);for(const id of ['snapshotInfo','endpoints','codeBackup','searchStatus'])$(id).textContent='État non vérifié.';$('results').innerHTML=''}
  finally{$('refresh').disabled=false}
 }
@@ -146,8 +157,12 @@ async function snapshot(){
   const r=await fetch('/api/gen2/shardvault/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
   const d=await r.json();
   if(!r.ok||d.ok!==true||d.skipped||!d.snapshot_id||!Number.isSafeInteger(d.shards)||d.shards<1)throw new Error(d.reason||d.error||'Sauvegarde non confirmée');
-  $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+(d.snapshot_id||'snapshot')+' · '+fmt(d.shards)+' fragments.';
-  await load();
+  if(typeof d.snapshot_id!=='string'||!await load(d.snapshot_id)){
+   $('searchStatus').className='warn';
+   $('searchStatus').textContent='Sauvegarde non confirmée dans le dernier état. Vérifier avant de relancer.';
+   return;
+  }
+  $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+d.snapshot_id+' · '+fmt(d.shards)+' fragments.';
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Sauvegarde échouée : '+e.message}
  finally{b.disabled=false;b.textContent='Sauvegarder maintenant'}
 }
@@ -201,7 +216,7 @@ async function search(){
   const d=await r.json();
   if(!r.ok||d.ok!==true||d.skipped)throw Error(d.reason||d.status||'Recherche non confirmée');
   const sd=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}).then(x=>x.ok?x.json():null).catch(()=>null);
-  if(!shardVaultStatusPresentation(sd).available)throw Error('Dépôts actifs non vérifiés');
+  if(!shardVaultStatusPresentation(sd).available||(d.target_reached===true&&!(sd.status==='ONLINE'&&sd.latest?.snapshot_id)))throw Error('Dépôts actifs non vérifiés');
   const activeIds=(sd?.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).map(e=>e.id);
   renderDiscovery(d,'Nouvelle exploration',sd?.preferred_endpoint?.endpoint_id||null,activeIds);
   if(d.target_reached===true){
@@ -212,8 +227,8 @@ async function search(){
     if(cd?.status==='COPIED')$('searchStatus').textContent=count+' dépôts actifs · code critique copié sur '+fmt((cd.external?.endpoints||[]).length)+' dépôts externes.';
   }
   const feedback=$('searchStatus').textContent,kind=$('searchStatus').className;
-  await load();
-  if(d.target_reached===true&&$('searchStatus').textContent!=='État non vérifié.'){
+  const current=await load();
+  if(d.target_reached===true&&current&&current.length>=d.target_count){
    $('searchStatus').className=kind;$('searchStatus').textContent=feedback;
   }
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Erreur : '+e.message}
