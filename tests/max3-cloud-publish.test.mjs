@@ -95,7 +95,7 @@ test('other contracts can restore one missing export and publish a tested two-fi
   for(const f of change.files)writeFileSync(join(root,f.path),f.content);
   const green=run();
   assert.equal(green.status,0,green.stdout);
-  assert.match(green.stdout,/ok 1 - MAX3 export buildReport/);
+  assert.match(green.stdout,/ok 1 - MAX3 public function buildReport/);
   const result=await fixture({task:other,read:get,env:{...env,TASK:other.id,CHANGE_DIGEST:changeDigest(change.files)}}).go();
   assert.equal(result.status,'PULL_REQUEST');
   assert.equal(missionChange({...other,blockedBy:['P']},get),null);

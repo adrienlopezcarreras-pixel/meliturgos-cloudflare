@@ -62,7 +62,7 @@ export function missionChange(task,read) {
         for(const target of match[1].split(',').map(s=>s.trim())){
           if(!/^[a-zA-Z_]\w+$/.test(target)||source.includes(target))continue;
           for(const original of exports.filter(e=>transposition(e,target))){
-            const name='MAX3 export '+target;
+            const name='MAX3 public function '+target;
             if(tests.includes(name))continue;
             const regression="\nimport {test as max3ExportTest} from 'node:test';\n"+
               "max3ExportTest('"+name+"',()=>{if(typeof "+target+"!=='function')throw Error('MISSING_FUNCTION')});\n";
