@@ -1,4 +1,3 @@
-import { authorize } from '../security/permissions.js';
 import { evolutionKey, proposeEvolution, transitionEvolution, evolutionSnapshot, hasEvolutionDeliveryProof } from './evolution-inbox.js';
 
 // Schema is applied by the release migration; never created as a side effect of a read.
@@ -173,6 +172,7 @@ export function activeCompetenceVersion(item) {
 // Server composition only. Never deserialize executable code from D1.
 // The approved adapter and its exact build revision come from the caller.
 export async function registerVerifiedEvolution(db, context, bus, { id, revision, sha, record, execute } = {}) {
+ const { authorize } = await import('../security/permissions.js');
  authorize(['capabilities.manage'], context);
  const row = await database(db).prepare(
    'SELECT payload,revision FROM mel_evolution_items WHERE owner_scope = ? AND id = ?'
