@@ -158,3 +158,18 @@ test('memory.export capability returns manifest and memory.export.verify validat
     db.close();
   }
 });
+
+test('H02: missing or malformed empty collections cannot certify a complete snapshot', async () => {
+  const snapshot = await createPortableMemorySnapshot({});
+  assert.equal((await verifyPortableMemorySnapshot(snapshot)).complete, true);
+  for (const name of ['memories', 'conversations', 'archive_messages']) {
+    const missing = { ...snapshot };
+    delete missing[name];
+    for (const candidate of [missing, ...[null, {}, false, ''].map(value => ({ ...snapshot, [name]: value }))]) {
+      const result = await verifyPortableMemorySnapshot(candidate);
+      assert.equal(result.ok, false);
+      assert.equal(result.complete, false);
+      assert.ok(result.failures.includes('COLLECTION_' + name + '_INVALID'));
+    }
+  }
+});

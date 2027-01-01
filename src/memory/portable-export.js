@@ -252,6 +252,10 @@ export async function verifyPortableMemorySnapshot(snapshot) {
       failures.push(`COLLECTION_${name}_MANIFEST_MISSING`);
       continue;
     }
+    if (!Object.hasOwn(snapshot, name) || !Array.isArray(snapshot[name])) {
+      failures.push(`COLLECTION_${name}_INVALID`);
+      continue;
+    }
     const rows = sortSnapshotRows(snapshot[name]);
     const actualChecksum = await sha256(stableJson(rows));
     if (String(expected.sha256 || '') !== actualChecksum) failures.push(`COLLECTION_${name}_CHECKSUM_MISMATCH`);
