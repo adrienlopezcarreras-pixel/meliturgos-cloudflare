@@ -26,34 +26,24 @@ test('self.audit.deep returns correct counts', async () => {
   assert.deepEqual(result, { called: 2, refused: 1, failed: 1, verified: 1 });
 });
 
-test('capability.audit respects read‑only mode and does not start persistent stress', async () => {
-  let startCalled = false;
-  const mockStart = () => {
-    startCalled = true;
-    return { rows: [] };
-  };
-  const mockAudit = () => ({ rows: [{ execution: { ok: true }, truth_status: 'OK' }] });
+test('read-only deep audit uses the real inventory without starting jobs, probes or samples', async () => {
+  const { registerCapabilityAuditCapability } = await import('../src/capabilities/capability-audit-capability.js');
+  const handlers = new Map(), calls = [];
   const bus = {
-    discover: (def, handler) => { /* no need to store handlers for this test */ },
-    execute: async (id, payload) => {
-      if (id === 'capability.audit') {
-        // This path should be reached only if the handler falls back to the
-        // runtime auditor (read‑only mode).
-        return mockAudit();
-      }
-      throw new Error('Unexpected execute id');
+    discover(def, fn) { handlers.set(def.id, fn); },
+    list: () => ['echo', 'chat.send', 'paid'].map(id => ({
+      id, name:id, health:'HEALTHY', risk:'LOW', enabled:id !== 'paid',
+    })),
+    contract: id => ({ valid:id !== 'chat.send' }),
+    refreshHealth: id => calls.push(id),
+    execute(id, input) {
+      if (id === 'capability.audit') return handlers.get(id)(input);
+      calls.push(id);
     },
   };
-  // Register the capability with a DB (to trigger the persistent path) but
-  // enforce read‑only mode and provide a stub for the starter.
-  const env = { DB: {}, READ_ONLY: true, _startPersistentCapabilityStress: mockStart };
-  const { registerCapabilityAuditCapability } = await import('../src/capabilities/capability-audit-capability.js');
+  const env = { DB:{}, READ_ONLY:true, _startPersistentCapabilityStress: () => calls.push('job') };
   registerCapabilityAuditCapability(bus, env);
-  // Directly invoke the discovered handler for `capability.audit`.
-  const auditHandler = (await import('../src/capabilities/capability-audit-capability.js')).registerCapabilityAuditCapability;
-  // Since the discover registration stores the handler internally, we simulate
-  // the call by executing through the bus.
-  const result = await bus.execute('capability.audit', { deep: true });
-  assert.equal(startCalled, false, 'Persistent stress starter must not be called in read‑only mode');
-  assert.deepEqual(result, { rows: [{ execution: { ok: true }, truth_status: 'OK' }] });
+  registerSelfAuditCapabilities(bus, env);
+  assert.deepEqual(await handlers.get('self.audit.deep')({}), { called:0, failed:0, verified:1, refused:2 });
+  assert.deepEqual(calls, []);
 });
