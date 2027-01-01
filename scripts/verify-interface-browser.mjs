@@ -774,6 +774,50 @@ try{
 
   }
 
+  // A CDP acknowledgement only confirms delivery to the window. Wait for
+  // a stable hit after hover, then require a trusted change on the input.
+  const toggleContinuation=async expected=>{
+   const selector='#melCodeAutoContinue';
+   const ready=await evaluate(`(()=>{
+    const input=document.querySelector('#melCodeAutoContinue');
+    if(!input||input.disabled||input.checked===${expected})return false;
+    input.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+    return true;
+   })()`);
+   if(!ready)return false;
+   let last=null,stable=0;
+   for(let frame=0;frame<60;frame++){
+    const point=await evaluate(`(async()=>{
+     await new Promise(resolve=>requestAnimationFrame(resolve));
+     const input=document.querySelector('${selector}');
+     return (${pointerHitPoint.toString()})(input,document,innerWidth,innerHeight);
+    })()`);
+    if(!point){last=null;stable=0;continue;}
+    if(!last||last.x!==point.x||last.y!==point.y){
+     stable=0;last=point;
+     await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+     continue;
+    }
+    if(++stable<5)continue;
+    const armed=await evaluate(`(()=>{
+     const input=document.querySelector('${selector}');
+     if(!input||input.disabled||input.checked===${expected}||document.elementFromPoint(${point.x},${point.y})!==input)return false;
+     input.addEventListener('change',event=>{
+      if(event.isTrusted&&event.target.checked===${expected})input.dataset.auditTransition=String(event.target.checked);
+     },{once:true});
+     return true;
+    })()`);
+    if(!armed)return false;
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+    return await evaluate(`(async()=>{
+     await new Promise(resolve=>requestAnimationFrame(resolve));
+     const input=document.querySelector('${selector}');
+     return input?.dataset.auditTransition===String(${expected})&&input.checked===${expected};
+    })()`);
+   }
+   return false;
+  };
   const checkChatInterruption=async(normal,partial)=>{
    const input=normal?'#promptInput':'#chatInput',submit=normal?'#send':'#chatSend',interrupt=normal?'#interrupt':'#chatInterrupt',status=normal?'#status':'#chatStatus',log=normal?'#messages':'#chatlog';
    const surface=normal?'mel-normal':'mel-full',fixture=chatAbortFixturePrefix+surface+(partial?' partial':' waiting'),queued='Local synthetic queued turn fixture',draft='Local synthetic unsent draft fixture';
@@ -786,8 +830,8 @@ try{
     let autoClick=null,autoReset=null;
     if(!normal){
      // A restored form may arrive checked. Establish a real off-to-on transition.
-     if(initial.auto)autoReset=await pointerClick('#melCodeAutoContinue')&&!(await read()).auto;
-     autoClick=autoReset!==false&&await pointerClick('#melCodeAutoLabel');
+     if(initial.auto)autoReset=await toggleContinuation(false)&&!(await read()).auto;
+     autoClick=autoReset!==false&&await toggleContinuation(true);
      autoOn=autoClick&&(await read()).auto;
     }
     chatAbortAuditArm={surface,text:fixture,partial};
