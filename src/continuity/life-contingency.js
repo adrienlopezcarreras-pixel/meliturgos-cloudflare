@@ -110,9 +110,18 @@ const FACT_EVENTS = Object.freeze([
   ['keyMissing', 'KEY_MISSING'],
 ]);
 
+// A stop can arrive with contradictory recovery observations. Preserve it
+// before evaluating executors, including when observations came from signals.
+function stopRequested(value) {
+  return value?.owner_stopped === true || value?.ownerStopped === true ||
+    ['OWNER_STOP','owner-stop','owner-pause','owner-emergency-stop'].includes(value?.reason) ||
+    value?.source === 'owner-ui';
+}
+
 export function dueLifeEvents(facts = {}) {
   const known = new Set(EVENTS.map(row => row[0]));
   const due=[]; facts = facts && typeof facts === 'object' && !Array.isArray(facts) ? Object.assign(Object.create(null), facts) : Object.create(null);
+  if (stopRequested(facts) || stopRequested(facts.control)) due.push('MAX_PAUSED_BY_SAFETY');
   for (const [fact, id] of FACT_EVENTS) {
     const snake = fact.replace(/[A-Z]/g, character => '_' + character.toLowerCase());
     if ((facts[fact] === true || facts[snake] === true) && !due.includes(id)) due.push(id);
@@ -126,6 +135,7 @@ export function dueLifeEvents(facts = {}) {
 
 export function lifeFactsFromSignals(signals = {}) {
   const facts = {};
+  if (stopRequested(signals) || stopRequested(signals.control)) facts.paused_by_safety = true;
   const release = signals.release || {};
   const smoke = signals.smoke || {};
   const memory = signals.memory || {};

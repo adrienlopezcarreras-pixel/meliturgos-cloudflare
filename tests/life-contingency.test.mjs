@@ -150,3 +150,18 @@ test('a better and fully tested replacement cannot migrate without owner approva
   assert.equal(blocked.activation_performed, false);
   assert.equal(called, false);
 });
+
+test('explicit owner STOP survives signal conversion and contradictory restart instructions', async () => {
+  for (const control of [{owner_stopped:true},{reason:'owner-emergency-stop'},{reason:'OWNER_STOP'},{source:'owner-ui'}]) {
+    for(const input of [control,{control},lifeFactsFromSignals({control})]){
+      let calls=0;
+      const start=async()=>{calls++;return {ok:true}};
+      const rows=await applyDueLifeCountermeasures({...input,ownerAbsent:true,pausedByMistake:true,
+        detected:['EVOLUTION_IDLE']},{restoreMax:start,keepMax:start,ensureNextJob:start});
+      assert.ok(dueLifeEvents(input).includes('MAX_PAUSED_BY_SAFETY'));
+      assert.equal(rows.filter(row=>row.id==='MAX_PAUSED_BY_SAFETY').length,1);
+      assert.equal(calls,0);
+    }
+  }
+  assert.deepEqual(dueLifeEvents({owner_stopped:false,control:{source:'owner-ui-launch-gate'}}),[]);
+});
