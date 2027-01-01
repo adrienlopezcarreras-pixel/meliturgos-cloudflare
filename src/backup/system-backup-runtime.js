@@ -611,29 +611,41 @@ export function createEncryptedSystemBackupService(env, { now = () => new Date()
 // MEL-MANIFEST-04: a risky change waits for the exact-SHA backup receipt and
 // the isolated restore comparison (verifyIsolatedRestore). A stale receipt, a
 // missing or divergent comparison, or any production write blocks promotion.
-export function riskyChangeBackupGate({ binding = null, restoreProof = null, sha = '', now = Date.now(), maxAgeMs = DEFAULT_RELEASE_BACKUP_MAX_AGE_MS } = {}) {
+function riskyChangeBackupGate({ binding = null, restoreProof = null, sha = '', now = Date.now(), maxAgeMs = DEFAULT_RELEASE_BACKUP_MAX_AGE_MS } = {}) {
   const block = code => ({ ok: false, promotion_allowed: false, code });
-  if (binding?.ok !== true || typeof binding.snapshot_id !== 'string' || !binding.snapshot_id.trim()) return block('BACKUP_RECEIPT_REQUIRED');
-  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || binding.deployed_sha !== sha) return block('BACKUP_RECEIPT_SHA_MISMATCH');
+  if (!binding?.ok || !binding.snapshot_id) return block('BACKUP_RECEIPT_REQUIRED');
+  if (sha && binding.deployed_sha !== sha) return block('BACKUP_RECEIPT_SHA_MISMATCH');
   const createdAt = Date.parse(String(binding.snapshot_created_at || ''));
-  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0 || !Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
+  if (!Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
   if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');
   if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');
+  const tables = ['evolution_ledger','conversations','dev_jobs'].every(name => Object.hasOwn(restoreProof.tables || {}, name)) ? Object.values(restoreProof.tables).map(row => (Number.isSafeInteger(row?.before) && row.before >= 0 && row.before === row.after) ? row : {}) : [];
+  if (restoreProof.identical !== true || !tables.length || tables.some(row => row.same !== true || row.fingerprint_match !== true)) return block('RESTORE_COMPARISON_DIVERGENT');
+  return { ok: true, promotion_allowed: true, code: null, snapshot_id: binding.snapshot_id };
+}
+
+// Public gate for the persisted SQLite proof. The internal comparison still
+// performs all existing table, freshness and production-write checks.
+function verifiedSnapshotGate(options = {}) {
+  const { binding, restoreProof, sha, maxAgeMs = DEFAULT_RELEASE_BACKUP_MAX_AGE_MS } = options;
+  const block = code => ({ ok: false, promotion_allowed: false, code });
+  if (binding?.ok !== true || typeof binding.snapshot_id !== 'string' || !binding.snapshot_id.trim()) return block('BACKUP_RECEIPT_REQUIRED');
+  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return block('BACKUP_RECEIPT_SHA_MISMATCH');
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return block('BACKUP_RECEIPT_STALE');
+  const comparison = riskyChangeBackupGate(options);
+  if (!comparison.promotion_allowed) return comparison;
   const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   // A release can bind an earlier snapshot. Check its own source separately.
   if (!digest(binding.snapshot_integrity_sha256)
       || typeof binding.snapshot_deployed_sha !== 'string' || !/^[a-f0-9]{40}$/.test(binding.snapshot_deployed_sha)
       || ['snapshot_id', 'snapshot_created_at', 'snapshot_integrity_sha256', 'snapshot_deployed_sha']
         .some(key => binding[key] !== restoreProof[key])) return block('RESTORE_SNAPSHOT_MISMATCH');
-  const tables = restoreProof.tables;
-  if (restoreProof.identical !== true || restoreProof.patrimony_identical !== true
+  if (restoreProof.patrimony_identical !== true || Array.isArray(restoreProof.tables)
       || !digest(restoreProof.source_export_sha256)
-      || restoreProof.source_export_sha256 !== restoreProof.restored_export_sha256
-      || !tables || Array.isArray(tables)
-      || !['evolution_ledger', 'conversations', 'dev_jobs'].every(name => Object.hasOwn(tables, name))
-      || Object.values(tables).some(row => !Number.isSafeInteger(row?.before) || row.before < 0
-        || row.before !== row.after || row.same !== true || row.fingerprint_match !== true)) {
+      || restoreProof.source_export_sha256 !== restoreProof.restored_export_sha256) {
     return block('RESTORE_COMPARISON_DIVERGENT');
   }
-  return { ok: true, promotion_allowed: true, code: null, snapshot_id: binding.snapshot_id };
+  return comparison;
 }
+
+export { verifiedSnapshotGate as riskyChangeBackupGate };
