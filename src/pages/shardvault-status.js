@@ -52,7 +52,7 @@ pre{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;background
 </style></head>
 <body><main>
 <h1>ShardVault · statut</h1>
-<div class="sub">Continuité mémoire de MEL · chiffrement, fragmentation 4/7, réparation et recherche autonome.</div>
+<div class="sub">Continuité mémoire de MEL · chiffrement, fragmentation, réparation et recherche autonome.</div>
 <div class="toolbar">
 <button id="refresh">Actualiser</button>
 <button id="snapshotNow">Sauvegarder maintenant</button>
@@ -71,7 +71,7 @@ const $=id=>document.getElementById(id),qsa=s=>[...document.querySelectorAll(s)]
 const fmt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString('fr-FR'):'—';
 function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function card(label,value,state=''){return '<div class="card"><small>'+safe(label)+'</small><div class="big '+state+'">'+safe(value)+'</div></div>'}
-function endpointRow(e,selectable=false,preferredId=null){const where=e.backend==='r2'?(safe(e.bucket||'R2')+' · '+safe(e.key_prefix||'')):e.backend==='d1'?('D1 · '+safe(e.key_prefix||'shardvault_objects')):(safe(e.operatorDomain||'—')+' · '+safe(e.providerId||'—')+' · '+safe(e.jurisdiction||'—')+(e.expectedRetentionDays?' · rétention '+fmt(e.expectedRetentionDays)+' j':''));const active=e.active===true;const used=Number(e.used_fragments||0);const qualified=e.evidenceVerification==='reviewed_documentation_plus_live_roundtrip'||!!e.verifiedAt;const badges=(active?'<span class="tag ok">ACTIF</span>':'')+(used?'<span class="tag ok">UTILISÉ '+fmt(used)+' fragment'+(used>1?'s':'')+'</span>':'')+(qualified?'<span class="tag ok">QUALIFIÉE · test E/L réel</span>':'');const action=selectable?('<button class="preferBtn" data-endpoint="'+safe(e.id)+'" '+(active?'disabled':'')+'>'+(active?'ACTIVÉ':'Utiliser ce dépôt')+'</button>'):'';return '<div class="row"><div><b>'+safe(e.id)+'</b><div class="muted">'+where+(e.verifiedAt?' · vérifiée '+safe(e.verifiedAt):'')+'</div></div><div>'+badges+'<span class="tag">'+safe(e.backend||'http')+'</span><span class="tag">'+(e.autonomous?'autonome':'configuré')+'</span><span class="tag">score '+fmt(e.score)+'</span>'+action+'</div></div>'}
+function endpointRow(e,selectable=false,preferredId=null){const where=e.backend==='r2'?(safe(e.bucket||'R2')+' · '+safe(e.key_prefix||'')):e.backend==='d1'?('D1 · '+safe(e.key_prefix||'shardvault_objects')):(safe(e.operatorDomain||'—')+' · '+safe(e.providerId||'—')+' · '+safe(e.jurisdiction||'—')+(e.expectedRetentionDays?' · rétention '+fmt(e.expectedRetentionDays)+' j':''));const active=e.active===true;const used=Number(e.used_fragments||0);const qualified=e.evidenceVerification==='reviewed_documentation_plus_live_roundtrip';const badges=(active?'<span class="tag ok">ACTIF</span>':'')+(used?'<span class="tag ok">UTILISÉ '+fmt(used)+' fragment'+(used>1?'s':'')+'</span>':'')+(qualified?'<span class="tag ok">QUALIFIÉE · test E/L réel</span>':'');const action=selectable?('<button class="preferBtn" data-endpoint="'+safe(e.id)+'" '+(active?'disabled':'')+'>'+(active?'ACTIVÉ':'Utiliser ce dépôt')+'</button>'):'';return '<div class="row"><div><b>'+safe(e.id)+'</b><div class="muted">'+where+(e.verifiedAt?' · vérifiée '+safe(e.verifiedAt):'')+'</div></div><div>'+badges+'<span class="tag">'+safe(e.backend||'http')+'</span><span class="tag">'+(e.autonomous?'autonome':'configuré')+'</span><span class="tag">score '+fmt(e.score)+'</span>'+action+'</div></div>'}
 function bindPreferenceButtons(){
  qsa('.preferBtn').forEach(btn=>btn.onclick=()=>activateEndpoint(btn.dataset.endpoint,btn));
 }
@@ -89,7 +89,7 @@ async function activateEndpoint(endpointId,btn){
 function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
  if(!d)return;
  $('searchStatus').className=d.ok?'ok':'bad';
- $('searchStatus').textContent=d.ok?prefix+' · génération '+fmt(d.generation||1)+' : '+fmt(d.new_leads??(d.leads||[]).length)+' nouvelles pistes ('+fmt(d.known_leads||0)+' connues), '+fmt(d.discovered)+' cibles vérifiables, '+fmt(d.probed)+' testées, '+fmt((d.selected||[]).length)+' retenues · '+(d.target_reached?'OBJECTIF 7/7 ATTEINT':((d.selected||[]).length?('progression '+fmt((d.selected||[]).length)+' / '+fmt(d.target_count||7)+' · recherche continue active'):'recherche continue active'))+(d.searched_at?' · '+safe(d.searched_at):''):(prefix+' échouée : '+safe(d.error||d.status||'erreur'));
+ $('searchStatus').textContent=d.ok?prefix+' · génération '+fmt(d.generation||1)+' : '+fmt(d.new_leads??(d.leads||[]).length)+' nouvelles pistes ('+fmt(d.known_leads||0)+' connues), '+fmt(d.discovered)+' cibles vérifiables, '+fmt(d.probed)+' testées, '+fmt((d.selected||[]).length)+' retenues · '+(d.target_reached?'Objectif déclaré atteint lors de cette recherche':((d.selected||[]).length?('progression '+fmt((d.selected||[]).length)+' / '+fmt(d.target_count||7)+' · recherche continue active'):'recherche continue active'))+(d.searched_at?' · '+safe(d.searched_at):''):(prefix+' échouée : '+safe(d.error||d.status||'erreur'));
  const sources=(d.internet_sources||[]).map(x=>'<div class="row"><span>'+safe(x.id||x.kind||'source')+'</span><span class="muted">'+safe(x.status||'—')+(x.leads!=null?' · '+fmt(x.leads)+' pistes':'')+(x.error?' · '+safe(x.error):'')+'</span></div>').join('');
  const leads=(d.leads||[]).slice(0,40).map(x=>'<div class="row"><span>'+safe(x.name||'piste')+'</span><span class="muted">'+safe(x.summary||x.url||'à vérifier')+'</span></div>').join('');
  const activeSet=new Set((activeIds||[]).map(String));
@@ -105,12 +105,13 @@ async function load(){
   const r=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}),d=await r.json();
   if(!r.ok)throw Error('HTTP '+r.status);
   const p=shardVaultStatusPresentation(d),h=p.healthVerified?d.health:{},s=p.available?d.scheme||{}:{};
+  const goal=Number.isSafeInteger(s.total_shards)&&s.total_shards>0?Math.min(7,s.total_shards):null;
   $('summary').innerHTML=[
    card('État',p.label,p.kind==='good'?'ok':p.kind),
    card('Fragments sains',p.healthVerified?fmt(h.healthy_shards)+' / '+fmt(h.total_shards):'—',p.healthVerified?(p.recoverable?'ok':'bad'):'warn'),
    card('Seuil de récupération',s.data_shards!=null?fmt(s.data_shards)+' / '+fmt(s.total_shards):'—',''),
    card('Pertes tolérées',s.tolerated_losses!=null?fmt(s.tolerated_losses):'—','warn'),
-   card('Dépôts externes actifs',p.externalCount==null?'—':p.externalCount+' / 7',p.externalCount>=7?'ok':'warn'),
+   card('Dépôts externes actifs',p.externalCount==null?'—':p.externalCount+' / '+(goal??'—'),goal&&p.externalCount>=goal?'ok':'warn'),
    card('Mode autonome',p.available&&typeof d.autonomous_enabled==='boolean'?(d.autonomous_enabled?'ACTIF':'INACTIF'):'—',p.available&&d.autonomous_enabled===true?'ok':'warn')
   ].join('');
   const l=p.available?d.latest:null;
@@ -119,16 +120,16 @@ async function load(){
   const externalSelected=allSelected.filter(e=>e.backend==='http');
   const internalSelected=allSelected.filter(e=>e.backend!=='http');
   $('endpoints').innerHTML=
-   '<h3>Dépôts externes actifs · '+(p.externalCount==null?'—':fmt(p.externalCount)+' / 7')+'</h3>'+
+   '<h3>Dépôts externes actifs · '+(p.externalCount==null?'—':fmt(p.externalCount)+' / '+(goal??'—'))+'</h3>'+
    (externalSelected.length?externalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">'+(p.externalCount==null?'État des dépôts non vérifié.':'Aucun dépôt externe actif.')+'</div>')+
-   '<h3>Fallbacks internes · hors quota 7/7</h3>'+
+   '<h3>Fallbacks internes · hors quota externe</h3>'+
    (internalSelected.length?internalSelected.map(e=>endpointRow(e,false,d.preferred_endpoint?.endpoint_id||null)).join(''):'<div class="muted">'+(p.available?'Aucun fallback interne utilisé par le dernier snapshot.':'État des fallbacks non vérifié.')+'</div>');
   const code=p.available?d.code_survival||{}:{},ext=code.external||{};
   const extEndpoints=Array.isArray(ext.endpoints)?ext.endpoints:[];
   $('codeBackup').innerHTML=
    '<div class="row"><span>Source GitHub</span><b>'+safe(code.repository||'non identifié')+(code.sha?' · '+safe(String(code.sha).slice(0,12)):'')+'</b></div>'+
    '<div class="row"><span>Cache interne Cloudflare R2</span><b class="'+(code.ok?'ok':'warn')+'">'+safe(code.status||'—')+'</b></div>'+
-   '<div class="row"><span>Copie ShardVault externe</span><b class="'+(ext.status==='COPIED'&&extEndpoints.length>=7?'ok':'warn')+'">'+safe(ext.status||'EN ATTENTE')+(extEndpoints.length?' · '+fmt(extEndpoints.length)+' dépôt(s) externe(s)':'')+'</b></div>'+
+   '<div class="row"><span>Copie ShardVault externe</span><b class="'+(ext.status==='COPIED'&&ext.target_count>0&&extEndpoints.length>=ext.target_count?'ok':'warn')+'">'+safe(ext.status||'EN ATTENTE')+(extEndpoints.length?' · '+fmt(extEndpoints.length)+' dépôt(s) externe(s)':'')+'</b></div>'+
    (extEndpoints.length?'<div class="row"><span>Dépôts externes du code</span><span class="muted">'+extEndpoints.map(safe).join(' · ')+'</span></div>':'')+
    (ext.snapshot_id?'<div class="row"><span>Snapshot code</span><span class="muted">'+safe(ext.snapshot_id)+'</span></div>':'')+
    (code.key?'<div class="row"><span>Objet cache R2</span><span class="muted">'+safe(code.bucket||'')+' / '+safe(code.key)+'</span></div>':'');
@@ -144,7 +145,7 @@ async function snapshot(){
  try{
   const r=await fetch('/api/gen2/shardvault/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
   const d=await r.json();
-  if(!r.ok||d.ok===false)throw new Error(d.error||d.reason||('HTTP '+r.status));
+  if(!r.ok||d.ok!==true||d.skipped||!d.snapshot_id||!Number.isSafeInteger(d.shards)||d.shards<1)throw new Error(d.reason||d.error||'Sauvegarde non confirmée');
   $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+(d.snapshot_id||'snapshot')+' · '+fmt(d.shards)+' fragments.';
   await load();
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Sauvegarde échouée : '+e.message}
@@ -158,9 +159,14 @@ async function syncCodeExternal({quiet=false}={}){
   for(let attempt=1;attempt<=16;attempt++){
    const cr=await fetch('/api/gen2/shardvault/code-sync',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
    const cd=await cr.json();last=cd;
-   if(!cr.ok||cd.ok===false)throw new Error(cd.status||cd.error||('HTTP '+cr.status));
+   if(!cr.ok||cd.ok!==true||cd.skipped)throw new Error(cd.status||cd.error||('HTTP '+cr.status));
    const done=fmt((cd.external?.endpoints||[]).length),target=fmt(cd.external?.target_count||7);
+   if(cd.status==='QUORUM_COPIED'&&cd.complete===true&&cd.external?.reconstruction_verified===true){
+    $('searchStatus').className='warn';$('searchStatus').textContent='Quorum vérifié · '+done+'/'+target+' copies. Réplication partielle.';
+    return cd;
+   }
    if(cd.status==='COPIED'){
+    if(!(cd.external?.target_count>0&&cd.external.endpoints?.length>=cd.external.target_count))throw Error('Copies non confirmées');
     $('searchStatus').className='ok';$('searchStatus').textContent='Code critique copié et relu sur '+done+' dépôts externes.';
     return cd;
    }
@@ -181,7 +187,7 @@ async function reconstructCode(){
  try{
   const r=await fetch('/api/gen2/shardvault/code-reconstruct',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({simulate_missing:[0,2,5]})});
   const d=await r.json();
-  if(!r.ok||d.ok===false)throw new Error(d.status||d.error||('HTTP '+r.status));
+  if(!r.ok||d.ok!==true||d.skipped||d.status!=='CODE_RECONSTRUCTION_VERIFIED'||!(d.sha||d.git_sha)||!Array.isArray(d.dropped_indexes)||![0,2,5].every(i=>d.dropped_indexes.includes(i)))throw new Error(d.reason||d.error||'Reconstruction non confirmée');
   $('searchStatus').className='ok';
   $('searchStatus').textContent='Reconstruction code vérifiée · SHA '+safe(String(d.sha||d.git_sha||'').slice(0,12))+' · '+fmt(d.healthy_shards)+' fragments sains / '+fmt(d.required_shards)+' requis · 3 pertes simulées tolérées.';
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Reconstruction du code échouée : '+e.message}
@@ -193,15 +199,23 @@ async function search(){
  try{
   const r=await fetch('/api/gen2/shardvault/search',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
   const d=await r.json();
-  const sd=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}).then(x=>x.json()).catch(()=>null);
+  if(!r.ok||d.ok!==true||d.skipped)throw Error(d.reason||d.status||'Recherche non confirmée');
+  const sd=await fetch('/api/gen2/shardvault/status',{cache:'no-store'}).then(x=>x.ok?x.json():null).catch(()=>null);
+  if(!shardVaultStatusPresentation(sd).available)throw Error('Dépôts actifs non vérifiés');
   const activeIds=(sd?.selected_endpoints||[]).filter(e=>e.backend==='http'&&e.active===true).map(e=>e.id);
   renderDiscovery(d,'Nouvelle exploration',sd?.preferred_endpoint?.endpoint_id||null,activeIds);
-  if(d.target_reached){
-    $('searchStatus').className='muted pulse';$('searchStatus').textContent='7/7 externes validés. MEL crée le snapshot externe puis synchronise aussi le code critique.';
+  if(d.target_reached===true){
+    if(!Number.isSafeInteger(d.target_count)||d.target_count<1||activeIds.length<d.target_count)throw Error('Objectif non confirmé par le statut');
+    const count=activeIds.length+'/'+d.target_count;
+    $('searchStatus').className='muted pulse';$('searchStatus').textContent=count+' dépôts actifs. Synchronisation du code critique en cours…';
     const cd=await syncCodeExternal({quiet:true});
-    if(cd)$('searchStatus').textContent='7/7 externes actifs · code critique copié sur '+fmt((cd.external?.endpoints||[]).length)+' dépôts externes.';
+    if(cd?.status==='COPIED')$('searchStatus').textContent=count+' dépôts actifs · code critique copié sur '+fmt((cd.external?.endpoints||[]).length)+' dépôts externes.';
   }
+  const feedback=$('searchStatus').textContent,kind=$('searchStatus').className;
   await load();
+  if(d.target_reached===true&&$('searchStatus').textContent!=='État non vérifié.'){
+   $('searchStatus').className=kind;$('searchStatus').textContent=feedback;
+  }
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Erreur : '+e.message}
  finally{b.disabled=false;b.textContent='Nouvelle recherche Internet'}
 }

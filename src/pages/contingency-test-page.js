@@ -91,7 +91,7 @@ export function renderContingencyTestPage() {
 <main>
   <nav class="topbar" aria-label="Navigation">
     <a class="back" href="/professor" role="button">← Retour au mode complet de MEL</a>
-    <a class="pr-link" href="https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/3094" target="_blank" rel="noopener noreferrer">Voir la PR d'intégration et les contrôles GitHub</a>
+    <a class="pr-link" href="https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/3094" target="_blank" rel="noopener noreferrer">Voir l’intégration historique sur GitHub</a>
   </nav>
   <div class="eyebrow">Plan Contingence / Laboratoire sans effet réel</div>
   <h1>Tester ce qui se passe si un service tombe</h1>
@@ -136,7 +136,7 @@ export function renderContingencyTestPage() {
         <div class="gate"><b>ShardVault 7/7</b><span>Exiger les fragments réels, leurs empreintes et un exercice de reconstruction.</span></div>
         <div class="gate"><b>Relais et remplacement</b><span>Exiger des sondes signées, le test du relais et l'approbation du propriétaire avant activation.</span></div>
       </div>
-      <p class="subtle">État réel à vérifier sur <a href="https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/3094" target="_blank" rel="noopener noreferrer">la PR #3094 et ses contrôles</a> ; ce tableau ne prétend pas qu'ils sont réussis ou encore en cours.</p>
+      <p class="subtle">Les contrôles de <a href="https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/pull/3094" target="_blank" rel="noopener noreferrer">la PR #3094</a> concernent l’intégration historique. Pour les sauvegardes actuelles, consulter <a href="/shardvault">le statut ShardVault</a>. La simulation ne vérifie aucun service en production.</p>
     </section>
   </div>
   <footer>Notice : cette page est un test. Elle ne coupe pas Cloudflare, GitHub, le modèle, ni aucune autre brique. Rien n'est migré depuis ici.

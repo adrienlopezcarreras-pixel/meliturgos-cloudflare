@@ -1,3 +1,4 @@
+import { MEL_WORK_SCHEDULE_HOURS, MEL_WORK_SCHEDULE_MINUTE } from '../revenue/work-schedule.js';
 // MEL WORK — fully automatic: MEL finds a bounty, does it, publishes it if
 // needed, hands it in from the PC and learns from the contracts she loses.
 // Nothing here asks the owner to validate anything.
@@ -25,7 +26,7 @@ section.card{margin-top:14px}.row{display:flex;justify-content:space-between;gap
 <div class="grid">
 <article class="card"><h2>Ton PC</h2><div id="pcState" class="metric">…</div><div id="pcDetail" class="small">MEL remet les missions depuis ton PC.</div></article>
 <article class="card"><h2>Missions remises</h2><div id="submitted" class="metric">…</div><div id="submittedDetail" class="small">Au plus 3 par jour.</div></article>
-<article class="card"><h2>Prochain travail</h2><div id="next" class="metric">…</div><div class="small">Toutes les 6 heures, sans rien faire de ta part.</div></article>
+<article class="card"><h2>Prochain créneau prévu</h2><div id="next" class="metric">…</div><div class="small">Heure locale du navigateur. Exécution à confirmer dans le dernier cycle.</div></article>
 </div>
 <section class="card" id="liveSection"><h2>En ce moment</h2><div id="lastCycle" class="muted">Lecture…</div><div id="live" aria-live="polite"></div></section>
 <section class="card"><h2>Dernières missions</h2><div id="submissionsList" class="muted">Lecture…</div></section>
@@ -43,46 +44,59 @@ const when=v=>{const t=typeof v==='number'?v:Date.parse(v);return Number.isFinit
 const SUB={QUEUED:['Remise en cours','warn'],SUBMITTED:['Remise ✓','good'],WINDOW_CLOSED:['Fermée avant remise','bad'],REJECTED:['Refusée','bad'],FAILED:['Échec, réessai','bad']};
 const NEXT_SUB={QUEUED:'Remise en cours depuis ton PC.',COMPANION_OFFLINE:'Terminé — sera remis quand ton PC sera allumé.',DAILY_LIMIT_REACHED:'Terminé — remis demain (limite du jour).'};
 const OUT={WON:['Gagnée 🎉','good'],LOST:['Perdue · leçon tirée','bad'],NO_AWARD:['Sans gagnant','warn'],NOT_FOUND:['Non retrouvée','warn']};
-async function getJson(url,opts){const r=await fetch(url,{cache:'no-store',...opts});const d=await r.json().catch(()=>({}));if(!r.ok||d.ok===false)throw new Error(d.code||('HTTP '+r.status));return d}
-function nextRun(){const n=new Date();for(let i=0;i<30;i++){const t=new Date(n.getTime()+i*3600e3);t.setUTCMinutes(17,0,0);if(t>n&&t.getUTCHours()%6===0)return t}return null}
-async function loadPc(){try{const d=await getJson('/api/computer/v1/status');const pcs=(d.devices||[]).filter(x=>/win/i.test(String(x.platform||''))).sort((a,b)=>Number(b.last_seen_at||0)-Number(a.last_seen_at||0));const pc=pcs[0];
- if(pc&&pc.online===true){$('pcState').innerHTML='<span class="good">Allumé</span>';$('pcDetail').textContent=(pc.name||'PC')+' · Companion connecté'}
- else{$('pcState').innerHTML='<span class="warn">Éteint</span>';$('pcDetail').textContent=pc?'Vu le '+when(Number(pc.last_seen_at))+'. Les missions terminées attendent son retour.':'Companion pas encore installé.'}}
+async function getJson(url,opts){const r=await fetch(url,{cache:'no-store',...opts});const d=await r.json().catch(()=>null);if(!d||typeof d!=='object'||Array.isArray(d))throw Error('Réponse non vérifiée');if(!r.ok||d.ok===false)throw new Error(d.code||('HTTP '+r.status));return d}
+function nextRun(){const n=new Date();for(let i=0;i<30;i++){const t=new Date(n.getTime()+i*3600e3);t.setUTCMinutes(${MEL_WORK_SCHEDULE_MINUTE},0,0);if(t>n&&${JSON.stringify(MEL_WORK_SCHEDULE_HOURS)}.includes(t.getUTCHours()))return t}return null}
+async function loadPc(){try{const d=await getJson('/api/computer/v1/status');if(d.ok!==true||!Array.isArray(d.devices))throw Error();const pcs=d.devices.filter(x=>/^win/i.test(String(x.platform||''))).sort((a,b)=>Number(b.last_seen_at||0)-Number(a.last_seen_at||0));const pc=pcs[0];
+ if(pc&&pc.online===true){$('pcState').innerHTML='<span class="good">Connecté</span>';$('pcDetail').textContent=(pc.name||'PC')+' · Companion connecté'}
+ else{$('pcState').innerHTML='<span class="warn">Connexion non confirmée</span>';$('pcDetail').textContent=pc?(Number(pc.last_seen_at)>0?'Dernier contact le '+when(Number(pc.last_seen_at)):'Dernier contact inconnu.'):'Aucun PC Windows signalé.'}}
  catch{$('pcState').textContent='—';$('pcDetail').textContent='État du PC indisponible.'}}
-async function loadSubmissions(){try{const d=await getJson('/api/revenue/submissions');const rows=d.submissions||[];const ok=rows.filter(r=>r.status==='SUBMITTED').length;
+async function loadSubmissions(){try{const d=await getJson('/api/revenue/submissions');if(d.ok!==true||!Array.isArray(d.submissions)||!d.outcomes||!Array.isArray(d.lessons))throw Error('Données incomplètes');const rows=d.submissions;const ok=rows.filter(r=>r.status==='SUBMITTED').length;
  $('submitted').textContent=String(ok);$('submittedDetail').textContent=rows.length?rows.length+' tentée(s) au total · au plus 3 par jour.':'Aucune pour le moment · au plus 3 par jour.';
  $('submissionsList').innerHTML=rows.length?rows.map(r=>{const s=OUT[r.outcome]||SUB[r.status]||[r.status,''];return '<div class="row"><span>'+when(r.created_at)+' · <a href="#" data-artifact="'+esc(r.artifact_id)+'">mission '+esc(String(r.task_id).slice(0,10))+'…</a></span><span class="tag '+s[1]+'">'+esc(s[0])+'</span></div>'}).join(''):'MEL n’a encore rien remis. Elle choisit seulement des missions qu’elle peut terminer seule.';
  const o=d.outcomes||{};$('outcomes').textContent='Gagnées : '+(o.WON||0)+' · perdues : '+(o.LOST||0)+' · sans gagnant : '+(o.NO_AWARD||0)+(Number(o.earned_usdc)>0?' · encaissé '+o.earned_usdc+' USDC, de quoi payer des neurones.':' · rien d’encaissé pour l’instant.')+'.';
  const l=d.lessons||[];$('lessons').innerHTML=l.length?l.map(x=>'<div class="row"><span>'+esc(x)+'</span></div>').join(''):'Pas encore de leçon : aucune mission remise n’a encore été départagée.'}
- catch(e){$('submitted').textContent='—';$('submissionsList').textContent='Liste indisponible ('+e.message+').'}}
-const STATE={INSTALL_QUEUED:['Installation par MAX','good'],INSTALLED:['Installée','good'],REJECTED_UNSAFE:['Écartée (spéculatif)','bad']};
-async function installRevenue(body){const state=$('installState');state.textContent='Installation…';const timer=setTimeout(()=>{state.textContent='Toujours en cours : la demande est envoyée, la page n’attend plus.';},20000);try{const r=await fetch('/api/revenue/watch/install',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const d=await r.json();state.textContent=d.installed!=null?d.installed+' source(s) confiée(s) à MAX'+(d.rejected?' · '+d.rejected+' écartée(s)':'')+(d.queue_full?' · file MAX pleine ('+d.max_active+'/'+d.max_active+' en attente de la feuille de route) : les autres partiront dès qu’une place se libère':'')+(d.unverified?' · '+d.unverified+' sans financement vérifié':''):(d.status==='INSTALL_QUEUED'?'Confiée à MAX.':'État : '+(d.status||d.code));await loadWatch()}catch(e){state.textContent='Échec : '+e.message}finally{clearTimeout(timer)}}
+ catch(e){for(const id of ['submittedDetail','outcomes','lessons'])$(id).textContent='Données indisponibles.';$('submitted').textContent='—';$('submissionsList').textContent='Liste indisponible ('+e.message+').'}}
+const STATE={INSTALL_QUEUED:['Installation par MAX en attente','warn'],INSTALLED:['Installée','good'],REJECTED_UNSAFE:['Écartée (spéculatif)','bad']};
+async function installRevenue(body){
+ const button=$('installAllRevenue'),state=$('installState');
+ if(button.disabled)return;
+ button.disabled=true;state.textContent='Envoi en cours…';
+ const timer=setTimeout(()=>{state.textContent='Réponse toujours en attente. Installation non confirmée.'},20000);
+ try{
+  const d=await getJson('/api/revenue/watch/install',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(d.ok!==true||!Number.isSafeInteger(d.installed)||d.installed<0)throw Error('Reçu incomplet');
+  clearTimeout(timer);
+  state.textContent=d.installed+' source(s) en file MAX'+(d.rejected?' · '+d.rejected+' écartée(s)':'')+(d.queue_full?' · '+d.queue_full+' refusée(s), file pleine':'')+(d.unverified?' · '+d.unverified+' sans financement vérifié':'');
+  await loadWatch();
+ }catch(e){state.textContent='Installation non confirmée · '+e.message}
+ finally{clearTimeout(timer);button.disabled=false}
+}
 $('installAllRevenue').onclick=()=>installRevenue({all:true});
-async function loadWatch(){try{const d=await getJson('/api/revenue/watch');const rows=(d.opportunities||[]).slice(0,8);
+async function loadWatch(){try{const d=await getJson('/api/revenue/watch');if(d.ok!==true||!Array.isArray(d.opportunities))throw Error();const rows=d.opportunities.slice(0,8);
  $('watchList').innerHTML=rows.length?rows.map(o=>'<div class="row"><span><a href="'+esc(o.url)+'" target="_blank" rel="noopener">'+esc(o.title||o.name||o.url)+'</a>'+(o.summary?'<br><span class="small">'+esc(String(o.summary).slice(0,220))+'</span>':'')+'</span>'+(STATE[o.status]?'<span class="tag '+STATE[o.status][1]+'">'+STATE[o.status][0]+'</span>':'<span class="tag warn">À installer</span>')+'</div>').join(''):'La veille tourne chaque nuit ; rien de nouveau pour l’instant.'}
  catch{$('watchList').textContent='Veille indisponible.'}}
-async function loadCycle(){try{const d=await getJson('/api/revenue/direct-work?latest_cycle=1');const c=d.cycle;if(!c){$('lastCycle').textContent='MEL n’a pas encore travaillé.';return}
+async function loadCycle(){try{const d=await getJson('/api/revenue/direct-work?latest_cycle=1');if(d.ok!==true||!('cycle' in d))throw Error();const c=d.cycle;if(c===null){$('lastCycle').textContent='MEL n’a pas encore travaillé.';return}
  const r=c.result||{};let text='Dernier travail : '+when(c.updatedAt)+' — ';
  if(c.status==='RUNNING')text+='en cours…';else if(c.status==='FAILED')text+='interrompu ('+(r.code||'erreur')+'), elle réessaiera.';else if(c.status==='NO_ELIGIBLE_MISSION')text+='aucune mission faisable seule, elle réessaiera.';else if(c.status==='INTERRUPTED')text+='interrompu, elle reprendra au prochain cycle.';
- else text+=(r.title?'« '+r.title+' »'+(r.reward?' · '+r.reward:'')+'. ':'')+(NEXT_SUB[r.submission]||'Terminé.');
+ else if(c.status!=='COMPLETE')throw Error();else text+=(r.title?'« '+r.title+' »'+(r.reward?' · '+r.reward:'')+'. ':'')+(NEXT_SUB[r.submission]||'Terminé.');
  $('lastCycle').textContent=text}catch{$('lastCycle').textContent='État du dernier travail indisponible.'}}
-async function showArtifact(id){try{const d=await getJson('/api/revenue/direct-work?artifact_id='+encodeURIComponent(id));$('docSection').hidden=false;$('docTitle').textContent='Livrable du '+when(d.artifact.created_at);$('doc').textContent=d.artifact.content;$('docSection').scrollIntoView({behavior:'smooth'})}catch(e){alert('Livrable indisponible ('+e.message+').')}}
+async function showArtifact(id){try{$('docSection').hidden=true;$('doc').textContent='';const d=await getJson('/api/revenue/direct-work?artifact_id='+encodeURIComponent(id));$('docSection').hidden=false;$('docTitle').textContent='Livrable du '+when(d.artifact.created_at);$('doc').textContent=d.artifact.content;$('docSection').scrollIntoView({behavior:'smooth'})}catch(e){alert('Livrable indisponible ('+e.message+').')}}
 document.addEventListener('click',async e=>{
  const a=e.target.closest('[data-artifact]');if(a){e.preventDefault();showArtifact(a.dataset.artifact)}
 });
 $('workNow').onclick=async()=>{const b=$('workNow');b.disabled=true;b.textContent='MEL travaille…';$('live').textContent='';
- try{const r=await fetch('/api/revenue/direct-work',{method:'POST'});if(!r.ok||!r.body)throw new Error('HTTP '+r.status);const reader=r.body.getReader();const dec=new TextDecoder();let buf='';let drafting=false;
+ try{const r=await fetch('/api/revenue/direct-work',{method:'POST'});if(!r.ok||!r.body)throw new Error('HTTP '+r.status);const reader=r.body.getReader();const dec=new TextDecoder();let buf='';let drafting=false,terminal=false;
   for(;;){const {value,done}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let ev;try{ev=JSON.parse(line)}catch{continue}
-   if(ev.type==='step'){$('live').textContent+=(drafting?'\\n':'')+'• '+ev.text+'\\n';drafting=false}else if(ev.type==='delta'){drafting=true;$('live').textContent+=ev.text}else if(ev.type==='error'){$('live').textContent+='\\n⚠ Interrompu : '+ev.code+'\\n'}
-   $('live').scrollTop=$('live').scrollHeight}}}
+   if(ev.type==='done'&&ev.cycleId&&ev.result){terminal=true;$('live').textContent+='\\nCycle enregistré · '+ev.cycleId+'\\n'}else if(ev.type==='step'){$('live').textContent+=(drafting?'\\n':'')+'• '+ev.text+'\\n';drafting=false}else if(ev.type==='delta'){drafting=true;$('live').textContent+=ev.text}else if(ev.type==='error'){terminal=true;$('live').textContent+='\\n⚠ Interrompu : '+ev.code+'\\n'}
+   $('live').scrollTop=$('live').scrollHeight}}if(!terminal)throw Error('Flux interrompu, fin de cycle non confirmée.')}
  catch(e){$('live').textContent+='⚠ '+e.message+'\\n'}
  finally{b.disabled=false;b.textContent='Travailler maintenant';refresh()}};
-async function loadTaskmarket(){try{const d=await getJson('/api/revenue/taskmarket');const w=d.wallet||{};
+async function loadTaskmarket(){try{const d=await getJson('/api/revenue/taskmarket');if(d.ok!==true||typeof d.wallet?.cloud!=='boolean')throw Error();const w=d.wallet;
  $('tmWallet').innerHTML=w.cloud?'<span class="good">Portefeuille dans le coffre de MEL</span> · '+esc(w.address||'')+(w.legal_accepted?' · conditions acceptées : MEL remet ses missions même PC éteint.':''):'<span class="warn">Copie en attente</span> : MEL copie son portefeuille Taskmarket depuis ton PC au prochain allumage (une seule fois).';
  const L=d.legal;if(w.cloud&&d.legal_pending_publication){$('tmLegal').innerHTML='<p class="small">Rien à accepter : les conditions de Taskmarket sont encore en brouillon chez eux. MEL remet ses missions sans attendre.</p>'}else if(w.cloud&&!w.legal_accepted&&L){const links=[];const walk=o=>{if(!o||typeof o!=='object')return;for(const v of Object.values(o)){if(typeof v==='string'&&v.startsWith('https://'))links.push(v);else if(typeof v==='object')walk(v)}};walk(L);
   $('tmLegal').innerHTML='<p class="small">Taskmarket exige que tu acceptes une fois ses conditions pour ce portefeuille. Lis-les :</p>'+[...new Set(links)].slice(0,8).map(u=>'<div class="small">• <a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a></div>').join('')+'<button id="tmAccept" type="button" class="primary" style="margin-top:8px">J’accepte les conditions Taskmarket</button>';
   $('tmAccept').onclick=async()=>{const b=$('tmAccept');b.disabled=true;try{await getJson('/api/revenue/taskmarket/legal-accept',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({accept:true})});loadTaskmarket()}catch(e){alert('Acceptation refusée ('+e.message+').');b.disabled=false}}}
- else $('tmLegal').textContent=''}catch{$('tmWallet').textContent='État Taskmarket indisponible.'}}
+ else $('tmLegal').textContent=''}catch{$('tmLegal').textContent='';$('tmWallet').textContent='État Taskmarket indisponible.'}}
 let channelReadVersion=0;
 function renderChannels(d){
  const c=d?.channels;
