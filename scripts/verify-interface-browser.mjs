@@ -283,7 +283,7 @@ try{
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  const pointerClick=async selector=>{
-  const settle=selector==='#melCodeAutoContinue'||selector==='#melRoleCode';
+  const settle=selector==='#melCodeAutoContinue'||selector==='#melCodeAutoLabel'||selector==='#melRoleCode';
   const point=await evaluate(`(async()=>{
    const selector=${JSON.stringify(selector)},hit=${pointerHitPoint.toString()};
    let previous=null;
@@ -777,7 +777,13 @@ try{
    chatAbortAuditActive=true;
    try{
     let autoOn=true;
-    if(!normal){autoOn=await pointerClick('#melCodeAutoContinue')&&(await read()).auto;}
+    let autoClick=null,autoReset=null;
+    if(!normal){
+     // A restored form may arrive checked. Establish a real off-to-on transition.
+     if(initial.auto)autoReset=await pointerClick('#melCodeAutoContinue')&&!(await read()).auto;
+     autoClick=autoReset!==false&&await pointerClick('#melCodeAutoLabel');
+     autoOn=autoClick&&(await read()).auto;
+    }
     chatAbortAuditArm={surface,text:fixture,partial};
     const sent=await enter(fixture)&&await pointerClick(submit);
     let active;
@@ -794,7 +800,7 @@ try{
      final.draft===draft&&!final.busy&&(normal?final.pending===0:!final.pending)&&!final.auto&&final.errors===initial.errors&&final.restore===initial.restore&&
      (normal?final.cancelled===initial.cancelled+2:final.status.includes('interrompue localement')&&final.status.includes('résultat serveur non confirmé')&&final.status.includes('MAX inchangée'))&&(!partial||(final.partial===initial.partial+1&&final.partialText))&&
      chatAbortAuditEvents.length===r0+1&&event?.closed&&!event.timedOut&&posts.length===1&&risk===0&&blockedWorkerFetches===egressBefore&&chatAbortAuditArm===null&&requests.slice(completed).filter(r=>r.operation_class==='CHAT_LOCAL_ABORT_TRANSPORT'&&r.aborted).length===1;
-    const evidence=JSON.stringify({normal,partial,autoOn,sent,active,enqueued,waiting,draftEntered,clicked,final,event,posts:posts.length,risk,noEgress:blockedWorkerFetches===egressBefore});
+    const evidence=JSON.stringify({normal,partial,initialAuto:initial.auto,autoReset,autoClick,autoOn,sent,active,enqueued,waiting,draftEntered,clicked,final,event,posts:posts.length,risk,noEgress:blockedWorkerFetches===egressBefore});
     record(path,'chat:local-transport-interrupt:'+(partial?'partial':'waiting'),'real pointer, real local HTTP transport abort, queue and new draft','One transport disconnected; queued turn cancelled, new draft kept, no replay, no provider or remote stop claimed',evidence,passed?'PASS':'FAIL','browser-results.json');
     if(normal)linkLocalReceipt(snapshot.controls.find(c=>c.id==='interrupt'),passed,'Real local transport interruption only, not remote execution cancellation',evidence);
     return {passed,evidence};
