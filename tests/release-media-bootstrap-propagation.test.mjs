@@ -170,11 +170,12 @@ test('temporary image provider capacity is explicitly deferred, never classified
   }), false);
 });
 
-test('release workflow continues core health checks on capacity deferral and restores an active owner choice', () => {
+test('release workflow continues core health checks on capacity deferral without an early MAX restart', () => {
   const yaml = readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
   assert.ok(yaml.includes('MEDIA_PROOF_VERIFIED=false'));
   assert.ok(yaml.includes("env.PREVIOUS_MAX_AUTONOMY != 'true' || env.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true'"));
-  assert.ok(yaml.includes("env.PREVIOUS_MAX_AUTONOMY == 'true' && env.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'"));
+  assert.ok(yaml.includes("Report MAX pending post-release health"));
+  assert.doesNotMatch(yaml.split('\n  post-release-health:\n')[0], /release_restore=true|gen2-42-owner-max/);
   const proofScript = readFileSync(new URL('../scripts/prove-media-02-release.mjs', import.meta.url), 'utf8');
   assert.ok(proofScript.includes('MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY'));
 });
