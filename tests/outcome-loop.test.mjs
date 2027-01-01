@@ -112,3 +112,13 @@ test('a replayed job never consumes another attempt or resets the grace period',
     ledger = retried;
   }
 });
+
+test('a malformed code cannot silently close a repair or create a second tracking key',()=>{
+  const ledger=recordRepairs({},[finding('MISSION_LOOP')],{jobId:'one',now:T0});
+  const malformed=[finding(' MISSION_LOOP ')];
+  const after=measureOutcomeRepairs(ledger,malformed,{measured:true,now:T0+DAY*7});
+  assert.deepEqual(after.resolved,[]);
+  assert.deepEqual(after.ledger,ledger);
+  assert.deepEqual(recordRepairs(ledger,malformed,{jobId:'two',now:T0+7*DAY}),ledger);
+  assert.deepEqual(findingsForRepair(malformed,after),[]);
+});
