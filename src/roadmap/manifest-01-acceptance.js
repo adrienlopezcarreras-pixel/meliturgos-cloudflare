@@ -16,25 +16,16 @@ export const MANIFEST_01_FOUNDATION = Object.freeze([
 // five) are report data only and can never become a priority.
 export function manifest01FoundationPrerequisites(roadmap = flattenRoadmap(), { verifiedIds = [], businessIndicators = [] } = {}) {
   const proven = new Set(Array.isArray(verifiedIds) ? verifiedIds : []);
-  const items = new Map();
-  for (const item of Array.isArray(roadmap) ? roadmap : []) {
-    if (item?.id) items.set(item.id, items.has(item.id) ? null : item);
-  }
+  const items = new Map((Array.isArray(roadmap) ? roadmap : []).map(item => [item?.id, item]));
   const priorities = MANIFEST_01_FOUNDATION.map(requirement => {
     const found = items.get(requirement.roadmap_id);
     const status = String((requirement.priority === 4 ? found?.external_acceptance?.status || (found ? ROADMAP_STATUSES.BLOCKED_HUMAN : 'NOT_FOUND') : found?.status) || 'NOT_FOUND').trim().toUpperCase();
     // Physical acceptance (P4) is never satisfied by a software receipt.
-    const codeReceipt = proven.has(requirement.roadmap_id);
-    const external = requirement.priority === 4;
-    const verified = Boolean(found) && (status === ROADMAP_STATUSES.VERIFIED ||
-      (!external && codeReceipt && ['PLANNED','IN_PROGRESS','PARTIAL'].includes(status)));
+    const verified = status === ROADMAP_STATUSES.VERIFIED || (requirement.priority !== 4 && proven.has(requirement.roadmap_id));
     return {
       ...requirement,
       status,
       verified,
-      code_receipt: codeReceipt,
-      acceptance_source: !verified ? null : external ? 'EXTERNAL_ACCEPTANCE'
-        : codeReceipt ? 'EXACT_SHA_RECEIPT' : 'ROADMAP_VERIFIED',
       // A nonblocking priority remains recorded as unverified, not passed.
       reason: !found ? 'FOUNDER_ROADMAP_ITEM_MISSING'
         : status === ROADMAP_STATUSES.BLOCKED_HUMAN ? 'PHYSICAL_DEVICE_PROOF_REQUIRED'
@@ -42,6 +33,25 @@ export function manifest01FoundationPrerequisites(roadmap = flattenRoadmap(), { 
             : verified ? null : 'FOUNDER_REAL_EXECUTION_NOT_VERIFIED',
     };
   });
+  // Reconcile the raw priority snapshot with its source before counting it.
+  // A stale software receipt cannot certify a missing or regressed objective.
+  const source = Array.isArray(roadmap) ? roadmap : [];
+  for (const row of priorities) {
+    const matches = source.filter(item => item?.id === row.roadmap_id);
+    const external = row.priority === 4;
+    row.code_receipt = proven.has(row.roadmap_id);
+    if (matches.length !== 1) {
+      row.verified = false;
+      row.status = matches.length ? 'DUPLICATE' : 'NOT_FOUND';
+      row.reason = matches.length ? 'FOUNDER_ROADMAP_ITEM_DUPLICATE' : 'FOUNDER_ROADMAP_ITEM_MISSING';
+    } else if (row.verified && row.status !== ROADMAP_STATUSES.VERIFIED &&
+        !['PLANNED','IN_PROGRESS','PARTIAL'].includes(row.status)) {
+      row.verified = false;
+      row.reason ||= 'FOUNDER_REAL_EXECUTION_NOT_VERIFIED';
+    }
+    row.acceptance_source = !row.verified ? null : external ? 'EXTERNAL_ACCEPTANCE'
+      : row.code_receipt ? 'EXACT_SHA_RECEIPT' : 'ROADMAP_VERIFIED';
+  }
   const pending = priorities.filter(row => !row.verified);
   const blockingPending = pending.filter(row => row.blocking);
   const nonblockingPending = pending.filter(row => !row.blocking);
