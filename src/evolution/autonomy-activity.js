@@ -23,6 +23,7 @@ import { readSurvivalState } from '../legacy/survival-mode.js';
 import { flattenRoadmap, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
 import { selectNextAutonomyItem, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
+import { readMax3CloudActivity } from '../max3/cloud-activity.js';
 
 
 export const ACTIVITY_LIST_EPOCH_ID = 'activity-list-epoch';
@@ -512,7 +513,7 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
     localPcModelReady(env, now).catch(() => ({ ok: false, code: 'LOCAL_CHECK_FAILED' })),
     computeRoadmapTruth(db, [{items:roadmap}], {now, deployedSha: env.MEL_DEPLOYED_GIT_SHA}).catch(() => ({ available: false })),
   ]);
-  const epoch = await readActivityListEpoch(db);
+  const [epoch, max3Cloud] = await Promise.all([readActivityListEpoch(db), readMax3CloudActivity(env, control, now)]);
   const supervised = (Array.isArray(allJobs) ? allJobs : []).filter(job => {
     const by = String(job?.requested_by || '').toLowerCase();
     return (by === 'mel-autonomy' || by.startsWith('owner-chat')) && atOrAfter(jobActivityTimestamp(job), epoch);
@@ -558,6 +559,7 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
       ...(env.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'?{max2_scope:max2Access(env,control,now).scope}:{}),
     } : null,
     watchdog: watchdog || null,
+    max3_cloud: max3Cloud,
     execution_policy: {
       required_path: 'cloud',
       companion: 'bonus',
