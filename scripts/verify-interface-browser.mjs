@@ -78,11 +78,16 @@ let chatArchiveAuditVerified=false;
 let memoryAuditVerified=false;
 let memoryAuditImportCount=0;
 let memoryAuditBackfillCount=0;
+let roadmapAuditDB=null;
+const roadmapSnapshotURL='/api/gen2/roadmap?snapshot=1';
 let diagnosticCapture=false;
 const diagnosticReads=[];
 const refusedAutonomyReads=new Set();
 const record=(page,element,action,expected,obtained,status,proof)=>matrix.push({page,element,action,expected,obtained,status,proof});
 try{
+ // Only the authenticated snapshot gets this empty, migrated, in-memory D1.
+ roadmapAuditDB=sqliteD1();
+ await migrate(roadmapAuditDB);
  server=createServer(async(req,res)=>{
   // Observe before dispatch so pending requests cannot evade navigation checks.
   const path=new URL(req.url,'http://127.0.0.1').pathname;
@@ -210,9 +215,10 @@ try{
     traffic.operation_class=scopedMemoryOperation;
    }
    const request=new Request(url,{method:req.method,headers:req.headers,...(body.length?{body}:{})});
+   const roadmapSnapshotRead=req.method==='GET'&&req.url===roadmapSnapshotURL;
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,revenueScope?revenueAuditEnv:scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,roadmapSnapshotRead?{...env,DB:roadmapAuditDB}:revenueScope?revenueAuditEnv:scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
    if(revenueScope==='REVENUE_LOCAL_VAULT_WRITE'){
     const d=await result.clone().json(),c=d.channels;
     const leaked=Object.values(revenueAuditFixtures).some(f=>JSON.stringify(d).includes(f.api_key||f.app_password));
@@ -244,7 +250,7 @@ try{
     terminalPairReceipts.push({ok:data.ok===true,format:typeof data.code==='string'&&/^[A-HJ-NP-Z2-9]{8}$/.test(data.code),
      hash:createHash('sha256').update(String(data.code)).digest('hex'),expires_at:data.expires_at,ttl_seconds:data.ttl_seconds});
    }
-   if(diagnosticCapture&&req.method==='GET'&&['/api/gen2/roadmap','/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
+   if(diagnosticCapture&&req.method==='GET'&&[roadmapSnapshotURL,'/api/gen2/capabilities?refresh=1'].includes(req.url)&&result.status===200){
     const data=await result.clone().json();
     diagnosticReads.push({path:req.url,status:result.status,summary:data.summary??null,capabilities:Array.isArray(data.capabilities)?data.capabilities.map(x=>({id:x.id,enabled:x.enabled,health:x.health})):null,ok:data.ok});
    }
@@ -1626,7 +1632,7 @@ try{
    let diagnosticsOpened=await pointerClick('#nav button[data-view="diagnostics"]');
    if(!diagnosticsOpened){const opened=await pointerClick('#mobileMoreNav');diagnosticsOpened=opened&&await pointerClick('#mobileMoreMenu [data-jump="diagnostics"]');}
    await pause(300);
-   for(const [id,endpoint] of [['diagRoadmap','/api/gen2/roadmap'],['diagCaps','/api/gen2/capabilities?refresh=1'],['diagAug','/api/gen2/capabilities?refresh=1']]){
+   for(const [id,endpoint] of [['diagRoadmap',roadmapSnapshotURL],['diagCaps','/api/gen2/capabilities?refresh=1'],['diagAug','/api/gen2/capabilities?refresh=1']]){
     const start=navigationTraffic.length,readStart=diagnosticReads.length;
     diagnosticCapture=true;
     let clicked=false;
@@ -2126,7 +2132,7 @@ try{
  for(const row of matrix.filter(r=>r.status==='FAIL'))console.error(JSON.stringify({page:row.page,element:row.element,status:row.status}));
  if(matrix.some(r=>r.status==='FAIL'))process.exitCode=1;
 }finally{
- computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();missionAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ roadmapAuditDB?.close();computerAuditDB?.close();terminalAuditDB?.close();memoryAuditDB?.close();watchAuditDB?.close();pauseAuditDB?.close();activityAuditDB?.close();missionAuditDB?.close();ws?.close();browser?.kill('SIGTERM');if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }
 
 process.exit(process.exitCode||0);
