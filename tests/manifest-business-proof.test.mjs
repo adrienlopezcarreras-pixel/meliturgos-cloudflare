@@ -144,3 +144,13 @@ test('the manifest does not infer a delivery from open software probes, a depend
   delete truth.items.f;
   assert.equal(read().verified,null);
 });
+test('opening and refreshing the roadmap query existing receipts without generating evidence',async()=>{
+  const html=await (await onRequestGet()).text();
+  const calls=[];
+  const context={jfetch:async url=>{calls.push(url);return {ok:true}},roadmapCache:null,roadmapCacheAt:0,PANEL_TTL_MS:30000};
+  runInNewContext(html.slice(html.indexOf('async function loadRoadmapData('),html.indexOf('function finiteMetric(')),context);
+  await context.loadRoadmapData();
+  await context.loadRoadmapData();
+  await context.loadRoadmapData(true);
+  assert.deepEqual(calls,['/api/gen2/roadmap?snapshot=1','/api/gen2/roadmap?snapshot=1']);
+});

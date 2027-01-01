@@ -126,8 +126,13 @@ async function handleConversationApi(request, env, url = new URL(request.url), c
   }
 
   if (path === "/api/gen2/roadmap" && request.method === "GET") {
+    const headers = { "cache-control": "private, no-store" };
     const runtime = createGen2Runtime({ env });
-    return json(await runtime.bus.execute("roadmap.read", {}, capabilityContext(env)));
+    if (url.searchParams.get("snapshot") === "1") {
+      const payload = await runtime.bus.execute("roadmap.snapshot.read", {}, capabilityContext(env));
+      return json(payload, payload.ok ? 200 : 503, headers);
+    }
+    return json(await runtime.bus.execute("roadmap.read", {}, capabilityContext(env)), 200, headers);
   }
 
   if (path === "/api/gen2/human-actions-required" && request.method === "GET") {

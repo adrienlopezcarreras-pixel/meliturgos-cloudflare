@@ -6,7 +6,7 @@ import { MASTER_ROADMAP, flattenRoadmap } from '../src/roadmap/master-roadmap.js
 
 async function db() {
   const d = sqliteD1();
-  await d.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT, created_at INTEGER)').run();
+  await d.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT, created_at INTEGER, timestamp INTEGER, path TEXT, client_ip TEXT, user_agent TEXT, request_method TEXT, response_status INTEGER, error_message TEXT, duration_ms INTEGER)').run();
   await d.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)').run();
   return d;
 }
@@ -217,4 +217,52 @@ test('even recent Council successes or accepted legacy code receipts cannot rece
     assert.equal(ROADMAP_PROOF_SOURCES[id],undefined);
     assert.deepEqual(classifyRoadmapItem(id,evidence),{truth:'UNPROVEN',reason:'COUNCIL_RETIRED',last_proof_at:null,proofs:[]});
   }
+});
+
+test('latest failures carry their own error and future or malformed rows cannot certify work', async t => {
+  const d = await db();
+  t.after(() => d.close());
+  await exec(d, 'augmentio.fanout', 'FAILED', 200, 'ZZ_OLD');
+  await exec(d, 'augmentio.fanout', 'FAILED', 100, 'AA_NEW');
+  await exec(d, 'augmentio.fanout', 'SUCCEEDED', -5);
+  await d.prepare("INSERT INTO audit_logs(action,details_json,created_at) VALUES('capability_bus','bad',?)").bind(now).run();
+  for (const [age, error] of [[200,'ZZ_OLD'],[100,'AA_NEW'],[-1,null]]) {
+    await d.prepare('INSERT INTO computer_commands(id,plan_json,status,created_at,finished_at,error_code) VALUES(?,?,?,?,?,?)')
+      .bind(String(age),JSON.stringify({steps:[{action:'ui.snapshot'}]}),error?'FAILED':'SUCCEEDED',now-300,now-age,error).run();
+  }
+  const {items} = await computeRoadmapTruth(d, MASTER_ROADMAP, {now});
+  for (const id of ['MEL-AUG-01','GEN2-30']) {
+    assert.equal(items[id].truth, 'BROKEN');
+    const proof = items[id].proofs.find(p => p.ko);
+    assert.deepEqual([proof.ok,proof.ko,proof.error,proof.last_ko],[0,2,'AA_NEW',now-100]);
+  }
+  await exec(d,'augmentio.fanout','FAILED',1,null);
+  assert.equal((await computeRoadmapTruth(d,MASTER_ROADMAP,{now})).items['MEL-AUG-01'].proofs[0].error,null);
+});
+
+test('roadmap snapshot reads existing evidence without running proofs or caching', async t => {
+  const router = (await import('../src/router.js')).default;
+  const d = await db();
+  t.after(() => d.close());
+  const env = { DB:d, MELITURGOS_USER:'fixture', MELITURGOS_PASSWORD:'isolated', MEL_DEPLOYED_GIT_SHA:'a'.repeat(40) };
+  const read = () => router.fetch(new Request('https://mel.test/api/gen2/roadmap?snapshot=1',
+    {headers:{authorization:'Basic '+btoa('fixture:isolated')}}),env,{});
+  const response = await read();
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('cache-control'),/no-store/);
+  const payload = await response.json();
+  assert.equal(payload.source.deployed_sha,env.MEL_DEPLOYED_GIT_SHA);
+  assert.equal(payload.truth.total,flattenRoadmap().length);
+  assert.equal(payload.truth.counts.VERIFIED_LIVE,0);
+  const second = await (await read()).json();
+  assert.equal(second.truth.items['GEN2-60'].truth,'UNPROVEN');
+  assert.equal(second.truth.counts.VERIFIED_LIVE,0);
+  const events=(await d.prepare('SELECT action,details_json FROM audit_logs').all()).results;
+  assert.deepEqual(events.map(event=>JSON.parse(event.details_json).status),['SUCCEEDED','SUCCEEDED']);
+  for(const event of events){
+    assert.equal(event.action,'capability_bus');
+    assert.equal(JSON.parse(event.details_json).capability,'roadmap.snapshot.read');
+  }
+  env.DB = null;
+  assert.equal((await read()).status,503);
 });

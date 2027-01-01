@@ -1180,6 +1180,24 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   });
 
   bus.discover({
+    id: 'roadmap.snapshot.read', name: 'État courant de la feuille de route', category: 'diagnostic', version: '1.0.0', provider: 'core',
+    description: 'Read existing roadmap evidence without running the software proofs.',
+    input_schema: { type: 'object', additionalProperties: false },
+    output_schema: { type: 'object', additionalProperties: true },
+    risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true
+  }, async () => {
+    const payload = getRoadmapPayload();
+    payload.source.deployed_sha = deployedSha;
+    try {
+      payload.truth = await computeRoadmapTruth(env?.DB, payload.phases, { deployedSha });
+    } catch {
+      payload.truth = { available: false, reason: 'ROADMAP_TRUTH_FAILED' };
+    }
+    payload.ok = payload.truth.available === true;
+    return payload;
+  });
+
+  bus.discover({
     id: 'roadmap.read', name: 'Feuille de route MEL', category: 'planning', version: '1.0.0', provider: 'core',
     description: 'Returns the complete product roadmap and truthful implementation statuses.',
     input_schema: { type: 'object', additionalProperties: false },
@@ -1191,14 +1209,14 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     // is a real capability_bus row, so the journal can show them without a
     // model call. A failed proof does not hide the roadmap.
     try { await runSoftwareContractProofs(bus); } catch { /* the page still returns the registry */ }
-    try { payload.truth = await computeRoadmapTruth(env?.DB, payload.phases); }
+    try { payload.truth = await computeRoadmapTruth(env?.DB, payload.phases, { deployedSha }); }
     catch (error) { payload.truth = { available: false, reason: String(error?.code || error?.message || 'ROADMAP_TRUTH_FAILED').slice(0, 120) }; }
     return payload;
   });
 
-  // All 176 objectives: read D1 execution evidence without fabricating success.
+  // All registry objectives: read D1 execution evidence without fabricating success.
   bus.discover({
-    id: 'roadmap.evidence.read', name: 'Preuves réelles des 177 objectifs',
+    id: 'roadmap.evidence.read', name: 'Preuves de production des objectifs de la feuille de route',
     category: 'diagnostic', version: '1.0.0', provider: 'core',
     description: 'Read-only roadmap certification ledger derived from the runtime D1 audit; unavailable DB never certifies.',
     input_schema: { type:'object', additionalProperties:false },
@@ -1207,7 +1225,7 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
   }, async () => {
     const roadmap = getRoadmapPayload();
     let truth;
-    try { truth = await computeRoadmapTruth(env?.DB, roadmap.phases); }
+    try { truth = await computeRoadmapTruth(env?.DB, roadmap.phases, { deployedSha }); }
     catch (error) { truth = { available:false, reason:String(error?.code || error?.message || 'ROADMAP_TRUTH_FAILED').slice(0,120) }; }
     const ledger = createCompleteEvidenceLedger(roadmap.phases.flatMap(p=>p.items), undefined, truth);
     return { ...ledger, production_truth_available:truth?.available===true,
