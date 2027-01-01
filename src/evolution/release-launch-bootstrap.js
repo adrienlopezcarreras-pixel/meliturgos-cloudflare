@@ -1,7 +1,7 @@
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { reconcileRuntimeCompletions } from '../teachers/github-completion-reconciler.js';
 import { completeVerifiedRepair, repairLane, scopeRepairRepository, verifyUnchangedRepairDescendant, diagnoseUnchangedRepairDescendant } from './autonomy-repair.js';
-import { verifyRepairRelease } from './verified-repair-release.js';
+import { verifyNativeOwnerRelease, verifyRepairRelease } from './verified-repair-release.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import {
   evaluateRestoreReadiness,
@@ -58,7 +58,7 @@ const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
   'LOCAL_CHECK_FAILED',
   'LOCAL_UNAVAILABLE',
 ]);
-const PHASES = new Set(['all', 'identity', 'max2-local-preflight', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'max2-rollback-resume', 'verified-repair-complete']);
+const PHASES = new Set(['all', 'identity', 'max2-local-preflight', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'max2-rollback-resume', 'verified-repair-complete', 'verified-owner-release-start']);
 
 function exactDeployedSha(env = {}) {
   const direct = String(env?.MEL_DEPLOYED_GIT_SHA || '').trim().toLowerCase();
@@ -342,15 +342,19 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   // release OIDC plus independently read successful health jobs can release a
   // repair hold. Starting a stopped MAX requires a separate fresh owner
   // command, explicit manual opt-in and the acknowledged owner version.
-  if (phase === 'verified-repair-complete') {
+  if (phase === 'verified-repair-complete' || phase === 'verified-owner-release-start') {
+    const nativeOwnerStart=phase === 'verified-owner-release-start';
     const oidc = await authorizeOidc(request, env, {
       allowedWorkflows: ['deploy-cloudflare-release.yml'],
       allowedWorkflowBranches: [...new Set(['main', exactDeployedBranch(env)].filter(Boolean))],
       allowedEvents: ['push', 'workflow_dispatch'],
+      ...(nativeOwnerStart ? {requireOwnerDispatch:true} : {}),
     });
     if (oidc.ok !== true) return Response.json({ok:false,code:'REPAIR_RELEASE_OIDC_REQUIRED'}, {status:401});
     const body=await request.clone().json().catch(()=>({}));
     if (body.owner_start !== undefined && typeof body.owner_start !== 'boolean')
+      return Response.json({ok:false,code:'OWNER_START_INPUT_INVALID'},{status:400});
+    if (nativeOwnerStart && body.owner_start!==true)
       return Response.json({ok:false,code:'OWNER_START_INPUT_INVALID'},{status:400});
     const ownerStart=body.owner_start===true;
     const expectedOwnerVersion=body.expected_owner_control_version;
@@ -368,8 +372,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     const sha=exactDeployedSha(env);
     if (url.searchParams.get('expected_sha')!==sha || oidc.identity?.sha!==sha)
       return Response.json({ok:false,code:'REPAIR_RELEASE_SHA_MISMATCH'}, {status:409});
-    const verified=await verifyRepairRelease({oidc,deployedSha:sha,
-      token:request.headers.get('x-mel-github-read-token')});
+    const verified=await (nativeOwnerStart?verifyNativeOwnerRelease:verifyRepairRelease)({oidc,deployedSha:sha,
+      token:request.headers.get('x-mel-github-read-token'),...(nativeOwnerStart?{ownerVersion:expectedOwnerVersion}:{})});
     if (!verified.ok) return Response.json(verified,{status:409});
     try {
       const repository=new D1DevJobRepository(env.DB);
@@ -382,21 +386,25 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
           return Response.json({ok:false,status:'OWNER_START_VERSION_MISMATCH',resumed:false},{status:409});
         if (control.repair_invalid || control.repair)
           return Response.json({ok:false,status:'OWNER_START_REPAIR_HOLD_UNRESOLVED',resumed:false},{status:409});
-        if (control.paused!==true && control.max_autonomy===true && control.launch_approved_sha===sha)
+        if (nativeOwnerStart && (requiresMax2ReleaseReauthorization(control) || control.max2_cutover))
+          return Response.json({ok:false,status:'OWNER_START_MAX2_REAUTH_REQUIRED',resumed:false},{status:409});
+        if (control.paused!==true && control.max_autonomy===true && control.launch_approved_sha===sha &&
+            (!nativeOwnerStart || /^[a-f0-9]{64}$/.test(control.launch_gate_digest || '')))
           return Response.json({ok:true,status:'OWNER_MAX_ALREADY_ACTIVE',owner_command:'ALREADY_ACTIVE',
             owner_started:false,resumed:false,autonomy_started:false,paused:false,max_autonomy:true},
             {headers:{'cache-control':'no-store'}});
         const prepared=await prepare(env);
         const readiness=safeReadiness(prepared?.readiness);
         const approvedSha=String(prepared?.readiness?.candidate_sha||readiness.candidate_sha||'').trim().toLowerCase();
-        if (prepared?.ok!==true || readiness.launch_ready!==true || approvedSha!==sha)
+        const digest=preparednessDigest(prepared?.readiness);
+        if (prepared?.ok!==true || readiness.launch_ready!==true || approvedSha!==sha || (nativeOwnerStart && !digest))
           return Response.json({ok:false,status:'OWNER_START_LAUNCH_GATE_BLOCKED',resumed:false},{status:409});
         const started=await setControl(env.DB,{
           paused:false,max_autonomy:true,source:'owner-release-command',reason:'owner-start-after-verified-release',
           repair:null,expected_updated_at:control.updated_at,
           launch_approved_sha:sha,
           launch_approved_at:prepared?.readiness?.evaluated_at||new Date().toISOString(),
-          launch_gate_digest:preparednessDigest(prepared?.readiness)||readiness.gate_digest||null,
+          launch_gate_digest:digest||readiness.gate_digest||null,
         });
         if (started?.paused===true || started?.max_autonomy!==true)
           return Response.json({ok:false,status:'OWNER_START_NOT_PERSISTED',resumed:false},{status:409});

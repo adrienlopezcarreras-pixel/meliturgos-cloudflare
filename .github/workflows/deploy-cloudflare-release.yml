@@ -137,13 +137,14 @@ jobs:
       # Automatic release-pointer pushes preserve the owner's prior MAX choice.
       # Explicit manual dispatch may request restoration; owner/safety pauses remain authoritative.
       OWNER_MAX_AUTORELEASE: ${{ github.event_name != 'workflow_dispatch' && 'false' || (inputs.owner_max_autorelease && 'true' || 'false') }}
+      OWNER_START: ${{ github.event_name == 'workflow_dispatch' && inputs.owner_start_after_verified_release && 'true' || 'false' }}
+      EXPECTED_OWNER_CONTROL_VERSION: ${{ inputs.expected_owner_control_version || '' }}
       # TEMPORARY DEV-LIGHT MODE: the owner has paused external ShardVault replication.
       # Preserve the internal encrypted backup, restore and exact-SHA proof gates.
       # MUST be restored to 'false' before final validation/closure.
       MEL_ROADMAP_SHARDVAULT_PAUSED: 'true'
-      # Routine publication never authorizes external inference certification or MAX restart.
-      # Existing explicit owner MAX requests select the full legacy certification lane.
-      FULL_RELEASE_CERTIFICATION: ${{ github.event_name == 'workflow_dispatch' && !inputs.autonomous_release && (inputs.full_certification || inputs.owner_max_autorelease || inputs.owner_start_after_verified_release) && 'true' || 'false' }}
+      # Full certification remains an explicit, separate owner request.
+      FULL_RELEASE_CERTIFICATION: ${{ github.event_name == 'workflow_dispatch' && !inputs.autonomous_release && (inputs.full_certification || inputs.owner_max_autorelease) && 'true' || 'false' }}
       MEL_RELEASE_DEEP_AI_PROOFS_PAUSED: 'true'
       HEAVY_PROOFS: 'false'
     steps:
@@ -172,8 +173,17 @@ jobs:
             test "$APPROVAL" = "DEPLOY_APPROVED"
           fi
           if [ "$OWNER_MAX_AUTORELEASE" = "true" ]; then
-            echo "::error::owner_max_autorelease cannot prove post-release health or a current owner control version. The separate owner_start_after_verified_release requires the acknowledged version and successful full certification."
+            echo "::error::owner_max_autorelease cannot prove post-release health or a current owner control version. Use the separate explicit owner start."
             exit 2
+          fi
+          if [ "${OWNER_START:-false}" = "true" ]; then
+            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+            test "$APPROVAL" = "DEPLOY_APPROVED"
+            test "$AUTONOMOUS_DISPATCH" = "false"
+            test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+            test "$GITHUB_REF" = "refs/heads/main"
+            test "$EXPECTED_SHA" = "$GITHUB_SHA"
+            [[ "$EXPECTED_OWNER_CONTROL_VERSION" =~ ^[1-9][0-9]*$ ]]
           fi
           if [ "$FULL_RELEASE_CERTIFICATION" = "true" ]; then
             test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
@@ -617,6 +627,21 @@ jobs:
             +'PREVIOUS_MAX_AUTONOMY='+String(maxAutonomy)+'\n'
             +'PREDEPLOY_MAX2_REAUTH_REQUIRED='+String(d.max2_release_reauthorization_required===true || process.env.MAX2_RETIREMENT_RELEASE==='true')+'\n');
           console.log(JSON.stringify({paused,max_autonomy:maxAutonomy,status:paused?'PAUSED':(maxAutonomy?'MAX_AUTONOMY':(d.status||'RUNNING')),normalized_contradiction:paused&&reportedMax}));
+          NODE
+
+      - name: Confirm native owner grant version ${{ inputs.expected_owner_control_version }}
+        if: github.event_name == 'workflow_dispatch' && inputs.owner_start_after_verified_release && !inputs.full_certification
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const control=JSON.parse(fs.readFileSync('predeploy-autonomy-control.json','utf8'));
+          const expected=process.env.EXPECTED_OWNER_CONTROL_VERSION;
+          if(!/^[1-9][0-9]*$/.test(expected) || !Number.isSafeInteger(Number(expected)) ||
+             !Number.isSafeInteger(control.owner_control_version) ||
+             String(control.owner_control_version)!==expected)
+            throw new Error('OWNER_GRANT_VERSION_NOT_CURRENT');
           NODE
 
       - name: Create verified pre-deploy production backup
@@ -1879,9 +1904,9 @@ jobs:
     uses: ./.github/workflows/post-release-proof-suite.yml
     with:
       expected_sha: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
-      # Routine publication is independent of Pipedream. Any full certification
-      # or owner-start request retains strict all-connector proof.
-      native_core_only: ${{ needs.deploy.outputs.full_certification != 'true' && (github.event_name != 'workflow_dispatch' || (!inputs.full_certification && !inputs.owner_max_autorelease && !inputs.owner_start_after_verified_release)) }}
+      # Full certification retains strict all-connector proof; an explicitly
+      # authorized native owner start does not certify optional connectors.
+      native_core_only: ${{ needs.deploy.outputs.full_certification != 'true' && (github.event_name != 'workflow_dispatch' || (!inputs.full_certification && !inputs.owner_max_autorelease)) }}
     secrets: inherit
 
   full-autonomy-certification:
@@ -1955,6 +1980,58 @@ jobs:
             --header "x-mel-github-read-token: ${GH_READ_TOKEN}" \
             --data-binary @verified-repair-request.json \
             "https://meliturgos.adrien-lopezcarreras.workers.dev/api/internal/release-launch-bootstrap?expected_sha=${EXPECTED_SHA}"
+
+  owner-start-after-native-health:
+    name: owner-start-after-native-health
+    needs: [deploy, post-release-health, full-autonomy-certification]
+    if: always() && needs.deploy.result == 'success' && needs.post-release-health.result == 'success' && needs.full-autonomy-certification.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.owner_start_after_verified_release && !inputs.full_certification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Start only the SHA and owner version approved before deployment
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          EXPECTED_OWNER_CONTROL_VERSION: ${{ inputs.expected_owner_control_version }}
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const raw=process.env.EXPECTED_OWNER_CONTROL_VERSION;
+          const version=Number(raw);
+          if(!/^[1-9][0-9]*$/.test(raw)||!Number.isSafeInteger(version)) throw Error('OWNER_START_VERSION_INVALID');
+          fs.writeFileSync('native-owner-start.json',JSON.stringify({phase:'verified-owner-release-start',owner_start:true,expected_owner_control_version:version}));
+          NODE
+          OIDC_RESPONSE="$(curl --silent --show-error --fail --max-time 30 \
+            --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=meliturgos-worker")"
+          OIDC_TOKEN="$(printf '%s' "$OIDC_RESPONSE" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).value))')"
+          echo "::add-mask::${OIDC_TOKEN}"
+          curl --silent --show-error --fail-with-body --max-time 120 \
+            --request POST \
+            --header "content-type: application/json" \
+            --header "x-mel-github-oidc: ${OIDC_TOKEN}" \
+            --header "x-mel-github-read-token: ${GH_READ_TOKEN}" \
+            --data-binary @native-owner-start.json \
+            --output native-owner-start-result.json \
+            "https://meliturgos.adrien-lopezcarreras.workers.dev/api/internal/release-launch-bootstrap?expected_sha=${EXPECTED_SHA}"
+          node - <<'NODE'
+          const result=require('./native-owner-start-result.json');
+          if(result.ok!==true) throw Error('OWNER_START_RESULT_INVALID');
+          if(result.owner_started===true && result.paused===false && result.max_autonomy===true)
+            console.log('Owner-approved MAX started after native health; optional connectors are not certified.');
+          else if(result.owner_started===false && result.owner_command==='SUPERSEDED')
+            console.log('::warning::A newer owner decision superseded this start; MAX was not started.');
+          else if(result.owner_started===false && result.owner_command==='ALREADY_ACTIVE')
+            console.log('MAX was already active for the approved SHA.');
+          else throw Error('OWNER_START_RESULT_INVALID');
+          NODE
 
   companion-auth-refresh-preflight:
     name: Prepare or publish owner-approved OAuth Worker refresh

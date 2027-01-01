@@ -6,14 +6,19 @@ Le choix MAX mémorisé n'autorise pas à lui seul un nouveau SHA. Le workflow
 vérifie que MAX est en pause après publication et ne le réactive pas avant
 `post-release-health`. L'ancienne option `owner_max_autorelease` est refusée
 avant toute mutation : elle ne prouve ni le contrôle propriétaire courant,
-ni la santé post-release. Le parcours explicite
-`owner_start_after_verified_release` conserve ses preuves et exige la version
-propriétaire reconnue et une certification complète. Les pauses de preuves
-profondes peuvent actuellement empêcher cette certification ; ne pas la
-présenter comme acquise ni contourner les contrôles.
+ni la santé post-release. Avec `owner_start_after_verified_release`, le
+propriétaire autorise explicitement le SHA exact et la version de contrôle
+observée avant publication. Après les preuves natives obligatoires, un
+callback OIDC vérifie indépendamment le run et le succès de l'étape qui
+porte cette même version ; un STOP plus récent ou concurrent reste prioritaire.
+La readiness de lancement reste obligatoire. La reprise ne lance pas elle-même
+une mission : le relais Cloud existant doit la réveiller.
 
-La continuité automatique après santé et autorisation explicite du nouveau SHA
-reste à réaliser et qualifier. Ce document ne prouve ni publication ni
+La certification complète et la libération d'une réparation gardent leurs
+gates distincts, y compris les connecteurs. Une reprise après seules preuves
+natives ne certifie pas les connecteurs facultatifs. Sans autorisation explicite
+du nouveau SHA, MAX reste en pause. Le parcours doit encore être qualifié en
+production sur plusieurs releases ; ce document ne prouve ni publication ni
 exécution réelle, locale ou Cloud.
 
 ## Preuves lues le 21 octobre 2026
