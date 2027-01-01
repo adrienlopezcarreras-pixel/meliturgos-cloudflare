@@ -29,6 +29,11 @@ const action = process.argv[2];
 if (action === 'claim') {
   const result = await rpc({action});
   console.log(result.status);
+  if (result.status === 'STOPPED') {
+    const reason = ['CONTROL_NOT_READY','RUNNER_SHA_MISMATCH'].includes(result.reason)
+      ? result.reason : 'UNSPECIFIED';
+    console.log('::warning title=MAX3 stopped::' + reason + ' - no mission claimed');
+  }
   if (result.status === 'CLAIMED') {
     if (!plan.some(t=>t.id===result.id) || !Number.isSafeInteger(result.version)) throw Error('INVALID_CLAIM');
     output('task',result.id);
