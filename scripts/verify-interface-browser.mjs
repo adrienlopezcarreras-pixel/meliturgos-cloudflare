@@ -283,7 +283,20 @@ try{
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  const pointerClick=async selector=>{
-  const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',inline:'nearest'});return (${pointerHitPoint.toString()})(e,document,innerWidth,innerHeight)})()`);
+  const settle=selector==='#melCodeAutoContinue'||selector==='#melRoleCode';
+  const point=await evaluate(`(async()=>{
+   const selector=${JSON.stringify(selector)},hit=${pointerHitPoint.toString()};
+   let previous=null;
+   for(let frame=0;frame<${settle?24:1};frame++){
+    const e=document.querySelector(selector);
+    if(e&&(!frame||!previous))e.scrollIntoView({block:'center',inline:'nearest'});
+    const point=hit(e,document,innerWidth,innerHeight);
+    if(!${settle}||(point&&previous&&point.x===previous.x&&point.y===previous.y))return point;
+    previous=point;
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+   }
+   return null;
+  })()`);
   if(!point)return false;
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});return true;
  };
@@ -777,7 +790,7 @@ try{
     for(let i=0;i<120;i++){final=await read();if(!final.busy&&chatAbortAuditEvents[r0]?.closed)break;await pause(50)}
     await pause(1700);final=await read();
     const event=chatAbortAuditEvents[r0],posts=navigationTraffic.slice(start).filter(r=>r.method==='POST'),risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&r.operation_class==='HTTP_READ')||(r.method==='POST'&&r.operation_class==='CHAT_LOCAL_ABORT_TRANSPORT'))).length;
-    const passed=autoOn&&sent&&active?.busy&&(!partial||active.partialText)&&enqueued&&(normal?waiting.pending>0:waiting.pending.includes('1 message'))&&draftEntered&&clicked&&
+    const passed=autoOn&&sent&&active?.busy&&(normal||active.auto)&&(!partial||active.partialText)&&enqueued&&(normal?waiting.pending>0:waiting.pending.includes('1 message'))&&draftEntered&&clicked&&
      final.draft===draft&&!final.busy&&(normal?final.pending===0:!final.pending)&&!final.auto&&final.errors===initial.errors&&final.restore===initial.restore&&
      (normal?final.cancelled===initial.cancelled+2:final.status.includes('interrompue localement')&&final.status.includes('résultat serveur non confirmé')&&final.status.includes('MAX inchangée'))&&(!partial||(final.partial===initial.partial+1&&final.partialText))&&
      chatAbortAuditEvents.length===r0+1&&event?.closed&&!event.timedOut&&posts.length===1&&risk===0&&blockedWorkerFetches===egressBefore&&chatAbortAuditArm===null&&requests.slice(completed).filter(r=>r.operation_class==='CHAT_LOCAL_ABORT_TRANSPORT'&&r.aborted).length===1;
