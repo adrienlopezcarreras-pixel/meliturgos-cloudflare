@@ -45,11 +45,14 @@ export function auditWatch(states = [], { now = Date.now() } = {}) {
   const findings = [];
   for (const row of states) {
     const state = obj(row?.state_json);
-    const last = time(state.last_run_at) || time(row?.updated_at);
-    const interval = Number(state.interval_ms) || DAY_MS;
+    const updated = time(row?.updated_at);
+    if (updated > now) continue;
+    const measured = time(state.last_run_at);
+    const last = measured > 0 && measured <= now ? measured : updated;
+    const interval = Number(state.interval_ms) > 0 ? Number(state.interval_ms) : DAY_MS;
     if (row?.id === 'ecosystem-discoveries-canonical') continue; // written by the ecosystem run itself
     if (last && now - last > 2 * interval) {
-      findings.push(withDomainEvidence({ code: 'WATCH_STALLED', detail: row.id + ' sans passage depuis ' + Math.round((now - last) / 3_600_000) + ' h (intervalle ' + Math.round(interval / 3_600_000) + ' h)' }, 'capability_watch_state', [row]));
+      findings.push(withDomainEvidence({ code: 'WATCH_STALLED', detail: (/^[A-Za-z0-9_.:-]{1,160}$/.test(row.id) ? row.id : 'veille') + ' sans passage depuis ' + Math.round((now - last) / 3_600_000) + ' h (intervalle ' + Math.round(interval / 3_600_000) + ' h)' }, 'capability_watch_state', [row]));
     }
   }
   return findings;
@@ -57,7 +60,7 @@ export function auditWatch(states = [], { now = Date.now() } = {}) {
 
 /** WORK: cycles must complete; interruptions must stay the exception. */
 export function auditWork(cycles = [], { now = Date.now() } = {}) {
-  const week = cycles.filter(row => time(row?.updated_at) >= now - WEEK_MS);
+  const week = cycles.filter(row => time(row?.updated_at) >= now - WEEK_MS && time(row.updated_at) <= now);
   const findings = [];
   const count = state => week.filter(row => String(row?.state).toUpperCase() === state).length;
   const complete = count('COMPLETE');
@@ -123,9 +126,10 @@ export async function runDomainAudit(db, { now = Date.now() } = {}) {
   }, null);
   const weekAgo = now - WEEK_MS;
   const [events, states, cycles, errors, memory, sessions, backup, architecture] = await Promise.all([
-    rows('chat', 'SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events ORDER BY created_at DESC LIMIT 500'),
+    rows('chat', 'SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events WHERE created_at BETWEEN ? AND ? ORDER BY created_at DESC, id LIMIT 500', weekAgo, now),
     rows('watch', 'SELECT id, state_json, updated_at FROM capability_watch_state'),
-    rows('work', 'SELECT id, state, updated_at FROM mel_work_cycles ORDER BY updated_at DESC LIMIT 500'),
+    rows('work', 'SELECT id, state, updated_at FROM mel_work_cycles WHERE updated_at BETWEEN ? AND ? ORDER BY updated_at DESC, id LIMIT 500',
+      new Date(weekAgo).toISOString(), new Date(now).toISOString()),
     rows('runtime', `SELECT path, response_status AS status, substr(coalesce(error_message, ''), 1, 120) AS error, count(*) AS n FROM audit_logs
       WHERE timestamp > ? AND (response_status >= 500 OR error_message IS NOT NULL) GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 20`, weekAgo),
     one('memory', "SELECT count(*) AS pending, sum(CASE WHEN created_at < ? THEN 1 ELSE 0 END) AS pending_old FROM memory_candidates WHERE status = 'PENDING'", weekAgo),

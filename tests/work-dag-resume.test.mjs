@@ -463,3 +463,43 @@ test('lost lease after real non-idempotent file effect blocks replay from a fres
  assert.equal(await readFile(file,'utf8'),'EFFECT\n');
  t.diagnostic('actual filesystem appends=1; resumed BLOCKED; downstream PENDING; fixture only');
 });
+
+test('FOUNDER-05 consults the persisted draft after restart without executing again',async()=>{
+  const {AutonomousWorkLoop,InMemoryTeacherChannel}=await import('../src/work/autonomous-work-loop.js');
+  const {store,job,repo}=await setup('free-local-document');
+  const dag=createWorkDag({jobId:job.id,goal:'Rédiger une synthèse',nodes:[{id:'draft',kind:'TASK'}]});
+  await store.save(dag);
+  let calls=0;
+  const make=storage=>new AutonomousWorkLoop({store:storage,teacherChannel:new InMemoryTeacherChannel(),
+    runner:new WorkDagRunner({store:storage,executors:{TASK:async node=>{
+      calls++;
+      return {ok:true,provider:'simulated-authorized',artifacts:[
+        {kind:'work_draft_section',node_id:node.id,text:'Synthèse locale',internal_note:'not for display'}]};
+    }}})});
+  const first=make(store),identity={jobId:job.id,dagId:dag.id};
+  assert.equal((await first.readDeliverable(identity)).available,false);
+  await first.run();
+  const next=make(new DevJobWorkDagStore(repo,job.id));
+  const result=await next.readDeliverable(identity);
+  assert.equal(result.available,true);
+  assert.equal(result.receipt.status,'COMPLETED');
+  assert.deepEqual(result.sections,[{node_id:'draft',text:'Synthèse locale'}]);
+  await assert.rejects(next.readDeliverable({...identity,dagId:'different'}),/IDENTITY_MISMATCH/);
+  assert.equal(calls,1);
+});
+
+test('technical artifacts, redacted content and cross-node drafts do not count as readable output',async()=>{
+  const {readWorkDraft}=await import('../src/work/work-dag.js');
+  for(const artifact of [{name:'draft.txt'},{kind:'work_draft_section',node_id:'draft',text:'[REDACTED]'},
+    {kind:'work_draft_section',node_id:'other',text:'unbound'}]){
+    const {store,job}=await setup(crypto.randomUUID());
+    const dag=createWorkDag({jobId:job.id,goal:'Prepare',nodes:[{id:'draft',kind:'TASK'}]});
+    await store.save(dag);
+    const runner=new WorkDagRunner({store,executors:{TASK:async()=>({ok:true,artifacts:[artifact]})}});
+    await runner.run(await store.load());
+    const result=await readWorkDraft(await store.load(),{jobId:job.id,dagId:dag.id});
+    assert.equal(result.receipt.status,'COMPLETED');
+    assert.equal(result.available,false);
+    assert.deepEqual(result.sections,[]);
+  }
+});

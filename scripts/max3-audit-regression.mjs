@@ -125,10 +125,13 @@ if(roadmapId==='MEL-AUDIT-03') {
 } else if(roadmapId==='MEL-MANIFEST-04') {
   const {riskyChangeBackupGate}=await import(pathToFileURL(resolve(process.cwd(),'src/backup/system-backup-runtime.js')).href);
   const sha='a'.repeat(40);
-  const binding={ok:true,deployed_sha:sha,snapshot_id:'fixture-snapshot',snapshot_created_at:new Date(now-1000).toISOString()};
+  const identity={snapshot_id:'fixture-snapshot',snapshot_created_at:new Date(now-1000).toISOString(),
+    snapshot_deployed_sha:sha,snapshot_integrity_sha256:'b'.repeat(64)};
+  const binding={ok:true,deployed_sha:sha,...identity};
   const validRow={before:2,after:2,same:true,fingerprint_match:true};
   const validTables={evolution_ledger:validRow,conversations:validRow,dev_jobs:validRow};
   const gate=overrides=>riskyChangeBackupGate({binding,sha,now,restoreProof:{
+    ...identity,patrimony_identical:true,source_export_sha256:'c'.repeat(64),restored_export_sha256:'c'.repeat(64),
     ok:true,isolated:true,identical:true,production_written:false,tables:validTables,...overrides}});
   test('restore proof cannot omit mandatory tables or inherit their evidence',()=>{
     for(const tables of [{other:validRow},{evolution_ledger:validRow,conversations:validRow},

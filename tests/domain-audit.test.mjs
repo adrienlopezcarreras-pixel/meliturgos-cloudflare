@@ -229,3 +229,24 @@ test('D1 clock boundaries count only overdue pending memory and expired sessions
   assert.deepEqual(await findings(NOW), []);
   assert.deepEqual(await findings(NOW+1), ['MEMORY_UNCONSOLIDATED','SECURITY_EXPIRED_SESSIONS_KEPT']);
 });
+
+test('future chat and WORK bursts cannot hide historical evidence behind the 500 row limit', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  await db.prepare('CREATE TABLE mel_response_quality_events(id TEXT PRIMARY KEY,user_excerpt TEXT,issues_json TEXT,response_excerpt TEXT,created_at INTEGER)').run();
+  await db.prepare('CREATE TABLE mel_work_cycles(id TEXT PRIMARY KEY,state TEXT,updated_at TEXT)').run();
+  const series = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<504) ';
+  await db.prepare(series + `INSERT INTO mel_response_quality_events SELECT 'chat-'||i,'','[{"severity":"high"}]','',
+    CASE WHEN i<=3 THEN ? ELSE ? END FROM n`).bind(NOW,NOW+1).run();
+  await db.prepare(series + `INSERT INTO mel_work_cycles SELECT 'work-'||i,CASE WHEN i=1 THEN 'INTERRUPTED' ELSE 'COMPLETE' END,
+    CASE WHEN i=1 THEN ? ELSE ? END FROM n`).bind(new Date(NOW).toISOString(),new Date(NOW+1).toISOString()).run();
+  const { findings } = await runDomainAudit(db,{now:NOW});
+  assert.deepEqual(findings.map(f => [f.code, f.evidence_refs.map(r => r.id)]), [
+    ['CHAT_OFF_TOPIC_ANSWERS',['chat-1','chat-2','chat-3']], ['WORK_NO_COMPLETED_CYCLE',['work-1']],
+  ]);
+  assert.deepEqual(auditWork([{state:'INTERRUPTED',updated_at:NOW+1}],{now:NOW}), []);
+  const stalled = auditWatch([{ id:'private text', updated_at:NOW-10*H, state_json:{last_run_at:NOW+1,interval_ms:H} }], {now:NOW});
+  assert.equal(stalled[0].code,'WATCH_STALLED');
+  assert.doesNotMatch(JSON.stringify(stalled), /private text/);
+});

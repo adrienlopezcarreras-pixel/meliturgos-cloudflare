@@ -11,7 +11,7 @@ const MAX_RESOLVED = 50;
 
 const validTime = at => Number.isSafeInteger(at) && at > 0;
 const validEntry = entry => validTime(entry?.repaired_at) && Number.isSafeInteger(entry.attempts) && entry.attempts > 0;
-export const validOutcomeFinding = row => typeof row?.code === 'string' && row.code.trim().length > 0
+export const validOutcomeFinding = row => typeof row?.code === 'string' && row.code.trim().length > 0 && row.code.trim() === row.code
   && !Object.hasOwn(Object.prototype, row.code);
 
 // Positive evidence can survive a partial audit. An absence is meaningful

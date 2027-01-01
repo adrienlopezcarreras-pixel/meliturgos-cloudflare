@@ -322,6 +322,12 @@ async function createBackup() {
       if (restoreProof?.ok !== true) throw new Error(`BACKUP_RESTORE_PROOF_FAILED:${restoreProof?.code || 'UNKNOWN'}`);
       reportProgress('isolated-sqlite-restore:start');
       const sqliteRestoreProof = await proveD1SnapshotRestore(snapshot.exports.database);
+      Object.assign(sqliteRestoreProof, {
+        snapshot_id: snapshot.id,
+        snapshot_created_at: snapshot.createdAt,
+        snapshot_integrity_sha256: snapshot.integritySha256,
+        snapshot_deployed_sha: sourceSha,
+      });
       reportProgress('isolated-sqlite-restore:complete', `tables=${sqliteRestoreProof.table_count} rows=${sqliteRestoreProof.row_count}`);
 
       const objectKey = `${SYSTEM_BACKUP_PREFIX}${snapshot.id}.enc.json`;
@@ -414,6 +420,8 @@ async function createBackup() {
       binding: {
         ok: persisted.id === created.id,
         snapshot_id: persisted.id,
+        snapshot_integrity_sha256: created.integritySha256,
+        snapshot_deployed_sha: sourceSha,
         snapshot_created_at: persisted.createdAt,
         deployed_sha: persisted.restoreProof.runtime.deployedGitSha.toLowerCase(),
       },
