@@ -529,3 +529,14 @@ test('Professor voluntary interruption is not a retryable failure and preserves 
     assert.equal(w.qs('#chatlog [data-outcome="ERROR"]'),null);
   }
 });
+
+test('Professor retains the response and warns when history was not saved, including partial replies',async t=>{
+  for(const partial of [false,true]){
+    const {w,input,calls}=await professorDrafts(t,()=>({text:'Réponse visible',archive_saved:false,response_truncated:partial}));
+    input.value='Test local';await w.sendChat();
+    assert.equal(calls.length,1);
+    assert.match(w.qs('#chatStatus').textContent,/Historique non sauvegardé/);
+    assert.match(w.qs('#chatlog').textContent,/Réponse visible/);
+    if(partial)assert.match(w.qs('#chatStatus').textContent,/incomplète/);
+  }
+});

@@ -110,11 +110,12 @@ complet | meeting | multiRun | Consulter les modèles | click | visible | visibl
 complet | development | workGoal | Objectif de développement | input | visible | visible | DOM
 complet | development | workCreate | Préparer | click | visible | visible | DOM
 complet | development | workRefresh | Rafraîchir | click | visible | visible | DOM
-complet | development | workComputerOpen | Ouvrir le contrôle complet | # | visible | visible | DOM
+complet | development | workComputerOpen | Ouvrir le contrôle complet | /professor?view=computer | visible | visible | DOM
+complet | development | workComputerState | Actualiser l’état du Companion | click | visible | visible | DOM
 complet | development | workComputerSelect | Ordinateur Windows pour MEL Work | change | visible | visible | DOM
-complet | development | workComputerView | Observer l’écran | # | visible | visible | DOM
+complet | development | workComputerView | Observer l’écran | click | visible | visible | DOM
 complet | development | workComputerAnalyze | Faire analyser la capture par MEL | click | bloqué | bloqué | DOM
-complet | development | workComputerRevokeConsent | Révoquer le consentement et supprimer la capture | # | visible | visible | DOM
+complet | development | workComputerRevokeConsent | Révoquer le consentement et supprimer la capture | click | visible | visible | DOM
 complet | development | workComputerControlConsent | — | change | bloqué | bloqué | DOM
 complet | development | workComputerRefreshScreen | Actualiser l’écran | click | bloqué | bloqué | DOM
 complet | development | workComputerStop | Arrêt immédiat | click | visible | visible | DOM

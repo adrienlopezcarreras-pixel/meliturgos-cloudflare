@@ -1,6 +1,6 @@
 # MEL · interface principale
 
-[Inventaire par commande](W2-inventaire.md) · Suivi #4457 et #4454 · Base ace9f31a55ecfbe26d2a0317f06b98e71e2909fd · Audit ouvert · XP MEL : NON.
+[Liste commune](W2-suivi.md) · [Inventaire par commande](W2-inventaire.md) · Suivi #4457 et #4454 · Base ace9f31a55ecfbe26d2a0317f06b98e71e2909fd · Audit ouvert · XP MEL : NON.
 
 ## Repères pour reprendre
 
@@ -51,8 +51,21 @@ La table versionne des observations de DOM, y compris les détails repliés et l
 
 La confirmation d’un fait absent lit 1, 2 et 3 pages pour 100, 512 et 1 025 mémoires. EXPLAIN indique SCAN memories et tri temporaire. Une nouvelle instance du service conversation prépare 3 instructions pour list contre 1 en réutilisation, après migration initiale. Ces mesures locales ne mesurent pas la facture D1.
 
-HTML brut et gzip local en octets, sans réponse de production. Normal 21 843 / 6 581, runtime normal 71 893 / 21 975, complet 452 727 / 124 322, Workshop 3 551 / 1 566. L’extraction du module propriétaire facilite la maintenance. Son texte reste embarqué. Aucun gain réseau déduit du découpage. Cache privé conservé. Activation du service worker limitée aux anciens caches numérotés MEL.
+HTML brut et gzip local en octets, sans réponse de production. Normal 21 843 / 6 581, runtime normal 72 259 / 22 074, complet 453 368 / 124 472, Workshop 3 551 / 1 566. L’extraction du module propriétaire facilite la maintenance. Son texte reste embarqué. Aucun gain réseau déduit du découpage. Cache privé conservé. Activation du service worker limitée aux anciens caches numérotés MEL.
 
 60 fichiers de workflows contiennent une référence textuelle à npm test ou au lanceur. Les paires test:smoke et test:openhands, test:integration et test:mel sont des alias. Un seul run remonté par SHA sur les têtes de #4467, #4469 et #4482. Pas de doublon facturé démontré. Garder les validations et la signature intactes.
 
 Prochain contrôle après intégration des liens directs, parcourir les états conditionnels avec réponses positives, mesurer l’accès clavier, le chevauchement sur petit écran et les actions à effet local. Ne pas déduire une validation matérielle ou une livraison des résultats DOM.
+
+## Deuxième passe W2
+
+- CHROME_PATH=/chemin/chromium node scripts/w2-navigation.mjs contrôle les noms, la largeur et le point central des commandes des onze panneaux sous refus simulé. À 320, 390 et 1366 px, respectivement 107, 107 et 110 observations après correction. Avant, trois liens # et deux centres inaccessibles à 390 px. Développement utilise maintenant un lien Ordinateur et deux boutons. Le badge Companion est un bouton natif. Aucun constat de réussite métier ne découle du pointage.
+- tests/professor-live-activity.test.mjs couvre les anciens reçus de GET /api/gen2/autonomy/activity. MAX2 est retiré. Le détail reste consultable comme archive, sans réutiliser son objectif comme activité du fil, ni l’attribuer à MAX3.
+- tests/chat-browser-lifecycle.test.mjs et tests/professor-file-upload-runtime.test.mjs couvrent l’avertissement d’archivage et l’aperçu limité à 80 000 caractères. W3 doit encore indiquer la couverture à la source, y compris au seuil de 120 000. Pour POST /api/chat, distinguer interruption, texte final et archivage confirmé, même après filtrage.
+- Sur le chemin de POST /api/chat, essais locaux des fonctions seules. À 06 h UTC le 1er janvier 2027, « ce matin » et « le 14 février 2027 » donnent sept jours, « demain matin » toute la journée. calendar.events.read doit respecter la fenêtre locale ou demander une précision. Pour gmail.messages.search et drive.files.search, conserver les points dans alice@example.com et rapport.pdf, actuellement remplacés par des espaces. Rendre visible la limite newer_than:14d des non-lus.
+
+## Intégration isolée
+
+Sur le lot W2 avec le contrôle de pointage de 4782b27 et #4486 à cedef1da, scripts/w2-interface-audit.mjs --require-aliases passe aux deux largeurs, y compris work, meeting et development. scripts/w2-navigation.mjs reproduit les trois relevés sans anomalie de pointage. 67 tests passent avec node --test tests/{w2-interface,professor-live-activity,professor-file-upload-runtime,chat-browser-lifecycle,simple-interface,mel-auto-relaunch,dashboard-lightweight}.test.mjs sous Bash.
+
+La recette générale locale sur une version intermédiaire a échoué sur workRefresh, workComputerSelect, computerSelect, le terminal indisponible et le passage au chat Fides. Cause à isoler, sans élargir W2 à Fides. Le premier run Linux de #4489 avait échoué sur l’activation avant interruption partielle du chat. Contrôler à nouveau la CI sur la tête publiée. Ces échecs restent distincts des tests ciblés.
