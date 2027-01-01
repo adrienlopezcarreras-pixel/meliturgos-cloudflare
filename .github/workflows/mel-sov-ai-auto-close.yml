@@ -246,6 +246,19 @@ jobs:
             exit 0
           fi
 
+          FILE=sov-final.json EXPECTED="$TARGET_SHA" node - <<'NODE'
+          const fs=require('fs');
+          let d;
+          try { d=JSON.parse(fs.readFileSync(process.env.FILE,'utf8')); } catch {}
+          const names=['ai','runtime','storage','database','source_control','ci_cd',
+            'secrets_identity','scheduler','observability','backup_restore'];
+          if (d?.status==='MEL_SOV_01_INCOMPLETE' && d.secret_values_exposed===false &&
+              d.deployed_sha===process.env.EXPECTED && d.phase==='sovereignty-proof') {
+            const gaps=names.filter(name=>d.layers?.[name]?.ready===false ||
+              [d.uncovered_layers,d.blocked_layers].some(list=>Array.isArray(list)&&list.includes(name)));
+            process.stdout.write('MEL_SOV_MISSING_LAYERS='+(gaps.join(',')||'UNRESOLVED')+'\n');
+          }
+          NODE
           if ! complete_proof sov-final.json "$FINAL_CODE" "$TARGET_SHA"; then
             echo "MEL_SOV_AI_FINAL_GATE_NOT_CLOSED http=$FINAL_CODE reason=$FINAL_REASON"
             exit 45

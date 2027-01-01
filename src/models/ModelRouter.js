@@ -143,14 +143,17 @@ export class ModelRouter {
     const configuredTimeout = Math.max(1, Number(this.timeoutMs) || 120000);
     const timeout = Math.min(configuredTimeout, remaining);
     const deadlineIsLimit = this.deadlineAt != null && remaining <= configuredTimeout;
+    const controller = new AbortController();
     let timer;
     try {
       return await Promise.race([
-        Promise.resolve().then(operation),
+        Promise.resolve().then(() => operation(controller.signal)),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new DomainError(
-            deadlineIsLimit ? 'CHAT_DEADLINE_EXCEEDED' : 'timeout', 504,
-          )), timeout);
+          timer = setTimeout(() => {
+            const error = new DomainError(deadlineIsLimit ? 'CHAT_DEADLINE_EXCEEDED' : 'timeout', 504);
+            reject(error);
+            controller.abort(error);
+          }, timeout);
         }),
       ]);
     } finally {
@@ -162,7 +165,7 @@ export class ModelRouter {
     if (!this.augmentio?.fanOut) throw new DomainError('AUGMENTIO_UNCONFIGURED',503);
     this.stats.augmentioCalls++;
     const input=Array.isArray(messages) ? messages.map(m=>({role:m.role||'user',content:String(m.content||'')})) : String(messages||'');
-    const result=await this.withinExecutionBudget(() => this.augmentio.fanOut({capability:this.normalizeTask(task),input,context,maxCandidates}));
+    const result=await this.withinExecutionBudget(signal => this.augmentio.fanOut({signal,capability:this.normalizeTask(task),input,context,maxCandidates}));
     const best = result?.best || {};
     const text = extractModelText(best);
     if (typeof text !== 'string' || !text.trim()) throw new DomainError('EMPTY_MODEL_RESPONSE', 502);
@@ -206,7 +209,7 @@ export class ModelRouter {
       this.stats.calls++;
       attemptedModels++;
       try {
-        const result=await this.withinExecutionBudget(() => this.invoke(selected,messages,context));
+        const result=await this.withinExecutionBudget(signal => this.invoke(selected,messages,context,signal));
         const text=extractModelText(result);
         if (typeof text!=='string' || !text.trim()) throw new DomainError('EMPTY_MODEL_RESPONSE',502);
         // Metrics are best-effort and must never delay the response.
@@ -236,7 +239,7 @@ export class ModelRouter {
     const deadlineExceeded=this.deadlineAt!=null && Date.now()>=this.deadlineAt;
     if (this.finalFallback && refusal.useFinalFallback && !deadlineExceeded) {
       try {
-        const result=await this.withinExecutionBudget(() => this.finalFallback({messages,task,reason:refusal.reason,previousModels:candidates.slice(0, attemptedModels).map(c=>c.id),previousFailureReasons:reasons,context}));
+        const result=await this.withinExecutionBudget(signal => this.finalFallback({signal,messages,task,reason:refusal.reason,previousModels:candidates.slice(0, attemptedModels).map(c=>c.id),previousFailureReasons:reasons,context}));
         const text=extractModelText(result);
         if (typeof text !== 'string' || !text.trim()) throw new DomainError('EMPTY_MODEL_RESPONSE', 502);
         return {

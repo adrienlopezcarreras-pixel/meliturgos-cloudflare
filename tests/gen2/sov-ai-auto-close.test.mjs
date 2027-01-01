@@ -129,3 +129,12 @@ test('failure diagnostics prioritize concrete blocked results and only emit pred
     {refresh:{results:[{status:'BLOCKED',reason:'very-private',id:'SECRET'}]}},null]) assert.equal(reason(body),'UNKNOWN');
   assert.doesNotMatch(workflow,/\bcat\s+sov-|status:d\?\.status\|\|d\?\.code|console\.log\('SOV_STATUS=/);
 });
+
+test('SOV layer diagnostics emit fixed names only on the matching revision',()=>{
+  const report={...incomplete,layers:{runtime:{ready:false},private_value:{ready:false}},
+    uncovered_layers:['database','private_value'],blocked_layers:['storage']};
+  const marker='FILE=sov-final.json EXPECTED=';
+  assert.equal(runBlock(marker,report,{EXPECTED:sha}).output.trim(),'MEL_SOV_MISSING_LAYERS=runtime,storage,database');
+  assert.equal(runBlock(marker,report,{EXPECTED:'other'}).output,'');
+  assert.equal(runBlock(marker,{...report,secret_values_exposed:true},{EXPECTED:sha}).output,'');
+});
