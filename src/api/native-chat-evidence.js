@@ -112,6 +112,13 @@ export function codeReadEvidenceAnswer(rows = []) {
   for(const {row,evidence} of currentCodeObservations(rows).filter(({row})=>row.capability!=='code.integrity').slice(0,4).reverse()){
     const result=row.result||{};
     const ref=evidence.head?' · SHA '+evidence.head:'';
+    if(evidence.kind==='FAILED' && /^CODE_[A-Z0-9_]{1,75}$/.test(row.error||'')) {
+      notices.push('Lecture impossible ('+row.error+').');
+    }
+    for(const failed of (Array.isArray(result.failed_paths)?result.failed_paths:[]).slice(0,5)){
+      if(row.status==='SUCCEEDED' && row.capability==='code.search' && /^CODE_[A-Z0-9_]{1,75}$/.test(failed?.code))
+        notices.push('Fichier non lu : '+failed.path+' ('+failed.code+').');
+    }
     if(evidence.kind==='READ'){
       const range=Number.isInteger(result.start_line)&&!result.content_truncated?' · lignes '+result.start_line+'–'+(result.end_line||result.start_line):'';
       lines.push('Lecture : '+evidence.path+range+ref+(evidence.partial?' · lecture partielle':'')+(result.content_truncated?' (extrait abrégé pour le chat)':''));
@@ -121,6 +128,8 @@ export function codeReadEvidenceAnswer(rows = []) {
       notices.push('Aucune lecture de fichier confirmée. '+result.matches.length+' extrait(s) signalé(s).');
     } else if(evidence.kind==='SEARCH'){
       if(evidence.partial)lines.push('Recherche partielle. Des fichiers restent à vérifier.');
+      if(result.tree_complete===false)lines.push('Arbre incomplet.');
+      if(result.skipped_large_files>0)lines.push('Fichiers trop volumineux ignorés : '+result.skipped_large_files+'.');
       lines.push('Recherche effectuée'+ref+' : '+result.matches.length+' extrait(s) retourné(s), dans une recherche bornée.');
       for(const match of result.matches.slice(0,5))if(typeof match?.path==='string')lines.push('Source : '+match.path+(Number.isInteger(match.line)?' · ligne '+match.line:''));
     }

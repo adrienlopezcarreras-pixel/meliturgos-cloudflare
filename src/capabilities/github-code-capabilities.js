@@ -103,19 +103,19 @@ export function looksLikeSymbol(query) {
 }
 function sourceRelevance(path, needle, words, { symbolQuery = false } = {}) {
   const lower = path.toLowerCase();
+  // Documentation never outranks source for a symbol query: a prose mention
+  // is not a definition, and it must not consume the read bound.
+  if (symbolQuery && (DOC_PATH.test(path) || DOC_EXT.test(path))) return lower.includes(needle) ? -999 : -1000;
   if (lower === needle) return 20000;
   if (lower.includes(needle)) return 10000;
   const parts = symbolWords(path), basename = symbolWords(path.split('/').at(-1));
-  const documentation = DOC_PATH.test(path) || DOC_EXT.test(path);
+
   let score = path.startsWith('src/') ? 1 : 0;
   for (const word of words) {
     if (basename.includes(word)) score += 6;
     else if (parts.includes(word)) score += 2;
     else if (lower.includes(word)) score += 1;
   }
-  // Documentation never outranks source for a symbol query: a prose mention
-  // is not a definition, and it must not consume the read bound.
-  if (symbolQuery && documentation) score -= 1000;
   return score;
 }
 

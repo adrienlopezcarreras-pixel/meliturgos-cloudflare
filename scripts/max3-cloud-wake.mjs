@@ -33,3 +33,27 @@ export async function wakeMax3(env, read, dispatch, now = Date.now()) {
   await dispatch({ workflow, ref, inputs: {} });
   return ref === 'main' ? 'requested' : 'requested-release';
 }
+
+// Recheck during long relay watches. A lost dispatch response must never
+// cause a second attempt by this watcher, even if GitHub lists no run yet.
+export function createWakePoll(env, read, dispatch, clock = Date.now) {
+  let due = 0;
+  return async function poll() {
+    const now = clock();
+    if (now < due) return;
+    due = Infinity;
+    let sent = false;
+    try {
+      const status = await wakeMax3(env, read, async job => {
+        sent = true;
+        await dispatch(job);
+        due = clock() + 30 * 60_000;
+      }, now);
+      if (!sent && status !== 'excluded') due = clock() + 5 * 60_000;
+      return status;
+    } catch {
+      if (!sent) due = clock() + 5 * 60_000;
+      return sent ? 'dispatch-unconfirmed' : 'read-unavailable';
+    }
+  };
+}

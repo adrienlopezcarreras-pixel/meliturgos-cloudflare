@@ -79,6 +79,19 @@ export function inventoryControls(html) {
       if (form && (at = script.search(reference(form))) >= 0) via = 'form';
     }
     const handler = at >= 0 ? script.slice(at, at + 700) : '';
+    // These shared POST helpers are far from the selector declarations.
+    // Never infer a read from a nearby, unrelated script fragment.
+    if (id === 'melFullNextMission' || id === 'melFullDeleteMission') {
+      const next = id === 'melFullNextMission';
+      const alias = next ? 'nextMission' : 'deleteMission';
+      const path = '/api/gen2/autonomy/' + (next ? 'next-mission' : 'delete-mission');
+      const bound = script.includes(alias + "=qs('#" + id + "')") &&
+        script.split('\n').some(line => line.includes(alias + '.onclick=') &&
+          line.includes("autonomyAction(" + alias + ",'" + path + "'"));
+      controls.push({ id, duplicate_id, handled: bound, via: bound ? 'script' : null,
+        api: bound ? [path] : [], mutating: true });
+      continue;
+    }
     // MAX controls call a shared guarded POST helper. A lookup or a label
     // update is not a handler, and this action is never safe to click in audit.
     if(id==='melFullMax'||id==='mobileMax'){
@@ -219,6 +232,50 @@ async function activityDom(panel) {
   });
 }
 
+// The Cloud panel deliberately has no historical disclosures. Check its
+// actual rows against two independent reads, without exporting their text.
+export function cloudViewReceipt(api, view) {
+  const cloud = api?.max3_cloud;
+  if (api?.ok !== true || cloud?.enabled !== true || cloud.available !== true) return 'BLOCKED';
+  if (!view?.isolated || !/^[a-f0-9]{40}$/.test(cloud.sha) ||
+      !view.summary?.startsWith('Version ' + cloud.sha.slice(0,12)) ||
+      !Array.isArray(cloud.receipts) || !Array.isArray(view.rows) ||
+      view.rows.length !== cloud.receipts.length || !Number.isSafeInteger(cloud.counts?.running) ||
+      cloud.counts.running < 0 || cloud.counts.running > 1) return 'FAIL';
+  const labels = new Map([['TESTED','tests réussis'],['PROPOSAL_TESTED','proposition testée'],
+    ['RUNNING','prise en charge récente'],['FAILED','échec'],['CLAIM_STALE','prise en charge non active']]);
+  const seen = new Set();
+  for (const [i,r] of cloud.receipts.entries()) {
+    const row = view.rows[i];
+    if (!r?.id || seen.has(r.id) || !labels.has(r.status) || !Number.isSafeInteger(r.run_id) || r.run_id <= 0 ||
+        row?.id !== r.id || row.label !== labels.get(r.status) ||
+        row.href !== 'https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/' + r.run_id)
+      return 'FAIL';
+    seen.add(r.id);
+  }
+  if (cloud.receipts.some(r => ['TESTED','PROPOSAL_TESTED'].includes(r.status)) && !view.disclaimer)
+    return 'FAIL';
+  if (api.control?.reason === 'OWNER_STOP' && !view.title?.includes('En pause à ta demande')) return 'FAIL';
+  return seen.size ? 'PASS' : 'BLOCKED';
+}
+
+async function cloudDom(panel) {
+  return panel.evaluate(root => ({
+    isolated: root.querySelectorAll('.act-sec').length === 1 &&
+      !root.querySelector('.act-stale,.act-job,.act-waiting-passive,.act-queue-columns') &&
+      ![...document.querySelectorAll('#melFullNextMission,#melFullDeleteMission,#melClearActivity,#mobileClearActivity')]
+        .some(el => el.getClientRects().length),
+    title:root.querySelector('.act-title')?.textContent,
+    summary:root.querySelector('.act-kv')?.textContent,
+    disclaimer:root.textContent.includes('Livraison de code non vérifiée.'),
+    rows:[...root.querySelectorAll('.act-ev')].map(row => ({
+      id:row.querySelector('b')?.textContent,
+      label:row.querySelector('b')?.nextSibling?.textContent?.split('·')[1]?.trim(),
+      href:row.querySelector('a')?.getAttribute('href'),
+    })),
+  }));
+}
+
 // Only navigation and disclosure controls. readOnlyRoute remains installed
 // for the entire journey. A refused read never counts as a successful test.
 export async function observeActivityJourney(page) {
@@ -246,11 +303,26 @@ export async function observeActivityJourney(page) {
       if (response.status() !== 200) throw Error('UI_ACTIVITY_RESPONSE');
       const api = await response.json();
       if (api?.ok !== true) throw Error('UI_ACTIVITY_UNAVAILABLE');
-      await panel.locator('.act-foot').waitFor({state:'visible',timeout});
+      const ready = api.max3_cloud?.enabled ? '.act-title' : '.act-foot';
+      await panel.locator(ready).first().waitFor({state:'visible',timeout});
       return api;
     };
     const api = await read();
     if (!api) return unavailable();
+    if (api.max3_cloud?.enabled) {
+      const firstStatus = cloudViewReceipt(api, await cloudDom(panel));
+      if (firstStatus !== 'PASS') return {status:firstStatus,events_checked:0};
+      const prior = await panel.locator('.act-title').first().elementHandle({timeout});
+      await press(mobile ? button : page.locator('#desktopActivityClose'));
+      if (await panel.isVisible()) return failed();
+      const next = await read();
+      if (!next) return unavailable();
+      await prior.waitForElementState('hidden', {timeout});
+      if (await prior.evaluate(el => el.isConnected) || next.max3_cloud?.sha !== api.max3_cloud.sha) return failed();
+      const status = cloudViewReceipt(next, await cloudDom(panel));
+      return {status,cloud_sha:api.max3_cloud.sha,events_checked:status === 'PASS'
+        ? api.max3_cloud.receipts.length + next.max3_cloud.receipts.length : 0};
+    }
     const first = {api,dom:await activityDom(panel)};
     if (!first.dom || !Array.isArray(api.jobs)) return failed();
     if (!api.jobs.length) return unavailable();
@@ -309,7 +381,8 @@ export function releaseAuditReport(observations = [], { sha = '', baseUrl = '' }
   const complete = pairedObservations(rows, AUDIT_VIEWPORTS);
   const activityComplete = AUDIT_VIEWPORTS.every(v => {
     const overview = rows.find(r => r.viewport === v.name && r.path === '/professor' && r.panel === 'overview');
-    return overview?.activity?.status === 'PASS' && Number.isSafeInteger(overview.activity.events_checked)
+    return overview?.activity?.status === 'PASS' &&
+      (!overview.activity.cloud_sha || overview.activity.cloud_sha === sha) && Number.isSafeInteger(overview.activity.events_checked)
       && overview.activity.events_checked >= 2;
   }) && activity.length === AUDIT_VIEWPORTS.length;
   const pinned = /^[a-f0-9]{40}$/i.test(String(sha || ''))

@@ -560,6 +560,9 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         || typeof row.id !== 'string' || !row.id.trim())) {
       throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
     }
+    if (new Set(bounded.map(row => row.id)).size !== bounded.length) {
+      throw error('GMAIL_SEARCH_FAILED_INVALID_RESPONSE');
+    }
     const ids = bounded.map(row => ({
       id: row.id,
       thread_id: String(row.threadId || ''),
@@ -578,6 +581,11 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
         });
         const meta = metaResult.body;
         const headers = meta?.payload?.headers;
+        if ((meta?.id !== undefined && meta.id !== row.id) ||
+            !Array.isArray(headers) || !headers.some(h =>
+              /^(subject|from|date)$/i.test(h?.name) && typeof h.value === 'string' && h.value.trim())) {
+          throw error('GMAIL_METADATA_FAILED_INVALID_RESPONSE');
+        }
         return {
           ...row,
           subject: headerFor(headers, 'subject'),
@@ -589,7 +597,7 @@ export function registerGoogleWorkspaceCapabilities(bus, { env = {}, fetchImpl =
       } catch (cause) {
         // MEL-MANIFEST-08: a message whose headers could not be read is not a
         // rendered message; keep its exact error code instead of a bare id.
-        return { ...row, metadata_error: String(cause?.code || cause?.message || 'GMAIL_METADATA_FAILED').slice(0, 160) };
+        return { ...row, metadata_error: /^[A-Z][A-Z0-9_]{0,159}$/.test(cause?.code || '') ? cause.code : 'GMAIL_METADATA_FAILED' };
       }
     }));
     const rendered = messages.filter(row => !row.metadata_error && row.subject !== undefined).length;

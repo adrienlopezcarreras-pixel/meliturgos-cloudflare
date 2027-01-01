@@ -147,7 +147,7 @@ export async function measureControls(page, inventory) {
   // never user content, field values, or text labels in the report.
   const handles = await page.locator(interactive).elementHandles();
   const visible = [];
-  for (const handle of handles) {
+  for (const [index, handle] of handles.entries()) {
     if (!await handle.isVisible()) continue;
     const row = await handle.evaluate(el => {
       const box = el.getBoundingClientRect();
@@ -162,10 +162,19 @@ export async function measureControls(page, inventory) {
       };
     });
     if (!row) continue;
-    const node = await page.accessibility.snapshot({ root: handle, interestingOnly: false });
-    row.accessible_name = Boolean(node?.name?.trim());
-    if (!row.id) row.id = row.tag + '-' + visible.length;
-    visible.push({ handle, row });
+    if (page.accessibility?.snapshot) {
+      const node = await page.accessibility.snapshot({ root: handle, interestingOnly: false });
+      row.accessible_name = Boolean(node?.name?.trim());
+    } else {
+      // Recent Playwright exposes the accessibility tree on locators.
+      const locator = page.locator(interactive).nth(index);
+      const snapshot = await locator.ariaSnapshot();
+      row.accessible_name = /^- [\w-]+ "[^"\n]+"/.test(snapshot) &&
+        await locator.evaluate((node, original) => node === original, handle);
+    }
+    const sourceId = row.id;
+    if (!sourceId) row.id = row.tag + '-' + visible.length;
+    visible.push({ handle, row, sourceId });
   }
   // Exercise actual Tab navigation. A positive tabindex by itself would miss
   // hidden, inert and trapped controls. Do not send Enter on arbitrary inputs.
@@ -201,10 +210,15 @@ export async function measureControls(page, inventory) {
     }
   }
   await nodes.dispose();
-  const controls = visible.map(({ row }) => {
-    const match = inventory.find(item => item.id === row.id);
+  // A generated receipt label is never a DOM binding. Count visible
+  // occurrences independently of HTML order and hidden templates.
+  const seen = new Set();
+  const controls = visible.map(({ row, sourceId }) => {
+    const match = sourceId && inventory.find(item => item.id === sourceId);
+    const duplicate_id = Boolean(sourceId && seen.has(sourceId));
+    if (sourceId) seen.add(sourceId);
     return { ...row, via: match?.via || (row.handler ? 'onclick' : null), api: match?.api || [],
-      duplicate_id: Boolean(match?.duplicate_id), mutating: Boolean(match?.mutating) };
+      duplicate_id, mutating: Boolean(match?.mutating) };
   });
   return { controls, focus_restored: restored, keyboard_complete: complete,
     horizontal_scroll: await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1) };

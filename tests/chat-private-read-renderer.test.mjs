@@ -39,16 +39,20 @@ test('private results are revealed only on demand and removed again on close',as
     assert.equal(groups.length,6);
     assert.doesNotMatch(host.innerHTML,/Réunion|Rapport|Classeur|Bilan|Personne|Planning/);
     assert.match(groups[1].textContent,/partiel/);
-    for(const d of groups)d.open=true;
-    await new Promise(resolve=>w.setTimeout(resolve,5));
+    await Promise.all(groups.map(d=>new Promise(resolve=>{
+      d.addEventListener('toggle',resolve,{once:true});
+      d.open=true;
+    })));
     assert.match(host.textContent,/12:30/);
     assert.match(host.textContent,/Réunion <img/);
     for(const label of ['Journée étude','Rapport','Classeur de test','Bilan','Personne démo','Planning','indisponible'])assert.ok(host.textContent.includes(label),label);
     assert.equal(host.querySelectorAll('li').length,8);
     assert.equal(host.querySelectorAll('a,img,video,iframe').length,0);
     assert.doesNotMatch(host.innerHTML,/PRIVATE_/);
-    for(const d of groups)d.open=false;
-    await new Promise(resolve=>w.setTimeout(resolve,5));
+    await Promise.all(groups.map(d=>new Promise(resolve=>{
+      d.addEventListener('toggle',resolve,{once:true});
+      d.open=false;
+    })));
     assert.doesNotMatch(host.innerHTML,/Réunion|Rapport|Classeur|Bilan|Personne|Planning/);
   });
 });
@@ -66,4 +70,18 @@ test('reject unverified, status only, unknown, failed, malformed, archived and w
     assert.equal(host.querySelector('details'),null);
     assert.doesNotMatch(host.innerHTML,/PRIVATE/);
   });
+});
+
+test('five Gmail titles render on demand and a partial row retains its safe diagnostic',async()=>{
+  const messages=Array.from({length:5},(_,i)=>({subject:'Objet '+i}));
+  for(const partial of [false,true]){
+    if(partial)messages[4]={metadata_error:'GMAIL_METADATA_FAILED_INVALID_RESPONSE'};
+    await withRead({tool_results:[page('gmail.messages.search','messages',messages,{incomplete_search:partial})]},async host=>{
+      const group=host.querySelector('details');
+      await new Promise(resolve=>{group.addEventListener('toggle',resolve,{once:true});group.open=true;});
+      const titles=[...group.querySelectorAll('li')].map(li=>li.textContent);
+      assert.equal(titles.length,5);
+      assert.equal(titles[4],partial?'Objet indisponible · GMAIL_METADATA_FAILED_INVALID_RESPONSE':'Objet 4');
+    });
+  }
 });

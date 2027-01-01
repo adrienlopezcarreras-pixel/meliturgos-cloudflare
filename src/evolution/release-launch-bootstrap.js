@@ -388,6 +388,13 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
           return Response.json({ok:false,status:'OWNER_START_REPAIR_HOLD_UNRESOLVED',resumed:false},{status:409});
         if (nativeOwnerStart && (requiresMax2ReleaseReauthorization(control) || control.max2_cutover))
           return Response.json({ok:false,status:'OWNER_START_MAX2_REAUTH_REQUIRED',resumed:false},{status:409});
+        if (nativeOwnerStart && !(
+          isReleaseAutonomyPause(control) ||
+          (control.paused === true && control.source === 'owner-ui' &&
+            ['owner-stop', 'owner-pause', 'owner-emergency-stop'].includes(control.reason)) ||
+          (control.paused === false && control.max_autonomy === true && control.launch_approved_sha === sha)
+        ))
+          return Response.json({ok:false,status:'OWNER_START_SAFETY_PAUSE_UNRESOLVED',resumed:false},{status:409});
         if (control.paused!==true && control.max_autonomy===true && control.launch_approved_sha===sha &&
             (!nativeOwnerStart || /^[a-f0-9]{64}$/.test(control.launch_gate_digest || '')))
           return Response.json({ok:true,status:'OWNER_MAX_ALREADY_ACTIVE',owner_command:'ALREADY_ACTIVE',

@@ -24,14 +24,15 @@ export function inferChatMediaCapability(text) {
     // Greetings and polite openers keep the request: “Bonjour, montre-moi…”,
     // “merci de me montrer…” (MEL-CHAT-01, measured null on 31/10).
     .replace(/^(?:bonjour|bonsoir|salut|coucou|hello|hey)\b[\s,!.]*/i,'')
-    .replace(/^(?:s['’]il te pla[iî]t|stp|svp)[,\s]+/i,'')
+    .replace(/^(?:s['’]il (?:te|vous) pla[iî]t|stp|svp)[,\s]+/i,'')
+    .replace(/^(?:pouvez|pourriez)[- ]vous\s+(?:me\s+)?/i,'peux-tu me ')
     .replace(/^merci\s+de\s+(?:bien\s+vouloir\s+)?(?:me\s+)?/i,'peux-tu me ')
     .replace(/^(?:est-ce que\s+)?tu\s+(peux|pourrais)\s+(?:me\s+)?/i,(_,verb)=>verb+'-tu me ')
     .replace(/^(?:je\s+(?:veux|voudrais|souhaite)|j['’]aimerais)\s+(?:(?:voir|regarder|[eé]couter|entendre)\s+)?/i,'montre ');
   const normalized=request.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   // Speech quotes are literal content, not a request to fetch a referenced URL
   // or open a named file. A colon keeps an absent attachment from being guessed.
-  const speak=value.match(/^(?:(?:peux|pourrais)[- ]tu\s+(?:me\s+)?)?(?:lis|prononce|dis|lire|prononcer|dire)\s+(?:ceci\s+)?(?:[àa]\s+voix\s+haute|oralement)\s*[:：]\s*([\s\S]+)$/i);
+  const speak=request.match(/^(?:(?:peux|pourrais)[- ]tu\s+(?:me\s+)?)?(?:lis|prononce|dis|lire|prononcer|dire)\s+(?:ceci\s+)?(?:[àa]\s+voix\s+haute|oralement)\s*[:：]\s*([\s\S]+)$/i);
   if(speak)return {id:'media.audio.synthesize',input:{text:speak[1].slice(0,4000)}};
   if(/^(?:pourquoi|comment)\b|\bne\s+(?:me\s+)?(?:montre|cherche|recherche|affiche)\b|\b(?:exemple|syntaxe|bug|ci[- ]jointe?s?|jointe?s?|envoyee?s?|televersee?s?|uploadee?s?|mon fichier|ma video|mon audio|ma photo|mon image|mes fichiers|mes videos|mes audios|mes photos|mes images|capture d['’]ecran|(?:cette|ces)\s+(?:videos?|images?|photos?)|(?:cet|ces)\s+audios?)\b/.test(normalized))return null;
   if(/https?:\/\//i.test(value))return null;
@@ -46,7 +47,7 @@ export function inferChatMediaCapability(text) {
   // Strip only grammatical boundaries; never delete words inside a title.
   const subject=request.slice(find[0].length).trim()
     .replace(/^(?:du\s+|des\s+|de\s+|d['’])/i,'')
-    .replace(/[,\s]+(?:s['’]il te pla[iî]t|stp|svp)[.!?]*$/i,'').replace(/[.!?,;:]+$/,'').trim();
+    .replace(/[,\s]+(?:s['’]il (?:te|vous) pla[iî]t|stp|svp)\s*[.!?]*$/i,'').replace(/[.!?,;:]+$/,'').trim();
   const query=(subject||value).slice(0,240);
   if(kind==='image')return {id:'web.images.search',input:{query,max_images:count}};
   return {id:'web.media.search',input:{query,type:kind==='video'?'video':'audio',max_results:count}};

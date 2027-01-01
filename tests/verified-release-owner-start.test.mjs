@@ -119,6 +119,34 @@ test('native owner start cannot clear a repair hold or an inherited MAX2 reautho
  }
 });
 
+test('native owner start does not override a safety pause with unchanged owner version',async t=>{
+ const f=await fixture(t),version=f.control.owner_control_version;
+ const options={body:{phase:'verified-owner-release-start'},jobs:nativeJobs(version)};
+ for(const [source,reason] of [['watchdog','incident'],['release-rollback-restore','restore-predeploy-autonomy-state'],['unknown','unexpected']]){
+  await f.DB.prepare(`UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.source',?,'$.reason',?) WHERE bridge_id='mel-autonomy-control'`)
+   .bind(source,reason).run();
+  const before=await getAutonomyControl(f.DB),result=await invoke(f,options);
+  assert.equal(result.body.status,'OWNER_START_SAFETY_PAUSE_UNRESOLVED',source);
+  assert.equal(result.prepared,0);
+  assert.deepEqual(await getAutonomyControl(f.DB),before);
+ }
+});
+
+test('a concurrent safety pause wins over native owner start',async t=>{
+ const f=await fixture(t);
+ f.control=await setAutonomyControl(f.DB,{paused:false,max_autonomy:true,source:'owner-ui-launch-gate',launch_approved_sha:SHA});
+ const version=f.control.owner_control_version;
+ await setAutonomyControl(f.DB,{paused:true,max_autonomy:false,source:'release-predeploy-binder',reason:'predeploy-release-safety'});
+ let stopped;
+ const result=await invoke(f,{body:{phase:'verified-owner-release-start'},jobs:nativeJobs(version),prepare:async()=>{
+  stopped=await setAutonomyControl(f.DB,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'});
+  return {ok:true,readiness:{launch_ready:true,candidate_sha:SHA,gate_digest:'c'.repeat(64)}};
+ }});
+ assert.equal(stopped.owner_control_version,version);
+ assert.equal(result.body.status,'OWNER_START_CONTROL_CHANGED');
+ assert.deepEqual(await getAutonomyControl(f.DB),stopped);
+});
+
 test('native start does not report an active control as ready without a launch digest',async t=>{
  const f=await fixture(t);
  f.control=await setAutonomyControl(f.DB,{paused:false,max_autonomy:true,source:'owner-ui-launch-gate',launch_approved_sha:SHA});

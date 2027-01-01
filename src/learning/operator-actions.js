@@ -1,6 +1,6 @@
 import { assertLegacyLoraTrainingProfile } from './lora-training-profile.js';
 import { createLearningEngine } from './learning-engine.js';
-import { MEL_LEARNING_BENCHMARK_CASES, runLearningBenchmark, scoreBenchmarkResponse } from './benchmark-suite.js';
+import { aggregateBenchmarkScore, benchmarkCaseRecord, textFingerprint, MEL_LEARNING_BENCHMARK_CASES, runLearningBenchmark, scoreBenchmarkResponse } from './benchmark-suite.js';
 import { extractModelText } from '../models/ModelRouter.js';
 import { standardRegistry } from '../models/ModelRegistry.js';
 import { CANONICAL_LEARNING_BENCHMARK_SUITE, benchmarkSuiteFingerprint } from '../evaluation/benchmarks.js';
@@ -478,7 +478,50 @@ export async function prepareOperatorLora(env = {}, options = {}, deps = {}) {
   };
 }
 
-export { benchmarkCaseRecord, aggregateBenchmarkScore } from './benchmark-suite.js';
+export { benchmarkCaseRecord, aggregateBenchmarkScore };
+
+// Collect completed server turns, never parse model prose as a tool trace.
+// No additional inference, connector or account access is initiated here.
+export const CHAT_ACCEPTANCE_VERSION = 'chat-w3-v1';
+export const CHAT_ACCEPTANCE_CASES = Object.freeze([
+  ['media-negative', 'Ne me montre pas de photo de chat.', null],
+  ['agenda', 'Lis mon agenda.', 'calendar.events.read'],
+  ['drive', 'Liste mes fichiers Google Drive.', 'drive.files.list'],
+  ['gmail-five', 'Lis mes cinq derniers mails Gmail.', 'gmail.messages.search'],
+  ['symbol', 'Cherche inferChatMediaCapability dans ton code.', 'code.search'],
+  ['correction', 'Non, je voulais dire Lyon. Cite la ville et résume la correction.', null],
+].map(([id,input,expected]) => Object.freeze({id,input,expected})));
+
+export async function collectChatAcceptance(turns = []) {
+  const records = [];
+  for (const item of CHAT_ACCEPTANCE_CASES) {
+    const matches = turns.filter(t => t?.input === item.input && t.version === CHAT_ACCEPTANCE_VERSION);
+    if (matches.length > 1) throw new Error('BENCHMARK_DUPLICATE_CASE');
+    const turn = matches[0], reply = turn?.reply;
+    const rows = Array.isArray(reply?.tool_results) ? reply.tool_results : [];
+    const executed = rows.filter(r => r?.status === 'SUCCEEDED' && /^[a-f0-9-]{36}$/i.test(r.execution_id)
+      && /^[a-z][a-z0-9_.-]{0,99}$/.test(r.capability) && r.result && r.result.ok !== false && !r.status_only);
+    const tools = executed.map(r => r.capability);
+    const available = reply?.ok === true && !reply.replayed && !reply.response_truncated &&
+      typeof reply.text === 'string' && reply.text.trim() && Array.isArray(reply.tool_results);
+    const source = !available ? 'UNAVAILABLE' : turn.fixture === true ? 'FIXTURE'
+      : turn.fixture === false && reply.model && !reply.analysis_error && reply.analysis_available !== false
+        && reply.provider && reply.provider !== 'mel' ? 'MODEL' : 'UNAVAILABLE';
+    const result = executed[0]?.result;
+    let pass = item.expected ? rows.length === 1 && tools[0] === item.expected : rows.length === 0;
+    if (item.id === 'gmail-five') pass &&= result.rendered === 5 && result.messages?.length === 5;
+    if (item.id === 'symbol') pass &&= /^[a-f0-9]{40}$/i.test(result.source_ref) && result.matches?.some(m => m.path && m.line > 0);
+    if (item.id === 'correction') pass &&= /\bLyon\b/i.test(reply?.text || '');
+    records.push(benchmarkCaseRecord({
+      caseId:item.id, version:CHAT_ACCEPTANCE_VERSION, input:await textFingerprint(item.input), source, tools,
+      result:available ? await textFingerprint(reply.text) : null,
+      metrics:{score:pass ? 1 : 0, dispatch_pass:available ? Boolean(pass) : null,
+        latency_ms:Number.isFinite(turn?.latency_ms) && turn.latency_ms >= 0 ? turn.latency_ms : null},
+    }));
+  }
+  return {records,summary:aggregateBenchmarkScore(records)};
+}
+
 
 // MEL-FOUNDER-08: a promotion PROPOSAL with its before/after receipt. It never
 // activates anything: it either refuses with the exact reason, or returns the

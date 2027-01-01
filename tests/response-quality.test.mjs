@@ -283,3 +283,11 @@ test('delivered MEL-CHAT-07 package cannot replay retired approval guidance', as
   assert.doesNotMatch(source, /CI, Council/);
   assert.match(source, /autorisation du propriétaire/);
 });
+
+test('a rectification replaces older instructions and preserves each requested step',()=>{
+  const prompt=buildResponseQualityInstruction('Lis le rapport et résume les conclusions et cite tes sources',{
+    history:[{role:'user',content:'Non, Paris'},{role:'user',content:'Rectification, Lyon'}]});
+  assert.match(prompt,/Rectification, Lyon/);
+  assert.doesNotMatch(prompt,/Non, Paris/);
+  assert.match(prompt,/3\) cite tes sources/);
+});

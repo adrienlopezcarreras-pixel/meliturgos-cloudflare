@@ -1,6 +1,7 @@
 // Identify connected reads and describe receipts without copying private data.
-import { privateConnectedDataRequest } from './connected-data-intent.js';
+import { connectedDiscussionOnly, privateConnectedDataRequest } from './connected-data-intent.js';
 import { calendarReadRequested, parisTimeWindow } from './assistant-time.js';
+import { mediaAnalysisReceipt } from './chat-media.js';
 import { describeReadPage } from '../chat/connected-read-summary.js';
 import { connectorHealthCode } from './tool-failure-details.js';
 
@@ -21,6 +22,9 @@ function connectedSearchQuery(value, providerPattern) {
   const raw = String(value || '').trim();
   const stripped = raw
     .replace(MAIL_QUANTITY, ' ')
+    .replace(/^(?:bonjour|bonsoir|salut)\b[,! ]*/i, '')
+    .replace(/^(?:peux|pourrais)[- ]tu (?:me )?|^merci de (?:me )?/i, '')
+    .replace(/^(?:lire|montrer|afficher|lister|consulter)\b/i, '')
     .replace(/\b(cherche|recherche|trouve|montre|liste|lis|regarde|affiche)[- ]moi\b/gi, ' ')
     .replace(providerPattern, ' ')
     .replace(/\b(?:cherche|recherche|trouve|montre|liste|lis|regarde|affiche|donne[- ]moi|dans|sur|de|des|du|la|le|les|un|une|mes|mon|ma|contacts?|google|mails?|e-?mails?|courriels?|messages?|fichiers?|documents?|sites?|bo[iî]te|r[ée]ception|stp|s['’]il\s+te\s+pla[iî]t)\b/gi, ' ')
@@ -46,7 +50,7 @@ function gmailConnectedQuery(query, unread, defaultQuery) {
 
 export function inferConnectedDataCapability(value) {
   const raw = String(value || '').trim();
-  if (!raw || !privateConnectedDataRequest(raw)) return null;
+  if (!raw || connectedDiscussionOnly(raw) || !privateConnectedDataRequest(raw)) return null;
 
   const emailSend = /\b(?:envoie|envoyer|send)\b[\s\S]*\b(?:mail|email|message)\b/i.test(raw);
   if (!emailSend && mailSendRequested(raw)) return null;
@@ -115,7 +119,7 @@ export function inferConnectedDataCapability(value) {
 
 export function inferConnectedReadPlan(value) {
   const raw = String(value || '').trim();
-  if (!privateConnectedDataRequest(raw) || mailSendRequested(raw)) return [];
+  if (connectedDiscussionOnly(raw) || !privateConnectedDataRequest(raw) || mailSendRequested(raw)) return [];
   const single = inferConnectedDataCapability(raw);
   if (single?.execution_intent === 'CONNECTED_DATA_MUTATION') return [];
   const plan = [];
@@ -222,11 +226,13 @@ export function deterministicToolReceipts(toolResults = []) {
     const id = String(row.capability);
     if (row.status === 'QUEUED') return 'Compétence ' + id + ' mise en attente : exécution non confirmée.';
     if (row.status === 'SUCCEEDED') {
+      const analysis = mediaAnalysisReceipt(row);
+      if (analysis && rows.length === 1 && !row.status_only) return analysis;
       // Multi-connector receipts preserve status without copying private records into the transcript.
       if (rows.length > 1 || row.status_only || mediaReceipt(row)
         || /^(?:gmail|calendar|contacts|drive|outlook|onedrive|mail|files|tasks|computer|memory|secrets)\./i.test(id)) {
         const partial = row.result?.has_more === true || row.result?.incomplete_search === true || row.result?.content_truncated === true;
-        const message = (rows.length === 1 && describeReadPage(row)) || 'Compétence ' + id + ' exécutée et vérifiée par le bus.';
+        const message = describeReadPage(row) || 'Compétence ' + id + ' exécutée et vérifiée par le bus.';
         return message + (partial ? ' Résultats partiels.' : '');
       }
       const data = JSON.stringify(row.result ?? null);

@@ -133,3 +133,68 @@ test('a missing Gmail account and a network error are never a successful read an
   assert.equal(output.rendered, 0, 'a message without readable headers is not rendered');
   assert.equal(output.messages[0].metadata_error, 'GMAIL_METADATA_FAILED');
 });
+
+test('Google discussion and negation do not dispatch, polite mail reads keep their limit', async () => {
+  const {inferConnectedDataCapability: one, inferConnectedReadPlan: many} = await import('../src/api/native-chat-connectors.js');
+  for (const text of ['Ne lis pas mes mails Gmail', 'Comment consulter mon agenda ?', 'Explique Google Drive et Gmail']) {
+    assert.equal(one(text), null);
+    assert.deepEqual(many(text), []);
+  }
+  assert.deepEqual(one('Bonjour, peux-tu me lire mes cinq derniers mails Gmail ?'),
+    {id:'gmail.messages.search', input:{query:'newer_than:30d', limit:5}});
+  assert.deepEqual(many('Lis Gmail, Google Agenda et Google Drive').map(x=>x.id),
+    ['gmail.messages.search','calendar.events.read','drive.files.list']);
+});
+
+test('missing or mismatched metadata is partial, duplicate identifiers are invalid', async () => {
+  const {connectorReadsFactualAnswer} = await import('../src/api/native-chat-connectors.js');
+  let duplicate = false;
+  const bus = await gmailBus({fetchImpl: async url => {
+    if (String(url).includes('/messages?')) return Response.json({messages:[{id:'one'},{id:duplicate?'one':'two'}]});
+    return Response.json(String(url).includes('/one?') ? {} :
+      {id:'other',payload:{headers:[{name:'Subject',value:'PRIVATE'}]}});
+  }});
+  const read = () => bus.execute('gmail.messages.search',{query:'in:inbox'},gmailContext);
+  const result = await read();
+  assert.equal(result.rendered,0);
+  assert.ok(result.messages.every(m=>m.metadata_error==='GMAIL_METADATA_FAILED_INVALID_RESPONSE'));
+  const answer = connectorReadsFactualAnswer([{capability:'gmail.messages.search',status:'SUCCEEDED',result}]);
+  assert.match(answer,/0\/2/);
+  assert.doesNotMatch(answer,/PRIVATE/);
+  duplicate = true;
+  await assert.rejects(read,/GMAIL_SEARCH_FAILED_INVALID_RESPONSE/);
+});
+
+test('three Google reads use GET, retain incomplete Drive and replay one atomic turn',async t=>{
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,init={})=>{
+    const path=new URL(url).pathname;
+    calls.push([path,init.method||'GET']);
+    if(path.endsWith('/messages'))return Response.json({messages:[{id:'m1'}]});
+    if(path.endsWith('/messages/m1'))return Response.json({id:'m1',payload:{headers:[{name:'Subject',value:'PRIVATE_MAIL'}]}});
+    if(path.endsWith('/events'))return Response.json({items:[{id:'e1',summary:'PRIVATE_EVENT'}]});
+    if(path.endsWith('/files'))return Response.json({files:[{id:'f1',name:'PRIVATE_FILE'}],incompleteSearch:true});
+    return Response.json({id:'primary'});
+  });
+  const env={DB,MEL_OWNER_PERSONAL_AGENT:'true',MELITURGOS_USER:'owner',
+    MEL_OAUTH_ENCRYPTION_KEY_ID:'fixture',MEL_OAUTH_ENCRYPTION_KEY_B64:Buffer.alloc(32,7).toString('base64')};
+  const {createD1OAuthVaults}=await import('../src/connectors/d1-oauth-vault.js');
+  const vault=createD1OAuthVaults(env);
+  for (const connector_id of ['gmail','google-calendar','google-drive']) {
+    await vault.putToken({owner:'owner',connector_id,token_set:{access_token:'fixture'}});
+  }
+  const send=async()=> (await handleNativeChat(request('Lis Gmail, Google Agenda et Google Drive','joint'),env,{authorized:true})).json();
+  const data=await send();
+  assert.equal(data.archive_saved,true);
+  assert.deepEqual(data.tool_results.map(r=>r.status),['SUCCEEDED','SUCCEEDED','SUCCEEDED'], JSON.stringify([calls,data.tool_results]));
+  assert.equal(new Set(data.tool_results.map(r=>r.execution_id)).size,3);
+  assert.match(data.text,/Gmail.*1 message[\s\S]*Agenda.*1 événement[\s\S]*Drive.*1 fichier.*partiels/);
+  assert.doesNotMatch(data.text,/PRIVATE/);
+  const count=calls.length;
+  assert.ok(count>=4 && calls.every(([,method])=>method==='GET'));
+  assert.equal((await send()).replayed,true);
+  assert.equal(calls.length,count);
+  assert.equal((await createConversationService({DB}).getMessages('joint')).length,2);
+});

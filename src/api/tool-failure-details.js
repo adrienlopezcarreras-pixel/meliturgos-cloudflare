@@ -5,6 +5,7 @@ export function connectorHealthCode(value) {
 
 export function toolFailureDetails(error) {
   const result = { error:String(error?.code || error?.message || 'CAPABILITY_FAILED').slice(0, 180) };
+  if (/^[0-9a-f-]{8,64}$/i.test(error?.execution_id || '')) result.execution_id = error.execution_id;
   const health = connectorHealthCode(error?.health_code || error?.reason);
   if (result.error === 'CAPABILITY_UNAVAILABLE' && health) result.health_code = health;
   for (const field of ['native_code', 'fallback_code']) {

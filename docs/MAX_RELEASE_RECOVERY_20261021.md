@@ -11,6 +11,8 @@ propriétaire autorise explicitement le SHA exact et la version de contrôle
 observée avant publication. Après les preuves natives obligatoires, un
 callback OIDC vérifie indépendamment le run et le succès de l'étape qui
 porte cette même version ; un STOP plus récent ou concurrent reste prioritaire.
+Une pause de sécurité, un rollback ou une pause de provenance inconnue
+empêche aussi la reprise ; une modification concurrente échoue en CAS.
 La readiness de lancement reste obligatoire. La reprise ne lance pas elle-même
 une mission : le relais Cloud existant doit la réveiller.
 

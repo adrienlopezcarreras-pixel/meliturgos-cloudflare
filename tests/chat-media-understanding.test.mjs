@@ -109,3 +109,10 @@ test('greetings and polite openers keep the media intent; negation, explanation 
     'donne un exemple JSON: {"type":"image"}', 'merci pour la photo'])
     assert.equal(inferChatMediaCapability(text), null, text);
 });
+
+test('formal requests and quoted speech retain their intent',()=>{
+  assert.deepEqual(inferChatMediaCapability('Bonjour, pourriez-vous me montrer trois photos de Lyon, s’il vous plaît ?'),
+    {id:'web.images.search',input:{query:'Lyon',max_images:3}});
+  assert.equal(inferChatMediaCapability('Bonjour, lis à voix haute : Salut').input.text,'Salut');
+  assert.equal(inferChatMediaCapability('Pourriez-vous expliquer la différence entre photo et vidéo ?'),null);
+});
