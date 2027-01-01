@@ -34,3 +34,13 @@ test('the production UI audit is read-only and never blocks the weekly report', 
   assert.match(workflow, /add-mask::\$MEL_PARALLEL_PROOF/);
   assert.match(workflow, /UI audit failed to run; report sent without ui/);
 });
+
+test('malformed UI findings cannot consume the report identity', async t => {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const report = { schema:'mel.architecture-audit/v1', ui:{ schema:'mel.ui-production-audit/v1', findings:[null] } };
+  const sha = 'd'.repeat(40);
+  await assert.rejects(storeArchitectureReport(db, report, { sha }), /CONTENT_INVALID/);
+  report.ui.findings = [];
+  assert.equal((await storeArchitectureReport(db, report, { sha })).status, 'ARCHITECTURE_REPORT_STORED');
+});

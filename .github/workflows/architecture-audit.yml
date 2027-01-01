@@ -78,5 +78,5 @@ jobs:
             --data-binary @architecture-report.json \
             https://meliturgos.adrien-lopezcarreras.workers.dev/api/internal/architecture-audit)
           cat response.json; echo
-          # Stored only when MEL confirms it, not on any 2xx.
-          [[ "$status" == 200 ]] && grep -q '"ARCHITECTURE_REPORT_STORED"' response.json
+          [[ "$status" == 200 ]]
+          node -e "const r=require('./response.json'); if(r.ok!==true || !['ARCHITECTURE_REPORT_STORED','ARCHITECTURE_REPORT_ALREADY_STORED'].includes(r.status)) process.exit(1); console.log(r.status)"
