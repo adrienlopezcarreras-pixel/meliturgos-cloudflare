@@ -441,3 +441,28 @@ test('CORE never combines waits from different jobs, statuses, conflicting evide
  assert.equal(cycle.incident.observations,3);
  assert.equal((await lookup()).count,1);
 });
+
+test('offline breakdown matches committed observations without counting a stale observer twice', async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { prepareIncidentWrite } = await import('../src/diagnostics/error-ledger.js');
+  const { inspectCopy } = await import('../scripts/audit-other-tool-failures.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-copy-'));
+  const file = join(dir, 'offline.sqlite');
+  const db = sqliteD1({ maintenanceFence:true });
+  t.after(async () => { db.close(); await rm(dir, { recursive:true, force:true }); });
+  const key = 'runtime-watchdog:core:minute';
+  const event = { code:'TOOL_OTHER_FAILED', count:1, detail:'fixture', at:T, key, previous:-1 };
+  const winner = await prepareIncidentWrite(db, event);
+  const stale = await prepareIncidentWrite(db, event);
+  await db.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT)').run();
+  await db.prepare("INSERT INTO audit_logs VALUES (1,'capability_bus',?)")
+    .bind(JSON.stringify({ capability:'unknown.fixture', status:'FAILED', error_code:'HTTP_429' })).run();
+  await db.batch([winner, db.prepare('INSERT INTO dev_bridge_state(bridge_id,last_seen,metadata_json) VALUES(?,?,?)')
+    .bind(key,T,JSON.stringify({ tools:{ cursor:1, observed:true, partial:false } }))]);
+  assert.equal((await stale.run()).meta.changes, 0);
+  await db.prepare('VACUUM INTO ?').bind(file).run();
+  assert.deepEqual(inspectCopy(file), { ledger:1, observed:1, delta:0, partial:false,
+    categories:{ QUOTA:1 }, event_identity_verified:false });
+});
