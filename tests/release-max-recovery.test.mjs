@@ -14,7 +14,9 @@ import { releaseOutcomeComment } from '../scripts/release-outcome-ledger.mjs';
 
 const SHA='a'.repeat(40), OLD='b'.repeat(40), TOKEN='c'.repeat(64);
 const env=(db,deployedSha=SHA)=>({DB:db,MEL_DEPLOYED_GIT_SHA:deployedSha,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN});
-const request=()=>new Request('https://mel.test/api/internal/release-launch-bootstrap?release_restore=true',{
+const request=versions=>new Request('https://mel.test/api/internal/release-launch-bootstrap?'+new URLSearchParams({
+ release_restore:'true',...versions
+}),{
  method:'POST',headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'gen2-42-owner-max'})
 });
 async function owner(db,max=true){return setAutonomyControl(db,{paused:false,max_autonomy:max,source:'owner-ui',reason:'owner-max-autonomy',launch_approved_sha:OLD});}
@@ -24,8 +26,12 @@ async function pause(db,afterDeploy=false){return setAutonomyControl(db,{paused:
  ...(afterDeploy?{launch_approved_sha:null,launch_gate_digest:null}:{}),
 });}
 const ready=sha=>({ok:true,readiness:{launch_ready:true,candidate_sha:sha,evaluated_at:new Date().toISOString()}});
-async function restore(db,{sha=SHA,deployedSha=SHA,prepare=async()=>ready(sha),tick=async()=>({ok:true,status:'ACTIVE'})}={}){
- return maybeHandleReleaseLaunchBootstrap(request(),env(db,deployedSha),{prepare,runAutonomyTick:tick});
+async function restore(db,{sha=SHA,deployedSha=SHA,prepare=async()=>ready(sha),tick=async()=>({ok:true,status:'ACTIVE'}),versions}={}){
+ if(versions===undefined){
+  const control=await getAutonomyControl(db);
+  versions={verified_control_version:String(control.updated_at),release_owner_control_version:String(control.owner_control_version)};
+ }
+ return maybeHandleReleaseLaunchBootstrap(request(versions),env(db,deployedSha),{prepare,runAutonomyTick:tick});
 }
 async function usingDb(fn){const db=sqliteD1();try{await fn(db);}finally{db.close();}}
 
@@ -116,7 +122,7 @@ test('successful release with MAX deliberately off does not remember an automati
  assert.match(workflow,/id: restore_max\s+if: success\(\) && env\.PREVIOUS_MAX_AUTONOMY == 'true' && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
 }));
 
-test('MAX3 continuity survives several successive verified releases and respects a later STOP',()=>usingDb(async db=>{
+test('mocked release bootstrap repeats across SHAs and respects a later STOP',()=>usingDb(async db=>{
  await owner(db);
  for (const sha of ['d'.repeat(40),'e'.repeat(40),'f'.repeat(40)]) {
    await pause(db);
@@ -175,6 +181,47 @@ test('stale SHA authorization or stale green readiness cannot restore MAX',()=>u
  let ticks=0;const r=await restore(db,{sha:OLD,tick:async()=>{ticks++;}});
  assert.equal(r.status,409);assert.equal(ticks,0);assert.equal((await getAutonomyControl(db)).launch_approved_sha,OLD);
 }));
+
+test('technical release pause cannot bypass missing or stale control versions',()=>usingDb(async db=>{
+ await owner(db);await pause(db,true);
+ const control=await getAutonomyControl(db);
+ const current={verified_control_version:String(control.updated_at),release_owner_control_version:String(control.owner_control_version)};
+ for(const versions of [
+  {},
+  {...current,verified_control_version:'1'},
+  {...current,release_owner_control_version:'1'},
+ ]){
+  let prepared=false;
+  const response=await restore(db,{versions,prepare:async()=>{prepared=true;return ready(SHA);}});
+  assert.equal((await response.json()).restore_skipped,true);
+  assert.equal(prepared,false);
+  assert.equal((await getAutonomyControl(db)).paused,true);
+ }
+}));
+
+test('owner STOP after the predeploy snapshot prevents restoration',()=>usingDb(async db=>{
+ await owner(db);
+ const predeploy=await getAutonomyControl(db);
+ await pause(db,true);
+ await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+ const current=await getAutonomyControl(db);
+ const response=await restore(db,{
+  versions:{verified_control_version:String(current.updated_at),release_owner_control_version:String(predeploy.owner_control_version)},
+  prepare:async()=>{throw Error('must not prepare after STOP');}
+ });
+ assert.equal((await response.json()).restore_skipped,true);
+ assert.equal((await getAutonomyControl(db)).max_autonomy,false);
+}));
+
+test('a technical pause carrying an owner STOP never begins readiness',async()=>{
+ const versions={verified_control_version:'200',release_owner_control_version:'100'};
+ const response=await maybeHandleReleaseLaunchBootstrap(request(versions),env({},SHA),{
+  readControl:async()=>({paused:true,max_autonomy:false,owner_stopped:true,updated_at:200,owner_control_version:100,
+   source:'release-launch-bootstrap',reason:'NEW_RELEASE_AWAITING_OWNER_LAUNCH'}),
+  prepare:async()=>{throw Error('must not prepare after STOP');}
+ });
+ assert.equal((await response.json()).restore_skipped,true);
+});
 
 test('active runtime lease stays owned and blocks overlap; recovery does not delete it',()=>usingDb(async db=>{
  await owner(db);await pause(db,true);
