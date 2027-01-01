@@ -25,17 +25,13 @@ function validateIds(ids, code) {
 function catalogCandidates(catalog, registered, requireZeroPrice) {
   const excluded = new Set(registered);
   const candidates = new Set();
-  if ((catalog?.success !== undefined && catalog.success !== true) || !Array.isArray(catalog?.result)) return [];
+  if (catalog?.success === false || !Array.isArray(catalog?.result)) return [];
   for (const row of catalog.result) {
     const name = row?.name;
     if (typeof name !== 'string' || !/^@cf\/[\w.-]+\/[\w.-]+$/.test(name) || isRetiredWorkersAIModel(name)) continue;
     const props = row.properties === undefined ? [] : row.properties;
     if (!Array.isArray(props) || props.some(p => typeof p?.property_id !== 'string' || /deprecat|removed|retired/i.test(p.property_id))
-      || row.deprecated || row.removed || row.disabled || row.retired || row.deleted
-      || row.authorized === false || row.enabled === false || row.paid || row.requires_paid_plan
-      || (row.active !== undefined && row.active !== true)
-      || (row.status !== undefined && !/^(active|available)$/i.test(row.status))
-      || (row.price !== undefined && !explicitZero(row.price))) {
+      || row.deprecated || row.removed || row.disabled || row.active === false || /removed|deprecated|retired|disabled/i.test(row.status)) {
       excluded.add(name);
       continue;
     }
@@ -53,10 +49,25 @@ function catalogCandidates(catalog, registered, requireZeroPrice) {
   return [...candidates].filter(name => !excluded.has(name)).sort();
 }
 
+// Additional catalog fields can veto a candidate even when its price
+// property is zero. Apply each veto to the whole model, in either order.
+function eligibleModels(catalog, excluded, requireZeroPrice) {
+  if (!Array.isArray(catalog?.result) || (catalog.success !== undefined && catalog.success !== true)) return [];
+  const blocked = new Set(excluded);
+  for (const row of catalog.result) {
+    if (!row) continue;
+    if (row.retired || row.deleted || row.authorized === false || row.enabled === false
+        || row.paid || row.requires_paid_plan || (row.active !== undefined && row.active !== true)
+        || (row.status !== undefined && !/^(active|available)$/i.test(row.status))
+        || (row.price !== undefined && !explicitZero(row.price))) blocked.add(row.name);
+  }
+  return catalogCandidates(catalog, blocked, requireZeroPrice);
+}
+
 // A descriptive inventory may include an unpriced model. The scheduled
 // architecture audit and benchmark proposals below require explicit pricing.
 export function newCatalogModels(catalog, registered = []) {
-  return catalogCandidates(catalog, registered, false);
+  return eligibleModels(catalog, registered, false);
 }
 
 export function benchmarkProposals(catalog, { registered = [], measured = [] } = {}) {
@@ -65,7 +76,7 @@ export function benchmarkProposals(catalog, { registered = [], measured = [] } =
     ...validateIds(registered, 'REGISTERED_MODEL_IDS_REQUIRED'),
     ...validateIds(measured, 'MEASURED_MODEL_IDS_REQUIRED'),
   ];
-  return catalogCandidates(catalog, excluded, true)
+  return eligibleModels(catalog, excluded, true)
     .map(model => ({ id: `benchmark:${model}`, kind: 'BENCHMARK_PROPOSAL', model, status: 'PROPOSED' }));
 }
 

@@ -1046,19 +1046,20 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
       && beforeRestore?.max_autonomy === true
       && approvedNow === deployedNow
       && /^[0-9a-f]{40}$/.test(approvedNow);
-    if (continuing && (changedSinceVerification || changedOwnerIntent))
+    if (releaseRestore && (changedSinceVerification || changedOwnerIntent))
       return Response.json({ok:true,status:'RELEASE_OWNER_CONTROL_PRESERVED',restore_skipped:true,
         restore_skip_reasons:['CONTROL_VERSION_CHANGED_OR_INVALID'],autonomy_started:false},{headers:{'cache-control':'no-store'}});
+    if (releaseRestore && beforeRestore?.owner_stopped === true)
+      return Response.json({ok:true,status:'RELEASE_OWNER_CONTROL_PRESERVED',restore_skipped:true,
+        restore_skip_reasons:['SAFETY_STOP'],autonomy_started:false},{headers:{'cache-control':'no-store'}});
     if (releaseRestore && !isReleaseAutonomyPause(beforeRestore)
         && !(runningWithoutSha && !safetyStop)
-        && (alreadyAuthorized || safetyStop || changedSinceVerification || changedOwnerIntent)) {
+        && (alreadyAuthorized || safetyStop)) {
       return Response.json({ ok: true, status: 'RELEASE_OWNER_CONTROL_PRESERVED', restore_skipped: true,
         paused: beforeRestore.paused, max_autonomy: beforeRestore.max_autonomy,
         restore_skip_reasons: [
           ...(alreadyAuthorized ? ['ALREADY_AUTHORIZED_EXACT_SHA'] : []),
           ...(safetyStop ? ['SAFETY_STOP'] : []),
-          ...(changedSinceVerification ? ['CONTROL_VERSION_CHANGED_OR_INVALID'] : []),
-          ...(changedOwnerIntent ? ['OWNER_CONTROL_VERSION_CHANGED_OR_INVALID'] : []),
         ],
         autonomy_started: false }, { headers: { 'cache-control': 'no-store' } });
     }

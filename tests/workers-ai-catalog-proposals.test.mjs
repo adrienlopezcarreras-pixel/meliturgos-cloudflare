@@ -88,3 +88,16 @@ test('ambiguous availability, explicit denial and conflicting payment veto all d
     assert.throws(() => benchmarkProposals({ result: [model] }, { measured }), /MEASURED_MODEL_IDS_REQUIRED/);
   }
 });
+
+test('weekly catalog proposal API always excludes the canonical registry and supplied measurements', async () => {
+  const { benchmarkProposals } = await import('../scripts/workers-ai-catalog-diff.mjs');
+  const { standardRegistry } = await import('../src/models/ModelRegistry.js');
+  const known = standardRegistry.list().find(m => m.id.startsWith('@cf/'));
+  assert.ok(known);
+  const measured = ['@cf/test/measured'];
+  const result = [known.id, ...measured, '@cf/test/new'].map(name => ({
+    name, task: { name: 'Text Generation' }, properties: [{ property_id: 'price', value: 0 }],
+  }));
+  assert.deepEqual(benchmarkProposals({ result }, { registered: [], measured }).map(p => p.model), ['@cf/test/new']);
+  assert.throws(() => benchmarkProposals({ result }, { registered: [undefined] }), /REGISTERED_MODEL_IDS_REQUIRED/);
+});
