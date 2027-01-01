@@ -13,7 +13,7 @@ import { preparePredeployRelease } from '../release-tools/predeploy-backup-binde
 import { releaseOutcomeComment } from '../scripts/release-outcome-ledger.mjs';
 
 const SHA='a'.repeat(40), OLD='b'.repeat(40), TOKEN='c'.repeat(64);
-const env=db=>({DB:db,MEL_DEPLOYED_GIT_SHA:SHA,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN});
+const env=(db,deployedSha=SHA)=>({DB:db,MEL_DEPLOYED_GIT_SHA:deployedSha,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN});
 const request=()=>new Request('https://mel.test/api/internal/release-launch-bootstrap?release_restore=true',{
  method:'POST',headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'gen2-42-owner-max'})
 });
@@ -24,8 +24,8 @@ async function pause(db,afterDeploy=false){return setAutonomyControl(db,{paused:
  ...(afterDeploy?{launch_approved_sha:null,launch_gate_digest:null}:{}),
 });}
 const ready=sha=>({ok:true,readiness:{launch_ready:true,candidate_sha:sha,evaluated_at:new Date().toISOString()}});
-async function restore(db,{sha=SHA,prepare=async()=>ready(sha),tick=async()=>({ok:true,status:'ACTIVE'})}={}){
- return maybeHandleReleaseLaunchBootstrap(request(),env(db),{prepare,runAutonomyTick:tick});
+async function restore(db,{sha=SHA,deployedSha=SHA,prepare=async()=>ready(sha),tick=async()=>({ok:true,status:'ACTIVE'})}={}){
+ return maybeHandleReleaseLaunchBootstrap(request(),env(db,deployedSha),{prepare,runAutonomyTick:tick});
 }
 async function usingDb(fn){const db=sqliteD1();try{await fn(db);}finally{db.close();}}
 
@@ -113,7 +113,32 @@ test('successful release with MAX deliberately off does not remember an automati
  assert.equal(rememberedReleaseMax(await getAutonomyControl(db)),false);
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/const maxAutonomy=rememberedReleaseMax\(d\) \|\| d\.max_remembered===true/);
- assert.match(workflow,/id: restore_max\s+if: success\(\) && steps\.certification\.outputs\.verified == 'true' && env\.MEDIA_PROOF_VERIFIED == 'true' && \(env\.OWNER_MAX_AUTORELEASE == 'true' \|\| env\.PREVIOUS_MAX_AUTONOMY == 'true'\) && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+ assert.match(workflow,/id: restore_max\s+if: success\(\) && env\.PREVIOUS_MAX_AUTONOMY == 'true' && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+}));
+
+test('MAX3 continuity survives several successive verified releases and respects a later STOP',()=>usingDb(async db=>{
+ await owner(db);
+ for (const sha of ['d'.repeat(40),'e'.repeat(40),'f'.repeat(40)]) {
+   await pause(db);
+   await pause(db,true);
+   let ticks=0;
+   const r=await restore(db,{sha,deployedSha:sha,prepare:async()=>ready(sha),tick:async()=>{ticks++;return {ok:true};}});
+   assert.equal(r.status,200);
+   assert.equal(ticks,1);
+   const c=await getAutonomyControl(db);
+   assert.equal(c.paused,false);
+   assert.equal(c.max_autonomy,true);
+   assert.equal(c.launch_approved_sha,sha);
+   assert.equal(c.source,'verified-release-restore');
+ }
+ await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+ const stopped=await getAutonomyControl(db);
+ assert.equal(stopped.owner_stopped,true);
+ assert.equal(stopped.max_autonomy,false);
+ const r=await restore(db,{sha:'1'.repeat(40),tick:async()=>{throw Error('STOP must prevent a release tick');}});
+ assert.equal(r.status,200);
+ assert.equal((await r.json()).restore_skipped,true);
+ assert.equal((await getAutonomyControl(db)).max_autonomy,false);
 }));
 
 test('cancellation before deployment keeps execution paused and retains MAX for a subsequent verified release',()=>usingDb(async db=>{

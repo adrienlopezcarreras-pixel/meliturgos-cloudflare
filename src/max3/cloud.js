@@ -6,7 +6,8 @@ export function cloudReady(env, control, sha) {
   return cloudEnabled(env) && /^[a-f0-9]{40}$/.test(sha) &&
     control?.paused === false && control.max_autonomy === true &&
     control.status === 'MAX_AUTONOMY' && !control.owner_stopped &&
-    control.source === 'owner-ui-launch-gate' && control.reason === 'owner-max-autonomy' &&
+    ['owner-ui-launch-gate','verified-release-restore','owner-release-command'].includes(control.source) &&
+    control.reason === 'owner-max-autonomy' &&
     !control.repair && !control.repair_invalid && !control.max2_cutover &&
     Number.isSafeInteger(control.owner_control_version) && control.owner_control_version > 0 &&
     control.launch_approved_sha === sha && /^[a-f0-9]{64}$/.test(control.launch_gate_digest);

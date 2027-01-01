@@ -24,6 +24,8 @@ function fixture(t) {
 }
 test('cloud requires owner approval for this exact revision, with no device execution',()=>{
   assert.ok(cloudReady(env,owner,sha));
+  assert.ok(cloudReady(env,{...owner,source:'verified-release-restore'},sha),
+    'an approved verified release may restore the exact-SHA MAX3 grant');
   for (const change of [{paused:true},{repair:{}},{repair_invalid:true},{owner_stopped:true},{max_autonomy:false},
     {source:'owner-ui'},{launch_gate_digest:null},{owner_control_version:0},{launch_approved_sha:'c'.repeat(40)}])
     assert.equal(cloudReady(env,{...owner,...change},sha),false);
