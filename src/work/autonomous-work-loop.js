@@ -1,4 +1,4 @@
-import { appendWorkAudit, WORK_DAG_STATUS, WORK_NODE_STATUS } from './work-dag.js';
+import { readWorkDraft, appendWorkAudit, WORK_DAG_STATUS, WORK_NODE_STATUS } from './work-dag.js';
 
 function requireChannel(channel) {
   if (!channel || typeof channel.publishRequest !== 'function' || typeof channel.getReply !== 'function') {
@@ -87,6 +87,16 @@ export class AutonomousWorkLoop {
       return { dag: current, progressed: true };
     }
     return { dag: current, progressed: false };
+  }
+
+  // Read only the durable receipt and text. Never rerun a provider to rebuild
+  // a missing deliverable. The caller supplies its original request identity.
+  async readDeliverable(identity) {
+    await this.assertActive();
+    const snapshot = await this.store.load();
+    const result = await readWorkDraft(snapshot, identity);
+    await this.assertActive();
+    return result;
   }
 
   async run() {
