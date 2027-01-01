@@ -29,6 +29,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
       - run: node --test tests/max3*.test.mjs
       - name: Roadmap baseline
         env:

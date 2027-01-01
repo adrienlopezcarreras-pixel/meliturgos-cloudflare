@@ -61,3 +61,12 @@ test('test process has no write permission and publisher never runs candidate sc
   assert.match(publisher,/needs: \[claim, test, finish\]/);
   assert.doesNotMatch(publisher,/npm |download-artifact|git apply/);
 });
+
+test('generated test resolves the actual catalog module relative to its own directory',async()=>{
+  const files=catalogChange(task,read);
+  const target=new URL('../'+files[1].path,import.meta.url);
+  const spec=files[1].content.match(/await import\(([^)]+)\)/)[1];
+  const resolved=new URL(JSON.parse(spec),target);
+  assert.equal(resolved.href,new URL('../'+path,import.meta.url).href);
+  assert.equal(typeof (await import(resolved.href)).benchmarkProposals,'function');
+});

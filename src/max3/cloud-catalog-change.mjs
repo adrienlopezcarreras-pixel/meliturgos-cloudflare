@@ -1,3 +1,4 @@
+import {posix} from 'node:path';
 import {createHash} from 'node:crypto';
 
 const path='scripts/workers-ai-catalog-diff.mjs';
@@ -15,9 +16,10 @@ export function catalogChange(task, read) {
   const target='    if (row.retired || row.deleted || '+old;
   const matches=source.split('\n').filter(line=>line===target);
   if(matches.length!==1 || tests.includes('MAX3 catalog boolean eligibility')) return null;
+  const modulePath=posix.relative(posix.dirname(testPath),path);
   const regression=`
 test('MAX3 catalog boolean eligibility', async () => {
-  const {benchmarkProposals}=await import('../scripts/workers-ai-catalog-diff.mjs');
+  const {benchmarkProposals}=await import(${JSON.stringify(modulePath)});
   const row={name:'@cf/test/ambiguous',task:{name:'Text Generation'},properties:[{property_id:'price',value:0}]};
   for(const key of ['authorized','enabled']){
     assert.equal(benchmarkProposals({result:[{...row,[key]:true}]}).length,1);
