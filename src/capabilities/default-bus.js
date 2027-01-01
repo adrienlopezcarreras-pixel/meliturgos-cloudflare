@@ -1196,9 +1196,9 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
     return payload;
   });
 
-  // All registry objectives: read D1 execution evidence without fabricating success.
+  // All 176 objectives: read D1 execution evidence without fabricating success.
   bus.discover({
-    id: 'roadmap.evidence.read', name: 'Preuves de production des objectifs de la feuille de route',
+    id: 'roadmap.evidence.read', name: 'Preuves réelles des 177 objectifs',
     category: 'diagnostic', version: '1.0.0', provider: 'core',
     description: 'Read-only roadmap certification ledger derived from the runtime D1 audit; unavailable DB never certifies.',
     input_schema: { type:'object', additionalProperties:false },
