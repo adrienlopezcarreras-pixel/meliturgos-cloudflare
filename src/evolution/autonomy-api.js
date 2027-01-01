@@ -1,3 +1,4 @@
+import { deferHistory, deferralBlock, target as historyTarget, waitingOrder } from './owner-mission-deferral.js';
 import { max3ObservedLaunchControlMatches } from './max3-browser-launch-binding.js';
 import {candidateLaunch} from './max2-candidate-qualification.js';
 import {signedLocalLaunch} from './max2-owner-local-launch.js';
@@ -182,7 +183,9 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
       teacher_approved: autonomyJobs.filter(job => String(job.status || '').toUpperCase() === 'TEACHER_APPROVED').length,
       failed: autonomyJobs.filter(job => String(job.status || '').toUpperCase() === 'FAILED').length,
     },
-    waiting_jobs: pendingJobs.filter(job => job.id !== slot?.id).map(safeJob),
+    history_deferral: pendingJobs.some(row => row.id === historyTarget)
+      ? {job_id:historyTarget, reason:deferralBlock(pendingJobs.find(row => row.id === historyTarget))} : null,
+    waiting_jobs: waitingOrder(pendingJobs.filter(job => job.id !== slot?.id)).map(safeJob),
     active_jobs: active.slice().sort((a, b) => (a?.requested_by === 'owner-chat' ? 0 : 1) - (b?.requested_by === 'owner-chat' ? 0 : 1) || Number(a.created_at || 0) - Number(b.created_at || 0)).map(safeJob),
     recent_activity: recent,
     next: safeRoadmapItem(state.next),
@@ -228,6 +231,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isPublicControl = url.pathname === '/api/gen2/autonomy/control';
   const isState = url.pathname === '/api/gen2/autonomy/state' || url.pathname === '/api/gen2/autonomy/status';
   const isTick = url.pathname === '/api/gen2/autonomy/tick';
+  const isDeferral = url.pathname === '/api/gen2/autonomy/defer-history';
   const isNextMission = url.pathname === '/api/gen2/autonomy/next-mission';
   const isDeleteMission = url.pathname === '/api/gen2/autonomy/delete-mission';
   const isPause = url.pathname === '/api/gen2/autonomy/pause';
@@ -242,7 +246,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isActivityReset = url.pathname === '/api/gen2/autonomy/activity/reset';
   const isMaintenanceInspect = url.pathname === '/api/gen2/autonomy/maintenance/inspect';
   const isCouncilOwner = url.pathname === '/api/gen2/autonomy/council-owner-approval';
-  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isNextMission && !isDeleteMission && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
+  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isDeferral && !isNextMission && !isDeleteMission && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
 
   if (isPublicControl) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
@@ -399,6 +403,21 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
     const reset = await resetAutonomyActivityList(env.DB);
     return Response.json({ ok: true, reset, activity: await buildExecutionActivity(env, { repository }) }, { headers: { 'cache-control': 'no-store' } });
+  }
+
+  if (isDeferral) {
+    const headers = { 'cache-control':'no-store' };
+    if (request.method !== 'POST') return Response.json({ok:false,code:'METHOD_NOT_ALLOWED'},
+      {status:405,headers:{...headers,allow:'POST'}});
+    if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json')
+      return Response.json({ok:false,code:'JSON_REQUIRED'}, {status:415,headers});
+    const body = await request.json().catch(() => null);
+    try {
+      const result = await deferHistory(repository || new D1DevJobRepository(env.DB), body);
+      return Response.json(result, {status:result.ok ? 200 : 409, headers});
+    } catch {
+      return Response.json({ok:false,code:'DEFERRAL_UNVERIFIED_READ_STATE'}, {status:503,headers});
+    }
   }
 
   if (isNextMission || isDeleteMission) {
