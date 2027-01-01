@@ -118,3 +118,21 @@ test('two distinct missions finish once and explicit IDLE reasons explain the qu
   assert.equal((await step({...finish,id:ids[1],outcome:'PROPOSAL_TESTED'},4)).status,'RECORDED');
   assert.equal((await step(claim,5)).reason,'NO_ELIGIBLE_TASK');
 });
+test('proposal publication requires exact live receipt, owner version, lease and maintenance clearance',async t=>{
+  const {sql}=fixture(t);
+  const known=['MEL-AUDIT-06'];
+  const run=(body,run_id=8,now=100)=>cloudStep({prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args)})})},
+    {...actor,run_id},body,snapshot,known,now);
+  const verify={action:'verify-proposal',id:known[0],digest:'f'.repeat(64),version:4};
+  assert.equal((await run(claim)).status,'CLAIMED');
+  assert.equal((await run(verify)).status,'DENIED');
+  assert.equal((await run({...verify,action:'finish',outcome:'TESTED'})).status,'DENIED');
+  assert.equal((await run({...verify,action:'finish',outcome:'PROPOSAL_TESTED'})).status,'RECORDED');
+  assert.equal((await run(verify)).status,'VERIFIED');
+  for(const body of [{digest:'0'.repeat(64)},{version:5},{id:ids[1]}])
+    assert.equal((await run({...verify,...body})).status,'DENIED');
+  assert.equal((await run(verify,9)).status,'DENIED');
+  assert.equal((await run(verify,8,1800100)).status,'DENIED');
+  sql.exec("INSERT INTO dev_bridge_state VALUES('mel-global-maintenance-fence',100,'PAUSED','{}')");
+  assert.equal((await run(verify)).status,'DENIED');
+});
