@@ -728,7 +728,7 @@ export class D1DevJobRepository {
     return counts;
   }
 
-  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null, cpuPlan = null, retiredApproval = null } = {}) {
+  async update(id, patch, { expected = null, unsubmittedPlan = null, submittedPlan = null, expiredTeacher = null, cpuTeacher = null, cpuPlan = null, retiredApproval = null, ownerDeferral = false } = {}) {
     await this.init();
     // In-memory CAS must re-read and compare without an intervening await.
     // The fence compares the stored text itself: a re-serialized JSON differs
@@ -750,6 +750,10 @@ export class D1DevJobRepository {
         || snapshot.status !== j.status
         || JSON.stringify(snapshot.result_json) !== JSON.stringify(j.result_json)
         || JSON.stringify(snapshot.plan_json) !== JSON.stringify(j.plan_json)) throw conflict();
+    if (ownerDeferral && (!this[runtimeWriteAuthority] || !expected || !raw ||
+        patch.status !== 'QUEUED' || j.status !== 'TEACHER_APPROVED' ||
+        JSON.stringify(j.optional_context) !== JSON.stringify(expected.optional_context) ||
+        j.candidate_branch != null || j.requested_by !== 'mel-autonomy')) throw conflict();
     const n = { ...j, ...patch, updated_at: Math.max(Date.now(), Number(j.updated_at || 0) + 1) };
     // A previously attempted autonomous mission re-entering QUEUED yields
     // the only execution slot. The queue marker is durable, not a retry timer.
@@ -897,7 +901,22 @@ export class D1DevJobRepository {
       AND EXISTS(SELECT 1 FROM computer_commands WHERE id=? AND device_id=? AND session_id=?
         AND status='SUCCEEDED' AND error_code IS NULL AND created_at=? AND finished_at=? AND plan_json=? AND result_json=?)
       AND NOT EXISTS(${planCommandConflictSql})` : '';
-    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactOwner + exactLedger + exactResults)
+    // Bind the entire payload, execution slot, command and lease observations
+    // to the same CAS as the durable audit marker. Unknown activity vetoes it.
+    const idle = ownerDeferral ? ` AND id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})
+      AND requested_by='mel-autonomy' AND candidate_branch IS NULL
+      AND optional_context IS ? AND goal IS ? AND files_json IS ? AND patch_json IS ?
+      AND tests_json IS ? AND approval_status IS ? AND error IS ?
+      AND NOT EXISTS (SELECT 1 FROM computer_commands WHERE
+        status NOT IN ('SUCCEEDED','FAILED','CANCELLED','EXPIRED') OR finished_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM work_dag_run_leases WHERE lease_until IS NULL OR
+        lease_until >= CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
+      AND NOT EXISTS (SELECT 1 FROM dev_jobs peer WHERE peer.id<>dev_jobs.id
+        AND peer.requested_by='mel-autonomy' AND json_extract(peer.optional_context,'$.roadmap_id')='MEL-UI-AUDIT-03'
+        AND peer.status NOT IN ('DONE','DONE_VERIFIED','COMPLETED','FAILED','CANCELLED','VERIFIED','ACCEPTED'))
+      AND NOT EXISTS (SELECT 1 FROM dev_jobs peer WHERE peer.requested_by='mel-autonomy'
+        AND peer.status='QUEUED' AND json_extract(peer.result_json,'$.autonomy_queue_pass.deferred_at')>=?)` : '';
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?' + noDispatch + exactOwner + exactLedger + exactResults + idle)
       .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null',
         ...(empty ? [empty.expiresAt,empty.slotRaw,
           empty.teacher.commandId,empty.device,empty.teacher.session_id,empty.teacher.created_at,empty.teacher.finished_at,
@@ -905,7 +924,9 @@ export class D1DevJobRepository {
           empty.device,empty.created,n.updated_at,empty.created,j.updated_at] : []),
         ...(exactOwner ? [raw.goal,raw.optional_context,guard.control] : []),
         ...(ledger?[ledger.source,ledger.code,ledger.fingerprint,ledger.repairs,ledger.request_json]:[]),
-        ...(rows.length ? [guard.expiresAt,...(packed?[JSON.stringify(checks),checks.length]:checks.flat())] : []))
+        ...(rows.length ? [guard.expiresAt,...(packed?[JSON.stringify(checks),checks.length]:checks.flat())] : []),
+        ...(ownerDeferral ? [raw.optional_context,raw.goal,raw.files_json,raw.patch_json,raw.tests_json,
+          raw.approval_status,raw.error,n.updated_at] : []))
       .run();
     if (write.meta?.changes === 0) throw conflict();
     const updated = await this.get(id);

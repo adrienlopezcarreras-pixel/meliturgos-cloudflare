@@ -23,10 +23,13 @@ test('cloud bridge resumes autonomy chain after execution', async () => {
   assert.match(source, /gen2-42-runtime-tick\.yml\/dispatches/);
 });
 
-test('verified release starts autonomy chain after MAX restore', async () => {
+test('release waits for native health and owner authorization instead of kicking the chain early', async () => {
   const source = await readFile(new URL('../../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
-  assert.match(source, /actions:\s*write/);
-  assert.match(source, /Kick event-driven autonomy chain after MAX restore/);
-  assert.match(source, /AUTONOMY_CHAIN_STARTED depth=0/);
-  assert.match(source, /gen2-42-runtime-tick\.yml\/dispatches/);
+  const deploy = source.split('\n  deploy:\n')[1].split('\n  post-release-health:\n')[0];
+  const native = source.split('\n  owner-start-after-native-health:\n')[1].split('\n  companion-auth-refresh-preflight:\n')[0];
+  assert.doesNotMatch(deploy, /Kick event-driven autonomy chain after MAX restore/);
+  assert.match(native, /needs\.post-release-health\.result == 'success'/);
+  assert.match(native, /inputs\.owner_start_after_verified_release/);
+  assert.match(native, /verified-owner-release-start/);
+  assert.doesNotMatch(native, /gen2-42-runtime-tick\.yml\/dispatches/);
 });
