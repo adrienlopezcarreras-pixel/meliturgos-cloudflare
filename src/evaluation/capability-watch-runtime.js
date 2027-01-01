@@ -691,7 +691,7 @@ export async function runEcosystemCapabilityWatch(
           code: String(error?.code || error?.message || 'ECOSYSTEM_DISCOVERY_HANDOFF_FAILED').slice(0, 180),
         };
       }
-      discoveryLedger = markEcosystemDiscoveryHandoff(discoveryLedger, candidate.fingerprint, handoff, now);
+      discoveryLedger = markEcosystemDiscoveryHandoff(discoveryLedger, candidate.fingerprint, ledgerReceipt(handoff), now);
       await discoveryStore.save(discoveryLedger);
     }
   }
@@ -726,6 +726,10 @@ async function discoveryBlock(env, { allowHandoff = true, developmentRepository,
 }
 
 const pendingAdmissions = new WeakMap();
+// All callers must persist the same canonical receipt in the ledger CAS.
+// Only the per-call result distinguishes the creator from a waiting observer.
+const originalAdmissions = new WeakMap();
+const ledgerReceipt = receipt => originalAdmissions.get(receipt) || receipt;
 
 // Coalesce only concurrent calls against the same DB and owner. D1's durable
 // createIfAbsent remains the cross-worker admission fence after a restart.
@@ -736,7 +740,15 @@ export async function admitDiscoveryCandidate(env, candidate, options = {}, queu
   const key = JSON.stringify([env?.MELITURGOS_USER || '', fingerprint]);
   let pending = pendingAdmissions.get(scope);
   if (!pending) pendingAdmissions.set(scope, pending = new Map());
-  if (pending.has(key)) return pending.get(key);
+  if (pending.has(key)) {
+    // All waiters observe the same durable job, but only its creator can
+    // account for a new admission. Never mutate the creator's receipt.
+    const receipt = await pending.get(key);
+    if (receipt?.created !== true) return receipt;
+    const observed = { ...receipt, created: false };
+    originalAdmissions.set(observed, receipt);
+    return observed;
+  }
   const task = Promise.resolve().then(() => queueFn(env, candidate, options))
     .finally(() => pending.delete(key));
   pending.set(key, task);
@@ -828,7 +840,7 @@ export async function applyEcosystemProposalDecision(
           code: String(error?.code || error?.message || 'ECOSYSTEM_PROPOSAL_HANDOFF_FAILED').slice(0, 180),
         };
       }
-      ledger = markEcosystemDiscoveryHandoff(ledger, target, handoff, now);
+      ledger = markEcosystemDiscoveryHandoff(ledger, target, ledgerReceipt(handoff), now);
     }
   }
 
@@ -840,7 +852,7 @@ export async function applyEcosystemProposalDecision(
     action: requested,
     owner_decision: item?.owner_decision || null,
     handoff_deferred: deferred,
-    handoff: item?.handoff || handoff || null,
+    handoff: originalAdmissions.has(handoff) ? { ...item.handoff, created: false } : item?.handoff || handoff || null,
     item,
     production_activation_allowed: false,
   };
