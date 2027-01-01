@@ -189,20 +189,24 @@ export const ROADMAP_TRUTH = Object.freeze({
   DECLARED: 'DECLARED',             // aucune preuve automatique définie
 });
 
-async function capabilityEvidence(db, since) {
+// Keep the error tied to the newest failure even when its code is null.
+// A fixed-width millisecond prefix makes MAX chronological in one scan.
+// Equal timestamps retain the lexically greatest code as a stable tie break.
+async function capabilityEvidence(db, since, now) {
   const rows = (await db.prepare(
     `SELECT json_extract(details_json,'$.capability') AS cap,
             SUM(json_extract(details_json,'$.status')='SUCCEEDED') AS ok,
             SUM(json_extract(details_json,'$.status')='FAILED') AS ko,
             MAX(CASE WHEN json_extract(details_json,'$.status')='SUCCEEDED' THEN created_at END) AS last_ok,
             MAX(CASE WHEN json_extract(details_json,'$.status')='FAILED' THEN created_at END) AS last_ko,
-            MAX(CASE WHEN json_extract(details_json,'$.status')='FAILED' THEN json_extract(details_json,'$.error_code') END) AS error
-       FROM audit_logs WHERE action='capability_bus' AND created_at > ? GROUP BY cap`
-  ).bind(since).all())?.results || [];
+            NULLIF(substr(MAX(CASE WHEN json_extract(details_json,'$.status')='FAILED'
+              THEN printf('%020d%s',created_at,json_extract(details_json,'$.error_code')) END),21),'') AS error
+       FROM audit_logs WHERE action='capability_bus' AND created_at > ? AND created_at <= ? AND json_valid(details_json) GROUP BY cap`
+  ).bind(since, now).all())?.results || [];
   return new Map(rows.map(r => [String(r.cap), { ok: Number(r.ok || 0), ko: Number(r.ko || 0), last_ok: r.last_ok ? Number(r.last_ok) : null, last_ko: r.last_ko ? Number(r.last_ko) : null, error: r.error || null }]));
 }
 
-async function computerEvidence(db, since) {
+async function computerEvidence(db, since, now) {
   try {
     // All successful steps count, not just the first step or the first 500
     // commands. A failed command only proves failure of the first action:
@@ -213,14 +217,16 @@ async function computerEvidence(db, since) {
               SUM(c.status='FAILED' AND CAST(step.key AS INTEGER)=0) AS ko,
               MAX(CASE WHEN c.status='SUCCEEDED' THEN c.finished_at END) AS last_ok,
               MAX(CASE WHEN c.status='FAILED' AND CAST(step.key AS INTEGER)=0 THEN c.finished_at END) AS last_ko,
-              MAX(CASE WHEN c.status='FAILED' AND CAST(step.key AS INTEGER)=0 THEN c.error_code END) AS error
+              NULLIF(substr(MAX(CASE WHEN c.status='FAILED' AND CAST(step.key AS INTEGER)=0
+                THEN printf('%020d%s',c.finished_at,c.error_code) END),21),'') AS error
          FROM computer_commands AS c
-         JOIN json_each(c.plan_json,'$.steps') AS step
-         WHERE c.created_at > ?
+         JOIN json_each(CASE WHEN json_valid(c.plan_json) THEN c.plan_json END,'$.steps') AS step
+         WHERE c.created_at > ? AND c.finished_at BETWEEN c.created_at AND ?
+           AND step.type='object'
            AND (c.status='SUCCEEDED' OR (c.status='FAILED' AND CAST(step.key AS INTEGER)=0))
            AND json_extract(step.value,'$.action') IS NOT NULL
          GROUP BY action`
-    ).bind(since).all())?.results || [];
+    ).bind(since, now).all())?.results || [];
     return new Map(rows.map(r => [String(r.action), {
       ok: Number(r.ok || 0), ko: Number(r.ko || 0),
       last_ok: r.last_ok ? Number(r.last_ok) : null,
@@ -235,13 +241,13 @@ async function computerEvidence(db, since) {
 // acceptance gate (Council, exact-SHA full CI, code receipt) is proven by that
 // receipt. 30/10: FOUNDER-01 COMPLETED with a verified receipt still showed
 // « Déclaré, sans preuve » because only runtime capabilities were read.
-async function deliveredRoadmapEvidence(db, since) {
+async function deliveredRoadmapEvidence(db, since, now) {
   try {
     const rows = (await db.prepare(
       `SELECT id, status, requested_by, files_json, optional_context, result_json, updated_at FROM dev_jobs
-        WHERE status='COMPLETED' AND requested_by='mel-autonomy' AND updated_at >= ? AND result_json LIKE '%roadmap_code_acceptance%'
+        WHERE status='COMPLETED' AND requested_by='mel-autonomy' AND updated_at >= ? AND updated_at <= ? AND result_json LIKE '%roadmap_code_acceptance%'
         ORDER BY updated_at DESC LIMIT 200`
-    ).bind(since).all())?.results || [];
+    ).bind(since, now).all())?.results || [];
     const parse = value => { if (value && typeof value === 'object') return value; try { return JSON.parse(value || 'null'); } catch { return null; } };
     const delivered = new Map();
     for (const row of rows) {
@@ -348,7 +354,7 @@ async function bindRuntimeReceipts(db, evidence, now, deployedSha, ids) {
 export async function computeRoadmapTruth(db, phases, { now = Date.now(), deployedSha = '' } = {}) {
   if (!db || typeof db.prepare !== 'function') return { available: false, reason: 'ROADMAP_TRUTH_DB_UNAVAILABLE' };
   const since = now - ROADMAP_TRUTH_WINDOW_MS;
-  const evidence = { capabilities: await capabilityEvidence(db, since), computer: await computerEvidence(db, since), delivered: await deliveredRoadmapEvidence(db, since) };
+  const evidence = { capabilities: await capabilityEvidence(db, since, now), computer: await computerEvidence(db, since, now), delivered: await deliveredRoadmapEvidence(db, since, now) };
   const compiled = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '';
   const sha = String(compiled || deployedSha).toLowerCase();
   const ids = new Set((Array.isArray(phases) ? phases : []).flatMap(p => Array.isArray(p?.items) ? p.items.map(r => r.id) : []));
