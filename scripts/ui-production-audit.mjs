@@ -79,6 +79,19 @@ export function inventoryControls(html) {
       if (form && (at = script.search(reference(form))) >= 0) via = 'form';
     }
     const handler = at >= 0 ? script.slice(at, at + 700) : '';
+    // These shared POST helpers are far from the selector declarations.
+    // Never infer a read from a nearby, unrelated script fragment.
+    if (id === 'melFullNextMission' || id === 'melFullDeleteMission') {
+      const next = id === 'melFullNextMission';
+      const alias = next ? 'nextMission' : 'deleteMission';
+      const path = '/api/gen2/autonomy/' + (next ? 'next-mission' : 'delete-mission');
+      const bound = script.includes(alias + "=qs('#" + id + "')") &&
+        script.split('\n').some(line => line.includes(alias + '.onclick=') &&
+          line.includes("autonomyAction(" + alias + ",'" + path + "'"));
+      controls.push({ id, duplicate_id, handled: bound, via: bound ? 'script' : null,
+        api: bound ? [path] : [], mutating: true });
+      continue;
+    }
     // MAX controls call a shared guarded POST helper. A lookup or a label
     // update is not a handler, and this action is never safe to click in audit.
     if(id==='melFullMax'||id==='mobileMax'){
