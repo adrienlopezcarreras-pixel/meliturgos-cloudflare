@@ -103,12 +103,12 @@ export function lessonEntity(record) {
   });
 }
 
-function requiredId(input, key, code) {
+export function requiredId(input, key, code) {
   requireValue(isRecord(input) && nonEmptyString(input[key]), code, 400);
   return input[key].trim();
 }
 
-function listQuery(input = {}, { statuses = null } = {}) {
+export function listQuery(input = {}, { statuses = null } = {}) {
   requireValue(isRecord(input), 'PLANNING_QUERY_INVALID', 400);
   const { project_id, status, limit = 100, order = 'asc' } = input;
   requireValue(project_id === undefined || nonEmptyString(project_id), 'PLANNING_QUERY_PROJECT_ID_INVALID', 400);

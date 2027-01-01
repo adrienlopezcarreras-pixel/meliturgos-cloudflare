@@ -97,9 +97,12 @@ export class CapabilityBus {
   async refreshHealthAll() {
     const ids = [...this.records.keys()];
     const concurrency = 6;
-    for (let index = 0; index < ids.length; index += concurrency) {
-      await Promise.all(ids.slice(index, index + concurrency).map(id => this.refreshHealth(id)));
-    }
+    // Keep at most six readers busy without waiting for the slowest in each batch.
+    const pending = ids.values();
+    const readNext = async () => {
+      for (const id of pending) await this.refreshHealth(id);
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, readNext));
     return this.list();
   }
   enable(id, context) { authorize(['capabilities.manage'],context); this.records.get(this.describe(id).id).record.enabled = true; }

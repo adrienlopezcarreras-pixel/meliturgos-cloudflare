@@ -4,6 +4,8 @@ import {
   PROJECT_STATUSES,
   decisionEntity,
   lessonEntity,
+  requiredId,
+  listQuery,
   projectEntity,
 } from './project-service.js';
 
@@ -13,30 +15,6 @@ function planningError(code, status = 500) {
 
 function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function nonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function requiredId(input, key, code) {
-  requireValue(isRecord(input) && nonEmptyString(input[key]), code, 400);
-  return input[key].trim();
-}
-
-function listQuery(input = {}, { statuses = null } = {}) {
-  requireValue(isRecord(input), 'PLANNING_QUERY_INVALID', 400);
-  const { project_id, status, limit = 100, order = 'asc' } = input;
-  requireValue(project_id === undefined || nonEmptyString(project_id), 'PLANNING_QUERY_PROJECT_ID_INVALID', 400);
-  requireValue(status === undefined || (statuses && statuses.includes(status)), 'PLANNING_QUERY_STATUS_INVALID', 400);
-  requireValue(Number.isInteger(limit) && limit > 0 && limit <= 500, 'PLANNING_QUERY_LIMIT_INVALID', 400);
-  requireValue(order === 'asc' || order === 'desc', 'PLANNING_QUERY_ORDER_INVALID', 400);
-  return {
-    ...(project_id === undefined ? {} : { project_id: project_id.trim() }),
-    ...(status === undefined ? {} : { status }),
-    limit,
-    order,
-  };
 }
 
 function parseRecord(value, code) {

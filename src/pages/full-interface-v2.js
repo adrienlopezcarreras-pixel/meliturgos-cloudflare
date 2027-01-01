@@ -390,7 +390,6 @@ function renderCapabilityOverview(caps){
   }
   return total!==null&&active!==null;
 }
-async function loadRoadmapSummary(force=false){const d=await loadRoadmapData(force);renderRoadmapSummary(d);return d}
 async function loadDashboardSummary(refreshHealth=false){
   const d=await jfetch('/api/gen2/dashboard-summary?refresh='+(refreshHealth?'1':'0'));
   const checked=refreshHealth&&d?.health_refreshed===true;
@@ -460,7 +459,7 @@ async function setUnifiedMode(mode){
   modeTabs.forEach(x=>{const active=x.dataset.mode===normalized;x.classList.toggle('active',active);x.setAttribute('aria-selected',String(active));x.tabIndex=active?0:-1;});
   const meeting=qs('[data-mode-panel="meeting"]'),dev=qs('[data-mode-panel="development"]');
   if(meeting)meeting.hidden=development;if(dev)dev.hidden=!development;
-  if(development){await loadWork().catch(()=>{});panelLoadedAt.set('multi:development',Date.now());}
+  if(development){await loadWork().catch(()=>{});}
 }
 function show(name){
   const alias=legacyPanelAliases[name]||surfaceAliases[name]||null;
@@ -3525,7 +3524,8 @@ window.addEventListener('unhandledrejection',e=>report('UI_UNHANDLED_REJECTION',
 // No JavaScript inline sizing: it overrides CSS and breaks the user's resize.
 const initialView=new URLSearchParams(location.search).get('view');
 // MEL opens on the conversation; other panels stay one click away.
-show(initialView&&titles[initialView]?initialView:'chat');
+const knownView=[titles,legacyPanelAliases,surfaceAliases].some(views=>Object.hasOwn(views,initialView));
+show(knownView?initialView:'chat');
 void refreshSupplementalQuota();
 boot();
 // Refresh only the visible LoRA panel; do not poll GitHub when inactive.
