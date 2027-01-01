@@ -168,3 +168,24 @@ export function activeCompetenceVersion(item) {
  if (item?.status!=='DONE_VERIFIED' || !item.next_version || !Array.isArray(item.evidence)) return previous;
  return hasEvolutionDeliveryProof(item.evidence.at(-1)) ? item.next_version : previous;
 }
+
+// Server composition only. Never deserialize executable code from D1.
+// The approved adapter and its exact build revision come from the caller.
+export async function registerVerifiedEvolution(db, context, bus, { id, revision, sha, record, execute } = {}) {
+ const { authorize } = await import('../security/permissions.js');
+ authorize(['capabilities.manage'], context);
+ const row = await database(db).prepare(
+   'SELECT payload,revision FROM mel_evolution_items WHERE owner_scope = ? AND id = ?'
+ ).bind(ownerScope(context.owner),id).first();
+ if (!row || !Number.isSafeInteger(revision) || revision < 1 || row.revision !== revision)
+   throw new Error('EVOLUTION_CONFLICT');
+ const item = JSON.parse(row.payload);
+ const proof = item.evidence?.at(-1);
+ if (item.id !== id || item.status !== 'DONE_VERIFIED' || !hasEvolutionDeliveryProof(proof) ||
+     proof.sha !== sha || !item.gap?.evidence?.length || !item.next_version ||
+     item.next_version !== record?.version || !record?.id || item.gap.capability !== record.id ||
+     record.enabled !== true || typeof execute !== 'function')
+   throw new Error('EVOLUTION_DELIVERY_NOT_VERIFIED');
+ // discover validates the policy and refuses name collisions atomically.
+ return bus.discover(record, execute);
+}
