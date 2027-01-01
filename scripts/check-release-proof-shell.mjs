@@ -39,8 +39,9 @@ const body = await fs.readFile(scriptPath, 'utf8');
 if (!body.includes('MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE') ||
     !body.includes('MEL_RELEASE_EVIDENCE_PHASE=PUBLICATION_PROOFS_COMPLETE_EXTERNAL_AI_DEFERRED')) throw new Error('RELEASE_PROOF_END_MARKER_MISSING');
 if (source.includes('      - name: Dispatch decoupled downstream production proofs')) throw new Error('RELEASE_DUPLICATE_DOWNSTREAM_DISPATCH');
-if (!source.includes("steps.certification.outputs.verified == 'true'") ||
-    !source.includes("needs.full-autonomy-certification.result == 'success'")) throw new Error('RELEASE_CERTIFICATION_GATE_MISSING');
+if (!source.includes("env.PREVIOUS_MAX_AUTONOMY == 'true'") ||
+    !source.includes("env.PREVIOUS_MAX_AUTONOMY != 'true'") ||
+    !source.includes("needs.full-autonomy-certification.result == 'success'")) throw new Error('RELEASE_MAX_CONTINUITY_GATE_MISSING');
 const tmp = path.join(os.tmpdir(), 'mel-release-proof-bash-n.sh');
 await fs.writeFile(tmp, body, 'utf8');
 const result = spawnSync('bash', ['-n', tmp], { encoding: 'utf8' });

@@ -71,6 +71,8 @@ test('plan only admits reviewed tests, and edits require closed dependencies',()
   const plan=cloudPlan();
   assert.ok(plan.length>0);
   assert.equal(new Set(plan.map(t=>t.id)).size,plan.length);
+  const uiAudit=plan.find(t=>t.id==='MEL-UI-AUDIT-03');
+  assert.equal(uiAudit?.priority,'P2','MEL-UI-AUDIT-03 stays in the low-priority tail');
   const row={mode:'IMPLEMENT',id:ids[0],status:'IN_PROGRESS',contract_revision:'1',
     code_paths:['src/continuity/life-contingency.js'],test_paths:['tests/life-contingency.test.mjs'],depends_on:['P']};
   assert.equal(cloudPlan([row])[0].edit,null);
