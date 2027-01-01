@@ -43,13 +43,38 @@ test('canonical control center exposes one Work, roadmap, diagnostics, multi-AI 
   assert.match(page, /id="melUnifiedTabs"/);
   assert.match(page, /data-mode-panel="development" hidden/);
   assert.match(page, /\/api\/gen2\/roadmap/);
-  assert.match(page, /<option value="DONE_VERIFIED">DONE_VERIFIED<\/option>/);
+  assert.match(page, /<option value="DONE_VERIFIED">Terminé selon le registre<\/option>/);
   assert.doesNotMatch(page, /<option value="DONE">/);
   assert.doesNotMatch(page, /\['ONLINE','HEALTHY','DONE','DONE_VERIFIED'\]/);
-  assert.match(page, /<span class="muted">DONE_VERIFIED<\/span><strong id="rmDone">/);
+  assert.match(page, /<span class="muted">Terminé selon le registre<\/span><strong id="rmDone">/);
   assert.match(page, /\/api\/gen2\/code\/self-check/);
   assert.doesNotMatch(page, /Ouvrir l’ancien Professeur|href="\/professor-legacy"/);
   assert.match(router, /handleFullModeV2/);
   assert.match(router, /url\.pathname === "\/professor"/);
   assert.match(router, /\/professor-legacy/); // compatibility redirect only
+});
+
+test('roadmap keeps proof counters separate from declared status across refresh and fallback',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const nodes={};
+  const qs=k=>nodes[k]??={style:{},previousElementSibling:{},nextElementSibling:{}};
+  const context={qs};
+  runInNewContext(source.slice(source.indexOf('function finiteMetric('),source.indexOf('function renderCapabilityOverview(')),context);
+  const summary={total:170,complete:133,percent_complete:78,by_status:{DONE_VERIFIED:133,IN_PROGRESS:17,PLANNED:20}};
+  const truth={available:true,total:170,window_days:7,computed_at:'2027-01-01T21:24:27Z',counts:{VERIFIED_LIVE:99},items:{a:{truth:'BROKEN'}}};
+  assert.equal(context.renderRoadmapSummary({summary,truth}),true);
+  assert.equal(qs('#rmDone').textContent,'99');
+  assert.equal(qs('#rmPercent').textContent,'58%');
+  assert.equal(qs('#rmActive').textContent,'17');
+  assert.equal(context.matchesRoadmapStatus({id:'a',status:'DONE_VERIFIED'},'proof:missing',truth),true);
+  assert.equal(context.matchesRoadmapStatus({id:'a'},'proof:VERIFIED_LIVE',truth),false);
+  assert.equal(context.matchesRoadmapStatus({id:'a'},'proof:missing',null),false);
+  context.renderRoadmapSummary({summary});
+  assert.equal(qs('#rmDone').textContent,'133');
+  assert.match(qs('#rmDone').previousElementSibling.textContent,/registre/);
+  assert.match(qs('#roadPercent').nextElementSibling.textContent,/registre/);
+  context.renderRoadmapSummary(null);
+  assert.equal(qs('#rmActive').textContent,'—');
+  assert.equal(qs('#rmDone').textContent,'—');
 });
