@@ -108,3 +108,20 @@ test('activity panel isolates cloud receipts from old jobs and honors STOP',asyn
   assert.match(api,/readMax3CloudActivity\(env, control, now\)/);
   assert.match(api,/max3_cloud: max3Cloud/);
 });
+
+test('receipt date survives truncation and equal timestamps have stable ordering',async t=>{
+  const {sql,read}=fixture(t);
+  const insert=sql.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)');
+  sql.exec('CREATE INDEX by_id ON dev_bridge_state(bridge_id DESC,last_seen,status,metadata_json)');
+  for(let i=21;i>=0;i--){
+    const id='MEL-CHECK-'+String(i).padStart(2,'0');
+    insert.run('max3-cloud:'+sha+':'+id,i===21?now-100:now,i===21?'CLOUD_TESTED':'CLOUD_RUNNING',
+      JSON.stringify({run:100+i,version:4,attempt:1}));
+  }
+  const report=await read({...owner,paused:true});
+  assert.equal(report.counts.claim_stale,21);
+  assert.equal(report.counts.tested,1);
+  assert.equal(report.last_receipt_at,now-100);
+  assert.deepEqual(report.receipts.map(row=>row.id),
+    Array.from({length:20},(_,i)=>'MEL-CHECK-'+String(i).padStart(2,'0')));
+});

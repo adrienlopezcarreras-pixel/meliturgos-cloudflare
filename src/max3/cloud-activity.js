@@ -15,7 +15,7 @@ export async function readMax3CloudActivity(env, control, now = Date.now()) {
   const prefix = 'max3-cloud:' + sha + ':';
   try {
     const result = await env.DB.prepare(
-      'SELECT bridge_id,status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id GLOB ? ORDER BY last_seen DESC LIMIT ?'
+      'SELECT bridge_id,status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id GLOB ? ORDER BY last_seen DESC, bridge_id ASC LIMIT ?'
     ).bind(prefix + '*', MAX_RECEIPTS + 1).all();
     if (!Array.isArray(result?.results) || result.results.length > MAX_RECEIPTS) return unavailable;
     const counts = {claimed: 0, running: 0, tested: 0, proposal_tested: 0, failed: 0, claim_stale: 0};
