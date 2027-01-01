@@ -28,3 +28,13 @@ test('video analysis coverage separates reference-only, partial vision and full 
   assert.deepEqual([full.scope, full.complete, full.error], ['FULL', true, null]);
   assert.equal(typeof createVideoRuntime, 'function');
 });
+
+test('chat rendering uses scope and typed transcription errors, never thumbnail claims',async()=>{
+  const {deterministicToolReceipts} = await import('../src/api/native-chat-connectors.js');
+  const {videoAnalysisCoverage} = await import('../src/media/video-runtime.js');
+  const render = input => deterministicToolReceipts([{status:'SUCCEEDED',capability:'media.video.analyze',
+    result:{analysis:{text:'Scène observée'},coverage:videoAnalysisCoverage(input)}}]).text;
+  assert.match(render({input_kind:'thumbnail'}),/VIDEO_THUMBNAIL_ONLY/);
+  assert.doesNotMatch(render({input_kind:'thumbnail'}),/Scène observée/);
+  assert.match(render({bytes_read:true,transcript_error:'ASR_TIMEOUT'}),/Scène observée[\s\S]*partielle.*ASR_TIMEOUT/);
+});

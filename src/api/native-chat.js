@@ -77,7 +77,7 @@ import { requireChatLora, chatLoraReceipt, isCensorshipRefusal } from '../learni
 import { buildMimoChatFeedback, buildMimoCostReport, buildMimoGptAdviceFeedback, mimoFeedbackEnabled, persistMimoFeedback } from '../learning/mimo-feedback-loop.js';
 import { requireActiveQwen3Lora, runQwen3LoraInference, qwen3LoraReceipt } from '../learning/qwen3-lora-inference.js';
 import { localChatRequired, localChatError, localChatJson, professorCodeMode } from './chat-local-policy.js';
-import { collectChatMedia } from './chat-media.js';
+import { collectChatMedia, mediaAnalysisReceipt } from './chat-media.js';
 import { inferChatMediaCapability } from './chat-media-intent.js';
 import {
  tryOptionalNativeCompanionFallback,shouldPreferOptionalCompanionCompute
@@ -136,7 +136,7 @@ import { runComputerAgent, streamComputerAgent } from '../devices/computer-agent
 import { inferComputerAgentGoal } from '../devices/computer-agent-intent.js';
 
 import { CONNECTED_READ_PAGES } from '../chat/connected-read-summary.js';
-import { privateConnectedDataRequest } from './connected-data-intent.js';
+import { connectedDiscussionOnly, privateConnectedDataRequest } from './connected-data-intent.js';
 import { comparisonContext } from '../augmentio/request-signal.js';
 import { createChatDeadline, hasChatBudget, runChatComparison, comparisonFailure, chatDeadlineError, CONTINUATION_MIN_REMAINING_MS, FALLBACK_ATTEMPT_MIN_REMAINING_MS } from './chat-deadline.js';
 import { inferCurrentFactVerificationPolicy, hasAuthoritativeCurrentFactEvidence, currentFactReliabilityInstruction } from './current-fact-reliability.js';
@@ -1353,8 +1353,9 @@ export async function handleNativeChat(request, env, options = {}) {
   if (connectedReadPlan.length && runtime?.bus) {
     for (const step of connectedReadPlan) {
       try {
-        const result = await runtime.bus.execute(String(step.id), step.input || {}, nativeCapabilityContext(env, request, options));
-        toolResults.push({ capability: step.id, status: 'SUCCEEDED', result: summarizeToolResult(result) });
+        const execution_id = crypto.randomUUID();
+        const result = await runtime.bus.execute(String(step.id), step.input || {}, {...nativeCapabilityContext(env, request, options), executionId:execution_id});
+        toolResults.push({ capability: step.id, execution_id, status: 'SUCCEEDED', result: summarizeToolResult(result) });
         capabilitiesUsed.push(step.id);
       } catch (error) {
         const code = error.code || error.message || 'CAPABILITY_FAILED';
@@ -1393,8 +1394,9 @@ export async function handleNativeChat(request, env, options = {}) {
     capabilitiesUsed.push('autonomy.tick');
   } else if (capability?.id) {
     try {
-      const result = await runtime.bus.execute(String(capability.id), capability.input || {}, nativeCapabilityContext(env, request, options));
-      toolResults.push({ capability: capability.id, status: 'SUCCEEDED', result: summarizeToolResult(result) });
+      const execution_id = crypto.randomUUID();
+      const result = await runtime.bus.execute(String(capability.id), capability.input || {}, {...nativeCapabilityContext(env, request, options), executionId:execution_id});
+      toolResults.push({ capability: capability.id, execution_id, status: 'SUCCEEDED', result: summarizeToolResult(result) });
       capabilitiesUsed.push(capability.id);
     } catch (error) {
       const code = error.code || error.message || 'CAPABILITY_FAILED';
@@ -1787,13 +1789,16 @@ export async function handleNativeChat(request, env, options = {}) {
     let archiveSaved = false;
     if (service) {
       try {
-        await service.archiveMessage({ conversationId, deviceId, role:'user', content:text, timestamp:Date.now(), provenance:userProvenance, metadata:userMetadata });
-        await service.archiveMessage({
-          conversationId, deviceId, role:'assistant', content:responseText, timestamp:Date.now()+1,
-          provenance:'native-chat:capability-receipt', metadata:{
-            outcome:melReplyOutcome(receipt), ...analysis, receipts:rows.map(row => ({ capability:row.capability, status:row.status, error_code:row.error || null })),
-          },
-        });
+        const timestamp = Date.now();
+        await service.archiveTurn(
+          { conversationId, deviceId, role:'user', content:text, timestamp, provenance:userProvenance, metadata:userMetadata },
+          { conversationId, deviceId, role:'assistant', content:responseText, timestamp:timestamp+1,
+            provenance:'native-chat:capability-receipt', metadata:{
+              outcome:melReplyOutcome(receipt), ...analysis,
+              receipts:rows.map(row => ({ capability:row.capability, status:row.status, error_code:row.error || null,
+                ...(row.execution_id ? {execution_id:row.execution_id} : {}) })),
+            } },
+        );
         archiveSaved = true;
       } catch { /* the observed receipt remains available in this response */ }
     }
@@ -1814,6 +1819,7 @@ export async function handleNativeChat(request, env, options = {}) {
     const safe = rows.map(row => {
       const { capability, status, result } = row;
       const item = { capability, status };
+      if (row.execution_id) item.execution_id = row.execution_id;
       if (status === 'FAILED') Object.assign(item, toolFailureDetails({ ...row, code:row.error }));
       if (status === 'SUCCEEDED') {
         if (capability !== 'echo') item.status_only = true;
@@ -1935,7 +1941,7 @@ export async function handleNativeChat(request, env, options = {}) {
     `Le thème visuel/persona actif est ${theme}. Il ne modifie jamais les faits ni les permissions.`,
   ] : [
     buildMelIdentityPrompt(),
-    buildResponseQualityInstruction(activeTaskText),
+    buildResponseQualityInstruction(activeTaskText, {history:recent.slice(-8)}),
     explanatoryAutonomyRead
       ? 'La lecture autonomy.status fournit des faits observés, pas une commande exécutée. Réponds à toutes les parties de la demande et explique les causes uniquement lorsque les résultats les prouvent. Distingue les faits vérifiés, les hypothèses et les vérifications encore nécessaires. Cette lecture ne prouve aucune reprise, correction ou publication.'
       : '',
@@ -2405,7 +2411,7 @@ export async function handleNativeChat(request, env, options = {}) {
 
   const toolExampleRequest=isToolProtocolExampleRequest(activeTaskText);
   const rawModelText = stripInternalCounters(ai.text);
-  if (!localRequired && runtime?.bus && !toolExampleRequest && !sourceOnly) {
+  if (!localRequired && runtime?.bus && !toolExampleRequest && !sourceOnly && !connectedDiscussionOnly(activeTaskText)) {
     const leaked = await executeLeakedReads({ bus: runtime.bus, text: rawModelText, already: toolResults, deadlineAt: chatDeadlineAt, context: nativeCapabilityContext(env, request, options) });
     for (const row of leaked) toolResults.push(row);
   }
@@ -2530,6 +2536,12 @@ export async function handleNativeChat(request, env, options = {}) {
       status: delivered ? 'READY_FOR_RENDER' : 'FAILED',
       ...(delivered ? { result: { prepared: true, delivered: false, confirmation: 'BROWSER_REQUIRED' } } : { error: 'IMAGE_NOT_DELIVERED' }),
     });
+  }
+  if (toolResults.length === 1) responseText = mediaAnalysisReceipt(toolResults[0]) || responseText;
+  // Never replace a partial page or refusal with an unqualified model claim.
+  if (toolResults.length && toolResults.every(row=>Object.hasOwn(CONNECTED_READ_PAGES,row.capability))
+      && toolResults.some(row=>row.status==='FAILED' || row.result?.incomplete_search || row.result?.has_more)) {
+    responseText = connectorReadsFactualAnswer(toolResults);
   }
   let mimoCostReport = null;
   if (!releaseSmoke && !approvalReplay && env.MEL_LORA_TRAINING_PROFILE === 'mimo') {

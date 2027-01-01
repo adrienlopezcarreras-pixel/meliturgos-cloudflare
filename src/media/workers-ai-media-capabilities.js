@@ -1,3 +1,5 @@
+import { imageAnalysisCoverage } from './image-vision-runtime.js';
+import { videoAnalysisCoverage } from './video-runtime.js';
 import { workersAiRuntimeZeroCostProvenance } from '../augmentio/workers-ai-zero-cost-proof.js';
 import { requiresLocalInference, assertRemoteInferenceAllowed } from '../augmentio/inference-policy.js';
 import { createEnvMediaVaultCodec } from './media-vault-crypto.js';
@@ -310,6 +312,7 @@ async function imageAnalyze(env, input = {}) {
     ok: true,
     schema: 'mel.workers-ai-media/v1',
     capability: 'media.image.analyze',
+    coverage: imageAnalysisCoverage({bytes_read:true, input_kind:'bytes'}),
     provider: 'workers-ai',
     model: WORKERS_AI_VISION_MODEL,
     engine: 'workers-ai-moondream3.1',
@@ -832,6 +835,7 @@ async function videoAnalyze(env, input = {}) {
     status: partial ? 'PARTIAL' : 'SUCCEEDED',
     partial,
     capability: 'media.video.analyze',
+    coverage: videoAnalysisCoverage({bytes_read:true, input_kind:'bytes', transcript, transcript_error:transcriptStatus}),
     provider: 'cloudflare-browser-run+workers-ai',
     zero_added_cost: true,
     sampled_duration_seconds: Number(sampled.duration_ms || duration * 1000) / 1000,

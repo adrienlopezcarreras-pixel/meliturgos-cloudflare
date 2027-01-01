@@ -251,7 +251,9 @@ ${CHAT_PRIVATE_READ_SOURCE}
     }
 
     for(const item of Array.isArray(metadata?.media)?metadata.media.slice(0,12):[]){
-      const href=safeMediaUrl(item?.url),kind=String(item?.type||'');
+      const privateKey=item?.private===true?String(item.artifact_key||''):'';
+      if(item?.private===true&&!/^generated\/\d{4}-\d{2}-\d{2}\/[a-f0-9-]{36}\.[a-z0-9]{1,12}\.enc$/.test(privateKey))continue;
+      const href=safeMediaUrl(privateKey?'/api/media/generated?key='+encodeURIComponent(privateKey):item?.url),kind=String(item?.type||'');
       if(!href||!['image','audio','video','document'].includes(kind))continue;
       const url=new URL(href);
       if(url.protocol!=='https:'&&url.origin!==location.origin)continue;
@@ -260,6 +262,12 @@ ${CHAT_PRIVATE_READ_SOURCE}
       const existing=[...root.querySelectorAll(kind==='document'?'a[href]':'[src]')].some(node=>(node.src||node.href)===href);
       if(!existing){
         appendMedia(root,href,item.title||kind,kind);
+        const source=safeMediaUrl(item.source_url);
+        if(source && source!==href && !item.private){
+          const link=document.createElement('a');
+          link.href=source;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Source';
+          root.appendChild(link);
+        }
         if(item.attribution){const credit=document.createElement('p');credit.textContent=String(item.attribution).slice(0,300);root.appendChild(credit)}
       }
     }

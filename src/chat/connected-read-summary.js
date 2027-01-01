@@ -27,6 +27,10 @@ export function describeReadPage(row) {
   const items = result?.[key];
   if (!Array.isArray(items) || items.length !== result.count || result.ok === false ||
       items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) return '';
+  if (row.capability === 'gmail.messages.search' && Number.isInteger(result.rendered)
+      && result.rendered >= 0 && result.rendered < items.length) {
+    return service + ' · Lecture partielle (' + result.rendered + '/' + items.length + ' objets disponibles sur cette page).';
+  }
   const partial = result.has_more === true || result.incomplete_search === true || result.content_truncated === true;
   const [one, many] = nouns[key];
   const none = key === 'tasks' || key === 'tasklists' ? 'Aucune ' : 'Aucun ';

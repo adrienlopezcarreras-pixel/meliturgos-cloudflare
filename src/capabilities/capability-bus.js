@@ -139,12 +139,14 @@ export class CapabilityBus {
     // the caller passes an idempotencyKey for an action it must not duplicate.
     // requestId alone is reused legitimately and never arms this guard.
     const replayKey = context?.idempotencyKey ? id + '\u0000' + String(context.idempotencyKey) : '';
-    if (replayKey && this.#dispatched.has(replayKey)) {
-      await this.audit({ ...event, status: 'DENIED', reason: 'CAPABILITY_REPLAY_REFUSED' });
-      throw Object.assign(new Error('CAPABILITY_REPLAY_REFUSED'), { code: 'CAPABILITY_REPLAY_REFUSED', status: 409, execution_id: event.id });
-    }
+    const checkReplay = () => {
+      if (replayKey && this.#dispatched.has(replayKey)) {
+        throw Object.assign(new Error('CAPABILITY_REPLAY_REFUSED'), { code:'CAPABILITY_REPLAY_REFUSED', status:409 });
+      }
+    };
     let record, readScope;
     try {
+      checkReplay();
       // Security gates run before any provider/network health probe. This keeps
       // denied or approval-gated actions side-effect free even when a
       // capability has a live healthcheck.
@@ -168,16 +170,20 @@ export class CapabilityBus {
       // refusal: MEL-MANIFEST-08 requires the precise error, never a generic one.
       if (record.health === 'UNAVAILABLE') throw Object.assign(new Error('CAPABILITY_UNAVAILABLE'), {
         code: 'CAPABILITY_UNAVAILABLE', status: 503, ...(record.health_detail ? { reason: record.health_detail } : {}) });
+      // A concurrent dispatch may have reserved this key during the health probe.
+      // Keep the final check and reservation synchronous.
+      checkReplay();
+      if (replayKey) this.#dispatched.add(replayKey);
     } catch (error) {
       await this.audit({
         ...event,
         status:'DENIED',
         reason:String(error?.code || error?.message || 'CAPABILITY_PREFLIGHT_DENIED').slice(0,120),
       });
+      if (error && typeof error === 'object') error.execution_id = event.id;
       throw error;
     }
     const startedAt = Date.now();
-    if (replayKey) this.#dispatched.add(replayKey);
     await this.audit({...event,status:'STARTED'});
     try {
       const output = readScope ? await entry.execute(input,context,readScope) : await entry.execute(input,context);

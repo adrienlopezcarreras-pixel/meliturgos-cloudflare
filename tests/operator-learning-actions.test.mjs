@@ -239,3 +239,20 @@ test('MiMo and unsupported profiles block legacy preparation and benchmark befor
     await assert.rejects(runOperatorLoraBenchmark(env,{activate:true},deps),{code});
   }
 });
+
+test('W3 collector excludes invented traces, fixtures, replays and missing replies',async()=>{
+  const {collectChatAcceptance,CHAT_ACCEPTANCE_VERSION:version,CHAT_ACCEPTANCE_CASES:cases}=await import('../src/learning/operator-actions.js');
+  const turns=cases.map(({input,expected})=>({input,version,fixture:true,reply:{ok:true,text:'PRIVATE',model:'test',provider:'test',
+    tool_results:expected?[{status:'SUCCEEDED',execution_id:crypto.randomUUID(),capability:expected,result:{}}]:[]}}));
+  turns[1].reply.replayed=true;
+  turns[2].reply.tool_results=[];
+  turns[2].reply.text='{"tool":"drive.files.list"}';
+  turns.pop();
+  const result=await collectChatAcceptance(turns);
+  assert.deepEqual(result.summary,{scored_cases:0,fixture_cases:4,unavailable_cases:2,overall:null});
+  assert.deepEqual(result.records[2].tools,[]);
+  assert.equal(result.records[2].metrics.dispatch_pass,false);
+  assert.deepEqual(result.records[3].tools,['gmail.messages.search']);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+  await assert.rejects(collectChatAcceptance([...turns,turns[0]]),/DUPLICATE_CASE/);
+});

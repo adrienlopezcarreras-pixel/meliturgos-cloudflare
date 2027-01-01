@@ -31,7 +31,7 @@ export function extractSubRequests(userText) {
   const parts=text
     // Strip list markers, not leading numbers, decimals or negative operands.
     .replace(/^[ \t]*(?:\d+[.)]|\*|-(?![ \t]*\d))[ \t]+/gm,'')
-    .split(/(?:\n+|[;?!]\s+|\.\s+|,?\s+(?:puis|ensuite|et\s+aussi|et\s+ensuite|apr[eè]s\s+[çc]a)\s+|\s+et\s+(?=(?:dis|donne|explique|v[ée]rifie|corrige|fais|lance|montre|regarde|ajoute|supprime|d[ée]ploie|teste)\b))/i)
+    .split(/(?:\n+|[;?!]\s+|\.\s+|,?\s+(?:puis|ensuite|et\s+aussi|et\s+ensuite|apr[eè]s\s+[çc]a)\s+|\s+et\s+(?=(?:dis|donne|explique|v[ée]rifie|corrige|fais|lance|montre|regarde|ajoute|supprime|d[ée]ploie|teste|lis|compare|r[ée]sume|cite|classe|analyse)\b))/i)
     .map(cleanText)
     .filter(part=>part.length>=3);
   return parts.length>1?parts.slice(0,8):[];
@@ -70,7 +70,7 @@ export function latestUserCorrection(messages=[]) {
     const row=rows[i];
     if(row?.role!=='user') continue;
     const text=cleanText(typeof row.content==='string'?row.content:'');
-    if(/^(?:non\b|pas\s+[çc]a|je\s+voulais\s+dire|en\s+fait\b|plut[ôo]t\b|correction\b|pardon\b|erreur\b|tu\s+t['’]es\s+tromp)|\b(?:ce\s+n['’]est\s+pas\s+ce\s+que|je\s+n['’]ai\s+pas\s+dit|corrige\s+toi)\b/i.test(text))
+    if(/^(?:non\b|pas\s+[çc]a|je\s+voulais\s+dire|en\s+fait\b|plut[ôo]t\b|rectification\b|je rectifie\b|correction\b|pardon\b|erreur\b|tu\s+t['’]es\s+tromp)|\b(?:ce\s+n['’]est\s+pas\s+ce\s+que|je\s+n['’]ai\s+pas\s+dit|corrige\s+toi)\b/i.test(text))
       return text.slice(0,400);
   }
   return null;

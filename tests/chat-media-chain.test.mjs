@@ -236,6 +236,13 @@ test('image, sound, video and document keep source and private reference after r
   assert.deepEqual(first.media.slice(1).map(m => m.source_url), ['https://commons.wikimedia.org/wiki/A', 'https://commons.wikimedia.org/wiki/B', 'https://example.org/']);
   const path = new URL(privateAudio.url, origin);
   const req = (headers = {}, auth = true) => new Request(origin + path.pathname + path.search, { headers: { ...(auth ? { authorization: 'Basic ' + btoa('owner:test-only') } : {}), ...headers } });
+  const pdf = await storePrivateArtifact(env, new TextEncoder().encode('%PDF-fixture'), {
+    capability:'media.document.generate',model:'fixture',mime:'application/pdf',extension:'pdf'});
+  const document = await worker.fetch(new Request(origin+'/api/media/generated?key='+encodeURIComponent(pdf.key),
+    {headers:{authorization:'Basic '+btoa('owner:test-only'),range:'bytes=0-3'}}),env);
+  assert.equal(document.status,206);
+  assert.equal(document.headers.get('content-disposition'),'attachment');
+  assert.equal(await document.text(),'%PDF');
   const before = reads;
   assert.equal((await worker.fetch(req({ range: 'bytes=0-3' }, false), env)).status, 401, 'auth before any read');
   assert.equal(reads, before);
@@ -248,3 +255,15 @@ test('image, sound, video and document keep source and private reference after r
   assert.equal((await missing.json()).code, 'MEDIA_ARTIFACT_KEY_INVALID');
 });
 
+
+test('archived private arrays resolve only on the current origin and retain public source links',t=>{
+  const key='generated/2027-01-01/11111111-1111-1111-1111-111111111111.pdf.enc';
+  const file={private:true,stored:true,stored_encrypted:true,key,mime:'application/pdf'};
+  const metadata=collectChatMedia([{status:'SUCCEEDED',result:{artifacts:[file,file],
+    images:[{url:'https://example.org/a.png',source_url:'https://example.org/credit'}]}}],'https://old.example');
+  assert.equal(metadata.media.length,2);
+  const {host}=browser(t,'Résultats',JSON.parse(JSON.stringify(metadata)));
+  assert.ok(host.querySelector('a[href^="https://mel.example/api/media/generated"]'));
+  assert.ok(host.querySelector('a[href="https://example.org/credit"]'));
+  assert.doesNotMatch(host.innerHTML,/old\.example/);
+});

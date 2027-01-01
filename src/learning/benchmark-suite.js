@@ -147,7 +147,7 @@ export function aggregateBenchmarkScore(records = []) {
     scored_cases: scored, fixture_cases: fixtures, unavailable_cases: unavailable });
 }
 
-async function textFingerprint(text) {
+export async function textFingerprint(text) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return 'sha256:' + [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
