@@ -230,3 +230,18 @@ test('GEN2-49 refuses silent truncation of project collections', async () => {
     error => error?.code === 'PORTABILITY_PROJECTS_INCOMPLETE_PAGINATION_REQUIRED',
   );
 });
+
+test('H03: a failed read cannot produce a successful empty memory export', async () => {
+  const read = result => exportRuntimeMemory({
+    prepare: () => ({ bind: () => ({ all: async () => result }) }),
+  });
+  for (const result of [null, {}, { success: false }, { success: false, results: [] },
+    { success: true, results: null }, { results: [], error: 'unavailable' }]) {
+    await assert.rejects(read(result), { code: 'PORTABILITY_MEMORY_READ_FAILED', status: 503 });
+  }
+  for (const result of [{ success: true, results: [] }, { results: [] }]) {
+    const data = await read(result);
+    assert.equal(data.manifest.record_count, 0);
+    assert.deepEqual(data.records, []);
+  }
+});

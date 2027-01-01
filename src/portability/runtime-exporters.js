@@ -87,7 +87,11 @@ export async function exportRuntimeMemory(db, {
     FROM memories
     ORDER BY id ASC
     LIMIT ?`).bind(MAX_MEMORY_RECORDS + 1).all();
-  const rows = Array.isArray(result?.results) ? result.results : [];
+  if (!Array.isArray(result?.results) || result.error ||
+      (Object.hasOwn(result, 'success') && result.success !== true)) {
+    throw portabilityError('PORTABILITY_MEMORY_READ_FAILED', 503);
+  }
+  const rows = result.results;
   if (rows.length > MAX_MEMORY_RECORDS) {
     throw portabilityError('PORTABILITY_MEMORY_EXPORT_TOO_LARGE', 409);
   }
