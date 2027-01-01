@@ -69,7 +69,7 @@ test('unreadable or invalid records are unknown, not zero or success',async t=>{
   sql.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').run('max3-cloud:'+sha+':MEL-LIFE-01',now,'CLOUD_TESTED','{}');
   assert.equal((await read()).available,false);
 });
-test('activity panel renders cloud receipts separately from old jobs and honors STOP',async t=>{
+test('activity panel isolates cloud receipts from old jobs and honors STOP',async t=>{
   const {step,read}=fixture(t);
   await step({action:'claim',version:4},100,now-100);
   await step({action:'finish',id:ids[0],version:4,outcome:'TESTED'},100,now-50);
@@ -78,16 +78,28 @@ test('activity panel renders cloud receipts separately from old jobs and honors 
   const render=runInNewContext(source+';activityMarkup',{esc:v=>String(v??''),finiteMetric:n=>Number.isFinite(n)?n:null});
   const base={ok:true,control:owner,jobs:[],watchdog:{counters:{jobs_created:0,jobs_completed:0,blocked_ticks:0}},timeline:[]};
   const html=render({...base,max3_cloud:await read()});
-  assert.match(html,/MAX3 Cloud · dernier reçu enregistré/);
-  assert.match(html,/Anciens compteurs MAX : 0 créés/);
+  assert.match(html,/MAX3 Cloud · Aucune mission en cours/);
+  assert.doesNotMatch(html,/compteurs MAX|cycle MAX|garde-fou|Mentor|Supervision|Journal|WORK|Missions du superviseur|Companion/i);
+  assert.equal(html.split(sha.slice(0,12)).length,2);
   assert.match(html,/contrôles réussis : 1/);
   assert.match(html,/MEL-LIFE-01/);
-  assert.match(html,/Missions du superviseur historique/);
+
   assert.match(html,/actions\/runs\/100/);
-  assert.match(html,/ne constitue pas une preuve de livraison de code/);
+  assert.match(html,/Livraison de code non vérifiée/);
   assert.match(render({...base,control:{...owner,paused:true,reason:'OWNER_STOP'},max3_cloud:await read({...owner,paused:true})}),/En pause à ta demande/);
   assert.match(render({...base,max3_cloud:{enabled:true,available:false}}),/Registre des contrôles cloud indisponible/);
-  assert.doesNotMatch(render(base),/MAX3 Cloud · contrôles enregistrés/);
+  assert.match(render(base),/Missions — En cours/);
+  const cloud=await read();
+  const view=overrides=>render({...base,get jobs(){throw Error('legacy queue read')},max3_cloud:{...cloud,...overrides}});
+  assert.match(view({receipts:[],counts:{},last_receipt_at:null}),/En attente du premier reçu/);
+  assert.match(view({launch_authorized:false}),/Autorisation à confirmer/);
+  assert.match(view({counts:{running:1}}),/Mission en cours/);
+  assert.match(view({counts:{claim_stale:1}}),/Prise en charge expirée/);
+  assert.match(view({counts:{failed:1}}),/échecs : 1/);
+  assert.match(view({counts:{proposal_tested:1}}),/propositions testées : 1/);
+  assert.doesNotMatch(view({receipts:[{id:'MEL-X',status:'FAILED',run_id:'bad'}]}),/href=/);
+  assert.doesNotMatch(view({available:false}),/tests réussis|Aucune mission/);
+  assert.match(page,/:root:not\(\.legacy-activity\).*#melFullNextMission.*#melFullDeleteMission.*#melClearActivity.*#mobileClearActivity/);
   const api=await readFile(new URL('../src/evolution/autonomy-activity.js',import.meta.url),'utf8');
   assert.match(api,/readMax3CloudActivity\(env, control, now\)/);
   assert.match(api,/max3_cloud: max3Cloud/);
