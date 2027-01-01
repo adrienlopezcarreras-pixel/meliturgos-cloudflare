@@ -6,7 +6,7 @@ import { MASTER_ROADMAP, flattenRoadmap } from '../src/roadmap/master-roadmap.js
 
 async function db() {
   const d = sqliteD1();
-  await d.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT, created_at INTEGER)').run();
+  await d.prepare('CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, action TEXT, details_json TEXT, created_at INTEGER, timestamp INTEGER, path TEXT, client_ip TEXT, user_agent TEXT, request_method TEXT, response_status INTEGER, error_message TEXT, duration_ms INTEGER)').run();
   await d.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)').run();
   return d;
 }
@@ -255,6 +255,7 @@ test('roadmap snapshot reads existing evidence without running proofs or caching
   assert.equal(payload.truth.total,flattenRoadmap().length);
   assert.equal(payload.truth.counts.VERIFIED_LIVE,0);
   const events=(await d.prepare('SELECT action,details_json FROM audit_logs').all()).results;
+  assert.deepEqual(events.map(event=>JSON.parse(event.details_json).status),['SUCCEEDED']);
   for(const event of events){
     assert.equal(event.action,'capability_bus');
     assert.equal(JSON.parse(event.details_json).capability,'roadmap.read');
