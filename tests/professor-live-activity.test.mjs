@@ -36,7 +36,7 @@ function browser(t,fetch=async()=>response(null),{legacyObjective=false}={}) {
   return {w,messages};
 }
 
-test('Code activity names the matched autonomous job when the local conversation is idle',t=>{
+test('Code keeps the matched historical goal in the archive only',t=>{
   const {w}=browser(t);
   const slot={reserved:true,executing:true,mission_id:'job',roadmap_id:'A-1',status:'WAITING_TEACHER'};
   const job={id:'job',queue_state:'ACTIVE',requested_by:'mel-autonomy',status:slot.status,roadmap_id:slot.roadmap_id,
@@ -44,7 +44,8 @@ test('Code activity names the matched autonomous job when the local conversation
   const read=(changes={})=>w.melDisplayMax({max2:true,control:{paused:false,max_autonomy:true},scheduler_slot:slot,jobs:[job],...changes});
   const firstLines=()=>['#melCodeLiveStatus'].map(id=>w.qs(id).textContent);
   read();
-  for(const line of firstLines())assert.equal(line,'Mission autonome · Vérifier le calcul du planning');
+  for(const line of firstLines())assert.doesNotMatch(line,/planning/);
+  assert.match(w.qs('#melCodeMax').textContent,/^Archive MAX2 .*Vérifier le calcul du planning/);
   const turn=w.melBeginActivity('question','code');
   read();
   for(const line of firstLines())assert.match(line,/attente du serveur/);
@@ -52,7 +53,7 @@ test('Code activity names the matched autonomous job when the local conversation
   read();
   for(const line of firstLines())assert.equal(line,'Réponse reçue');
   w.melResetActivity();
-  for(const line of firstLines())assert.match(line,/Mission autonome/);
+  for(const line of firstLines())assert.doesNotMatch(line,/Mission autonome|planning/);
   w.melUpdateWorkActivity('cycle','Travail en cours');
   read();
   for(const line of firstLines())assert.equal(line,'Travail en cours');
@@ -66,7 +67,11 @@ test('Code activity names the matched autonomous job when the local conversation
   }
   read({jobs:[{...job,goal:'Inspecter Bearer sample-value et <img src=x> '+ 'a'.repeat(200)}]});
   for(const line of firstLines()){
-    assert.match(line,/MASQUÉ/);
+    assert.doesNotMatch(line,/Inspecter/);
+    const archive=w.qs('#melCodeMax').textContent;
+    assert.match(archive,/MASQUÉ/);
+    assert.doesNotMatch(archive,/sample-value/);
+    assert.ok(archive.slice(archive.indexOf('Inspecter')).length<=90);
     assert.doesNotMatch(line,/sample-value/);
     assert.ok(line.length<=90);
   }
@@ -289,7 +294,7 @@ test('Code activity tracks an incident through review, recurrence and loss of ev
  w.melResetActivity();w.melUpdateRepairStatus([row]);both(/Aucune demande|En attente/);
 });
 
-test('fresh MAX2 observation replaces an old chat acknowledgement in Code activity without another turn',t=>{
+test('retired MAX2 records never occupy the current Code activity',t=>{
   const {w}=browser(t);
   let now=1000;
   w.Date.now=()=>now;
@@ -307,9 +312,11 @@ test('fresh MAX2 observation replaces an old chat acknowledgement in Code activi
   both(/^Réponse reçue$/);
   now++;
   refresh({jobs:[{...job,id:'stale'}]});
-  both(/^Réponse reçue$/);
+  both(/En attente d’une demande Code/);
+  assert.doesNotMatch(w.qs('#melCodeMax').textContent,/Relire le plan/);
   refresh();
-  both(/Mission autonome · Relire le plan/);
+  both(/En attente d’une demande Code/);
+  assert.match(w.qs('#melCodeMax').textContent,/^Archive MAX2 .*Relire le plan/);
   refresh({control:{paused:true,max_autonomy:false}});
   both(/Aucune demande|En attente/);
   const pending=w.melBeginActivity('next','code');

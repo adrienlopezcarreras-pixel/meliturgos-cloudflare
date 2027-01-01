@@ -47,7 +47,8 @@ test('owner requests are routed, swept daily and shown in the chat', async () =>
   const { readFile } = await import('node:fs/promises');
   assert.match(await readFile('src/ui-entry.js', 'utf8'), /url\.pathname === '\/api\/mel\/owner-requests'/);
   assert.match(await readFile('src/diagnostics/self-audit-supervisor.js', 'utf8'), /capture\('owner-requests'/);
-  const ui = await readFile('src/pages/full-interface-v2.js', 'utf8');
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const ui=await (await onRequestGet()).text();
   assert.match(ui, /id="ownerRequests"[^>]*hidden/);
   assert.match(ui, /MEL attend de vous/);
 });

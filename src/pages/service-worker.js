@@ -2,7 +2,7 @@ export const SERVICE_WORKER_SOURCE = `
 const CACHE='meliturgos-static-v9';\nconst PRECACHE=['/assets/avatars/mel-full.webp?v=mel-techno-20260924'];
 self.addEventListener('install',event=>{event.waitUntil((async()=>{const cache=await caches.open(CACHE);for(const url of PRECACHE){try{const response=await fetch(url,{credentials:'same-origin',cache:'no-store'});if(response&&response.ok)await cache.put(url,response.clone())}catch{}}await self.skipWaiting()})())});
 self.addEventListener('activate',event=>{
-  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim()));
+  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>/^meliturgos-static-v[0-9]+$/.test(key)&&Number(key.split('-v').pop())<Number(CACHE.split('-v').pop())).map(key=>caches.delete(key)))).then(()=>self.clients.claim()));
 });
 self.addEventListener('message',event=>{if(event.data==='SKIP_WAITING'||event.data?.type==='SKIP_WAITING')self.skipWaiting()});
 async function staleWhileRevalidate(request,event){

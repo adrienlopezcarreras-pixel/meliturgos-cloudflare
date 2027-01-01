@@ -110,3 +110,23 @@ for(const mode of ['normal','professor'])test(mode+' file picker clears selectio
  assert.equal(calls.length,1);assert.deepEqual(calls[0],{received:original,origin:'file-picker'});
  assert.notEqual(calls[0].received,original,'the upload keeps its own copied selection');
 });
+
+for(const normal of [false,true])test('Partial attachment warning in '+(normal?'normal':'Professor'),async()=>{
+  const {melAttachmentContext}=await import('../src/pages/local-photo-preview.js');
+  const js=normal?NORMAL_RUNTIME_SOURCE:await(await renderProfessor()).text();
+  const fn=normal?'handleFiles':'uploadChatFiles';
+  const start=js.indexOf('async function '+fn+'(');
+  const end=js.indexOf(normal?'\ninitVoice();':'async function resumeLatestConversation()',start);
+  const status={},pending=[];
+  let length=80000;
+  const upload=new Function('qs','status','FormData','fetch','melLocalPhotoPreview','localPlayableMedia','pendingChatFiles','pendingFiles','renderPendingFiles','renderPendingChatFiles',js.slice(start,end)+';return '+fn)(
+    ()=>status,status,class{append(){}},async()=>Response.json({ok:true,id:'demo',analysis_status:'TEXT_EXTRACTED',preview_text:'x'.repeat(length)}),
+    async()=>null,()=>({}),pending,pending,()=>{},()=>{});
+  for(length of [80000,80001,120000]){
+    await upload([{name:'document.txt',type:'text/plain'}]);
+    const file=pending.pop();
+    assert.equal(file.preview.length,80000);
+    assert.equal(/extrait partiel/i.test(status.textContent),length>80000);
+    assert.equal(/extrait partiel/i.test(melAttachmentContext(file)),length>80000);
+  }
+});

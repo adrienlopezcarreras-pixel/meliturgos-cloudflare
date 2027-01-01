@@ -48,7 +48,7 @@ export function melAttachmentContext(item = {}) {
   if (item.isImage && status === 'IMAGE_DESCRIBED' && preview) label = 'Description visuelle réellement produite par le serveur';
   else if (item.isAudio && status === 'AUDIO_TRANSCRIBED' && preview) label = 'Transcription audio réellement produite par le serveur';
   else if (!item.isImage && !item.isAudio && preview && ['TEXT_EXTRACTED', 'RICH_TEXT_EXTRACTED'].includes(status)) label = 'Contenu extrait du fichier';
-  if (label) return label + ' : ' + name + '\n--- contenu extrait ; statut ' + status + ' ; fournisseur ' + provider + ' ---\n' + preview;
+  if (label) return (item.partialPreview ? 'Extrait partiel uniquement. La fin du contenu est absente. ' : '') + label + ' : ' + name + '\n--- contenu extrait ; statut ' + status + ' ; fournisseur ' + provider + ' ---\n' + preview;
   if (item.isImage) return 'Photo jointe : ' + name + ' ; contenu visuel NON ANALYSÉ (statut ' + status + '). Ne prétends pas voir cette photo.';
   if (item.isAudio) return 'Audio joint : ' + name + ' ; contenu sonore NON TRANSCRIT (statut ' + status + '). Ne prétends pas l’avoir écouté.';
   return 'Fichier privé chargé : ' + name + (item.stored && item.id ? ' · référence ' + item.id : '');
