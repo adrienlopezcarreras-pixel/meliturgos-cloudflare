@@ -131,6 +131,30 @@ Le rapport du 1er janvier sur 2cd1a2e puis 8e507dbb indique 2 605 fichiers analy
 - [ ] M14 Documenter responsabilités, validations défensives des entrées, gestion centralisée des configurations et cycle de rotation, sans exposer de valeurs ni modifier les protections.
 - [ ] M15 Vérifier séparément les builds Android, Windows, Firefox, firmware, matériel et isolation Companion.
 
+## P0 puis P1 • Mémoire et activité — W3
+
+Points R01–R05 précédemment suivis dans la description de #4489 ; les constats et leurs limites sont conservés ici.
+
+- [ ] R01 **Mémoire, P0** · Dans exchange-sync.js, distinguer échec D1 et doublon. Simulation W2 sur de3b11a7 : success:false donne inserted 0 et alreadyPresent 1. Tester séparément la non-avancée du curseur.
+- [ ] R02 **Troncature, P1** · Conserver la longueur initiale et appliquer une seule limite. Sur 13 000 caractères, W2 obtient 12 000 et truncated:false au seuil par défaut, 12 000 et true pour une limite de 20 000.
+- [ ] R03 **Rattrapage, P1** · Isoler l’archive à métadonnées JSON invalides, signaler son identifiant et reprendre les conversations suivantes dans chatgpt-memory-backfill.js. Signalement à reproduire.
+- [ ] R04 **Journal, P1** · GET /api/mel/activity doit distinguer audit_logs indisponible et zéro événement. La lecture de safeRows dans ui-entry.js convertit une erreur en tableau vide. Exposer les sources en erreur et un état partiel.
+- [ ] R05 **Preuve, P1** · Sur cette route, W2 reproduit avec buildActivitySnapshot et un job contenant seulement id et status COMPLETED la mention de preuve corrélée. Afficher « déclaré terminé » sans reçu validé. Qualifier séparément l’ancien full-mode-control-enhancer.js et le panneau Code qui lit /api/gen2/autonomy/activity.
+
+## P1 • Complément d’audit du 1er janvier
+
+Sur abdc8d843695fb4c13d60abc25c7432110447c84, 500 fichiers JavaScript ont fait chacun l’objet d’un balayage statique heuristique, et non de 500 audits approfondis. `node scripts/w2-audit-screen.mjs` produit leur liste, les lignes candidates et les sept familles de motifs. Sélection : premiers chemins de src par ordre de parcours trié, hors chemins à noms de sécurité ou cryptographiques ; de src/activity/activity-snapshot.js à src/learning/lora-technical-validation.js. Les motifs sont des indices, pas des défauts prouvés. Les autres fichiers, les builds clients, le matériel et la production restent hors de ce balayage.
+
+Les reproductions suivantes utilisent des données fictives, SQLite en mémoire et, pour K01, un bucket et un registre de capacités simulés. Elles ne démontrent pas un incident en production. Une réparation doit être vérifiée sur le SHA de travail courant.
+
+- [ ] U23 **Pièces jointes, W2** · Dans src/pages/mvp-runtime.js, préserver pendingFiles si le message composé dépasse 100 000 caractères. Reproduction : avec un fichier en attente et 100 001 caractères, le texte et l’erreur restent affichés mais la liste des fichiers devient vide. Tester aussi le dépassement causé par le contexte joint et l’envoi après correction.
+- [ ] C19 **Contexte de conversation, W3** · Dans src/api/conversation-focus-store.js et src/api/native-chat.js, distinguer absence de contexte et erreur de lecture ; ne pas écraser l’ancien état après une lecture échouée. Reproduction : une panne SELECT simulée renvoie null, puis une sauvegarde réussie de « continue » remplace les contraintes et sujets exclus par des listes vides. Tester également une contrainte sortie des 40 messages récents et une panne d’écriture. Ces contraintes sont des instructions de contexte, pas une preuve de contrôle d’autorisation.
+- [ ] K01 **Fichier de connaissance, W3** · Dans src/api/knowledge-intent.js, préserver les retours à la ligne et le contenu du fichier demandé, ou refuser explicitement un dépassement avant création. Reproduction : une demande contenant 5 030 caractères produit et relit un fichier de 3 956 caractères sans retour à la ligne ; la vérification d’intégrité confirme seulement le contenu déjà tronqué. Tester la limite d’entrée réelle et le contenu exact.
+- [ ] O01 **Objectifs, W2/W3** · Une nouvelle tentative du même tour dans Professor appelle maybeTrackObjective avant l’identification du tour existant. saveObjective remplace l’objectif actif et réinitialise ses étapes. Reproduction API : une étape passée à done revient à doing après le même texte. Utiliser une identité de tour et tester le rejeu ainsi qu’un nouvel objectif volontaire identique.
+- [ ] O02 **Objectifs corrompus, W3** · Dans src/api/chat-objective-api.js, ne pas convertir des étapes JSON invalides en liste vide modifiable. Reproduction : après corruption simulée, la lecture renvoie [] et l’ajout d’une étape écrase les anciennes données. Signaler l’erreur et préserver la valeur originale.
+- [ ] O03 **Objectifs multilignes, W3** · Dans src/chat/objective-plan.js, préserver les séparateurs avant le découpage. Reproduction : trois lignes demandées deviennent un seul titre et quatre étapes génériques. Tester les lignes, les points-virgules et la limite MAX_STEPS.
+- [ ] O04 **Visibilité des objectifs, W2** · Analyse statique : objective-tracking-runtime.js absorbe les échecs ou le délai de la requête ; le panneau d’objectifs étant retiré, aucune confirmation de cette persistance n’est présentée dans le chat. Définir le contrat attendu et tester échec, délai et résultat ambigu sans rejouer aveuglément une écriture.
+
 ## Livraison
 
 - [x] L01 Ouvrir #4489 vers main avec inventaire, recettes reproductibles et transmission des contrats à W3 dans le dépôt.
