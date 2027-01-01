@@ -580,3 +580,22 @@ export async function workMissionReceipt(dag) {
   return { schema: 'mel.work-mission-receipt/v1', status: reasons.length ? 'NOT_COMPLETED' : 'COMPLETED',
     job_id: dag?.job_id || null, work_dag_id: dag?.id || null, artifacts: (dag?.artifacts || []).length, reasons };
 }
+
+// A completed job can have only technical artifacts. Do not present their
+// filenames as a finished document. Callers must render sections as plain text.
+export async function readWorkDraft(dag, { jobId, dagId } = {}) {
+  if (!jobId || !dagId || dag?.job_id !== jobId || dag?.id !== dagId)
+    throw new Error('WORK_DRAFT_IDENTITY_MISMATCH');
+  const receipt = await workMissionReceipt(dag);
+  if (receipt.status !== 'COMPLETED') return { available: false, receipt, sections: [] };
+  const sections = [];
+  for (const {node_id, artifact} of dag.artifacts) {
+    if (artifact.kind !== 'work_draft_section') continue;
+    const text = artifact.text;
+    if (artifact.node_id !== node_id || typeof text !== 'string' || !text.trim() ||
+        clean(text) !== text || ['[REDACTED]','[TRUNCATED]'].includes(text.trim()))
+      return { available: false, receipt, sections: [] };
+    sections.push({node_id, text});
+  }
+  return { available: sections.length > 0, receipt, sections };
+}

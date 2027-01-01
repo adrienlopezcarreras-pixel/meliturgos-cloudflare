@@ -137,6 +137,11 @@ export async function persistWeeklyDevelopmentAudit(db, report, { now = Date.now
   if (!db?.prepare || !report || !Array.isArray(report.findings)) {
     throw Object.assign(new Error('DEVELOPMENT_AUDIT_PERSIST_INPUT_REQUIRED'), { code: 'DEVELOPMENT_AUDIT_PERSIST_INPUT_REQUIRED' });
   }
+  // An incomplete observation cannot replace the last usable weekly snapshot.
+  if (report.measurement_complete === false || report.findings.some(row =>
+      typeof row?.code !== 'string' || !row.code.trim() || row.code !== row.code.trim() || row.code.length > 120)) {
+    throw new Error('DEVELOPMENT_AUDIT_INCOMPLETE');
+  }
   const at = Number(now);
   if (!Number.isSafeInteger(now) || now <= 0) throw Object.assign(new Error('DEVELOPMENT_AUDIT_TIME_INVALID'), { code: 'DEVELOPMENT_AUDIT_TIME_INVALID' });
   // ISO-style UTC weeks begin Monday; 1970-01-05 was the first Monday.
@@ -151,8 +156,7 @@ export async function persistWeeklyDevelopmentAudit(db, report, { now = Date.now
   )`).run();
   const distinct = new Map();
   for (const finding of report.findings) {
-    const code = String(finding?.code || '').slice(0, 120);
-    if (!code) continue;
+    const code = finding.code;
     const detail = String(finding?.detail || '').slice(0, 300);
     distinct.set(JSON.stringify([code, detail]), { code, detail });
   }

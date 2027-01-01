@@ -36,6 +36,9 @@ export async function tryAcquireAutonomyRuntimeLease({
 
   if (!db) {
     const store = memoryStore ?? new Map();
+    if (store.get(MAINTENANCE_FENCE_ID)?.status === 'PAUSED') {
+      return { acquired: false, key: leaseKey, expires_at: 0 };
+    }
     const current = store.get(leaseKey) || null;
     if (current && Number(current.expires_at || 0) > acquiredAt) {
       return { acquired: false, key: leaseKey, expires_at: Number(current.expires_at || 0) };
@@ -104,6 +107,7 @@ export async function renewAutonomyRuntimeLease({ db = null, leaseKey = LEASE_KE
   if (!ownerId) return false;
   const expiresAt = Number(now) + normalizedLeaseMs(leaseMs);
   if (!db) {
+    if (memoryStore?.get(MAINTENANCE_FENCE_ID)?.status === 'PAUSED') return false;
     const current = memoryStore?.get(leaseKey) || null;
     if (!current || current.owner !== ownerId || Number(current.expires_at || 0) <= Number(now)) return false;
     memoryStore.set(leaseKey, { ...current, expires_at: Math.max(Number(current.expires_at), expiresAt) });
@@ -112,7 +116,8 @@ export async function renewAutonomyRuntimeLease({ db = null, leaseKey = LEASE_KE
   const result = await db.prepare(`
     UPDATE dev_bridge_state SET last_seen=MAX(last_seen, ?)
     WHERE bridge_id=? AND status=? AND last_seen > ?
-  `).bind(expiresAt, leaseKey, ownerStatus(ownerId), Number(now)).run();
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')
+  `).bind(expiresAt, leaseKey, ownerStatus(ownerId), Number(now), MAINTENANCE_FENCE_ID).run();
   return changedRows(result) === 1;
 }
 

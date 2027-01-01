@@ -1,3 +1,4 @@
+import { waitingOrder } from './owner-mission-deferral.js';
 import { isRemovedCouncilRoadmapId } from '../roadmap/removed-council.js';
 import { awaitingOriginalReceipts, isCurrentRuntimeRecertificationJob, withRuntimeRecertification } from '../roadmap/runtime-recertification.js';
 import { computeRoadmapTruth } from '../roadmap/roadmap-truth.js';
@@ -534,7 +535,7 @@ export async function buildAutonomyActivity(env, { now = Date.now(), limit = 30,
   const holder = singleFlightAutonomyMission(unique);
   const activeMission = visibleActiveAutonomyMission(holder, control);
   const pending = unique.filter(job => !terminal.has(String(job?.status || '').toUpperCase()) && job.id !== activeMission?.id);
-  const reportJobs = unique.slice().sort((a,b)=>Number(b.id===activeMission?.id)-Number(a.id===activeMission?.id));
+  const reportJobs = waitingOrder(unique).sort((a,b)=>Number(b.id===activeMission?.id)-Number(a.id===activeMission?.id));
   const jobs = reportJobs.filter(job => !terminal.has(String(job.status || '').toUpperCase())).concat(reportJobs.filter(job => terminal.has(String(job.status || '').toUpperCase())).slice(0, Math.max(1, Math.min(60, limit)))).map(job => ({ ...describeJob(job, now, truth), queue_state: terminal.has(String(job.status).toUpperCase()) ? 'TERMINAL' : job.id === activeMission?.id ? 'ACTIVE' : 'WAITING', priority_penalty: Number(job.result_json?.autonomy_deferral?.priority_penalty || (job.result_json?.autonomy_deferral?.exhausted ? 1 : 0)) }));
   const mentor = mentorMetrics(supervised);
   const executorAge = executor ? now - Number(executor.last_seen || 0) : null;

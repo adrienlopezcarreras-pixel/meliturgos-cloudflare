@@ -23,9 +23,23 @@ export async function storeArchitectureReport(db, report, { sha = '', now = Date
   // recorded once (no refreshed date, no extra finding).
   const sourceSha = String(sha || '').toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(sourceSha)) throw Object.assign(new Error('ARCHITECTURE_REPORT_IDENTITY_INVALID'), { status: 401 });
+  if (!Number.isSafeInteger(now) || now <= 0) throw Object.assign(new Error('ARCHITECTURE_REPORT_TIME_INVALID'), { status:400 });
+  if ([report.sha, report.source_sha].some(value => value !== undefined && value !== sourceSha)) {
+    throw Object.assign(new Error('ARCHITECTURE_REPORT_IDENTITY_INVALID'), { status:401 });
+  }
   await ensureSchema(db);
   const existing = await db.prepare('SELECT source_sha FROM mel_architecture_audit WHERE id = ?').bind(KEY).first();
   if (existing?.source_sha === sourceSha) return { ok: true, status: 'ARCHITECTURE_REPORT_ALREADY_STORED' };
+  const text = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 512;
+  const valid = (rows, check) => rows === undefined || (Array.isArray(rows) && rows.every(check));
+  if (!valid(report.oversized, row => text(row?.path) && Number.isSafeInteger(row.lines) && row.lines > 0)
+      || !valid(report.untested_modules, text) || !valid(report.new_models, text)
+      || !valid(report.legacy_imported, row => text(row?.path) && text(row.imported_by))
+      || !valid(report.duplicate_exports, row => text(row?.name) && Array.isArray(row.files) && row.files.every(text))
+      || (report.ui !== undefined && (report.ui?.schema !== 'mel.ui-production-audit/v1'
+        || !Array.isArray(report.ui.findings) || !report.ui.findings.every(row => text(row?.code) && typeof row.detail === 'string')))) {
+    throw Object.assign(new Error('ARCHITECTURE_REPORT_CONTENT_INVALID'), { status:400 });
+  }
   // Bounded copy: a report never grows D1 beyond a few kilobytes.
   const bounded = {
     schema: report.schema,
@@ -44,10 +58,20 @@ export async function storeArchitectureReport(db, report, { sha = '', now = Date
       findings: list(report.ui.findings, 40).map(row => ({ code: String(row?.code || '').slice(0, 60), detail: String(row?.detail || '').slice(0, 300) })),
     } } : {}),
   };
-  await db.prepare(`INSERT INTO mel_architecture_audit (id, report_json, source_sha, received_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET report_json = excluded.report_json, source_sha = excluded.source_sha, received_at = excluded.received_at`)
-    .bind(KEY, JSON.stringify(bounded), sourceSha, now).run();
-  return { ok: true, status: 'ARCHITECTURE_REPORT_STORED' };
+  // Store only one report. Remember each accepted SHA so A→B→A cannot
+  // replace B or refresh its timestamp. D1 batch serializes concurrent writers.
+  await db.prepare('CREATE TABLE IF NOT EXISTS mel_architecture_receipts (sha TEXT PRIMARY KEY)').run();
+  const [, stored] = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO mel_architecture_receipts(sha)
+      SELECT source_sha FROM mel_architecture_audit WHERE id=? AND source_sha IS NOT NULL`).bind(KEY),
+    db.prepare(`INSERT INTO mel_architecture_audit (id, report_json, source_sha, received_at)
+      SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mel_architecture_receipts WHERE sha=?)
+      ON CONFLICT(id) DO UPDATE SET report_json=excluded.report_json, source_sha=excluded.source_sha,
+        received_at=excluded.received_at`).bind(KEY, JSON.stringify(bounded), sourceSha, now, sourceSha),
+    db.prepare('INSERT OR IGNORE INTO mel_architecture_receipts(sha) VALUES (?)').bind(sourceSha),
+  ]);
+  if (![0,1].includes(stored?.meta?.changes)) throw new Error('ARCHITECTURE_WRITE_UNCONFIRMED');
+  return { ok:true, status:stored.meta.changes ? 'ARCHITECTURE_REPORT_STORED' : 'ARCHITECTURE_REPORT_ALREADY_STORED' };
 }
 
 export async function readArchitectureReport(db) {

@@ -138,10 +138,18 @@ export async function verifyIsolatedRestore(exported, target) {
   if (!target || target.isolated !== true || target.production === true || typeof target.restore !== 'function') {
     return { ok: false, code: 'RESTORE_ISOLATED_TARGET_REQUIRED', identical: false, production_written: false };
   }
-  const source = validatePatrimonyExport(exported);
+  // Keep the baseline private across the asynchronous restore.
+  const baseline = structuredClone(exported);
+  const source = validatePatrimonyExport(baseline);
   if (!source.ok) return { ...source, identical: false, side: 'before', production_written: false };
-  const restored = await target.restore(structuredClone(exported));
-  const result = await compareRestoredPatrimony(exported, restored);
+  const shape = validateDatabaseExport(baseline);
+  if (!shape.ok) return { ...shape, identical: false, side: 'before', production_written: false };
+  const restored = await target.restore(structuredClone(baseline));
+  if (target.isolated !== true || target.production === true) {
+    return { ok: false, code: 'RESTORE_ISOLATION_LOST', identical: false, production_written: null };
+  }
+  const copy = structuredClone(restored);
+  const result = await compareRestoredPatrimony(baseline, copy);
   return result.ok ? { ...result, isolated: true } : result;
 }
 

@@ -45,11 +45,14 @@ export function auditWatch(states = [], { now = Date.now() } = {}) {
   const findings = [];
   for (const row of states) {
     const state = obj(row?.state_json);
-    const last = time(state.last_run_at) || time(row?.updated_at);
-    const interval = Number(state.interval_ms) || DAY_MS;
+    const updated = time(row?.updated_at);
+    if (updated > now) continue;
+    const measured = time(state.last_run_at);
+    const last = measured > 0 && measured <= now ? measured : updated;
+    const interval = Number(state.interval_ms) > 0 ? Number(state.interval_ms) : DAY_MS;
     if (row?.id === 'ecosystem-discoveries-canonical') continue; // written by the ecosystem run itself
     if (last && now - last > 2 * interval) {
-      findings.push(withDomainEvidence({ code: 'WATCH_STALLED', detail: row.id + ' sans passage depuis ' + Math.round((now - last) / 3_600_000) + ' h (intervalle ' + Math.round(interval / 3_600_000) + ' h)' }, 'capability_watch_state', [row]));
+      findings.push(withDomainEvidence({ code: 'WATCH_STALLED', detail: (/^[A-Za-z0-9_.:-]{1,160}$/.test(row.id) ? row.id : 'veille') + ' sans passage depuis ' + Math.round((now - last) / 3_600_000) + ' h (intervalle ' + Math.round(interval / 3_600_000) + ' h)' }, 'capability_watch_state', [row]));
     }
   }
   return findings;
@@ -57,7 +60,7 @@ export function auditWatch(states = [], { now = Date.now() } = {}) {
 
 /** WORK: cycles must complete; interruptions must stay the exception. */
 export function auditWork(cycles = [], { now = Date.now() } = {}) {
-  const week = cycles.filter(row => time(row?.updated_at) >= now - WEEK_MS);
+  const week = cycles.filter(row => time(row?.updated_at) >= now - WEEK_MS && time(row.updated_at) <= now);
   const findings = [];
   const count = state => week.filter(row => String(row?.state).toUpperCase() === state).length;
   const complete = count('COMPLETE');
@@ -73,14 +76,15 @@ export function auditWork(cycles = [], { now = Date.now() } = {}) {
 /** Core, memory and security (MEL-AUDIT-05): recurring runtime errors,
  * unconsolidated memory, expired sessions still stored, stale backups. */
 export function auditCore({ errors = [], memory = {}, sessions = {}, lastBackupAt } = {}, { now = Date.now() } = {}) {
+  if (!Number.isSafeInteger(now) || now <= 0) throw new RangeError('DOMAIN_AUDIT_TIME_INVALID');
   const findings = [];
   // MEL-AUDIT-05: raw rows are measured against the injected clock, so a test
   // (or a replay) decides exactly what is old or expired, never the wall clock.
   if (Array.isArray(memory.candidates)) {
     const pending = memory.candidates.filter(row => String(row?.status || 'PENDING').toUpperCase() === 'PENDING');
-    memory = { pending: pending.length, pending_old: pending.filter(row => time(row?.created_at) < now - WEEK_MS).length };
+    memory = { pending: pending.length, pending_old: pending.filter(row => time(row?.created_at) > 0 && time(row.created_at) < now - WEEK_MS).length };
   }
-  if (Array.isArray(sessions.rows)) sessions = { expired: sessions.rows.filter(row => time(row?.expires_at) < now).length };
+  if (Array.isArray(sessions.rows)) sessions = { expired: sessions.rows.filter(row => time(row?.expires_at) > 0 && time(row.expires_at) < now).length };
   for (const row of errors) {
     if (Number(row?.n) >= 10) findings.push({ code: 'CORE_RECURRING_ERROR', detail: row.n + ' fois cette semaine : ' + String(row.path || '—') + ' ' + String(row.error || row.status || '').slice(0, 120) });
   }
@@ -122,14 +126,24 @@ export async function runDomainAudit(db, { now = Date.now() } = {}) {
   }, null);
   const weekAgo = now - WEEK_MS;
   const [events, states, cycles, errors, memory, sessions, backup, architecture] = await Promise.all([
-    rows('chat', 'SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events ORDER BY created_at DESC LIMIT 500'),
+    rows('chat', 'SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events WHERE created_at BETWEEN ? AND ? ORDER BY created_at DESC, id LIMIT 500', weekAgo, now),
     rows('watch', 'SELECT id, state_json, updated_at FROM capability_watch_state'),
-    rows('work', 'SELECT id, state, updated_at FROM mel_work_cycles ORDER BY updated_at DESC LIMIT 500'),
+    rows('work', 'SELECT id, state, updated_at FROM mel_work_cycles WHERE updated_at BETWEEN ? AND ? ORDER BY updated_at DESC, id LIMIT 500',
+      new Date(weekAgo).toISOString(), new Date(now).toISOString()),
     rows('runtime', `SELECT path, response_status AS status, substr(coalesce(error_message, ''), 1, 120) AS error, count(*) AS n FROM audit_logs
       WHERE timestamp > ? AND (response_status >= 500 OR error_message IS NOT NULL) GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 20`, weekAgo),
     one('memory', "SELECT count(*) AS pending, sum(CASE WHEN created_at < ? THEN 1 ELSE 0 END) AS pending_old FROM memory_candidates WHERE status = 'PENDING'", weekAgo),
     one('sessions', 'SELECT count(*) AS expired FROM web_sessions WHERE expires_at < ?', now),
-    one('backup', 'SELECT max(created_at) AS last FROM backup_objects'),
+    one('backup', `SELECT max(created_at) AS last FROM backup_objects
+      WHERE object_key LIKE 'backups/system/%' AND created_at BETWEEN 1 AND ?
+      AND CASE WHEN json_valid(metadata_json) THEN
+        json_type(metadata_json,'$.verified')='true' AND json_type(metadata_json,'$.restoreVerified')='true'
+        AND length(json_extract(metadata_json,'$.integritySha256'))=64
+        AND lower(json_extract(metadata_json,'$.integritySha256')) NOT GLOB '*[^0-9a-f]*'
+        AND lower(json_extract(metadata_json,'$.integritySha256'))=lower(json_extract(metadata_json,'$.restoreIntegritySha256'))
+        AND length(json_extract(metadata_json,'$.restoreDeployedGitSha'))=40
+        AND lower(json_extract(metadata_json,'$.restoreDeployedGitSha')) NOT GLOB '*[^0-9a-f]*'
+      END`, now),
     measure('architecture', () => readArchitectureReport(db), null),
   ]);
   // A stale or malformed architecture report cannot prove that a previously
