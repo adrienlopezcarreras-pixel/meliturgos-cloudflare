@@ -33,19 +33,15 @@ test('GET retries only transient failures, with a bounded number of attempts', a
   assert.equal(calls, 1, 'authorisation errors are never retried');
 });
 
-test('recovered reply must follow the exact sent message and never be an error', () => {
-  const rows = [
-    { role: 'user', content: 'ancienne question' },
-    { role: 'assistant', content: 'ancienne réponse' },
-    { role: 'user', content: 'fais le point sur la release' },
-    { role: 'assistant', content: 'La release est verte.' },
-  ];
-  assert.equal(melFindRecoveredReply(rows, 'fais le point sur la release'), 'La release est verte.');
-  assert.equal(melFindRecoveredReply(rows.slice(0, 3), 'fais le point sur la release'), null, 'no reply yet');
-  assert.equal(melFindRecoveredReply([...rows.slice(0, 3), { role: 'assistant', content: 'Erreur : HTTP 503' }], 'fais le point sur la release'), null);
-  assert.equal(melFindRecoveredReply([...rows, { role: 'user', content: 'autre chose' }], 'question inconnue'), null);
-  assert.equal(melFindRecoveredReply([...rows, { role: "user", content: "fais le point sur la release" }], "fais le point sur la release"), null, "a resent identical question must not reuse the old answer");
-  assert.equal(melFindRecoveredReply(rows, 'ancienne question'), null, 'a newer user turn blocks stale replies');
+test('a repeated question cannot adopt another turn, partial answer or ambiguous receipt', () => {
+  const metadata={client_message_id:'old'};
+  const rows=[{role:'user',content:'question',metadata},{role:'assistant',content:'réponse',metadata}];
+  assert.deepEqual(melFindRecoveredReply(rows,'old'),{content:'réponse',metadata});
+  for(const key of ['new','',undefined])assert.equal(melFindRecoveredReply(rows,key),null);
+  for(const content of ['Erreur : HTTP 503',''])assert.equal(melFindRecoveredReply([rows[0],{...rows[1],content}],'old'),null);
+  assert.equal(melFindRecoveredReply([...rows,rows[1]],'old'),null);
+  assert.equal(melFindRecoveredReply(rows.slice(0,1),'old'),null);
+  assert.equal(melFindRecoveredReply([rows[0],{...rows[1],metadata:{...metadata,outcome:'PARTIAL_ERROR'}}],'old'),null);
 });
 
 function sandbox({ conversationRows }) {
@@ -72,12 +68,12 @@ function sandbox({ conversationRows }) {
   vm.runInContext(`
     var jfetch = async function (url, opts = {}) {
       __calls.push([String(opts.method || 'GET'), url]);
-      if (url === '/api/mel/conversations/by-id?id=conv-1') return { conversation: { id: 'conv-1' }, messages: __rows() };
+      if (url === '/api/mel/conversations/by-id?id=conv-1') return { ok:true, conversation: { id: 'conv-1' }, messages: __rows() };
       if (String(opts.method || 'GET') === 'POST') throw new Error('Réponse serveur trop lente');
       return {};
     };
     var loadPanel = async function () {};
-    var addMsg = function (role, text) { const d = document.createElement('div'); d.role = role; d.textContent = String(text); document.getElementById('chatlog').appendChild(d); };
+    var addMsg = function (role, text, metadata, historical) { const d = document.createElement('div'); d.dataset={turnId:'one'}; d.metadata=metadata; d.historical=historical; d.role = role; d.textContent = String(text); document.getElementById('chatlog').appendChild(d); };
     var sendChat = function (text) { __sent.push(text); };
   `, Object.assign(context, { __calls: calls, __sent: sent, __rows: () => conversationRows() }));
   vm.runInContext(MEL_AUTO_RELAUNCH_SOURCE, context);
@@ -85,18 +81,24 @@ function sandbox({ conversationRows }) {
 }
 
 test('chat failure fetches the saved reply instead of resending the message', async () => {
-  const rows = [{ role: 'user', content: 'capture mon écran' }];
+  const rows = [{ role: 'user', content: 'capture mon écran',metadata:{client_message_id:'one'} }];
   const box = sandbox({ conversationRows: () => rows });
   vm.runInContext(`addMsg('user', 'capture mon écran');`, box.context);
   await vm.runInContext(`jfetch('/api/chat', { method: 'POST' }).catch(() => {})`, box.context);
   assert.deepEqual(box.calls.filter(([method]) => method === 'POST').length, 1, 'POST is never relaunched');
 
-  rows.push({ role: 'assistant', content: 'Capture faite, la voici.' });
+  rows.push({ role: 'assistant', content: 'Capture faite, la voici.',metadata:{client_message_id:'one',mode:'code'} });
   vm.runInContext(`addMsg('mel', 'Erreur : Réponse serveur trop lente')`, box.context);
   for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
 
   assert.equal(box.sent.length, 0, 'the message is never resent automatically');
   assert.equal(box.status.textContent, 'Réponse récupérée automatiquement.');
+  assert.equal(box.chatlog.lastElementChild.metadata.mode,'code');
+  assert.equal(box.chatlog.lastElementChild.historical,true);
+  vm.runInContext("addMsg('mel','Erreur : HTTP 503',{mode:'normal'},true)",box.context);
+  assert.equal(box.chatlog.lastElementChild.metadata.mode,'normal');
+  assert.equal(box.chatlog.lastElementChild.historical,true);
+  box.chatlog.lastElementChild.remove();
   const texts = box.chatlog.children.map(node => node.textContent);
   assert.deepEqual(texts, ['capture mon écran', 'Capture faite, la voici.'], 'the error bubble is replaced by the saved reply');
 });
@@ -106,7 +108,7 @@ test('when nothing was saved the owner gets a resend button, not an automatic re
   vm.runInContext(`addMsg('user', 'tâche lourde'); addMsg('mel', 'Erreur : Failed to fetch')`, box.context);
   for (let i = 0; i < 30; i += 1) await new Promise(resolve => setImmediate(resolve));
   assert.equal(box.sent.length, 0);
-  assert.equal(box.status.textContent, 'Aucune réponse enregistrée pour ce message.');
+  assert.equal(box.status.textContent, 'Réponse non confirmée pour ce tour. Vérifiez avant de renvoyer.');
   const button = box.chatlog.children.at(-1);
   assert.equal(button.textContent, 'Renvoyer le message');
   button.onclick();

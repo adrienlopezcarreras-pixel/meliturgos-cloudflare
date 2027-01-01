@@ -28,28 +28,15 @@ export function melRelaunchDelays(kind) {
   return [];
 }
 
-// Retrouve la réponse de MEL enregistrée après le dernier message envoyé.
-export function melFindRecoveredReply(rows, sentText) {
-  const list = Array.isArray(rows) ? rows : [];
-  const needle = String(sentText || '').trim().slice(0, 200);
-  if (!needle) return null;
-  let userIndex = -1;
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const role = String(list[i]?.role || '').toLowerCase();
-    if (role === 'user') { userIndex = i; break; }
-  }
-  // Only the latest user turn counts: an older identical question must never
-  // supply its stale answer when the new message was not saved.
-  if (userIndex < 0 || !String(list[userIndex]?.content || list[userIndex]?.text || '').includes(needle)) return null;
-  for (let i = userIndex + 1; i < list.length; i += 1) {
-    const role = String(list[i]?.role || '').toLowerCase();
-    if (role === 'user') return null;
-    if (role === 'assistant' || role === 'mel') {
-      const content = String(list[i]?.content || list[i]?.text || '').trim();
-      if (content && !/^Erreur\s*:/i.test(content)) return content;
-    }
-  }
-  return null;
+// Seule la paire persistée du même tour peut remplacer une erreur locale.
+export function melFindRecoveredReply(rows, turnId) {
+  if (!Array.isArray(rows) || typeof turnId !== 'string' || !turnId) return null;
+  const pair = rows.filter(row => row?.metadata?.client_message_id === turnId);
+  if (pair.length !== 2 || pair[0].role !== 'user' || !['assistant','mel'].includes(pair[1].role)) return null;
+  const reply = pair[1], meta = reply.metadata;
+  if (meta.stream_error || meta.truncated || ['ERROR','PARTIAL_ERROR'].includes(meta.outcome)) return null;
+  const content = String(reply.content || reply.text || '').trim();
+  return content && !/^Erreur\s*:/i.test(content) ? { content, metadata: meta } : null;
 }
 
 // Relance une lecture GET sur erreur transitoire. Jamais utilisé pour un POST.
@@ -120,17 +107,19 @@ function melInstallAutoRelaunch() {
     let lastUserText = '';
     let lastTurn = 0;
     let recovering = null;
-    addMsg = function (role, text) {
-      const returned = baseAddMsg(role, text);
+    let lastUserNode = null;
+    addMsg = function (role, text, ...args) {
+      const returned = baseAddMsg.call(this, role, text, ...args);
+      if (args[1] === true) return returned;
       const node = document.getElementById('chatlog')?.lastElementChild || null;
-      if (role === 'user') { lastUserText = String(text || ''); lastTurn++; }
+      if (role === 'user') { lastUserNode = returned || node; lastUserText = String(text || ''); lastTurn++; }
       const value = String(text || '');
       if (role === 'mel' && /^Erreur\s*:/.test(value) && melIsTransientFailure(value) && lastUserText && recovering !== lastTurn) {
-        recoverChat(lastUserText, node);
+        recoverChat(lastUserText, node, lastUserNode?.dataset?.turnId);
       }
       return returned;
     };
-    async function recoverChat(sentText, errorNode) {
+    async function recoverChat(sentText, errorNode, turnId) {
       const turn = lastTurn;
       recovering = turn;
       const expectedConversation = typeof conversationId === 'string' ? conversationId : null;
@@ -149,19 +138,20 @@ function melInstallAutoRelaunch() {
               : '/api/mel/conversations/latest');
             if (!isCurrent()) return;
             if (expectedConversation && String(d?.conversation?.id || '') !== expectedConversation) continue;
-            const reply = melFindRecoveredReply(d?.messages, sentText);
+            if (d?.ok !== true || !expectedConversation || d.conversation.status === 'archived') continue;
+            const reply = melFindRecoveredReply(d.messages, turnId);
             if (reply) {
               if (errorNode && errorNode.parentNode) errorNode.remove();
-              baseAddMsg('mel', reply);
+              baseAddMsg('mel', reply.content, reply.metadata, true);
               setStatus('Réponse récupérée automatiquement.');
               return;
             }
           } catch {}
         }
         if (!isCurrent()) return;
-        setStatus('Aucune réponse enregistrée pour ce message.');
+        setStatus('Réponse non confirmée pour ce tour. Vérifiez avant de renvoyer.');
         const log = document.getElementById('chatlog');
-        if (log && typeof sendChat === 'function') {
+        if (log && typeof sendChat === 'function' && !document.getElementById('chatInput')) {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'ghost';
