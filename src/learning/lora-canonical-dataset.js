@@ -59,3 +59,17 @@ export function canonicalLoraRows() {
     };
   });
 }
+
+// Validate the supplied subset against actual lessons, not its declared size.
+export function isCanonicalLessonSet(rows) {
+  if (!Array.isArray(rows) || rows.length < CANONICAL_LORA_LESSON_COUNT) return false;
+  const byId = new Map(canonicalLoraRows().map(row => [row.lesson_id, row]));
+  for (const row of rows) {
+    const expected = byId.get(row?.lesson_id);
+    if (!expected || row.dataset_version !== CANONICAL_LORA_DATASET_VERSION
+        || !Array.isArray(row.messages) || row.messages.length !== expected.messages.length
+        || !expected.messages.every((m, i) => row.messages[i]?.role === m.role && row.messages[i]?.content === m.content)) return false;
+    byId.delete(row.lesson_id);
+  }
+  return true;
+}

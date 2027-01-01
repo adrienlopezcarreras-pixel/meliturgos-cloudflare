@@ -465,7 +465,8 @@ test('Unverified external dataset falls back to baseline rather than blocking tr
 test('code defect and quota stay repairs; only a validated behaviour gap creates an example and a compatible LoRA request', async () => {
   const { observeLoraObjectives, loraRequestFromObservation } = await import('../src/learning/lora-objective-observer.js');
   const { CANONICAL_LORA_DATASET_VERSION, CANONICAL_LORA_LESSON_COUNT } = await import('../src/learning/lora-canonical-dataset.js');
-  const corpus = { version: CANONICAL_LORA_DATASET_VERSION, rows: Array.from({ length: CANONICAL_LORA_LESSON_COUNT }, (_, i) => ({ i })) };
+  const { canonicalLoraRows } = await import('../src/learning/lora-canonical-dataset.js');
+  const corpus = { version: CANONICAL_LORA_DATASET_VERSION, rows: canonicalLoraRows().slice(0, CANONICAL_LORA_LESSON_COUNT) };
   const example = { input: 'Explique ce diff', expected: 'Analyse structurée avec faits et hypothèses' };
   const impact = v => ({ kind: 'lora-impact-candidate', metadata: { next_stage: 'AGENTIC_READY', candidate: { agentic_execution: v, over_refusal_rate: 0.1, technical_depth: 0.9 } } });
 
@@ -482,6 +483,16 @@ test('code defect and quota stay repairs; only a validated behaviour gap creates
   // A validated, persistent behaviour gap: example then compatible request.
   const gap = observeLoraObjectives({ impactRows: [impact(0.5), impact(0.5)], jobs: [] });
   assert.equal(gap.decision, 'TRAIN_AGENTIC');
+  const classify = observation => loraRequestFromObservation(observation, { dataset: corpus, example });
+  assert.equal(classify(observeLoraObjectives({ jobs:quotaJobs })).code, 'LORA_REQUEST_REFUSED_QUOTA');
+  assert.equal(classify(observeLoraObjectives()).requested, false);
+  assert.equal(classify(observeLoraObjectives({ impactRows:[impact(0.1)], streak:1 })).requested, false);
+  assert.equal(classify({ ...gap, decision:'TRAIN_OTHER' }).requested, false);
+  const duplicate = { ...corpus, rows:corpus.rows.map(() => corpus.rows[0]) };
+  assert.equal(loraRequestFromObservation(gap, { dataset:duplicate, example }).code, 'LORA_REQUEST_CORPUS_INCOMPATIBLE');
+  const error = impact(0.2);
+  error.metadata.candidate.execution_errors = 1;
+  assert.equal(classify(observeLoraObjectives({ impactRows:[impact(0.1), error] })).code, 'LORA_REQUEST_REFUSED_CODE_DEFECT');
   const ok = loraRequestFromObservation(gap, { dataset: corpus, example });
   assert.equal(ok.requested, true);
   assert.equal(ok.example.gap, 'AGENTIC_EXECUTION_BELOW_OBJECTIVE');
@@ -495,4 +506,12 @@ test('code defect and quota stay repairs; only a validated behaviour gap creates
   assert.equal(loraRequestFromObservation(gap, { dataset: { version: CANONICAL_LORA_DATASET_VERSION, rows: [] }, example }).code, 'LORA_REQUEST_CORPUS_INCOMPATIBLE');
   assert.equal(loraRequestFromObservation(gap, { dataset: corpus }).code, 'LORA_REQUEST_EXAMPLE_REQUIRED');
   assert.equal(loraRequestFromObservation({ decision: 'OBSERVE', reason: 'x' }, { dataset: corpus, example }).code, 'LORA_REQUEST_NO_VALIDATED_GAP');
+});
+
+test('failed benchmark calls never qualify a candidate, and missing measurements have no delta', async () => {
+  const { runLoraImpactBenchmark, compareLoraImpact } = await import('../src/learning/lora-impact-benchmark.js');
+  const report = await runLoraImpactBenchmark({ respond:async () => { throw Error('UNAVAILABLE'); } });
+  assert.equal(report.metrics.execution_errors, report.case_count);
+  assert.equal(report.metrics.uncensored_gate, false);
+  assert.equal(compareLoraImpact({ metrics:{ overall:null } }, report).delta.overall, null);
 });

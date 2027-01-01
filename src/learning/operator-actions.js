@@ -541,8 +541,7 @@ export function proposeLoraPromotion({ plan, artifact, approval, baseline, candi
       receipt: null,
     };
   }
-  const before = Number(baseline?.overall ?? baseline?.score ?? NaN);
-  const after = Number(candidate?.overall ?? candidate?.score ?? NaN);
+  const { before, after } = evidence;
   return {
     schema: 'mel.lora-promotion-proposal/v1',
     promotable: true,

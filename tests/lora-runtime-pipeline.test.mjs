@@ -298,6 +298,16 @@ test('an incompatible, unbenchmarked or gainless adapter is refused; only an exa
   assert.equal(noBenchmark.promotable, false);
   assert.equal(noBenchmark.code, 'LORA_BENCHMARK_REQUIRED');
 
+  for (const [baseline, candidate] of [
+    [bench(0.6, { dataset_digest:'other' }), bench(0.7)],
+    [bench(0.6), bench(0.7, { metadata:{ base_model:'other' } })],
+    [bench(0.6), bench(0.7, { provenance:{ approval_id:'other' } })],
+  ]) {
+    const conflict = proposeLoraPromotion({ plan, artifact, approval, baseline, candidate });
+    assert.equal(conflict.code, 'LORA_BENCHMARK_IDENTITY_CONFLICT');
+    assert.equal(conflict.receipt, null);
+    assert.equal(conflict.activated, false);
+  }
   const noGain = proposeLoraPromotion({ plan, artifact, approval, baseline: bench(0.70), candidate: bench(0.705) });
   assert.equal(noGain.promotable, false);
   assert.equal(noGain.code, 'LORA_MEASURED_GAIN_INSUFFICIENT');

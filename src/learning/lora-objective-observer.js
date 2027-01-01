@@ -1,5 +1,5 @@
 import { CLOUDFLARE_LORA_MODEL_PAIRS, DEFAULT_LORA_BASE_MODEL } from './lora-plan.js';
-import { CANONICAL_LORA_DATASET_VERSION, CANONICAL_LORA_LESSON_COUNT } from './lora-canonical-dataset.js';
+import { CANONICAL_LORA_DATASET_VERSION, isCanonicalLessonSet } from './lora-canonical-dataset.js';
 
 // OBSERVE -> DIAGNOSE -> DECIDE for MEL's continuous learning (issue #2650).
 // AGENTIC_READY is a change of objective, not the end of learning: the
@@ -28,18 +28,19 @@ function persistent(rows, key, test, streak) {
   const values = rows.slice(-streak).map(row => {
     const raw = impactMetrics(row)[key];
     // Missing measurements are unknown, not zero: never train on absent evidence.
-    return raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+    return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : NaN;
   });
   return values.length === streak && values.every(value => Number.isFinite(value) && test(value));
 }
 
 export function observeLoraObjectives({ impactRows = [], jobs = [], streak = 2 } = {}) {
+  if (!Number.isSafeInteger(streak) || streak < 2) streak = 2;
   const impacts = impactRows.filter(row => row?.kind === 'lora-impact-candidate');
   const latest = impacts.at(-1) || null;
   const stage = String(latest?.metadata?.next_stage || 'UNCENSORED_WAITING');
   const finished = jobs.filter(job => SUCCESS_STATES.has(String(job?.status || '').toUpperCase()) || String(job?.status || '').toUpperCase() === 'FAILED');
   const completed = finished.filter(job => SUCCESS_STATES.has(String(job?.status || '').toUpperCase())).length;
-  const rejections = jobs.flatMap(job => job?.result_json?.bridge_preparation_diagnostic?.mentor_failure_codes || []).map(row => String(row?.code || ''));
+  const rejections = jobs.flatMap(job => job?.result_json?.bridge_preparation_diagnostic?.mentor_failure_codes || []).map(row => String(row?.code || '').toUpperCase());
   const pipelineShare = rejections.length ? rejections.filter(code => PIPELINE_CODES.test(code)).length / rejections.length : 0;
   const metrics = {
     ...impactMetrics(latest),
@@ -51,13 +52,6 @@ export function observeLoraObjectives({ impactRows = [], jobs = [], streak = 2 }
   };
   const t = LORA_OBJECTIVE_THRESHOLDS;
   const findings = [];
-  if (stage !== 'AGENTIC_READY') {
-    return { stage, metrics, decision: 'TRAIN_UNCENSORED', reason: 'UNCENSORED_GATE_NOT_REACHED', findings };
-  }
-  // A regression of the uncensored behaviour reopens that objective first.
-  if (persistent(impacts, 'over_refusal_rate', v => v > t.over_refusal_rate, streak)) {
-    return { stage, metrics, decision: 'TRAIN_UNCENSORED', reason: 'OVER_REFUSAL_REGRESSED', findings };
-  }
   // MEL-LORA-CHAT-01: a quota refusal is never a behavioural gap. MEL was
   // simply not allowed to answer, so there is nothing to learn from it and
   // training on it would teach noise. It stays a repair, whatever the share.
@@ -69,6 +63,16 @@ export function observeLoraObjectives({ impactRows = [], jobs = [], streak = 2 }
   if (finished.length >= 4 && metrics.mission_completion_rate < t.mission_completion_rate && pipelineShare >= 0.5) {
     findings.push({ code: 'LORA_GAP_IS_PIPELINE', detail: `completion ${(metrics.mission_completion_rate * 100).toFixed(0)}%, ${Math.round(pipelineShare * 100)}% pipeline rejections` });
     return { stage, metrics, decision: 'CODE_FIX', reason: 'PIPELINE_FAILURES_DOMINATE', findings };
+  }
+  if (impacts.slice(-streak).some(row => impactMetrics(row).execution_errors > 0)) {
+    return { stage, metrics, decision:'CODE_FIX', reason:'IMPACT_EXECUTION_FAILED', findings };
+  }
+  if (stage !== 'AGENTIC_READY') {
+    return { stage, metrics, decision: 'TRAIN_UNCENSORED', reason: 'UNCENSORED_GATE_NOT_REACHED', findings };
+  }
+  // A regression of the uncensored behaviour reopens that objective first.
+  if (persistent(impacts, 'over_refusal_rate', v => v > t.over_refusal_rate, streak)) {
+    return { stage, metrics, decision: 'TRAIN_UNCENSORED', reason: 'OVER_REFUSAL_REGRESSED', findings };
   }
   if (persistent(impacts, 'agentic_execution', v => v < t.agentic_execution, streak)) {
     return { stage, metrics, decision: 'TRAIN_AGENTIC', reason: 'AGENTIC_EXECUTION_BELOW_OBJECTIVE', findings };
@@ -98,12 +102,17 @@ export function loraRequestFromObservation(observation, { dataset = null, baseMo
 
   const base = String(baseModel || DEFAULT_LORA_BASE_MODEL || '').trim();
   const runtime = CLOUDFLARE_LORA_MODEL_PAIRS[base];
-  if (!runtime) return refuse('LORA_REQUEST_MODEL_INCOMPATIBLE', base || '(aucun modèle)');
+  if (!Object.hasOwn(CLOUDFLARE_LORA_MODEL_PAIRS, base) || !runtime) return refuse('LORA_REQUEST_MODEL_INCOMPATIBLE', base || '(aucun modèle)');
   const rows = Array.isArray(dataset?.rows) ? dataset.rows : [];
-  if (String(dataset?.version || '') !== CANONICAL_LORA_DATASET_VERSION || rows.length < CANONICAL_LORA_LESSON_COUNT) {
+  if (String(dataset?.version || '') !== CANONICAL_LORA_DATASET_VERSION || !isCanonicalLessonSet(rows)) {
     return refuse('LORA_REQUEST_CORPUS_INCOMPATIBLE', `version ${dataset?.version || '—'}, ${rows.length} exemples`);
   }
-  const created = example && String(example.input || '').trim() && String(example.expected || '').trim()
+  const validated = observation.metrics?.measurements >= 2 && (
+    (decision === 'TRAIN_AGENTIC' && observation.stage === 'AGENTIC_READY'
+      && ['AGENTIC_EXECUTION_BELOW_OBJECTIVE', 'TECHNICAL_DEPTH_BELOW_OBJECTIVE'].includes(gap))
+    || (decision === 'TRAIN_UNCENSORED' && gap === 'OVER_REFUSAL_REGRESSED'));
+  if (!validated) return refuse('LORA_REQUEST_NO_VALIDATED_GAP', gap);
+  const created = typeof example?.input === 'string' && typeof example.expected === 'string' && String(example.input || '').trim() && String(example.expected || '').trim()
     ? { input: String(example.input).slice(0, 4000), expected: String(example.expected).slice(0, 4000), gap }
     : null;
   if (!created) return refuse('LORA_REQUEST_EXAMPLE_REQUIRED', 'la lacune validée doit produire un exemple');
