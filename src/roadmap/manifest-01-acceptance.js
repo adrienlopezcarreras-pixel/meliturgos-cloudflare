@@ -33,6 +33,25 @@ export function manifest01FoundationPrerequisites(roadmap = flattenRoadmap(), { 
             : verified ? null : 'FOUNDER_REAL_EXECUTION_NOT_VERIFIED',
     };
   });
+  // Reconcile the raw priority snapshot with its source before counting it.
+  // A stale software receipt cannot certify a missing or regressed objective.
+  const source = Array.isArray(roadmap) ? roadmap : [];
+  for (const row of priorities) {
+    const matches = source.filter(item => item?.id === row.roadmap_id);
+    const external = row.priority === 4;
+    row.code_receipt = proven.has(row.roadmap_id);
+    if (matches.length !== 1) {
+      row.verified = false;
+      row.status = matches.length ? 'DUPLICATE' : 'NOT_FOUND';
+      row.reason = matches.length ? 'FOUNDER_ROADMAP_ITEM_DUPLICATE' : 'FOUNDER_ROADMAP_ITEM_MISSING';
+    } else if (row.verified && row.status !== ROADMAP_STATUSES.VERIFIED &&
+        !['PLANNED','IN_PROGRESS','PARTIAL'].includes(row.status)) {
+      row.verified = false;
+      row.reason ||= 'FOUNDER_REAL_EXECUTION_NOT_VERIFIED';
+    }
+    row.acceptance_source = !row.verified ? null : external ? 'EXTERNAL_ACCEPTANCE'
+      : row.code_receipt ? 'EXACT_SHA_RECEIPT' : 'ROADMAP_VERIFIED';
+  }
   const pending = priorities.filter(row => !row.verified);
   const blockingPending = pending.filter(row => row.blocking);
   const nonblockingPending = pending.filter(row => !row.blocking);

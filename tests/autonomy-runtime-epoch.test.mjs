@@ -368,3 +368,15 @@ test('a timed-out MAX pass reports its actual queued mission instead of a false 
     f.DB.close();
   }
 });
+
+test('cancelled variants and unbound owner receipts never cross the reset',async()=>{
+  const {isJobInActivityEpoch,jobActivityTimestamp}=await import('../src/evolution/autonomy-job-epoch.js');
+  const owner_resume={source:'owner-request',authorized_by:'owner',activity_epoch:4000,job_id:'a'};
+  const job={id:'a',created_at:10,result_json:{owner_resume}};
+  assert.equal(isJobInActivityEpoch({...job,status:'QUEUED'},4000),true);
+  for(const status of ['CANCELLED',' canceled ',' Cancelled ']){
+    assert.equal(jobActivityTimestamp({...job,status}),10);
+    assert.equal(isJobInActivityEpoch({...job,status,created_at:5000},4000),false);
+  }
+  assert.equal(isJobInActivityEpoch({created_at:10,result_json:{owner_resume:{...owner_resume,job_id:undefined}}},4000),false);
+});
