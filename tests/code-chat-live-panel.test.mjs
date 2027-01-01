@@ -26,7 +26,7 @@ test('Code Continue and unchecked-by-default auto-continue live next to chat but
   assert.match(page,/let melCodeAutoRepeatCount=0/);
   assert.doesNotMatch(page,/melCodeAutoRemaining|MEL_CODE_AUTO_MAX|5 cycles au maximum/);
   assert.match(page,/Auto-continuer activé : cycles illimités/);
-  assert.match(page,/if\(d\?\.ok===false\|\|d\?\.stream_error\|\|d\?\.response_truncated===true\|\|d\?\.approval_required/);
+  assert.match(page,/if\(d\?\.ok===false\|\|d\?\.archive_saved===false\|\|\['ERROR','PARTIAL_ERROR'\]\.includes\(d\?\.outcome\)\|\|d\?\.stream_error\|\|d\?\.response_truncated===true\|\|d\?\.approval_required/);
   assert.match(page,/if\(melCodeAutoRepeatCount>=3\)/);
   assert.match(page,/aucune progression détectée dans les réponses répétées/);
   assert.match(page,/melCodeRequestContinue\('code-auto'\)/);
@@ -105,4 +105,22 @@ test('Code gives explicit recovery guidance without resubmitting an admitted tur
  await assert.rejects(ask({text:'fixture'}),/historique.*Nouvelle conversation/);
  assert.equal(calls,1);
  assert.match(page,/id="newCleanChat"[^>]*>Nouvelle conversation</);
+});
+
+test('code auto-continue cancels before scheduling after any incomplete receipt',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const start=page.indexOf('function melCodeScheduleAuto(');
+  const end=page.indexOf('function melCodeSetupWindow(',start);
+  assert.ok(start>=0&&end>start);
+  for(const receipt of [{ok:false},{archive_saved:false},{outcome:'ERROR'},{outcome:'PARTIAL_ERROR'},
+    {stream_error:true},{response_truncated:true},{approval_required:true},{development_job:{id:'job'}},
+    {computer_command:{command_id:'command'}}]){
+    let stops=0;
+    const schedule=runInNewContext(page.slice(start,end)+'\nmelCodeScheduleAuto',{
+      melChatRole:'code',qs:()=>({checked:true}),melCodeInterrupted:false,
+      melCodeCancelAuto:()=>{stops++},setTimeout:()=>assert.fail('continuation scheduled'),
+    });
+    schedule(receipt,'response','code-auto');
+    assert.equal(stops,1,JSON.stringify(receipt));
+  }
 });
