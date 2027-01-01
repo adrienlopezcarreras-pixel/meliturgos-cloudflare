@@ -25,7 +25,29 @@ export class ConversationService {
     return this;
   }
 
-  async archiveMessage({
+  async archiveMessage(input) {
+    const row = await this.prepareArchiveRow(input);
+    return row.finish(await row.statement.run());
+  }
+
+  // Commit both messages before memory projection or device checkpoints.
+  // A retry can fill an older partial turn only for the same immutable user text.
+  async archiveTurn(user, assistant) {
+    if (user.role !== 'user' || assistant.role !== 'assistant' ||
+        user.conversationId !== assistant.conversationId ||
+        user.metadata?.client_message_id !== assistant.metadata?.client_message_id)
+      throw new Error('ARCHIVE_TURN_INVALID');
+    const first = await this.prepareArchiveRow(user);
+    const second = await this.prepareArchiveRow(assistant, first);
+    const writes = await this.db.batch([first.statement, second.statement]);
+    if (writes?.length !== 2 || writes.some(w => !w?.success || ![0,1].includes(w.meta?.changes)))
+      throw new Error('ARCHIVE_WRITE_UNCONFIRMED');
+    const saved = await first.finish(writes[0]);
+    if (saved.conflict) throw new Error('ARCHIVE_TURN_CONFLICT');
+    return [saved, await second.finish(writes[1])];
+  }
+
+  async prepareArchiveRow({
     id = crypto.randomUUID(),
     conversationId,
     deviceId = null,
@@ -38,25 +60,26 @@ export class ConversationService {
     timestamp = Date.now(),
     provenance = "",
     metadata = {},
-  }) {
+  }, prior = null) {
     await this.migrate();
     if (!conversationId) throw new Error("conversationId required");
     if (!role) throw new Error("role required");
 
-    await this.ensureConversation(conversationId, this.archiveOwner);
+    if (!prior) await this.ensureConversation(conversationId, this.archiveOwner);
 
     const turnKey = String(metadata?.client_message_id || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
     const messageId = turnKey
       ? `${role}:${conversationId}:${turnKey}`.slice(0, 180)
       : id;
 
-    const write = await this.db
+    const statement = this.db
       .prepare(
         `INSERT OR IGNORE INTO archive_messages(
           id, conversation_id, device_id, role, content, attachments_json,
           model, capabilities_used_json, system_prompt_version, timestamp,
           provenance, metadata
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ${prior ? "WHERE EXISTS (SELECT 1 FROM archive_messages WHERE id=? AND conversation_id=? AND role='user' AND content=?)" : ""}`
       )
       .bind(
         messageId,
@@ -70,42 +93,46 @@ export class ConversationService {
         systemPromptVersion || null,
         timestamp,
         provenance,
-        JSON.stringify(metadata)
-      )
-      .run();
+        JSON.stringify(metadata),
+        ...(prior ? [prior.messageId, conversationId, prior.content] : [])
+      );
 
-    // A competing request can win between the initial lookup and the insert.
-    // Only the immutable row may feed memory or move a device checkpoint.
-    if (turnKey && write?.meta?.changes === 0) {
-      const existing = await this.db.prepare(
-        'SELECT content, timestamp, provenance FROM archive_messages WHERE id=? AND conversation_id=? AND role=?'
-      ).bind(messageId, conversationId, role).first();
-      if (!existing) throw new Error('ARCHIVE_WRITE_UNCONFIRMED');
-      if (role === 'user' && existing.content !== content) {
-        return { id:messageId, conversationId, conflict:true };
+    const finish = async write => {
+
+      // A competing request can win between the initial lookup and the insert.
+      // Only the immutable row may feed memory or move a device checkpoint.
+      if (turnKey && write?.meta?.changes === 0) {
+        const existing = await this.db.prepare(
+          'SELECT content, timestamp, provenance FROM archive_messages WHERE id=? AND conversation_id=? AND role=?'
+        ).bind(messageId, conversationId, role).first();
+        if (!existing) throw new Error('ARCHIVE_WRITE_UNCONFIRMED');
+        if (role === 'user' && existing.content !== content) {
+          return { id:messageId, conversationId, conflict:true };
+        }
+        ({ content, timestamp, provenance } = existing);
       }
-      ({ content, timestamp, provenance } = existing);
-    }
 
-    // The archive row is the durable source event. Memory synchronization is
-    // deliberately replay-safe: retries keep the immutable message id and the
-    // candidate sink uses INSERT OR IGNORE on the deterministic candidate id.
-    // If candidate persistence fails after archival, retrying archiveMessage()
-    // completes the missing memory write without duplicating either record.
-    await this.memorySync.sync([{
-      conversationId,
-      messageId,
-      role,
-      content,
-      timestamp,
-      provenance: provenance || 'conversation-service',
-    }]);
+      // The archive row is the durable source event. Memory synchronization is
+      // deliberately replay-safe: retries keep the immutable message id and the
+      // candidate sink uses INSERT OR IGNORE on the deterministic candidate id.
+      // If candidate persistence fails after archival, retrying archiveMessage()
+      // completes the missing memory write without duplicating either record.
+      await this.memorySync.sync([{
+        conversationId,
+        messageId,
+        role,
+        content,
+        timestamp,
+        provenance: provenance || 'conversation-service',
+      }]);
 
-    if (deviceId) {
-      await this.updateSyncCheckpoint(deviceId, conversationId, messageId, timestamp);
-    }
+      if (deviceId) {
+        await this.updateSyncCheckpoint(deviceId, conversationId, messageId, timestamp);
+      }
 
-    return { id: messageId, conversationId };
+      return { id: messageId, conversationId };
+    };
+    return { statement, finish, messageId, content };
   }
 
   async ensureConversation(id, owner = "", title = "") {

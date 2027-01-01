@@ -1,3 +1,4 @@
+import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -76,7 +77,8 @@ test('MEL-CONN-01 public chat fails closed without Workers AI', async () => {
   assert.equal((await response.json()).error,'PUBLIC_AI_UNAVAILABLE');
 });
 
-test('MEL-CONN-01 answers from public WordPress search results only', async () => {
+test('MEL-CONN-01 answers from public WordPress search results only', async t => {
+  const DB=sqliteD1(); t.after(()=>DB.close());
   const originalFetch=globalThis.fetch;
   const seen=[];
   globalThis.fetch=async (url,options={})=>{
@@ -87,7 +89,7 @@ test('MEL-CONN-01 answers from public WordPress search results only', async () =
   };
   try{
     let aiInput=null;
-    const env={AI:{run:async (_model,input)=>{aiInput=input;return {response:'Voici le dossier public pertinent.'};}}};
+    const env={DB,AI:{run:async (_model,input)=>{aiInput=input;return {response:'Voici le dossier public pertinent.'};}}};
     const request=new Request('https://mel.example/api/public/wordpress/chat',{
       method:'POST',
       headers:{origin:'https://verite-interdite.fr','content-type':'application/json'},
@@ -122,4 +124,21 @@ test('MEL-CONN-01 embeddable page posts only to the isolated public endpoint', (
   assert.match(html,/maxlength="1200"/);
   assert.match(html,/verite-interdite\.fr/);
   assert.doesNotMatch(html,/owner|private_memory|saved_memories|conversation_history|Gmail|Google_Drive/i);
+});
+
+test('WordPress refuses missing or failed D1 and enforces a shared quota across requests', async t=>{
+  const db=sqliteD1(); t.after(()=>db.close());
+  let called=0;
+  const ask=DB=>handlePublicWordPressChat(new Request('https://mel.example/api/public/wordpress/chat',{
+    method:'POST',body:'{}'}),{DB,AI:{run:()=>called++}});
+  for(const db of [undefined,{prepare(){throw Error('offline')}}]){
+    const res=await ask(db);
+    assert.equal(res.status,503);
+    assert.equal((await res.json()).error,'PUBLIC_RATE_LIMIT_UNAVAILABLE');
+  }
+  for(let i=0;i<20;i++) assert.equal((await ask(db)).status,400);
+  const res=await ask(db);
+  assert.equal(res.status,429);
+  assert.equal((await res.json()).error,'PUBLIC_RATE_LIMITED');
+  assert.equal(called,0);
 });

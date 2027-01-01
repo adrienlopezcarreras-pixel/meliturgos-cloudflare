@@ -46,10 +46,13 @@ export function chatDeadlineError() {
   return error;
 }
 
-// Races a promise against the remaining budget. The underlying call is not
-// cancelled (Workers AI exposes no abort), but the request stops waiting for it.
+// Existing promises cannot be cancelled here. Pass a factory for cooperative
+// cancellation of new work. Provider-side cancellation is not guaranteed.
 export function raceChatDeadline(promise, deadlineAt, now = Date.now()) {
   const remaining = chatRemainingMs(deadlineAt, now);
+  if (typeof promise === 'function') {
+    return runChatComparison(promise, {deadlineAt:remaining === Infinity ? null : Date.now()+remaining});
+  }
   if (remaining === Infinity) return promise;
   if (remaining <= 0) return Promise.reject(chatDeadlineError());
   let timer = null;

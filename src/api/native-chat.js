@@ -540,11 +540,11 @@ export function createNativeModelRouter(env, inferenceSettings = null, activeAda
     maxCalls: routerMaxCalls,
     deadlineAt: routerOptions?.deadlineAt ?? null,
     performanceStore: env?.DB ? new D1ModelPerformanceStore(env.DB) : null,
-    invoke: async (selected, messages) => {
+    invoke: async (selected, messages, _context, signal) => {
       const modelId = selected.model_id || selected.id;
       const input = { messages, ...generation };
       if (runtimeModel && finetuneId && modelId === runtimeModel) input.lora = finetuneId;
-      return env.AI.run(modelId, input);
+      return env.AI.run(modelId, input, {signal});
     },
   });
 }
@@ -595,15 +595,17 @@ export async function completeTruncatedNativeInference(initial, messages, inferC
 export async function runBoundedChatFallback(invoke, model, payload, { timeoutMs = 8000 } = {}) {
   const requested = Number(timeoutMs);
   const limit = Number.isFinite(requested) ? Math.max(1, Math.min(30000, requested)) : 8000;
+  const controller = new AbortController();
   let timer;
   try {
     return await Promise.race([
-      Promise.resolve().then(() => invoke(model, payload)),
+      Promise.resolve().then(() => invoke(model, payload, controller.signal)),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           const error = new Error('CHAT_FALLBACK_TIMEOUT');
           error.code = 'CHAT_FALLBACK_TIMEOUT';
           reject(error);
+          controller.abort(error);
         }, limit);
       }),
     ]);
@@ -900,14 +902,19 @@ export async function handleNativeChat(request, env, options = {}) {
     const archiveMessage = service.archiveMessage.bind(service);
     const mode = professorRoute ? body.intent_context.requested_mode
       : body.intent_context?.surface === 'mel-normal' ? 'normal' : null;
-    service.archiveMessage = (input = {}) => {
+    const withTurnMetadata = (input = {}) => {
       const metadata = { ...input.metadata, ...(mode ? {mode} : {}),
         ...(clientMessageId ? {client_message_id:clientMessageId} : {}) };
       if (input.role === 'assistant' && metadata.streamed === true) {
         metadata.outcome = melReplyOutcome(metadata);
       }
-      return archiveMessage({ ...input, metadata });
+      return { ...input, metadata };
     };
+    service.archiveMessage = input => archiveMessage(withTurnMetadata(input));
+    if (typeof service.archiveTurn === 'function') {
+      const archiveTurn = service.archiveTurn.bind(service);
+      service.archiveTurn = (user, assistant) => archiveTurn(withTurnMetadata(user), withTurnMetadata(assistant));
+    }
   }
   if (service && clientMessageId) {
     // Completed connected reads replay their durable answer. This uses the
@@ -2077,9 +2084,16 @@ export async function handleNativeChat(request, env, options = {}) {
       modelOrder: localOnly ? null : await rankedStreamModels(env).catch(() => null),
       archive: async (fullText, meta = {}) => {
         if (!service) return false;
-        const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-        if (user?.conflict) return false;
-        const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } });
+        const userRow = { conversationId, deviceId, role: 'user', content: text, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata };
+        const assistantRow = { conversationId, deviceId, role: 'assistant', content: fullText, model: meta.model || null, timestamp: Date.now() + 1, provenance: 'native-chat:stream', metadata: { streamed: true, truncated: meta.truncated === true, ...(meta.error ? { stream_error: meta.error } : {}), ...(Array.isArray(meta.fallbacks) && meta.fallbacks.length ? { model_fallbacks: meta.fallbacks.slice(0, 6) } : {}) } };
+        let user, assistant;
+        if (typeof service.archiveTurn === 'function') {
+          [user, assistant] = await service.archiveTurn(userRow, assistantRow);
+        } else {
+          user = await service.archiveMessage(userRow);
+          if (user?.conflict) return false;
+          assistant = await service.archiveMessage(assistantRow);
+        }
         if (assistant?.id) captureMimoChat(user, fullText, { truncated: meta.truncated === true, unavailable: meta.error });
         return true;
       },
@@ -2178,7 +2192,7 @@ export async function handleNativeChat(request, env, options = {}) {
           max_tokens: voiceGenerationTokenBudget(activeInferenceSettings, { fallback: true }),
         };
         const fallbackResult = await runBoundedChatFallback(
-          (model, payload) => env.AI.run(model, payload),
+          (model, payload, signal) => env.AI.run(model, payload, {signal}),
           fallbackModel,
           { messages: compactedMessages, ...generation },
           { timeoutMs: Math.min(6000, Math.max(1, chatDeadlineAt - Date.now())) },
@@ -2261,7 +2275,7 @@ export async function handleNativeChat(request, env, options = {}) {
             const remainingMs = Math.min(fallbackDeadline, chatDeadlineAt) - Date.now();
             if (remainingMs <= 0) break;
             const fallbackResult = await runBoundedChatFallback(
-              (model, payload) => env.AI.run(model, payload),
+              (model, payload, signal) => env.AI.run(model, payload, {signal}),
               fallbackModel,
               { messages: attempt.messages, ...attempt.generation },
               { timeoutMs: Math.min(8000, remainingMs) },
@@ -2562,9 +2576,16 @@ export async function handleNativeChat(request, env, options = {}) {
   let mimoFeedback = null;
   if (service) {
     try {
-      const user = await service.archiveMessage({ conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata });
-      if (user?.conflict) throw new Error('ARCHIVE_TURN_CONFLICT');
-      const assistant = await service.archiveMessage({ conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } });
+      const userRow = { conversationId, deviceId, role: 'user', content: text, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now(), provenance: userProvenance, metadata: userMetadata };
+      const assistantRow = { conversationId, deviceId, role: 'assistant', content: responseText, model: ai.model, capabilitiesUsed: capabilitiesUsed.length ? capabilitiesUsed : null, timestamp: Date.now() + 1, provenance: ai.augmentio_used ? 'native-chat:augmentio' : 'native-chat', metadata: { outcome:melReplyOutcome({response_truncated:ai.truncated}), lora_mode:requireLora ? 'uncensored' : 'automatic', active_lora:(chatLoraReceipt(activeAdapter, ai) || qwen3LoraReceipt(requestedQwen3, ai)), ...responseMedia, ...(ai.inference_unavailable ? { analysis_available:false,analysis_error:'CHAT_INFERENCE_FAILED' } : {}) } };
+      let user, assistant;
+      if (typeof service.archiveTurn === 'function') {
+        [user, assistant] = await service.archiveTurn(userRow, assistantRow);
+      } else {
+        user = await service.archiveMessage(userRow);
+        if (user?.conflict) throw new Error('ARCHIVE_TURN_CONFLICT');
+        assistant = await service.archiveMessage(assistantRow);
+      }
       archiveSaved = true;
       if (assistant?.id) mimoFeedback = captureMimoChat(user, responseText, {
         quality: effectiveQualityAssessment, evidence: evidenceAlignedResponseText,

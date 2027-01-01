@@ -46,8 +46,8 @@ export async function handlePublicWordPressChat(request, env) {
     &&request.headers.get('sec-fetch-site')==='same-origin';
   if(origin && origin!=='https://verite-interdite.fr' && !sameOriginBrowser) return json({ok:false,error:'PUBLIC_ORIGIN_FORBIDDEN'},403);
   if(!env?.AI || typeof env.AI.run!=='function') return json({ok:false,error:'PUBLIC_AI_UNAVAILABLE'},503);
-  const rate=await enforcePublicRateLimit(request,env,{scope:'wordpress-public-chat',limit:20,windowMs:60_000});
-  if(!rate.ok)return json({ok:false,error:'PUBLIC_RATE_LIMITED'},429,{'retry-after':String(rate.retry_after_seconds)});
+  const rate=await enforcePublicRateLimit(request,env,{scope:'wordpress-public-chat',limit:20,windowMs:60_000,failClosed:true});
+  if(!rate.ok)return json({ok:false,error:rate.code},rate.status,{'retry-after':String(rate.retry_after_seconds)});
 
   let body;
   try{body=await request.json()}catch{return json({ok:false,error:'PUBLIC_CHAT_BODY_INVALID'},400)}
