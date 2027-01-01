@@ -59,7 +59,7 @@ for(const [reason,query] of [
     await a.step();
     a.sql.exec(query);b.sql.exec(query);
     assert.equal((await a.step(finish)).status,'DENIED');
-    assert.equal((await b.step()).status,'IDLE');
+    assert.deepEqual(await b.step(),{status:'IDLE',reason:query.includes('maintenance')?'MAINTENANCE':query.includes('dev_jobs')?'DEVICE_BUSY':'CONTROL_CHANGED'});
   });
 test('expired claims are bounded and old receipts are rejected',async t=>{
   const {step}=fixture(t);
@@ -87,4 +87,28 @@ test('the cloud endpoint refuses missing identity before accessing storage',asyn
   const post=headers=>cloudRequest(new Request(url,{method:'POST',headers,body:'{}'}),env);
   assert.equal((await post({})).status,403);
   assert.equal((await post({'x-mel-github-oidc':'invalid'})).status,403);
+});
+
+import {cloudStopReason} from '../src/max3/cloud.js';
+test('STOP is authoritative and diagnostics never reflect arbitrary owner data',()=>{
+  assert.equal(cloudStopReason(env,owner,sha),null);
+  for(const [delta,expected] of [
+    [{paused:true,owner_stopped:true},'OWNER_STOP'],
+    [{paused:true,reason:'NEW_RELEASE_AWAITING_OWNER_LAUNCH'},'AWAITING_OWNER_LAUNCH'],
+    [{paused:true},'PAUSED'],
+    [{launch_approved_sha:'c'.repeat(40)},'APPROVAL_SHA_MISMATCH'],
+    [{reason:'private'},'CONTROL_NOT_READY']
+  ])assert.equal(cloudStopReason(env,{...owner,...delta},sha),expected);
+  assert.equal(cloudStopReason({},owner,sha),'CLOUD_DISABLED');
+  assert.equal(cloudStopReason(env,owner,''),'DEPLOYMENT_UNKNOWN');
+});
+test('two distinct missions finish once and explicit IDLE reasons explain the queue',async t=>{
+  const {step}=fixture(t);
+  assert.equal((await step()).id,ids[0]);
+  assert.equal((await step(claim,4)).reason,'CLOUD_BUSY');
+  assert.equal((await step(finish)).status,'RECORDED');
+  assert.equal((await step()).reason,'RUN_ALREADY_USED');
+  assert.equal((await step(claim,4)).id,ids[1]);
+  assert.equal((await step({...finish,id:ids[1],outcome:'PROPOSAL_TESTED'},4)).status,'RECORDED');
+  assert.equal((await step(claim,5)).reason,'NO_ELIGIBLE_TASK');
 });

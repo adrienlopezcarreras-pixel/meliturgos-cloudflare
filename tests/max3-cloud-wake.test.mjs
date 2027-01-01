@@ -73,3 +73,30 @@ test('only the live approved revision is ready and owner STOP still wins',()=>{
   for(const stop of [{paused:true},{owner_stopped:true},{max_autonomy:false},{repair:true}])
     assert.equal(cloudReady(flags,{...owner,...stop},live),false);
 });
+
+import {createWakePoll} from '../scripts/max3-cloud-wake.mjs';
+test('watcher rechecks recent runs and observes the dispatch cooldown',async()=>{
+  let t=now, dispatches=0;
+  const poll=createWakePoll(env,async path=>path.includes('/runs?')
+    ?{workflow_runs:[{...old,created_at:'2026-12-31T11:34Z'}]}:read(path),
+    ()=>{dispatches++},()=>t);
+  assert.equal(await poll(),'active-or-recent');
+  t+=4*60_000;
+  assert.equal(await poll(),undefined);
+  t+=60_000;
+  assert.equal(await poll(),'requested');
+  t+=29*60_000;
+  assert.equal(await poll(),undefined);
+  assert.equal(dispatches,1);
+});
+test('read errors recover but ambiguous dispatches are never replayed by the watcher',async()=>{
+  let t=now,calls=0;
+  const poll=createWakePoll(env,path=>{if(t===now)throw Error('offline');return read(path)},
+    ()=>{calls++;throw Error('timeout')},()=>t);
+  assert.equal(await poll(),'read-unavailable');
+  t+=5*60_000;
+  assert.equal(await poll(),'dispatch-unconfirmed');
+  t+=40*60_000;
+  assert.equal(await poll(),undefined);
+  assert.equal(calls,1);
+});

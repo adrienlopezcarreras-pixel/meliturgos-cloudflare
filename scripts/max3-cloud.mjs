@@ -30,9 +30,15 @@ if (action === 'claim') {
   const result = await rpc({action});
   console.log(result.status);
   if (result.status === 'STOPPED') {
-    const reason = ['CONTROL_NOT_READY','RUNNER_SHA_MISMATCH'].includes(result.reason)
+    const reason = ['CONTROL_NOT_READY','RUNNER_SHA_MISMATCH','OWNER_STOP','CLOUD_DISABLED',
+      'DEPLOYMENT_UNKNOWN','AWAITING_OWNER_LAUNCH','PAUSED','APPROVAL_SHA_MISMATCH'].includes(result.reason)
       ? result.reason : 'UNSPECIFIED';
     console.log('::warning title=MAX3 stopped::' + reason + ' - no mission claimed');
+  }
+  if (result.status === 'IDLE') {
+    const allowed = ['NO_ELIGIBLE_TASK','EMPTY_PLAN','CONTROL_CHANGED','MAINTENANCE',
+      'DEVICE_BUSY','CLOUD_BUSY','RUN_ALREADY_USED','ADMISSION_CHANGED'];
+    console.log('MAX3 idle:',allowed.includes(result.reason) ? result.reason : 'UNSPECIFIED');
   }
   if (result.status === 'CLAIMED') {
     if (!plan.some(t=>t.id===result.id) || !Number.isSafeInteger(result.version)) throw Error('INVALID_CLAIM');
