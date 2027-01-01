@@ -71,3 +71,20 @@ test('catalog CLI accepts --proposals without a measured file and never announce
   assert.deepEqual(invoke('--proposals', measured), []);
   assert.deepEqual(invoke(measured, '--proposals'), []);
 });
+
+test('ambiguous availability, explicit denial and conflicting payment veto all duplicates', async () => {
+  const { benchmarkProposals } = await import('../scripts/workers-ai-catalog-diff.mjs');
+  const model = { name: '@cf/new/coder', task: { name: 'Text Generation' },
+    status: 'active', properties: [{ property_id: 'price', value: 0 }] };
+  for (const flags of [{ authorized: false }, { paid: true }, { requires_paid_plan: true },
+    { price: 1 }, { enabled: false }, { active: 'false' }, { deleted: true },
+    { retired: true }, { status: 'inactive' }, { status: 'unknown' }]) {
+    const result = [model, { ...model, ...flags }];
+    assert.deepEqual(benchmarkProposals({ result }), []);
+    assert.deepEqual(benchmarkProposals({ result: result.reverse() }), []);
+  }
+  assert.equal(benchmarkProposals({ result: [model] }).length, 1);
+  for (const measured of [[undefined], [''], [' @cf/new/coder'], 'not-an-array']) {
+    assert.throws(() => benchmarkProposals({ result: [model] }, { measured }), /MEASURED_MODEL_IDS_REQUIRED/);
+  }
+});

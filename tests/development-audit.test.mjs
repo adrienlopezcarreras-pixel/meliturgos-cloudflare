@@ -124,3 +124,15 @@ test('MEL-AUDIT-02 refresh removes stale findings without creating a new mission
   const stored = await db.prepare('SELECT COUNT(*) AS count FROM mel_development_audit_reports').first();
   assert.equal(stored.count, 1);
 });
+
+test('weekly catalog proposal API always excludes the canonical registry and supplied measurements', async () => {
+  const { benchmarkProposals } = await import('../scripts/workers-ai-catalog-diff.mjs');
+  const known = standardRegistry.list().find(m => m.id.startsWith('@cf/'));
+  assert.ok(known);
+  const measured = ['@cf/test/measured'];
+  const result = [known.id, ...measured, '@cf/test/new'].map(name => ({
+    name, task: { name: 'Text Generation' }, properties: [{ property_id: 'price', value: 0 }],
+  }));
+  assert.deepEqual(benchmarkProposals({ result }, { registered: [], measured }).map(p => p.model), ['@cf/test/new']);
+  assert.throws(() => benchmarkProposals({ result }, { registered: [undefined] }), /REGISTERED_MODEL_IDS_REQUIRED/);
+});
