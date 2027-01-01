@@ -104,3 +104,41 @@ test('GEN2-22 lists and checks both original capabilities alongside its diagnost
   assert.deepEqual(result.items[0].required_runtime_capabilities,capabilities);
   assert.equal(result.summary.verified_live,1);
 });
+
+test('declared totals, observed successes and unmet dependencies remain independent',()=>{
+ const rows=[{id:'one',status:'DONE_VERIFIED'},{id:'two',status:'PLANNED',depends_on:['one']}];
+ const sources={two:{capabilities:['code.read']}};
+ const missing=createCompleteEvidenceLedger(rows,sources);
+ assert.equal(missing.summary.declared_and_verified,null);
+ assert.equal(missing.summary.with_unverified_dependencies,null);
+ const live={available:true,total:2,items:{one:{truth:'UNPROVEN'},two:{truth:'VERIFIED_LIVE',
+   last_proof_at:'2026-11-02T09:00:00Z',proofs:[{kind:'capability',id:'code.read',ok:1}]}}};
+ const ledger=createCompleteEvidenceLedger(rows,sources,live);
+ assert.equal(ledger.summary.declared_complete,1);
+ assert.equal(ledger.summary.verified_live,1);
+ assert.equal(ledger.summary.declared_and_verified,0);
+ assert.equal(ledger.summary.with_unverified_dependencies,1);
+ assert.deepEqual(ledger.items[1].dependencies,[{id:'one',truth:'UNPROVEN'}]);
+ live.items.extra={truth:'DECLARED'};
+ assert.throws(()=>createCompleteEvidenceLedger(rows,sources,live),/EXTRA_ITEM/);
+ delete live.items.extra;
+ live.items.one.truth='DONE_VERIFIED';
+ assert.throws(()=>createCompleteEvidenceLedger(rows,sources,live),/UNKNOWN_STATUS/);
+});
+
+test('a later or simultaneous failure and a missing external receipt invalidate an asserted success',()=>{
+ const rows=[{id:'test'}],sources={test:{capabilities:['tool']}};
+ const proof={kind:'capability',id:'tool',ok:1,ko:1,last_ok:100,last_ko:100};
+ const live={available:true,total:1,items:{test:{truth:'VERIFIED_LIVE',
+   last_proof_at:new Date(100).toISOString(),proofs:[proof]}}};
+ const read=()=>createCompleteEvidenceLedger(rows,sources,live);
+ assert.throws(read,/WITHOUT_VALID_RECEIPT/);
+ proof.last_ko=101;
+ assert.throws(read,/WITHOUT_VALID_RECEIPT/);
+ proof.last_ko=99;
+ assert.equal(read().summary.verified_live,1);
+ sources.test.external_receipt_required='external';
+ assert.throws(read,/EXTERNAL_RECEIPT_REQUIRED/);
+ live.items.test.truth='PARTIAL_LIVE';
+ assert.equal(read().items[0].required_external_receipt,'external');
+});
