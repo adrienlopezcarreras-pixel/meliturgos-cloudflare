@@ -1,4 +1,5 @@
 import { DomainError, requireValue } from '../core/contracts.js';
+import { stableStringify } from '../resilience/recovery-bundle.js';
 
 export const NOTIFICATION_CHANNELS = Object.freeze(['WEB_PUSH', 'COMPANION']);
 export const NOTIFICATION_PERMISSIONS = Object.freeze({
@@ -10,6 +11,7 @@ const CHANNEL_SET = new Set(NOTIFICATION_CHANNELS);
 const MAX_TITLE = 120;
 const MAX_BODY = 1200;
 const MAX_TAG = 80;
+const PREPARATION_LEASE_MS = 60_000;
 
 const text = (value, max, code) => {
   const normalized = String(value ?? '').trim();
@@ -91,7 +93,12 @@ export function createMemoryNotificationStore() {
       return true;
     },
     async getDelivery(key) { const row = deliveries.get(key); return row ? structuredClone(row) : null; },
-    async putDelivery(key, row) { deliveries.set(key, structuredClone(row)); return structuredClone(row); }
+    async putDelivery(key, row) { deliveries.set(key, structuredClone(row)); return structuredClone(row); },
+    async compareAndSwapDelivery(key, expected, row) {
+      if (JSON.stringify(deliveries.get(key)) !== JSON.stringify(expected)) return false;
+      deliveries.set(key, structuredClone(row));
+      return true;
+    }
   };
 }
 
@@ -102,6 +109,8 @@ export function createMemoryNotificationStore() {
  * separate branch. Event Bus integration only needs to call service.send().
  * Authorization is fail-closed by default and transport/store implementations
  * are injected so Web Push and companion runtimes can be wired independently.
+ * Only an expired preparation can be reclaimed; an attempted delivery needs
+ * transport reconciliation before it can safely be retried.
  */
 export function createNotificationService({
   store,
@@ -111,7 +120,7 @@ export function createNotificationService({
   clock = () => new Date().toISOString()
 } = {}) {
   assertAdapter(store, 'store');
-  for (const method of ['putSubscription', 'deleteSubscription', 'listSubscriptions', 'claimDelivery', 'getDelivery', 'putDelivery']) {
+  for (const method of ['putSubscription', 'deleteSubscription', 'listSubscriptions', 'claimDelivery', 'getDelivery', 'putDelivery', 'compareAndSwapDelivery']) {
     assertAdapter(typeof store[method] === 'function', `store.${method}`);
   }
 
@@ -162,10 +171,21 @@ export function createNotificationService({
         ? null
         : new Set((Array.isArray(input.channels) ? input.channels : [input.channels]).map(normalizeChannel));
       const startedAt = clock();
+      const startMs = Date.parse(startedAt);
+      requireValue(Number.isFinite(startMs), 'NOTIFICATION_CLOCK_INVALID', 503);
+      const requestBytes = new TextEncoder().encode(stableStringify({
+        notification,
+        channels: requestedChannels ? [...requestedChannels].sort() : null,
+      }));
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', requestBytes));
+      const requestDigest = [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
       const claim = {
         idempotencyKey,
-        status: 'IN_PROGRESS',
+        status: 'PREPARING',
         startedAt,
+        preparationExpiresAt: new Date(startMs + PREPARATION_LEASE_MS).toISOString(),
+        preparationToken: crypto.randomUUID(),
+        requestDigest,
         completedAt: null,
         delivered: 0,
         failed: 0,
@@ -174,12 +194,30 @@ export function createNotificationService({
 
       if (!await store.claimDelivery(idempotencyKey, claim)) {
         const previous = await store.getDelivery(idempotencyKey);
-        return { ...(previous || claim), duplicate: true };
+        requireValue(previous, 'NOTIFICATION_DELIVERY_UNAVAILABLE', 503);
+        if (previous.requestDigest && previous.requestDigest !== requestDigest) {
+          throw new DomainError('NOTIFICATION_IDEMPOTENCY_CONFLICT', 409);
+        }
+        const expiry = Date.parse(previous.preparationExpiresAt);
+        if (previous.status !== 'PREPARING' || !Number.isFinite(expiry) || expiry > startMs) {
+          return { ...previous, duplicate: true };
+        }
+        if (!await store.compareAndSwapDelivery(idempotencyKey, previous, claim)) {
+          const current = await store.getDelivery(idempotencyKey);
+          requireValue(current, 'NOTIFICATION_DELIVERY_UNAVAILABLE', 503);
+          return { ...current, duplicate: true };
+        }
       }
 
       const subscriptions = (await store.listSubscriptions()).filter(row =>
         row.enabled !== false && (!requestedChannels || requestedChannels.has(row.channel))
       );
+      const inProgress = { ...claim, status: 'IN_PROGRESS' };
+      if (!await store.compareAndSwapDelivery(idempotencyKey, claim, inProgress)) {
+        const current = await store.getDelivery(idempotencyKey);
+        requireValue(current, 'NOTIFICATION_DELIVERY_UNAVAILABLE', 503);
+        return { ...current, duplicate: true };
+      }
       const results = [];
 
       for (const subscription of subscriptions) {
@@ -199,7 +237,7 @@ export function createNotificationService({
       const delivered = results.filter(row => row.ok).length;
       const failed = results.length - delivered;
       const finalRow = {
-        ...claim,
+        ...inProgress,
         status: failed === 0 ? 'DELIVERED' : delivered > 0 ? 'PARTIAL' : 'FAILED',
         completedAt: clock(),
         delivered,
