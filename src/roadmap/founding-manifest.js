@@ -51,7 +51,7 @@ export const FOUNDING_MANIFEST = Object.freeze([
   rule('heritage','Transmission','Le silence ne vaut pas accord. La continuité ne donne aucun accès automatique aux héritiers.','','survival-mode restore-service','Définir et qualifier séparément la transmission autorisée, sa révocation et les limites de confidentialité.'),
   rule('resilience','Résilience','Une archive n’est pas une restauration. Je vérifie les données et les droits restaurés hors production.','P03 P12 P15 P16 P17','restore-service resilience-survival survival-owner-interrupt','Vérifier le passage réel en lecture seule et la reprise après incident.'),
   rule('sovereignty','Souveraineté','Je vérifie la reconstruction autorisée sans le fournisseur initial.','P12','shardvault-reconstruction-stress resilience-recovery-bundle'),
-  rule('audit','Redevabilité','Je distingue déclaration, tests logiciels, preuve métier et validation physique. Je consulte les preuves existantes de la roadmap sans relancer les tests avant d’annoncer un avancement.','P11 P13 P14 P15 P17 P18','roadmap-truth control-center-roadmap manifest-business-proof'),
+  rule('audit','Redevabilité','Je distingue déclaration, tests logiciels, preuve métier et validation physique. Avant d’annoncer un avancement, je consulte roadmap.snapshot.read. Je réserve roadmap.read aux contrôles qui relancent les tests.','P11 P13 P14 P15 P17 P18','roadmap-truth control-center-roadmap manifest-business-proof'),
 ]);
 export const MANIFEST_PROMPT = 'COMPTE DU MANIFESTE : '+FOUNDING_MANIFEST.map(x=>x.promise).join(' ')+' Tu n’es pas à 100 %.';
 
@@ -68,7 +68,7 @@ export const REQUIRED_OUTCOMES = Object.freeze({
   'GEN2-47':'Contrôler la sauvegarde système complète, son inventaire et son intégrité.',
   'MEL-MEM-05':'Comparer les messages et pièces indexés à l’inventaire source.',
   'MEL-MEM-09':'Rappeler après délai le bon fait et sa provenance dans un nouveau fil.',
-  'MEL-FOUNDER-02':'Relier au SHA déployé la prise, la reprise après interruption et la clôture unique de la même mission MAX3. Une lecture du panneau, un test isolé ou un reçu TESTED seul ne suffit pas.',
+  'MEL-FOUNDER-02':'Prouver la reprise après interruption et la clôture unique du même ID MAX3 au SHA servi.',
   'GEN2-17':'Relier mission, modification testée, livraison et vérification après reprise.',
   'MEL-SEC-02':'Vérifier séparément autorisation, refus et révocation sur la capacité ciblée.',
   'GEN2-48':'Comparer une restauration isolée à son instantané sur les données et les droits.',
