@@ -28,7 +28,7 @@ function attachmentList(row) {
 }
 
 function archiveSearchableText(row) {
-  return `${String(row?.content || '')} ${JSON.stringify(attachmentList(row))}`.toLowerCase();
+  return `${String(row?.content || '')} ${JSON.stringify(attachmentList(row))}`.normalize('NFC').toLowerCase();
 }
 
 async function archiveSearchRows(db, owner, where, patterns, fallbackWhere = where) {
@@ -505,10 +505,15 @@ export class RAGService {
     requireValue(Number.isInteger(limit) && limit > 0 && limit <= 100, 'INVALID_LIMIT');
     requireValue(Array.isArray(roles) && roles.length > 0 && roles.every(role => ['user','assistant','system','tool'].includes(String(role))), 'INVALID_ROLES');
 
-    const tokens = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].slice(0,32);
+    const tokens = [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0,32);
     if (!tokens.length) return { results: [], total: 0, retrieval: 'collector-lexical' };
-    const where = lexicalSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))", tokens);
-    const fallbackWhere = lexicalSql('a.content', tokens);
+    // SQLite lower() only folds ASCII. Use fixed literals for the accents
+    // present in the query, keeping user input exclusively in bound parameters.
+    const accented = [...new Set(tokens.join('').match(/[àâäçéèêëîïôöùûüÿœæ]/g) || [])];
+    const fold = column => accented.reduce((sql, ch) =>
+      `replace(replace(replace(${sql},'${ch.toUpperCase()}','${ch}'),'${ch.normalize('NFD')}','${ch}'),'${ch.toUpperCase().normalize('NFD')}','${ch}')`, column);
+    const where = lexicalSql(fold("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))"), tokens);
+    const fallbackWhere = lexicalSql(fold('a.content'), tokens);
     const patterns = tokens;
     const rows = await collectorSearchRows(db, owner, roles, where, patterns, fallbackWhere);
 

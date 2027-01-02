@@ -282,3 +282,15 @@ test('C16 typed work parameters survive while secret fields stay redacted',()=>{
     assert.doesNotMatch(JSON.stringify(data),/sensitive|not-a-real-token/);
   }
 });
+
+test('S01 redacted D1 reference lists restore as valid empty JSON arrays',async t=>{
+  const {sanitize}=await import('../src/resilience/recovery-bundle.js');
+  const {DB}=local(t);
+  const input={secret_references:'["private-fixture"]',password:'private-fixture'};
+  const row=sanitize(input,{preserveDigests:true});
+  assert.equal(JSON.stringify(row).includes('private-fixture'),false);
+  await DB.prepare('CREATE TABLE restore_example (secret_references TEXT NOT NULL)').run();
+  await DB.prepare('INSERT INTO restore_example VALUES (?)').bind(row.secret_references).run();
+  assert.deepEqual(JSON.parse((await DB.prepare('SELECT * FROM restore_example').first()).secret_references),[]);
+  assert.equal(sanitize(input).secret_references,'[REDACTED]');
+});

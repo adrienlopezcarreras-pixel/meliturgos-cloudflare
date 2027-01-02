@@ -67,7 +67,12 @@ test('MEL-RES-04 prepares a manual-only cold standby after a passed recovery dri
 
   assert.equal(result.ok, true);
   assert.equal(result.status, 'PREPARED_MANUAL_COLD_STANDBY');
-  assert.equal(result.plan.state, 'READY');
+  assert.equal(result.plan.state, 'NOT_READY');
+  assert.equal(result.plan.ready,false);
+  assert.equal(result.plan_only,true);
+  assert.equal(result.destination_copy_verified,false);
+  assert.equal(result.destination_restore_verified,false);
+  assert.deepEqual(result.plan.failures,['SNAPSHOT_REQUIRED','RESTORE_TEST_REQUIRED']);
   assert.equal(result.plan.activation_allowed, false);
   assert.equal(result.plan.activation_mode, 'MANUAL');
   assert.equal(result.activation_performed, false);

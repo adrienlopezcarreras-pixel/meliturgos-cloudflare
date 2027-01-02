@@ -155,6 +155,10 @@ export function createInMemoryProjectAdapter(seed = {}) {
   }
 
   return Object.freeze({
+    exportRecords() {
+      return clone({projects:[...projects.values()],decisions:[...decisions.values()],lessons:[...lessons.values()]});
+    },
+
     async createProject(input) {
       const project = projectEntity(input);
       requireValue(!projects.has(project.project_id), 'PROJECT_EXISTS', 409);

@@ -52,11 +52,12 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
   const runtimeVerified = hasPassedCheck(drill, 'runtime-descriptor');
   const integrityVerified = drill.restore_candidate_verified === true
     && hasPassedCheck(drill, 'snapshot-integrity');
-  const restoreTested = drill.teardown_completed === true
+  const sourceInspected = drill.teardown_completed === true
     && drill.production_access_used === false
     && drill.activation_performed === false
     && hasPassedCheck(drill, 'd1-logical-state');
 
+  requireValue(sourceInspected && integrityVerified, 'COLD_STANDBY_SOURCE_NOT_VERIFIED',409);
   const standby = {
     standby_id: `cold-${snapshot.id}`,
     recovery: {
@@ -67,10 +68,12 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     },
     destination: target,
     readiness: {
-      snapshot_present: true,
+      // This operation reads the source exclusively. The destination has
+      // neither been read nor restored, even if it is authorized.
+      snapshot_present: false,
       config_present: runtimeVerified,
       identity_present: runtimeVerified && Boolean(drill.deployed_sha),
-      restore_tested: restoreTested,
+      restore_tested: false,
       integrity_verified: integrityVerified,
       checked_at: now(),
     },
@@ -80,12 +83,16 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     },
   };
   const gate = evaluateColdStandby(standby);
-  requireValue(gate.state === COLD_STANDBY_STATE.READY, gate.failures[0] || 'COLD_STANDBY_NOT_READY', 409);
+  requireValue(gate.state === COLD_STANDBY_STATE.NOT_READY && gate.failures.every(code =>
+    ['SNAPSHOT_REQUIRED','RESTORE_TEST_REQUIRED'].includes(code)), gate.failures[0] || 'COLD_STANDBY_NOT_READY', 409);
   const plan = createColdStandbyPlan(standby);
 
   return Object.freeze({
     ok: true,
     status: 'PREPARED_MANUAL_COLD_STANDBY',
+    plan_only: true,
+    destination_copy_verified: false,
+    destination_restore_verified: false,
     snapshot_id: snapshot.id,
     standby_id: plan.standby_id,
     manifest_sha256: plan.manifest_sha256,

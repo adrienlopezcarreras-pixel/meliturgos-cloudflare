@@ -335,3 +335,15 @@ test('GEN2-49 alternate runtime never exposes raw executable plugin or provider 
   assert.equal(runtime.external_side_effects, 0);
   assert.equal(JSON.stringify([...plugins.records.values()]).includes('secrets_required'), false);
 });
+
+test('H04 the proof re-exports actual data and detects post-import changes',async()=>{
+  const bundle=await runtimeBundle();
+  for(const id of ['memory.export','plugins.registry','planning.projects']){
+    const runtime=await restoreProviderNeutralBundleToAlternateRuntime(bundle);
+    const store=runtime.get(id);
+    if(id==='planning.projects')await store.service.setDecisionStatus({decision_id:'d-1',status:'REVERSED',changed_at:2000});
+    else if(id==='memory.export')store.records.values().next().value.content='changed';
+    else store.records.clear();
+    await assert.rejects(runtime.verifyRoundTrip(),/ROUNDTRIP_CHECKSUM_MISMATCH/);
+  }
+});

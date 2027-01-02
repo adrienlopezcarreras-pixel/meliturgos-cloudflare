@@ -737,3 +737,17 @@ test('LOCAL_ONLY LoRA refusal tells the owner how to return to the local model w
  await assert.rejects(actual,/LoRA.*UNCENSORED.*local.*LOCAL_ONLY_ADAPTER_UNAVAILABLE/);
  assert.equal(calls,1);
 });
+
+test('C08 C09 interrupted output is partial and a withheld delta does not suppress the final answer', async()=>{
+  for(const complete of [false,true]){
+    const saved=[];
+    const chunks=complete?[{type:'response.output_text.delta',delta:'We need to inspect.'},{type:'response.completed',response:{output_text:'We are ready.'}}]:[{response:'Bonjour à tous.'}];
+    const env={AI:{run:async()=>new Response(chunks.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')).body}};
+    const events=await readNdjson(streamChatResponse({env,messages:[{role:'user',content:'salut'}],archive:(text,meta)=>{saved.push({text,...meta});return true;}}));
+    assert.equal(events.at(-1).type,complete?'done':'error');
+    assert.equal(saved.length,1);
+    assert.equal(saved[0].truncated,!complete);
+    assert.equal(saved[0].text,complete?'We are ready.':'Bonjour à tous.');
+    if(!complete)assert.equal(saved[0].error,'STREAM_MISSING_TERMINAL');
+  }
+});

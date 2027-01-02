@@ -4,6 +4,12 @@ import {
   createExchangeMemorySync,
 } from '../memory/exchange-sync.js';
 
+export const VALID_ARCHIVE_JSON_SQL = `(
+  (a.attachments_json IS NULL OR a.attachments_json = '' OR json_valid(a.attachments_json))
+  AND (a.capabilities_used_json IS NULL OR a.capabilities_used_json = '' OR json_valid(a.capabilities_used_json))
+  AND (a.metadata IS NULL OR a.metadata = '' OR json_valid(a.metadata))
+)`;
+
 /**
  * ConversationService-compatible sync layer.
  *
@@ -21,7 +27,7 @@ export class SyncService extends ConversationService {
     });
   }
 
-  async syncToMemory({ conversationId, limit = 250, provenance = null } = {}) {
+  async syncToMemory({ conversationId, limit = 250, provenance = null, skipInvalidArchiveJson = false } = {}) {
     await this.migrate();
     if (typeof conversationId !== 'string' || !conversationId.trim()) {
       const error = new Error('MEMORY_CONVERSATION_ID_REQUIRED');
@@ -47,6 +53,7 @@ export class SyncService extends ConversationService {
         AND (? IS NULL OR a.provenance = ?)
         AND trim(COALESCE(a.content,'')) <> ''
         AND lower(COALESCE(a.role,'')) IN ('user','assistant','system','tool')
+        ${skipInvalidArchiveJson ? `AND ${VALID_ARCHIVE_JSON_SQL}` : ''}
         AND NOT EXISTS (
           SELECT 1
           FROM memory_candidates c
@@ -62,7 +69,7 @@ export class SyncService extends ConversationService {
       try { return this._rowToMessage(row); }
       catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        throw Object.assign(new Error('ARCHIVE_METADATA_INVALID'), { code: 'ARCHIVE_METADATA_INVALID', message_id: row.id });
+        throw Object.assign(new SyntaxError('ARCHIVE_METADATA_INVALID'), { code: 'ARCHIVE_METADATA_INVALID', message_id: row.id });
       }
     });
     const result = await this.memorySync.sync(messages);

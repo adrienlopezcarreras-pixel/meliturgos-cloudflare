@@ -372,3 +372,16 @@ test('replacement after corrupt envelope must itself pass post-persistence verif
   };
   await assert.rejects(()=>runScheduledSystemBackup({MEL_DEPLOYED_GIT_SHA:sha},{now,service}),error=>error.code==='BACKUP_POST_PERSIST_VERIFY_FAILED');
 });
+
+test('S02 a deletion before the next OFFSET or a failed read aborts the export', async()=>{
+  for(const failure of [false,true]){
+    const db=d1ExportMock(), prepare=db.prepare.bind(db);
+    let reads=0;
+    db.prepare=sql=>{
+      if(sql.includes('FROM "beta"') && ++reads===2) return {bind:()=>({all:async()=>failure?
+        {success:false,results:[]}:{results:[{id:2,value:'z'}]}})};
+      return prepare(sql);
+    };
+    await assert.rejects(exportD1SystemState(db,{pageSize:1}),failure?/BACKUP_DB_READ_FAILED/:/BACKUP_TABLE_CHANGED:beta/);
+  }
+});

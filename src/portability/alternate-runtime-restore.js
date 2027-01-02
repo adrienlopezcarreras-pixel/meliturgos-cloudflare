@@ -98,13 +98,7 @@ async function importProjects(payload) {
   });
   const service = createProjectService(adapter);
 
-  const projects = await service.listProjects({ limit: 500, order: 'asc' });
-  const decisions = [];
-  const lessons = [];
-  for (const project of projects) {
-    decisions.push(...await service.listDecisions({ project_id: project.project_id, limit: 500, order: 'asc' }));
-    lessons.push(...await service.listLessons({ project_id: project.project_id, limit: 500, order: 'asc' }));
-  }
+  const {projects,decisions,lessons} = adapter.exportRecords();
 
   requireCondition(projects.length === payload.projects.length, 'PORTABILITY_RESTORE_PROJECTS_COUNT_MISMATCH', 422);
   requireCondition(decisions.length === payload.decisions.length, 'PORTABILITY_RESTORE_DECISIONS_COUNT_MISMATCH', 422);
@@ -112,6 +106,7 @@ async function importProjects(payload) {
 
   return Object.freeze({
     kind: 'projects',
+    exportRecords: adapter.exportRecords,
     service,
     counts: Object.freeze({
       projects: projects.length,
@@ -230,7 +225,9 @@ export async function restoreProviderNeutralBundleToAlternateRuntime(bundle, {
     throw restoreError('PORTABILITY_RESTORE_PROVIDER_INVALID');
   }
 
+  const baseline = clone(bundle);
   const runtime = Object.freeze({
+    verifyRoundTrip() { return verifyRestoredRuntime(baseline,runtime); },
     schema: ALTERNATE_RUNTIME_SCHEMA,
     runtime_id: text(runtimeId) || 'alternate-memory-runtime',
     restored_at: now(),
@@ -242,8 +239,28 @@ export async function restoreProviderNeutralBundleToAlternateRuntime(bundle, {
       return restored.get(text(contractId)) || null;
     },
     exportPayload(contractId) {
-      const payload = payloads.get(text(contractId));
-      return payload === undefined ? null : clone(payload);
+      // Preserve source envelope, timestamps and order. Re-read all restored
+      // data using the live stores. The artifact digest checks the entire result.
+      const id = text(contractId);
+      const current = restored.get(id);
+      if (!current) return null;
+      const payload = clone(payloads.get(id));
+      switch (current.kind) {
+        case 'projects': return {...payload,...current.exportRecords()};
+        case 'skills': return clone(current.registry.exportSnapshot());
+        case 'plugins': return {...payload,plugins:clone([...current.records.values()])};
+        case 'config': return clone(current.snapshot);
+        case 'memory': {
+          requireCondition(current.records.size === payload.records.length, 'PORTABILITY_RESTORE_MEMORY_COUNT_MISMATCH',422);
+          for (const entry of payload.records) {
+            const record = current.records.get(text(entry.memory.id));
+            requireCondition(record, 'PORTABILITY_RESTORE_MEMORY_RECORD_MISSING',422);
+            entry.memory = clone(record);
+          }
+          return payload;
+        }
+        default: throw restoreError('PORTABILITY_RESTORE_EXPORTER_MISSING',501);
+      }
     },
   });
 
@@ -252,6 +269,10 @@ export async function restoreProviderNeutralBundleToAlternateRuntime(bundle, {
 
 export async function drillProviderNeutralBundleRestore(bundle, options = {}) {
   const runtime = await restoreProviderNeutralBundleToAlternateRuntime(bundle, options);
+  return runtime.verifyRoundTrip();
+}
+
+async function verifyRestoredRuntime(bundle,runtime) {
   const artifacts = artifactByContract(bundle);
   const results = [];
 
