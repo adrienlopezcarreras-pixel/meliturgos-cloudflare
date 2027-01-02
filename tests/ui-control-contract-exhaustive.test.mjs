@@ -112,7 +112,7 @@ test('full-mode canonical controls and navigation all have a click path', async 
     'chatSend','resumeLatestChat','refreshSkills','multiRun','workCreate','workRefresh',
     'memoryRefresh','chatgptStatusRefresh','chatgptImport','freeLoraRefresh',
     'codeSelfCheck','diagCaps','diagRoadmap','diagAug',
-    'melFullCycle','melFullMax','mobileMax','melFullNextMission','melFullDeleteMission','melFullStop','melFullActivity','desktopActivityClose',
+    'melFullMax','mobileMax','melFullNextMission','melFullDeleteMission','melFullActivity','desktopActivityClose',
     'melRunBenchmark','melPrepareLora','mobileMoreNav',
   ];
   for (const id of ids) {
@@ -123,7 +123,7 @@ test('full-mode canonical controls and navigation all have a click path', async 
   assert.match(source, /qsa\('#nav button\[data-view\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /qsa\('\[data-jump\]'\)\.forEach\(b=>b\.onclick=/);
   assert.match(source, /href="\/veille"/);
-  assert.match(source, /Mettre MEL en pause/);
+  assert.doesNotMatch(source, /Mettre MEL en pause/);
   assert.match(source, /Passer à la mission suivante/);
   assert.match(source, /\/api\/gen2\/autonomy\/next-mission/);
   assert.match(source, /Supprimer la mission/);
