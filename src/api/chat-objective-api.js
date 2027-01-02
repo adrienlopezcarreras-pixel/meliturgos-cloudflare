@@ -28,8 +28,9 @@ function ownerOf(env) {
 
 function planFromRow(row) {
   if (!row) return null;
-  let steps = [];
-  try { steps = JSON.parse(row.steps); } catch { steps = []; }
+  let steps;
+  try { steps = JSON.parse(row.steps); } catch { throw fail('OBJECTIVE_STEPS_CORRUPT', 500); }
+  if (!Array.isArray(steps)) throw fail('OBJECTIVE_STEPS_CORRUPT', 500);
   return {
     id: row.id,
     title: row.title,
