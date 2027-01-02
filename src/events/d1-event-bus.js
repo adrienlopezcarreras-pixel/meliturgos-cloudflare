@@ -347,11 +347,17 @@ export class D1EventBusAdapter {
       clauses.push('status=?');
       args.push(query.status);
     }
+    if (Object.hasOwn(query, 'cursor')) {
+      clauses.push('event_id COLLATE BINARY > ?');
+      args.push(query.cursor);
+    }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const cursorMode = Object.hasOwn(query, 'cursor');
     const result = await this.db.prepare(
-      `SELECT rowid, * FROM mel_event_bus ${where} ORDER BY rowid ASC LIMIT ? OFFSET ?`
-    ).bind(...args, query.limit, query.offset).all();
-    return (result.results || []).map(snapshot);
+      `SELECT rowid, * FROM mel_event_bus ${where} ORDER BY ${cursorMode ? 'event_id COLLATE BINARY' : 'rowid'} ASC LIMIT ?${cursorMode ? '' : ' OFFSET ?'}`
+    ).bind(...args, query.limit, ...(cursorMode ? [] : [query.offset])).all();
+    requireValue(result?.success !== false && Array.isArray(result?.results), 'EVENT_LIST_UNAVAILABLE', 503);
+    return result.results.map(snapshot);
   }
 }
 

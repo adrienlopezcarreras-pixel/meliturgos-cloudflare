@@ -128,7 +128,7 @@ export function registerEventBusCapabilities(bus, { db } = {}) {
 
   capability(bus, {
     id:'event.list', name:'Lister les événements', category:'events',
-    description:'Reads a bounded deterministic Event Bus slice without mutating delivery state.',
+    description:'Reads a bounded Event Bus slice. Set cursor to an empty string, then to the last event_id, for binary ID order without offset skips; this is not a snapshot of changing events.',
     input_schema:{
       type:'object',
       properties:{
@@ -136,6 +136,7 @@ export function registerEventBusCapabilities(bus, { db } = {}) {
         status:{ type:'string', enum:['PENDING','LEASED','ACKED','DEAD'] },
         limit:{ type:'integer', minimum:1, maximum:500 },
         offset:{ type:'integer', minimum:0 },
+        cursor:{ type:'string' },
       },
       additionalProperties:false,
     },

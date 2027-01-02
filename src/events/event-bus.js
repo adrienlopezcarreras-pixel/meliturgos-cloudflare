@@ -126,15 +126,32 @@ export function listRequest(input = {}) {
   requireValue(isRecord(input), 'EVENT_LIST_INVALID', 400);
   requireValue(input.topic === undefined || nonEmptyString(input.topic), 'EVENT_LIST_TOPIC_INVALID', 400);
   requireValue(input.status === undefined || Object.values(EVENT_STATUSES).includes(input.status), 'EVENT_LIST_STATUS_INVALID', 400);
-  const offset = input.offset ?? 0;
-  requireValue(Number.isSafeInteger(offset) && offset >= 0, 'EVENT_LIST_OFFSET_INVALID', 400);
+  const hasCursor = Object.hasOwn(input, 'cursor');
+  requireValue(!hasCursor || !Object.hasOwn(input, 'offset'), 'EVENT_LIST_PAGINATION_CONFLICT', 400);
+  if (hasCursor) {
+    requireValue(typeof input.cursor === 'string' && input.cursor === input.cursor.trim(), 'EVENT_LIST_CURSOR_INVALID', 400);
+  } else {
+    const offset = input.offset ?? 0;
+    requireValue(Number.isSafeInteger(offset) && offset >= 0, 'EVENT_LIST_OFFSET_INVALID', 400);
+  }
   const limit = input.limit ?? 100;
   requireValue(Number.isInteger(limit) && limit > 0 && limit <= 500, 'EVENT_LIST_LIMIT_INVALID', 400);
   return {
     ...(input.topic === undefined ? {} : { topic: input.topic.trim() }),
     ...(input.status === undefined ? {} : { status: input.status }),
-    limit, offset,
+    limit,
+    ...(hasCursor ? { cursor: input.cursor } : { offset: input.offset ?? 0 }),
   };
+}
+
+// SQLite BINARY compares UTF-8 bytes, not JavaScript UTF-16 code units.
+const eventIdEncoder = new TextEncoder();
+function compareEventIds(a, b) {
+  const left = eventIdEncoder.encode(a), right = eventIdEncoder.encode(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    if (left[i] !== right[i]) return left[i] - right[i];
+  }
+  return left.length - right.length;
 }
 
 export function eventIdRequest(input = {}) {
@@ -297,9 +314,17 @@ export function createInMemoryEventBusAdapter(seed = []) {
 
     async list(input = {}) {
       const query = listRequest(input);
-      return [...records.values()]
+      const filtered = [...records.values()]
         .filter(record => query.topic === undefined || record.event.topic === query.topic)
-        .filter(record => query.status === undefined || record.status === query.status)
+        .filter(record => query.status === undefined || record.status === query.status);
+      if (Object.hasOwn(query, 'cursor')) {
+        return filtered
+          .filter(record => compareEventIds(record.event.event_id, query.cursor) > 0)
+          .sort((a, b) => compareEventIds(a.event.event_id, b.event.event_id))
+          .slice(0, query.limit)
+          .map(snapshot);
+      }
+      return filtered
         .sort((a, b) => a.sequence - b.sequence)
         .slice(query.offset, query.offset + query.limit)
         .map(snapshot);
