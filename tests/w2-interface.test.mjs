@@ -73,6 +73,13 @@ test('Disabled ShardVault returns HTTP 200 without creating a backup',async t=>{
   data={...data,snapshot_id:'w2',code_backup:{ok:false}};
   await forceShardVaultSnapshot();
   assert.match(receipt.textContent,/confirmée · w2 · nombre de fragments indisponible · échec de copie du code · restauration non testée/);
+  assert.match(receipt.textContent,/couverture inconnue/);
+  data.coverage_incomplete=true;
+  await forceShardVaultSnapshot();
+  assert.match(receipt.textContent,/couverture partielle · tables optionnelles absentes/);
+  data.coverage_incomplete=false;
+  await forceShardVaultSnapshot();
+  assert.match(receipt.textContent,/tables exportées/);
 });
 test('Failed device reads and partial connections allow immediate retry',async()=>{
   for(const name of ['terminal','computer','memory','connections']){

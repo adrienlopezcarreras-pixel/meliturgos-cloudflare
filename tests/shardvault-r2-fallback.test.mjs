@@ -48,8 +48,15 @@ test('ShardVault bootstraps on private R2 without external endpoint configuratio
   const result=await runShardVaultCycle(env,{force:true});
   assert.equal(result.ok,true);
   assert.equal(result.skipped,false);
+  assert.equal(result.coverage_incomplete,true);
+  assert.equal(result.coverage.tables.plugin_versions.state,'ABSENT_OPTIONAL');
   assert.equal(result.storage_mode,'CLOUDFLARE_FALLBACK');
   assert.equal(result.shards,7);
+  for(const [name,coverage] of Object.entries(result.coverage.tables)){
+    if(coverage.state==='ABSENT_OPTIONAL') await env.DB.prepare(`CREATE TABLE ${name} (id TEXT PRIMARY KEY)`).run();
+  }
+  const receipt=await (await handleShardVaultStatus(new Request('https://mel.invalid/api/gen2/shardvault/snapshot',{method:'POST',body:'{}'}),env)).json();
+  assert.equal(receipt.coverage_incomplete,false);
   const status=await getShardVaultStatus(env);
   assert.equal(status.ok,true);
   assert.equal(status.status,'ONLINE');

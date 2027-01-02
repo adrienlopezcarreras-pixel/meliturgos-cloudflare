@@ -1,6 +1,6 @@
 import { OWNER_REQUESTS_SOURCE } from './owner-requests-runtime.js';
 import { ACTION_RECEIPT_RUNTIME } from './action-receipt-runtime.js';
-import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation, shardVaultStatusPresentation } from './professor-diagnostic-labels.js';
+import { roadmapDiagnosticLabel, capabilityDiagnosticLabel, memoryStatusPresentation, shardVaultStatusPresentation, shardVaultCoveragePresentation } from './professor-diagnostic-labels.js';
 import { isReleaseAutonomyPause } from '../evolution/autonomy-control.js';
 import { CHAT_RICH_RENDERER_CSS, CHAT_RICH_RENDERER_SOURCE } from './chat-rich-renderer.js';
 import { MEL_AUTO_RELAUNCH_SOURCE } from './mel-auto-relaunch.js';
@@ -1445,13 +1445,14 @@ async function forceShardVaultSnapshot(){
     receipt.textContent='Dernière sauvegarde demandée · création confirmée · '+d.snapshot_id+
       ' · '+(d.shards==null?'nombre de fragments indisponible':Number.isSafeInteger(d.shards)&&d.shards>0?d.shards+' fragments':'nombre de fragments invalide')+
       (d.code_backup?.ok===false||d.code_backup?.external?.status==='COPY_FAILED'?' · échec de copie du code':' · copie du code à vérifier')+
-      ' · restauration non testée.';
+      ' · restauration non testée · '+shardVaultCoveragePresentation(d.coverage_incomplete).label+'.';
   }else receipt.textContent='Création non confirmée · reçu incomplet.';
   await loadShardVaultStatus();
   return d;
  }catch(e){receipt.textContent='Sauvegarde non confirmée · '+e.message;throw e}
  finally{btn.disabled=false;btn.textContent='Sauvegarder maintenant'}
 }
+${shardVaultCoveragePresentation.toString()}
 ${memoryStatusPresentation.toString()}
 async function loadMemory(){
  const count=qs('#memoryCount');if(count)count.textContent='—';

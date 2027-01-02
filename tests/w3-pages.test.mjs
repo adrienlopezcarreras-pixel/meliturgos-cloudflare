@@ -179,15 +179,24 @@ test('ShardVault preference alone cannot prove activation, even after a mismatch
 test('ShardVault keeps a snapshot receipt only when the latest snapshot matches',async t=>{
  const state={ok:true,enabled:true,status:'ONLINE',scheme:{total_shards:5},
   latest:{snapshot_id:'old'},selected_endpoints:[]};
+ const receipt={ok:true,snapshot_id:'new',shards:5};
  const w=await isolated(t,'/shardvault',async(path,opts)=>Response.json(
-  opts?.method==='POST'?{ok:true,snapshot_id:'new',shards:5}:state));
+  opts?.method==='POST'?receipt:state));
  const status=w.document.getElementById('searchStatus');
  await w.snapshot();
  assert.match(status.textContent,/non confirmée/);
  state.latest.snapshot_id='new';
  await w.snapshot();
+ assert.equal(status.className,'warn');
+ assert.match(status.textContent,/couverture inconnue/);
+ receipt.coverage_incomplete=true;
+ await w.snapshot();
+ assert.equal(status.className,'warn');
+ assert.match(status.textContent,/couverture partielle.*restauration non testée/);
+ receipt.coverage_incomplete=false;
+ await w.snapshot();
  assert.equal(status.className,'ok');
- assert.match(status.textContent,/Sauvegarde créée.*new/);
+ assert.match(status.textContent,/Sauvegarde créée.*new.*tables exportées.*restauration non testée/);
 });
 
 test('Contingency covers all 127 outages, events and reset without network',async t=>{

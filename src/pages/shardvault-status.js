@@ -1,7 +1,7 @@
 // deployment trigger: ShardVault dashboard
 import { getShardVaultStatus, searchAutonomousShardVaultRepositories, runShardVaultCycle, setPreferredShardVaultEndpoint, activateValidatedShardVaultEndpoint, syncShardVaultCodeExternally, verifyShardVaultCodeReconstruction, storeCriticalCodeBundle, bootstrapIsolatedShardVaultSnapshot } from '../continuity/shardvault-runtime.js';
 
-import { shardVaultStatusPresentation } from './professor-diagnostic-labels.js';
+import { shardVaultStatusPresentation, shardVaultCoveragePresentation } from './professor-diagnostic-labels.js';
 
 function esc(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
@@ -103,6 +103,7 @@ function renderDiscovery(d,prefix='Exploration',preferredId=null,activeIds=[]){
  bindPreferenceButtons();
 }
 ${shardVaultStatusPresentation.toString()}
+${shardVaultCoveragePresentation.toString()}
 async function load(expectedSnapshot){
  $('refresh').disabled=true;
  try{
@@ -162,7 +163,9 @@ async function snapshot(){
    $('searchStatus').textContent='Sauvegarde non confirmée dans le dernier état. Vérifier avant de relancer.';
    return;
   }
-  $('searchStatus').className='ok';$('searchStatus').textContent='Sauvegarde créée : '+d.snapshot_id+' · '+fmt(d.shards)+' fragments.';
+  const coverage=shardVaultCoveragePresentation(d.coverage_incomplete);
+  $('searchStatus').className=coverage.kind;
+  $('searchStatus').textContent='Sauvegarde créée : '+d.snapshot_id+' · '+fmt(d.shards)+' fragments · '+coverage.label+' · restauration non testée.';
  }catch(e){$('searchStatus').className='bad';$('searchStatus').textContent='Sauvegarde échouée : '+e.message}
  finally{b.disabled=false;b.textContent='Sauvegarder maintenant'}
 }

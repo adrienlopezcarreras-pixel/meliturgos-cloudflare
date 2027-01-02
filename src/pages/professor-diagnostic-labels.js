@@ -51,3 +51,9 @@ export function shardVaultStatusPresentation(data){
  if(!healthVerified)return {...present,label:'RÉCUPÉRATION NON VÉRIFIÉE',externalCount};
  return {...present,label:h.recoverable?'RÉCUPÉRABLE':'DÉGRADÉ',kind:h.recoverable?'good':'bad',externalCount,healthVerified,recoverable:h.recoverable};
 }
+
+export function shardVaultCoveragePresentation(incomplete){
+ if(incomplete===true)return {kind:'warn',label:'couverture partielle · tables optionnelles absentes'};
+ if(incomplete===false)return {kind:'ok',label:'tables exportées'};
+ return {kind:'warn',label:'couverture inconnue'};
+}
