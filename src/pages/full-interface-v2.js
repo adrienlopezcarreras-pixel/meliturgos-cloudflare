@@ -1931,6 +1931,7 @@ function activitySection(title,body){return '<div class="act-sec"><div class="ac
 function max3CloudActivityMarkup(cloud,control){
   const counts=cloud.counts||{},available=cloud.available===true;
   const state=control.reason==='OWNER_STOP'?'En pause à ta demande'
+    :control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&control.max_remembered===true&&!control.owner_stopped?'Reprise automatique après vérification de la mise à jour'
     :control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'?'Nouvelle version en attente de ton autorisation'
     :control.paused?'En pause'
     :!available?'État inconnu'

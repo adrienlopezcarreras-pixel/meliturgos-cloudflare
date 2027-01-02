@@ -10,16 +10,17 @@ const env = process.env;
 const base = 'https://meliturgos.adrien-lopezcarreras.workers.dev/api/';
 const output = (key,value) => appendFileSync(env.GITHUB_OUTPUT,key+'='+value+'\n');
 async function json(url, options={}) {
-  const response = await fetch(url,{...options,signal:AbortSignal.timeout(20000),redirect:'error'});
+  const response = await fetch(url,{...options,signal:AbortSignal.timeout(options.method==='POST' ? 100000 : 20000),redirect:'error'});
   if (!response.ok) throw Error('MAX3_HTTP_'+response.status);
   return response.json();
 }
-async function rpc(data) {
+async function rpc(data, verifyRelease=false) {
   const url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
   url.searchParams.set('audience','mel-max3-cloud-v1');
   const token = await json(url,{headers:{authorization:'Bearer '+env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
   return json(base+'dev-bridge/max3-cloud',{method:'POST',
-    headers:{'x-mel-github-oidc':token.value,'content-type':'application/json'},body:JSON.stringify(data)});
+    headers:{'x-mel-github-oidc':token.value,
+      ...(verifyRelease && data.action==='claim' && env.GH_READ_TOKEN ? {'x-mel-github-read-token':env.GH_READ_TOKEN} : {}),'content-type':'application/json'},body:JSON.stringify(data)});
 }
 async function check() {
   const current = await json(base+'gen2/autonomy/control?max3_cloud=1',{cache:'no-store'});
@@ -30,10 +31,14 @@ async function check() {
 const plan = cloudPlan();
 const action = process.argv[2];
 if (action === 'claim') {
-  const result = await rpc({action});
+  let result = await rpc({action});
+  // Only retry a proven no-claim response. Never replay an ambiguous POST.
+  if (result.status==='STOPPED' && result.reason==='RELEASE_PROOF_REQUIRED' && env.GH_READ_TOKEN)
+    result = await rpc({action},true);
   console.log(result.status);
   if (result.status === 'STOPPED') {
     const reason = ['CONTROL_NOT_READY','RUNNER_SHA_MISMATCH','OWNER_STOP','CLOUD_DISABLED',
+      'RELEASE_PROOF_REQUIRED','RELEASE_HEALTH_PENDING','RELEASE_READINESS_PENDING','MAINTENANCE','CONTROL_CHANGED',
       'DEPLOYMENT_UNKNOWN','AWAITING_OWNER_LAUNCH','PAUSED','APPROVAL_SHA_MISMATCH'].includes(result.reason)
       ? result.reason : 'UNSPECIFIED';
     console.log('::warning title=MAX3 stopped::' + reason + ' - no mission claimed');
