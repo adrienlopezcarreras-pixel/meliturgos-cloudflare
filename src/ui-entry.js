@@ -16,12 +16,13 @@ function json(value, status = 200) {
   });
 }
 
-async function safeRows(db, sql, limit) {
+async function activityRows(db, sql, limit) {
   try {
     const result = await db.prepare(sql).bind(limit).all();
-    return result?.results || [];
+    if (result?.success === false || !Array.isArray(result?.results)) return { rows: [], status: 'unavailable' };
+    return { rows: result.results, status: 'ok' };
   } catch {
-    return [];
+    return { rows: [], status: 'unavailable' };
   }
 }
 
@@ -44,12 +45,19 @@ async function activityResponse(request, env) {
   try {
     await migrate(env.DB);
     const [jobs, audits, lessons, backups] = await Promise.all([
-      safeRows(env.DB, 'SELECT * FROM dev_jobs ORDER BY updated_at DESC LIMIT ?', 50),
-      safeRows(env.DB, 'SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?', 80),
-      safeRows(env.DB, 'SELECT * FROM mentor_lessons ORDER BY created_at DESC LIMIT ?', 30),
-      safeRows(env.DB, 'SELECT * FROM backup_objects ORDER BY created_at DESC LIMIT ?', 30),
+      activityRows(env.DB, 'SELECT * FROM dev_jobs ORDER BY updated_at DESC LIMIT ?', 50),
+      activityRows(env.DB, 'SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?', 80),
+      activityRows(env.DB, 'SELECT * FROM mentor_lessons ORDER BY created_at DESC LIMIT ?', 30),
+      activityRows(env.DB, 'SELECT * FROM backup_objects ORDER BY created_at DESC LIMIT ?', 30),
     ]);
-    return json({ ok: true, ...buildActivitySnapshot({ jobs, audits, lessons, backups, deployment: deployedBuild(), limit: 100 }) });
+    const sources = { dev_jobs: jobs.status, audit_logs: audits.status, mentor_lessons: lessons.status, backup_objects: backups.status };
+    const partial = Object.values(sources).some(status => status !== 'ok');
+    const snapshot = buildActivitySnapshot({ jobs: jobs.rows, audits: audits.rows, lessons: lessons.rows, backups: backups.rows, deployment: deployedBuild(), limit: 100 });
+    for (const [key, source] of Object.entries({ jobs, audits, lessons, backups })) {
+      if (source.status !== 'ok') snapshot.counts[key] = null;
+    }
+    if (partial) snapshot.counts.events = null;
+    return json({ ok: !partial, ...(partial ? { error: 'ACTIVITY_PARTIAL' } : {}), partial, sources, ...snapshot }, partial ? 503 : 200);
   } catch (error) {
     return json({ ok: false, error: 'ACTIVITY_UNAVAILABLE', detail: String(error?.message || 'unknown').slice(0, 180) }, 503);
   }
