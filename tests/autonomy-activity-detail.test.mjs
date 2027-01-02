@@ -217,8 +217,10 @@ test('COMPLETED and an uncorrelated green CI cannot manufacture verified complet
   assert.equal(jobPipeline(job).find(s=>s.key==='done').done,false);
   job.result_json.autonomy_completion={status:'VERIFIED',request_id:'teacher-1',candidate_sha:'c'.repeat(40),ci:{verified:true,workflow:'full-candidate-ci',run_id:12,head_sha:'d'.repeat(40),conclusion:'success'}};
   assert.equal(jobPipeline(job).find(s=>s.key==='ci').done,false);
+  assert.match(describeJob(job, now).status_text, /déclaré terminé/i);
   job.result_json.autonomy_completion.ci.head_sha='c'.repeat(40);
   assert.equal(jobPipeline(job).find(s=>s.key==='done').done,true);
+  assert.match(describeJob(job, now).status_text, /Code livré \(CI vérifiée\)/);
   assert.doesNotMatch(jobPipeline(job).find(s=>s.key==='done').label,/release automatiques/);
 });
 
@@ -279,9 +281,10 @@ test('activity redacts unstructured error text in bridge diagnostics', () => {
   assert.equal(activity.bridge_diagnostics.retry_error_code,null);
 });
 
-test('a completed job is code delivered; only a verified roadmap item proves the objective', () => {
+test('a completed status alone proves neither code delivery nor the objective', () => {
   const done = { status: 'COMPLETED', optional_context: { roadmap_id: 'MEL-FOUNDER-05' }, result_json: {} };
-  assert.match(describeJob(done, now).status_text, /Code livré.*pas encore prouvé/);
+  assert.match(describeJob(done, now).status_text, /déclaré terminé.*livraison.*vérifier/i);
+  assert.doesNotMatch(describeJob(done, now).status_text, /Code livré/i);
   assert.equal(jobPipeline(done).at(-1).key, 'objective');
   assert.equal(jobPipeline(done).at(-1).done, false);
 });
