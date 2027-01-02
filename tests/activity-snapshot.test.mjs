@@ -40,6 +40,19 @@ test('activity snapshot exposes recorded evidence and no invented percentage', (
   assert.doesNotMatch(JSON.stringify(snapshot), /progress_percent|fake_percentage|%/i);
 });
 
+test('a terminal job status alone does not establish a correlated receipt or commit', () => {
+  const {events}=buildActivitySnapshot({jobs:[
+    {id:'bare-completed',status:'COMPLETED'},
+    {id:'bare-committed',status:'COMMITTED'},
+  ]});
+  const completed=events.find(event=>event.id==='job:bare-completed');
+  const committed=events.find(event=>event.id==='job:bare-committed');
+  assert.match(completed.explanation,/déclaré terminé/i);
+  assert.match(committed.explanation,/déclaré/i);
+  for(const event of [completed,committed])
+    assert.doesNotMatch(event.explanation,/preuve.+corrélée|commit identifié/i);
+});
+
 test('retired Council activity is historical even when an old retry was recorded', () => {
   const retry = { last_error: 'historical error', attempts: 2 };
   const snapshot = buildActivitySnapshot({ jobs: [
