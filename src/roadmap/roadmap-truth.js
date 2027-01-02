@@ -1,3 +1,4 @@
+import { readSovereigntyEvidence } from './sovereignty-evidence.js';
 import { REQUIRED_OUTCOMES, manifestCoverage } from './founding-manifest.js';
 import {readAuditedCi} from '../diagnostics/core-release-evidence.js';
 import {key as readerKey} from '../diagnostics/core-reader-sample.js';
@@ -162,7 +163,7 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-DEVICE-02': { capabilities: ['device.power-confirmation.verify'] },
   'MEL-DEVICE-03': { capabilities: ['device.wake-on-lan.verify'] },
   'MEL-SEC-05': { capabilities: ['security.secret-harvest.verify'] },
-  'MEL-SOV-01': { capabilities: ['sovereignty.regeneration.verify'] },
+  'MEL-SOV-01': { capabilities: ['sovereignty.regeneration.verify'], registryProof: 'sovereignty.live.layers' },
   'MEL-LORA-TRACE-01': { capabilities: ['lora.daily-trace.verify'] },
   'GEN2-54': { capabilities: ['ui.control-center.verify'] },
   'MEL-UI-01': { capabilities: ['ui.home-minimal.verify'] },
@@ -285,6 +286,10 @@ export function classifyRoadmapItem(itemId, evidence) {
     ...(evidence.supplementary?.has(itemId) ? [evidence.supplementary.get(itemId)] : []),
     ...[...(source.capabilities || []), ...(source.requiredCapabilities || [])].map(id => ({ kind: 'capability', id, ...(evidence.capabilities.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
     ...(source.computerActions || []).map(id => ({ kind: 'computer', id, ...(evidence.computer.get(id) || { ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }) })),
+    ...(source.registryProof ? [{
+      kind: 'registry', id: source.registryProof, ok: 0, ko: 0, last_ok: null, last_ko: null,
+      error: null, ...(evidence.sovereignty ?? { error: 'SOVEREIGNTY_REGISTRY_REQUIRED' }),
+    }] : []),
     ...(source.external_receipt_required ? [{ kind: 'external', id: source.external_receipt_required, ok: 0, ko: 0, last_ok: null, last_ko: null, error: null }] : []),
   ];
   // A more recent failed execution overrides an older success; historic success
@@ -373,6 +378,9 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
     evidence.capabilities.set(cap,{...prior,ok:ci?1:0,last_ok:ci?.at??null,
       ...(ci?{deployed_sha:sha,ci_run_id:ci.ci_id,release_run_id:ci.release_id}:{})});
   }
+  if (ids.has('MEL-SOV-01')) {
+    evidence.sovereignty = await readSovereigntyEvidence(db, sha, since, now);
+  }
   await bindRuntimeReceipts(db, evidence, now, sha, ids);
   const items = {};
   const counts = Object.fromEntries(Object.values(ROADMAP_TRUTH).map(k => [k, 0]));
@@ -388,6 +396,7 @@ export async function computeRoadmapTruth(db, phases, { now = Date.now(), deploy
   return {
     available: true,
     window_days: 7,
+    deployed_sha: /^[a-f0-9]{40}$/.test(sha) ? sha : null,
     computed_at: new Date(now).toISOString(),
     total,
     counts,

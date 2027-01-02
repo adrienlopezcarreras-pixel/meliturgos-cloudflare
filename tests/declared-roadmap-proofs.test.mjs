@@ -20,7 +20,12 @@ test('the 24 declared roadmap proofs succeed and map to their own capability', a
       computer: new Map(),
       delivered: new Map(),
     });
-    assert.equal(classified.truth, 'VERIFIED_LIVE', roadmapId);
+    if (roadmapId === 'MEL-SOV-01') {
+      assert.equal(classified.truth, 'PARTIAL_LIVE');
+      assert.equal(classified.proofs[1].error, 'SOVEREIGNTY_REGISTRY_REQUIRED');
+    } else {
+      assert.equal(classified.truth, 'VERIFIED_LIVE', roadmapId);
+    }
   }
 });
 
