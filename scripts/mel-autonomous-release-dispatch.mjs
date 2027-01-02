@@ -1,6 +1,8 @@
 import { pathToFileURL } from 'node:url';
 import { appendFileSync, existsSync } from 'node:fs';
 
+import {policyContext, promotionReady, reconcileWake} from './max3-release-policy.mjs';
+
 export const RELEASE_BRANCH = 'release/mel-hardware-v0.1.0';
 export const REPO = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const SHA40 = /^[0-9a-f]{40}$/i;
@@ -41,7 +43,7 @@ export async function readAuthOnlyReleaseIds(rows, api, {mainSha, now, window=0}
   return ids;
 }
 
-export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo = REPO, requireProtectedRefs = false, completedReleaseSha = '', completedReleaseRunId = '', skipPreviouslyCompletedSha = false, batchWindowMs = 0, fullR2Backup = false, expectedMainSha = process.env.MEL_EXPECTED_MAIN_SHA || '', now = Date.now(), sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export async function requestAutonomousRelease({ token, max3Policy = false, fetchImpl = fetch, repo = REPO, requireProtectedRefs = false, completedReleaseSha = '', completedReleaseRunId = '', skipPreviouslyCompletedSha = false, batchWindowMs = 0, fullR2Backup = false, expectedMainSha = process.env.MEL_EXPECTED_MAIN_SHA || '', now = Date.now(), sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (repo !== REPO) throw new Error('UNEXPECTED_RELEASE_REPOSITORY');
   if (typeof token !== 'string' || !token) throw new Error('GH_TOKEN_REQUIRED');
   if (typeof expectedMainSha !== 'string' || (expectedMainSha !== '' && !SHA40.test(expectedMainSha))) throw new Error('EXPECTED_MAIN_SHA_INVALID');
@@ -54,10 +56,16 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   };
   async function api(route, { method = 'GET', payload } = {}) {
     const response = await fetchImpl(base + route, {
-      method, headers, ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      method, headers, redirect:'error', ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
     });
     if (!response.ok) throw new Error('GITHUB_API_' + method + '_FAILED_' + response.status + ':' + route.split('?')[0]);
     return response.status === 204 || response.status === 202 ? null : await response.json();
+  }
+  if (max3Policy) {
+    requireProtectedRefs = true;
+    skipPreviouslyCompletedSha = true;
+    batchWindowMs = Math.max(Number(batchWindowMs) || 0,3600000);
+    await reconcileWake(api,token,fetchImpl);
   }
   const main = await api('/branches/main');
   const mainSha = String(main?.commit?.sha || '');
@@ -141,6 +149,8 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   if (releaseSha === mainSha && alreadyReleased) {
     return { accepted: false, reason: 'ALREADY_CURRENT', main_sha: mainSha, release_branch: RELEASE_BRANCH };
   }
+  if (max3Policy && !await promotionReady(api,mainSha,fetchImpl))
+    return {accepted:false,reason:'MAX3_CONTROL_OR_CANDIDATE_PENDING',main_sha:mainSha,release_branch:RELEASE_BRANCH};
   if (releaseSha !== mainSha) {
     // Never force-push a release pointer or dispatch an unverified SHA.
     await api('/git/refs/heads/' + RELEASE_BRANCH, {
@@ -188,9 +198,11 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const retirementPolicy = existsSync(new URL('../src/evolution/max2-retirement.js', import.meta.url));
-  const decision = retirementPolicy
+  const max3Policy = retirementPolicy && policyContext(process.env);
+  const decision = retirementPolicy && !max3Policy
     ? Promise.resolve({ accepted: false, reason: 'OWNER_DEPLOY_APPROVAL_REQUIRED' })
     : requestAutonomousRelease({
+      max3Policy,
       token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
       requireProtectedRefs: process.env.MEL_REQUIRE_PROTECTED_REFS === 'true',
       completedReleaseSha: process.env.MEL_CATCHUP_COMPLETED_SHA || '',

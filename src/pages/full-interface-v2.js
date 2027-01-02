@@ -1566,9 +1566,12 @@ function renderAutonomy(state){
   const badge=qs('#autonomyBadge');
   let badgeText='SUPERVISÉE',badgeKind='warn',modeText='Autonomie supervisée';
   const awaitingOwnerLaunch=autonomyControl.paused===true&&autonomyControl.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
-  const releasePause=autonomyControl.paused===true&&!awaitingOwnerLaunch&&isReleaseAutonomyPause(autonomyControl);
+  const autoResume=observed&&autonomyControl.paused===true&&autonomyControl.max_remembered===true&&
+    maxLaunchPresentation(autonomyRuntimeConfiguration,autonomyLaunchControl,true).active;
+  const releasePause=autonomyControl.paused===true&&(!awaitingOwnerLaunch||autoResume)&&isReleaseAutonomyPause(autonomyControl);
   if(!observed&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Dernier veto moteur · état actuel non confirmé · '+runtimeBlock}
   else if(!observed){badgeText='NON CONFIRMÉ';modeText='État autonomie à vérifier'}
+  else if(autoResume){badgeText='VÉRIFICATION';modeText='MAX reprendra automatiquement après les contrôles de mise à jour.'}
   else if(awaitingOwnerLaunch){badgeText='À ACTIVER';modeText='Release terminée. reprendre le cycle MEL.'}
   else if(releasePause){badgeText='MISE EN PROD';modeText='Pause de release · validation requise'+(autonomyControl.max_remembered?' · choix MAX conservé':'')}
   else if(autonomyControl.paused===true){badgeText='PAUSE';modeText='En pause'+(autonomyControl.reason?' · '+autonomyReasonText(autonomyControl.reason):'')}
@@ -2002,6 +2005,7 @@ function cloudQueueMarkup(cloud){
 function max3CloudActivityMarkup(cloud,control){
   const counts=cloud.counts||{},available=cloud.available===true;
   const state=control.reason==='OWNER_STOP'||cloud.reason==='OWNER_STOP'?'En pause à ta demande'
+    :control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&control.max_remembered===true&&!control.owner_stopped?'Reprise automatique après vérification de la mise à jour'
     :control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'?'Nouvelle version en attente de ton autorisation'
     :control.paused?'En pause'
     :!available?'État inconnu'
@@ -2048,7 +2052,8 @@ function activityMarkup(a){
   const guard=c.paused?'PAUSED':awaitingCycle?'En attente du prochain cycle':wd.status||'—';
   let mode='Autonomie supervisée (chaque plan attend ta validation)';
   if(c.paused){
-    if(c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')mode='⏸ Nouvelle version en attente de ton autorisation. Utilise « MAX ».';
+    if(c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&c.max_remembered===true&&!c.owner_stopped)mode='Vérification de la mise à jour. MAX reprendra automatiquement.';
+    else if(c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH')mode='⏸ Nouvelle version en attente de ton autorisation. Utilise « MAX ».';
     else if(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))
       mode='⏸ Mise en production en cours. MAX reste en pause pendant les vérifications.'+(c.max_remembered?' Choix MAX mémorisé.':'');
     else mode='⏸ En pause'+(c.reason==='OWNER_STOP'?' à ta demande':c.reason?' ('+c.reason+')':'');

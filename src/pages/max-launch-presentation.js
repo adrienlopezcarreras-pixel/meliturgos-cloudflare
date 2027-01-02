@@ -2,12 +2,14 @@
 export function maxLaunchPresentation(runtime,control,releasePause=false){
   const max3=runtime?.engine==='MAX3_ONLY';
   const controlKnown=typeof control?.paused==='boolean'&&typeof control?.max_autonomy==='boolean';
-  const active=max3&&controlKnown&&control.paused===false&&control.max_autonomy===true;
-  // A routine publication ends paused. Only an explicit owner click can
-  // request a launch against the fresh snapshot. The server verifies the
-  // gate and compares revisions before it changes the control.
   const awaitingOwner=control?.source==='release-launch-bootstrap'&&
     control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
+  // STOP must remain available while health is being verified.
+  const preparing=control?.source==='release-predeploy-binder'&&control.reason==='predeploy-release-safety';
+  const continuing=(awaitingOwner||preparing)&&control.max_remembered===true&&control.paused===true&&
+    control.max_autonomy===false&&!control.owner_stopped&&!control.repair&&!control.repair_invalid&&
+    !control.max2_cutover&&!control.max2_release_reauthorization_required;
+  const active=max3&&controlKnown&&((control.paused===false&&control.max_autonomy===true)||continuing);
   const releaseBlocked=awaitingOwner
     ? control.paused!==true||control.max_autonomy!==false||control.owner_stopped||
       control.repair||control.repair_invalid||control.max2_cutover

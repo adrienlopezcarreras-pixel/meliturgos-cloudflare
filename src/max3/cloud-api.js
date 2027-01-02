@@ -15,11 +15,27 @@ export async function cloudRequest(request, env) {
     return reply({status:'DENIED'},403);
   const sha = typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : env.MEL_DEPLOYED_GIT_SHA;
   const { getAutonomyControl, autonomyControlCasValues } = await import('../evolution/autonomy-control.js');
-  const control = await getAutonomyControl(env.DB);
+  const body = await request.json().catch(()=>null);
+  let control = await getAutonomyControl(env.DB);
+  if (actor.sha === sha && cloudStopReason(env,control,sha) === 'AWAITING_OWNER_LAUNCH' &&
+      control.max_remembered && body?.action === 'claim') {
+    if (!request.headers.get('x-mel-github-read-token'))
+      return reply({status:'STOPPED',reason:'RELEASE_PROOF_REQUIRED'});
+    const {continueAfterRelease} = await import('./release-continuity.js');
+    const {getAutonomyLaunchReadiness} = await import('../evolution/launch-readiness.js');
+    const {readMaintenanceFence} = await import('../maintenance/maintenance-gate.js');
+    const {setAutonomyControl} = await import('../evolution/autonomy-control.js');
+    const resume = await continueAfterRelease({env, control, sha,
+      runId:typeof MEL_MAX3_RELEASE_RUN_ID === 'undefined' ? 0 : MEL_MAX3_RELEASE_RUN_ID,
+      version:typeof MEL_MAX3_OWNER_GENERATION === 'undefined' ? 0 : MEL_MAX3_OWNER_GENERATION,
+      token:request.headers.get('x-mel-github-read-token'), readFence:readMaintenanceFence,
+      readiness:getAutonomyLaunchReadiness, save:setAutonomyControl, read:getAutonomyControl});
+    if (!resume.control) return reply({status:'STOPPED',reason:resume.reason});
+    control = resume.control;
+  }
   const reason = cloudStopReason(env,control,sha);
   if (reason) return reply({status:'STOPPED',reason});
   if (actor.sha !== sha) return reply({status:'STOPPED',reason:'RUNNER_SHA_MISMATCH'});
-  const body = await request.json().catch(()=>null);
   if (!body || (body.action !== 'claim' && body.version !== control.owner_control_version))
     return reply({status:'DENIED'},409);
   const plan=cloudPlan();

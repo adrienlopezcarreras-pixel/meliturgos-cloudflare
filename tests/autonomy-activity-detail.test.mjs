@@ -114,7 +114,8 @@ test('header buttons follow the real control state and never act during a releas
   assert.match(page,/view.active!==stopping/);
   assert.match(page,/b.disabled=view.disabled\|\|pendingMaxLaunch/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
-  assert.match(page, /!awaitingOwnerLaunch&&/);
+  assert.match(page, /const autoResume=observed&&autonomyControl\.paused===true&&autonomyControl\.max_remembered===true&&/);
+  assert.match(page, /const releasePause=autonomyControl\.paused===true&&\(!awaitingOwnerLaunch\|\|autoResume\)&&isReleaseAutonomyPause\(autonomyControl\)/);
   assert.match(page, /const snapshot=await reloadAutonomyAfterAction\(\)/);
   assert.match(page, /setInterval\(\(\)=>\{if\(!document\.hidden\)loadAutonomy\(\)/);
 });
