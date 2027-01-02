@@ -289,7 +289,8 @@ try{
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  const pointerClick=async selector=>{
-  const settle=selector==='#melCodeAutoContinue'||selector==='#melCodeAutoLabel'||selector==='#melRoleCode';
+  const settle=selector==='#nav button[data-view="memory"]'||selector==='[data-panel=memory] a[href="/shardvault"]'||
+    selector==='#melCodeAutoContinue'||selector==='#melCodeAutoLabel'||selector==='#melRoleCode';
   const point=await evaluate(`(async()=>{
    const selector=${JSON.stringify(selector)},hit=${pointerHitPoint.toString()};
    let previous=null;
