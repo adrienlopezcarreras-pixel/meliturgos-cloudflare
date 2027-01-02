@@ -219,8 +219,22 @@ export class D1EventBusAdapter {
       if (!changed?.meta?.changes) continue;
       const leased = await this.byEventId(candidate.event_id);
       if (!leased) throw busError('EVENT_LEASE_READBACK_FAILED', 500);
+      if (leased.status !== EVENT_STATUSES.LEASED || leased.consumer !== query.consumer ||
+          leased.lease_token !== leaseToken || Number(leased.lease_until) !== leaseUntil) continue;
+      let event;
+      try {
+        event = rowEvent(leased);
+      } catch (error) {
+        if (!['EVENT_PAYLOAD_CORRUPT', 'EVENT_METADATA_CORRUPT'].includes(error?.code)) throw error;
+        // A retry cannot repair invalid JSON. Retain the row for investigation, without its delivery lease.
+        await this.db.prepare(`UPDATE mel_event_bus SET status=?, lease_until=NULL, last_error_json=?, updated_at=?
+          WHERE event_id=? AND status=? AND consumer=? AND lease_token=?`).bind(
+          EVENT_STATUSES.DEAD, JSON.stringify({message:error.code, failed_at:query.now, attempt:leased.attempts}),
+          query.now, candidate.event_id, EVENT_STATUSES.LEASED, query.consumer, leaseToken).run();
+        continue;
+      }
       deliveries.push({
-        event: rowEvent(leased),
+        event,
         delivery: {
           consumer: leased.consumer,
           lease_token: leased.lease_token,
@@ -335,8 +349,8 @@ export class D1EventBusAdapter {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const result = await this.db.prepare(
-      `SELECT rowid, * FROM mel_event_bus ${where} ORDER BY rowid ASC LIMIT ?`
-    ).bind(...args, query.limit).all();
+      `SELECT rowid, * FROM mel_event_bus ${where} ORDER BY rowid ASC LIMIT ? OFFSET ?`
+    ).bind(...args, query.limit, query.offset).all();
     return (result.results || []).map(snapshot);
   }
 }

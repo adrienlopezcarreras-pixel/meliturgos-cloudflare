@@ -1,3 +1,10 @@
+import {sqliteD1} from './helpers/sqlite-d1.mjs';
+function snapshotDb(t) {
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  for(const name of ['memories','conversations','archive_messages']) db.prepare('CREATE TABLE '+name+' (id TEXT PRIMARY KEY)').runSync();
+  return db;
+}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getShardVaultStatus, runShardVaultCycle } from '../src/continuity/shardvault-runtime.js';
@@ -24,7 +31,7 @@ class FakeR2 {
   }
 }
 
-test('ShardVault bootstraps on private R2 without external endpoint configuration', async () => {
+test('ShardVault bootstraps on private R2 without external endpoint configuration', async t => {
   const env={
     MEL_SHARDVAULT_ENABLED:'true',
     MEL_SHARDVAULT_AUTONOMOUS:'false',
@@ -33,8 +40,11 @@ test('ShardVault bootstraps on private R2 without external endpoint configuratio
     MEL_DATA_SHARDS:'4',
     MEL_TOTAL_SHARDS:'7',
     MEDIA_BUCKET:new FakeR2(),
-    DB:null,
+    DB:snapshotDb(t),
   };
+  const unavailable=await runShardVaultCycle({...env,DB:null},{force:true});
+  assert.equal(unavailable.ok,false);
+  assert.equal(unavailable.error,'SHARDVAULT_DB_REQUIRED');
   const result=await runShardVaultCycle(env,{force:true});
   assert.equal(result.ok,true);
   assert.equal(result.skipped,false);
@@ -174,7 +184,7 @@ test('preview bootstrap repairs the missing external shard locally without repla
     if(method==='PUT'){remote.set(url,new Uint8Array(init.body));return new Response('',{status:200});}
     return remote.has(url)?new Response(remote.get(url).slice()):new Response('',{status:404});
   };
-  const external={...env,MEL_PUBLIC_ENDPOINTS_JSON:JSON.stringify(Array.from({length:7},(_,i)=>({
+  const external={...env,DB:snapshotDb(t),MEL_PUBLIC_ENDPOINTS_JSON:JSON.stringify(Array.from({length:7},(_,i)=>({
     id:'external-'+i,urlTemplate:'https://shard-'+i+'.example.test/{objectId}',method:'PUT',
     operatorDomain:'shard-'+i+'.example.test',providerId:'provider-'+i,
     jurisdiction:'FR',expectedRetentionDays:3650,maxBytes:1024*1024,

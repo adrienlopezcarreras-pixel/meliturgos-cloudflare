@@ -254,12 +254,14 @@ class MelApiClient(
         voice: Boolean = false,
         uiMode: String = "normal",
         preferCompanionCompute: Boolean = false,
-        contextMessages: JSONArray? = null
+        contextMessages: JSONArray? = null,
+        turnId: String = java.util.UUID.randomUUID().toString()
     ): JSONObject {
         require(text.isNotBlank())
         val mode = if (uiMode.lowercase() == "complete") "complete" else "normal"
         val payload = JSONObject()
             .put("text", text)
+            .put("client_message_id", turnId)
             .put("conversation_id", conversationId)
             .put("ui_mode", mode)
             .put("ui_theme", "futuristic")

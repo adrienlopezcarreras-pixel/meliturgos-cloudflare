@@ -79,8 +79,7 @@ const STATUS_TEXT = Object.freeze({
   APPLIED: 'Appliqué sur la candidate ; tests en cours.',
   TESTING: 'Tests de la candidate en cours.',
   COMMITTED: 'Commit sur la candidate ; attend CI et promotion.',
-  // A historical completion state alone does not prove a roadmap objective.
-  COMPLETED: 'Code livré ; objectif de la feuille de route pas encore prouvé.',
+  COMPLETED: 'Travail déclaré terminé ; livraison et objectif restent à vérifier.',
   FAILED: 'Échec : voir l’erreur ; une réparation sera planifiée.',
   BLOCKED: 'Bloqué : voir la raison.',
   CANCELLED: 'Annulé.',
@@ -262,6 +261,7 @@ export function describeJob(job, now = Date.now(), truth = null) {
   const completion = r.autonomy_completion || {};
   const prep = r.bridge_preparation || {};
   const updated = num(job?.updated_at) || 0;
+  const pipeline = jobPipeline(job, truth, now);
   return {
     id: clip(job?.id, 160),
     roadmap_id: job?.optional_context?.roadmap_id || null,
@@ -277,11 +277,14 @@ export function describeJob(job, now = Date.now(), truth = null) {
         : status === 'FAILED' ? 'Recette non validée : voir le diagnostic.' : 'Recertification logicielle en attente ou en cours.')
       : r.council_review?.decision === 'REJECTED' && r.council_review?.mode === 'VERIFY_EXISTING'
         ? 'Vérification refusée par le Council (reçu historique, dispositif retiré) : preuves ou comportement à corriger.'
-      : status === 'COMPLETED' && roadmapObjectiveProven(job) ? 'Terminé : code livré et objectif prouvé.' : (STATUS_TEXT[status] || 'Statut ' + status + '.'),
+      : status === 'COMPLETED' && roadmapObjectiveProven(job) ? 'Terminé : code livré et objectif prouvé.'
+      : status === 'COMPLETED' && pipeline.some(step => step.key === 'done' && step.done)
+        ? 'Code livré (CI vérifiée) ; objectif de la feuille de route pas encore prouvé.'
+      : (STATUS_TEXT[status] || 'Statut ' + status + '.'),
     created_at: num(job?.created_at),
     updated_at: updated || null,
     idle_minutes: updated ? Math.max(0, Math.round((now - updated) / 60000)) : null,
-    pipeline: jobPipeline(job, truth, now),
+    pipeline,
     teacher: review.verdict ? { verdict: review.verdict, by_max: review.owner_override === true || Boolean(r.owner_max_autonomy), summary: clip(review.summary || review.reason, 300) } : null,
     files: Array.isArray(job?.files_json) ? job.files_json.slice(0, 10).map(f => clip(typeof f === 'string' ? f : f?.path, 160)) : [],
     tests: Array.isArray(job?.tests_json) ? job.tests_json.slice(0, 4).map(t => clip(typeof t === 'string' ? t : t?.path || t?.command, 160)) : [],

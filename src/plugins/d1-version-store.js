@@ -109,7 +109,7 @@ export class D1PluginVersionStore {
     return this;
   }
 
-  async putVersion(record, { createOnly = false } = {}) {
+  async putVersion(record, { createOnly = false, prepareUpdate = false } = {}) {
     await this.ready();
     requireValue(record && typeof record === 'object' && !Array.isArray(record), 'PLUGIN_RECORD_REQUIRED', 400);
 
@@ -164,7 +164,7 @@ export class D1PluginVersionStore {
       requireValue(existingRow.artifact_digest === record.artifact_digest, 'PLUGIN_ARTIFACT_DIGEST_IMMUTABLE', 409);
     }
 
-    await this.db.prepare(`UPDATE plugin_versions SET
+    const statement = this.db.prepare(`UPDATE plugin_versions SET
       status=?,
       manifest_json=?,
       manifest_sha256=?,
@@ -180,8 +180,43 @@ export class D1PluginVersionStore {
       Number(record.updated_at),
       manifest.id,
       manifest.version,
-    ).run();
+    );
+    if (prepareUpdate) return {statement, expected:existingRow};
+    await statement.run();
     return this.getVersion(manifest.id, manifest.version);
+  }
+
+  get atomicSwitch() { return typeof this.db.batch === 'function'; }
+
+  async switchActive({previous, retired, activated, at}) {
+    const id = (activated || retired).plugin_id;
+    const writes = [];
+    const conditions = ['(SELECT version FROM plugin_active_versions WHERE plugin_id=?) IS ?'];
+    const args = [id, previous?.version ?? null];
+    for (const record of [retired, activated].filter(Boolean)) {
+      const {statement, expected} = await this.putVersion(record, {prepareUpdate:true});
+      requireValue(record.plugin_id === id && (record === retired ? expected.status === 'ACTIVE' : expected.status !== 'ACTIVE'),
+        'PLUGIN_ACTIVATION_CONFLICT', 409);
+      conditions.push('EXISTS (SELECT 1 FROM plugin_versions WHERE plugin_id=? AND version=? AND status=? AND updated_at=? AND evidence_json=?)');
+      args.push(id,record.version,expected.status,expected.updated_at,expected.evidence_json);
+      writes.push(statement);
+    }
+    // A changed pointer or record violates the journal's NOT NULL constraint.
+    // D1 then rolls back the entire batch, including lifecycle changes.
+    const history = this.db.prepare(`INSERT INTO plugin_activation_history
+      (plugin_id,version,action,occurred_at,previous_version)
+      VALUES (CASE WHEN ${conditions.join(' AND ')} THEN ? ELSE NULL END,?,?,?,?)`)
+      .bind(...args,id,activated?.version ?? retired.version,activated ? 'ACTIVATE' : 'CLEAR_ACTIVE',
+        at,activated ? previous?.version ?? null : previous.previous_version ?? null);
+    const pointer = activated
+      ? this.db.prepare(`INSERT INTO plugin_active_versions(plugin_id,version,activated_at,previous_version)
+          VALUES(?,?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET version=excluded.version,
+          activated_at=excluded.activated_at, previous_version=excluded.previous_version`)
+        .bind(id,activated.version,at,previous?.version ?? null)
+      : this.db.prepare('DELETE FROM plugin_active_versions WHERE plugin_id=?').bind(id);
+    const results = await this.db.batch([history,...writes,pointer]);
+    requireValue(results?.length === writes.length + 2 && results.every(r => r?.success !== false && r?.meta?.changes === 1),
+      'PLUGIN_TRANSITION_UNCONFIRMED', 500);
   }
 
   async getVersion(pluginId, version) {

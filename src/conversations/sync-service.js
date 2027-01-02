@@ -57,7 +57,14 @@ export class SyncService extends ConversationService {
       LIMIT ?
     `).bind(conversationId.trim(), normalizedProvenance, normalizedProvenance, limit).all();
 
-    const messages = (rows?.results || []).map((row) => this._rowToMessage(row));
+    if (rows?.success === false || !Array.isArray(rows?.results)) throw new Error('MEMORY_ARCHIVE_READ_FAILED');
+    const messages = rows.results.map(row => {
+      try { return this._rowToMessage(row); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw Object.assign(new Error('ARCHIVE_METADATA_INVALID'), { code: 'ARCHIVE_METADATA_INVALID', message_id: row.id });
+      }
+    });
     const result = await this.memorySync.sync(messages);
     return Object.freeze({ conversationId: conversationId.trim(), ...result });
   }

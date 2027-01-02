@@ -1,3 +1,4 @@
+import { isPublicWorkParameter } from './plan-fields.js';
 import { applyTeacherReview } from '../teachers/teacher-request.js';
 
 export const WORK_DAG_STATUS = Object.freeze({
@@ -28,7 +29,7 @@ function clean(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value).slice(0, 120)) {
-      if (SECRET_KEY.test(key)) continue;
+      if (SECRET_KEY.test(key) && !isPublicWorkParameter(key, item)) continue;
       out[key] = clean(item, depth + 1);
     }
     return out;

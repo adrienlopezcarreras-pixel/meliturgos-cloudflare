@@ -45,3 +45,21 @@ test('the hourly maintenance cron runs the scheduled MEL WORK cycle', async () =
   const cron = source.indexOf("const maintenanceCron = cron === '17 * * * *';");
   assert.ok(source.indexOf('runScheduledMelWork(env)', cron) > cron);
 });
+
+test('T03 unavailable count cannot authorize a draft',async t=>{
+  const db=sqliteD1({maintenanceFence:true});
+  t.after(()=>db.close());
+  const prepare=db.prepare.bind(db);
+  db.prepare=sql=>{if(sql.startsWith('SELECT COUNT(*) AS n FROM mel_work_artifacts')) throw Error('unavailable');return prepare(sql);};
+  const result=await runScheduledMelWork(env(db),{now:at(6),run:()=>assert.fail('unexpected draft')});
+  assert.equal(result.status,'DAILY_DRAFT_COUNT_UNAVAILABLE');
+});
+
+test('T04 retryable rows behind ten completed hand-ins are selected',async t=>{
+  const db=sqliteD1({maintenanceFence:true});
+  t.after(()=>db.close());
+  await db.prepare('CREATE TABLE mel_work_cycles (id TEXT PRIMARY KEY, state TEXT, result TEXT, updated_at TEXT)').run();
+  for(let i=0;i<12;i++) await db.prepare("INSERT INTO mel_work_cycles VALUES (?,'COMPLETE',?,?)")
+    .bind(String(i),i===1?'{':JSON.stringify({artifactId:'x',submission:i?'SUBMITTED':'COMPANION_OFFLINE'}),at(i).toISOString()).run();
+  assert.equal((await retryPendingSubmissions(env(db),{now:at(12).getTime(),queue:async()=>({status:'QUEUED'})})).retried,1);
+});

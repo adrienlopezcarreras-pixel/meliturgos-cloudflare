@@ -630,10 +630,10 @@ export function registerWorkCapabilities(bus, { db } = {}) {
 
   bus.discover({
     id: 'work.plan.history', name: 'Historique d’un plan durable', category: 'work', version: '1.0.0', provider: 'mel',
-    description: 'Reads the append-only bounded history for one persisted plan.',
+    description: 'Reads append-only plan history in insertion order for equal timestamps. Advance offset by page length.',
     input_schema: {
       type: 'object',
-      properties: { id: DAG_ID, limit: { type: 'integer', minimum: 1, maximum: 200 } },
+      properties: { id: DAG_ID, offset: { type:'integer', minimum:0 }, limit: { type: 'integer', minimum: 1, maximum: 200 } },
       required: ['id'], additionalProperties: false,
     },
     output_schema: { type: 'object', additionalProperties: true },
@@ -642,7 +642,7 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     assertDb(db);
     const store = new D1PlanningStore(db);
     if (!await store.get(input.id)) throw workError('WORK_PLAN_NOT_FOUND');
-    const events = await store.history(input.id, { limit: input.limit });
+    const events = await store.history(input.id, { limit: input.limit, offset:input.offset });
     return { ok: true, id: input.id, events };
   });
 
@@ -681,18 +681,22 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     if (!record) throw workError('WORK_PLAN_NOT_FOUND');
 
     assertMaterializablePlan(bus, record.plan);
-    const dagId = record.work_dag_id || `work-${String(record.id).slice(0, 195)}`;
+    let dagId = record.work_dag_id;
+    if (!dagId && record.id.length <= 195) dagId = 'work-' + record.id;
+    if (!dagId) {
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(record.id)));
+      dagId = 'plan-sha256-' + Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    }
+    const expected = createWorkDag({
+      id: dagId, jobId: dagId, goal: record.goal,
+      conversationId: record.conversation_id || record.plan?.conversation_id || null,
+      nodes: compileWorkPlanNodes(record.plan),
+    });
     const workStore = new D1WorkDagStore(db, dagId);
     let dag = await workStore.load();
     if (!dag) {
       try {
-        dag = await workStore.createNew(createWorkDag({
-          id: dagId,
-          jobId: dagId,
-          goal: record.goal,
-          conversationId: record.conversation_id || record.plan?.conversation_id || null,
-          nodes: compileWorkPlanNodes(record.plan),
-        }));
+        dag = await workStore.createNew(expected);
       } catch (error) {
         if (error?.code !== 'WORK_DAG_ALREADY_EXISTS') throw error;
         dag = await workStore.load();
@@ -700,9 +704,10 @@ export function registerWorkCapabilities(bus, { db } = {}) {
       }
     }
     {
-      const expectedIds = compileWorkPlanNodes(record.plan).map((node) => node.id);
-      const actualIds = dag.nodes.map((node) => node.id);
-      if (dag.goal !== record.goal || JSON.stringify(actualIds) !== JSON.stringify(expectedIds)) {
+      const definition = work => JSON.stringify(work.nodes.map(({id,kind,depends_on,idempotent,payload}) =>
+        ({id,kind,depends_on,idempotent,payload})));
+      if (dag.id !== dagId || dag.job_id !== expected.job_id || dag.goal !== expected.goal ||
+          dag.conversation_id !== expected.conversation_id || definition(dag) !== definition(expected)) {
         throw workError('WORK_PLAN_DAG_COLLISION');
       }
     }

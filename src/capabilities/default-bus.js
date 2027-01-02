@@ -1325,13 +1325,13 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
 
   bus.discover({
     id: 'conversation.list', name: 'Lister les conversations', category: 'conversation', version: '1.0.0', provider: 'core',
-    description: 'Lists the owner conversations archived by ConversationService.',
-    input_schema: { type: 'object', additionalProperties: false },
+    description: 'Owner conversations, newest first. Increase offset by the returned length until a short page.',
+    input_schema: { type: 'object', properties: { offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, additionalProperties: false },
     output_schema: { type: 'array', items: { type: 'object', additionalProperties: true } },
     risk: 'LOW', permissions: [], health: runtimeEnv.DB ? 'HEALTHY' : 'DEGRADED', enabled: true
-  }, async () => {
+  }, async (input = {}) => {
     if (!runtimeEnv.DB) throw capabilityError('DB_BINDING_MISSING');
-    return createConversationService(runtimeEnv).list({ owner: runtimeEnv.MELITURGOS_USER || '' });
+    return createConversationService(runtimeEnv).list({ owner: runtimeEnv.MELITURGOS_USER || '', limit:input.limit, offset:input.offset });
   });
 
   bus.discover({

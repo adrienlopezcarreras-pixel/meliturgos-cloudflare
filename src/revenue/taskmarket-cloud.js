@@ -159,6 +159,7 @@ async function idempotencyKey(...parts) {
 export async function submitTaskmarketCloud(env, { taskId, content, fileName = 'deliverable.md', fetchImpl = fetch, vaults } = {}) {
   if (!TASK_ID.test(String(taskId || ''))) return { status: 'INVALID_IDS' };
   const id = String(taskId).toLowerCase();
+  if (!(await taskmarketWalletStatus(env, {vaults})).cloud) return {status:'NO_CLOUD_WALLET'};
   const task = await fetchImpl(TASKMARKET_API + '/api/tasks/' + id, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) }).then(r => r.json()).catch(() => null);
   if (task && task.submissionWindowOpen === false) return { status: 'WINDOW_CLOSED' };
   return withKey(env, { fetchImpl, vaults }, async (key, wallet) => {

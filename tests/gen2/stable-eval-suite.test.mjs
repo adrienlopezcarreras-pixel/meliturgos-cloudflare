@@ -87,7 +87,7 @@ test('missing evaluator is explicit and makes the evaluation non-promotable', as
     },
   });
 
-  assert.equal(result.complete, true);
+  assert.equal(result.complete, false);
   assert.equal(result.domains.memory.score, 0);
   assert.equal(result.results.filter(row => row.error === 'EVALUATOR_MISSING:memory').length, 2);
 

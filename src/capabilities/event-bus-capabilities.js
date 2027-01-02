@@ -135,6 +135,7 @@ export function registerEventBusCapabilities(bus, { db } = {}) {
         topic:STRING_ID,
         status:{ type:'string', enum:['PENDING','LEASED','ACKED','DEAD'] },
         limit:{ type:'integer', minimum:1, maximum:500 },
+        offset:{ type:'integer', minimum:0 },
       },
       additionalProperties:false,
     },

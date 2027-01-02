@@ -137,8 +137,8 @@ export class D1ProjectAdapter {
     const direction = query.order === 'desc' ? 'DESC' : 'ASC';
     const result = await this.db.prepare(
       `SELECT * FROM mel_projects ${where}
-       ORDER BY created_at ${direction}, project_id ${direction} LIMIT ?`
-    ).bind(...args, query.limit).all();
+       ORDER BY created_at ${direction}, project_id ${direction} LIMIT ? OFFSET ?`
+    ).bind(...args, query.limit, query.offset).all();
     return (result.results || []).map(projectFromRow);
   }
 
@@ -148,7 +148,9 @@ export class D1ProjectAdapter {
     requireValue(Number.isFinite(input.changed_at), 'PROJECT_STATUS_TIME_INVALID', 400);
     requireValue(input.reason === undefined || typeof input.reason === 'string', 'PROJECT_STATUS_REASON_INVALID', 400);
 
-    const current = await this.getProject({ project_id: projectId });
+    const original = await this.projectRow(projectId);
+    requireValue(original, 'PROJECT_NOT_FOUND', 404);
+    const current = projectFromRow(original);
     requireValue(input.changed_at >= current.updated_at, 'PROJECT_STATUS_TIME_INVALID', 400);
     if (current.status === input.status) return current;
 
@@ -165,12 +167,12 @@ export class D1ProjectAdapter {
 
     const result = await this.db.prepare(`UPDATE mel_projects
       SET status=?, updated_at=?, record_json=?
-      WHERE project_id=? AND updated_at<=?`).bind(
+      WHERE project_id=? AND record_json=?`).bind(
       updated.status,
       updated.updated_at,
       JSON.stringify(updated),
       projectId,
-      input.changed_at,
+      original.record_json,
     ).run();
     requireValue(Boolean(result?.meta?.changes), 'PROJECT_STATUS_RACE_LOST', 409);
     return projectFromRow(await this.projectRow(projectId));
@@ -235,7 +237,9 @@ export class D1ProjectAdapter {
     requireValue(Number.isFinite(input.changed_at), 'DECISION_STATUS_TIME_INVALID', 400);
     requireValue(input.reason === undefined || typeof input.reason === 'string', 'DECISION_STATUS_REASON_INVALID', 400);
 
-    const current = await this.getDecision({ decision_id: decisionId });
+    const original = await this.decisionRow(decisionId);
+    requireValue(original, 'DECISION_NOT_FOUND', 404);
+    const current = decisionFromRow(original);
     requireValue(input.changed_at >= current.updated_at, 'DECISION_STATUS_TIME_INVALID', 400);
     if (current.status === input.status) return current;
 
@@ -252,12 +256,12 @@ export class D1ProjectAdapter {
 
     const result = await this.db.prepare(`UPDATE mel_decisions
       SET status=?, updated_at=?, record_json=?
-      WHERE decision_id=? AND updated_at<=?`).bind(
+      WHERE decision_id=? AND record_json=?`).bind(
       updated.status,
       updated.updated_at,
       JSON.stringify(updated),
       decisionId,
-      input.changed_at,
+      original.record_json,
     ).run();
     requireValue(Boolean(result?.meta?.changes), 'DECISION_STATUS_RACE_LOST', 409);
     return decisionFromRow(await this.decisionRow(decisionId));

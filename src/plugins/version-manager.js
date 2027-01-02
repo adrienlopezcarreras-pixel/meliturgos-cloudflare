@@ -141,6 +141,10 @@ export class PluginVersionManager {
   }
 
   async activate(pluginId, version, proofs = {}) {
+    return this.#activate(pluginId,version,proofs,null);
+  }
+
+  async #activate(pluginId, version, proofs, rollback) {
     const id = required(pluginId, 'PLUGIN_ID_REQUIRED');
     const v = required(version, 'PLUGIN_VERSION_REQUIRED');
     const current = await this.store.getVersion(id, v);
@@ -174,20 +178,21 @@ export class PluginVersionManager {
     };
 
     const previousActive = await this.store.getActive(id);
-    if (previousActive && previousActive.version !== v) {
+    let retired = rollback;
+    if (rollback) requireValue(previousActive?.version === rollback.version,'PLUGIN_ACTIVATION_CONFLICT',409);
+    if (!rollback && previousActive && previousActive.version !== v) {
       const previousRecord = await this.store.getVersion(id, previousActive.version);
-      if (previousRecord?.status === ACTIVE) {
-        const disabled = transition(previousRecord, 'DISABLED', {}, 'plugin');
-        disabled.updated_at = this.now();
-        await this.store.putVersion(disabled);
-      }
+      requireValue(previousRecord?.status === ACTIVE,'PLUGIN_ACTIVE_STATE_CORRUPT',500);
+      retired = transition(previousRecord, 'DISABLED', {}, 'plugin');
+      retired.updated_at = this.now();
     }
-
-    await this.store.putVersion(activated);
-    await this.store.setActive(id, v, {
-      activated_at: this.now(),
-      previous_version: previousActive?.version || null,
-    });
+    if (this.store.atomicSwitch) {
+      await this.store.switchActive({previous:previousActive,retired,activated,at:this.now()});
+    } else {
+      if (retired) await this.store.putVersion(retired);
+      await this.store.putVersion(activated);
+      await this.store.setActive(id, v, {activated_at:this.now(),previous_version:previousActive?.version || null});
+    }
     return {
       active: publicRecord(activated),
       previous_version: previousActive?.version || null,
@@ -206,8 +211,12 @@ export class PluginVersionManager {
       ...(current.evidence || {}),
       disabled: { reason: String(reason || 'disabled'), at: disabled.updated_at },
     };
-    await this.store.putVersion(disabled);
-    await this.store.clearActive(id);
+    if (this.store.atomicSwitch) {
+      await this.store.switchActive({previous:active,retired:disabled,activated:null,at:disabled.updated_at});
+    } else {
+      await this.store.putVersion(disabled);
+      await this.store.clearActive(id);
+    }
     return publicRecord(disabled);
   }
 
@@ -254,10 +263,7 @@ export class PluginVersionManager {
         at: rolledBack.updated_at,
       },
     };
-    await this.store.putVersion(rolledBack);
-    await this.store.clearActive(id);
-
-    const result = await this.activate(id, target, rollbackProof);
+    const result = await this.#activate(id, target, rollbackProof, rolledBack);
     return {
       rolled_back_from: publicRecord(rolledBack),
       restored: result.active,

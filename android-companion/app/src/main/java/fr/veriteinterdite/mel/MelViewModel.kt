@@ -498,21 +498,31 @@ class MelViewModel(
     private fun pendingContextArray(): JSONArray {
         val array = JSONArray()
         synchronized(pendingContext) {
-            pendingContext.forEach { array.put(it) }
+            pendingContext.take(50).forEach { array.put(it) }
         }
         return array
     }
 
+    private fun flushPendingContext() {
+        val batch = pendingContextArray()
+        if (batch.length() == 0) return
+        val receipt = client.remember(conversationId, batch)
+        if (receipt.optString("conversation_id") != conversationId) return
+        val ids = receipt.optJSONArray("recorded_ids") ?: return
+        val submitted = (0 until batch.length()).map { batch.getJSONObject(it).getString("id") }.toSet()
+        val accepted = (0 until ids.length()).map { ids.getString(it) }.filter { it in submitted }.toSet()
+        synchronized(pendingContext) { pendingContext.removeAll { it.getString("id") in accepted } }
+    }
+
     private fun rememberLocalExchange(userText: String, answer: String) {
-        val stamp = System.currentTimeMillis().toString()
+        val stamp = java.util.UUID.randomUUID().toString()
         synchronized(pendingContext) {
             pendingContext.add(JSONObject().put("id", "local-user-$stamp").put("role", "user").put("content", userText.take(4000)))
             pendingContext.add(JSONObject().put("id", "local-mel-$stamp").put("role", "assistant").put("content", answer.take(4000)))
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                client.remember(conversationId, pendingContextArray())
-                synchronized(pendingContext) { pendingContext.clear() }
+                flushPendingContext()
             } catch (_: Throwable) {
                 appendDiagnosticLine("Mémoire locale MINI en attente du prochain message")
             }
@@ -523,7 +533,12 @@ class MelViewModel(
         voice: Boolean,
         mode: MelMode
     ): JSONObject {
-        val context = pendingContextArray()
+        val turnId = java.util.UUID.randomUUID().toString()
+        try {
+            flushPendingContext()
+        } catch (_: Exception) {
+            appendDiagnosticLine("Mémoire locale en attente de confirmation")
+        }
         return try {
             client.chat(
                 text = text,
@@ -531,7 +546,7 @@ class MelViewModel(
                 voice = voice,
                 uiMode = mode.wireValue,
                 preferCompanionCompute = _state.value.preferCompanionCompute && !voice,
-                contextMessages = context
+                turnId = turnId
             )
         } catch (first: Throwable) {
             if (isInvalidSession(first)) throw first
@@ -558,7 +573,7 @@ class MelViewModel(
                 voice = voice,
                 uiMode = mode.wireValue,
                 preferCompanionCompute = _state.value.preferCompanionCompute && !voice,
-                contextMessages = context
+                turnId = turnId
             )
         }
     }
@@ -611,7 +626,6 @@ class MelViewModel(
                 appendDiagnosticLine("Chat serveur · ${serverElapsedMs} ms · voix=$voice")
                 val answer = response.optString("text", response.optString("response", "")).trim()
                 if (answer.isBlank()) throw MelApiException("EMPTY_RESPONSE", 502)
-                synchronized(pendingContext) { pendingContext.clear() }
                 val shown = messageFromServer(displayChatAnswer(answer, response), response)
                 val spoken = MelChatMessage("mel", displayChatAnswer(answer, response))
                 _state.value = _state.value.copy(
@@ -690,7 +704,6 @@ class MelViewModel(
                 appendDiagnosticLine("Voix chat serveur · ${SystemClock.elapsedRealtime() - chatStartedAt} ms")
                 val answer = response.optString("text", response.optString("response", "")).trim()
                 if (answer.isBlank()) throw MelApiException("EMPTY_RESPONSE", 502)
-                synchronized(pendingContext) { pendingContext.clear() }
                 val shown = messageFromServer(displayChatAnswer(answer, response), response)
                 val spoken = MelChatMessage("mel", displayChatAnswer(answer, response))
                 _state.value = _state.value.copy(

@@ -591,3 +591,29 @@ test('Android consecutive questions can change subject and still support an elli
     for(const question of questions) assert.ok(saved.includes(question),question);
   }finally{DB.close();}
 });
+
+test('A01 A02 A03 A06 Android receipts retain rejections, newer writes cannot consume old incoming messages', async t=>{
+  const DB=sqliteD1(),env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  t.after(()=>DB.close());
+  const paired=await pair(env,'android-receipt');
+  const headers=deviceHeaders(paired.device_id,paired.token,{'content-type':'application/json'});
+  const service=createConversationService(env);
+  await service.archiveMessage({id:'older',conversationId:'phone',role:'assistant',content:'older',timestamp:1});
+  const context_messages=Array.from({length:10},(_,i)=>({id:'local-user-'+i,role:'user',content:String(i)}));
+  const post=()=>worker.fetch(new Request('https://mel.test/api/android/v1/chat',{method:'POST',headers,
+    body:JSON.stringify({record_context:true,conversation_id:'phone',context_messages})}),env);
+  assert.deepEqual((await (await post()).json()).recorded_ids,context_messages.map(m=>m.id));
+  context_messages[0].content='conflict';
+  const partial=await post();
+  assert.equal(partial.status,207);
+  assert.equal((await partial.json()).recorded_ids.length,9);
+  const page=await service.getSyncMessages(paired.device_id,'phone');
+  assert.equal(page.messages[0].id,'older');
+  await DB.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO archive_messages(id,conversation_id,role,content,timestamp) SELECT 'seq'||i,'phone','user','x',2 FROM n").run();
+  const first=await service.getSyncMessages(paired.device_id,'phone');
+  assert.equal(first.has_more,true);
+  await service.updateSyncCheckpoint(paired.device_id,'phone',first.cursor.last_message_id,first.cursor.last_message_timestamp);
+  const next=await service.getSyncMessages(paired.device_id,'phone');
+  assert.equal(next.has_more,false);
+  assert.equal(new Set([...first.messages,...next.messages].map(m=>m.id)).size,10012);
+});

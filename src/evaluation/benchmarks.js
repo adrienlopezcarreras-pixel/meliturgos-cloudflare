@@ -119,7 +119,7 @@ export async function runLearningBenchmarkSuite({ suite = CANONICAL_LEARNING_BEN
   for (const testCase of suite) {
     const observation = await evaluator(structuredClone(testCase));
     const rawScore = typeof observation === 'number' ? observation : observation?.score;
-    if (!Number.isFinite(Number(rawScore))) {
+    if (!Number.isFinite(measured(rawScore))) {
       throw Object.assign(new Error(`BENCHMARK_SCORE_REQUIRED:${testCase.id}`), { code: 'BENCHMARK_SCORE_REQUIRED', case_id: testCase.id });
     }
     results.push({
@@ -142,9 +142,13 @@ export async function runLearningBenchmarkSuite({ suite = CANONICAL_LEARNING_BEN
   };
 }
 
+function measured(value) {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+}
+
 export function compareBenchmarkScores(baseline, candidate) {
-  const baseOverall = Number(baseline?.overall);
-  const candOverall = Number(candidate?.overall);
+  const baseOverall = measured(baseline?.overall);
+  const candOverall = measured(candidate?.overall);
   const domains = {};
   const names = new Set([
     ...Object.keys(baseline?.domains || {}),
@@ -152,8 +156,8 @@ export function compareBenchmarkScores(baseline, candidate) {
   ]);
 
   for (const domain of names) {
-    const before = Number(baseline?.domains?.[domain]?.score ?? baseline?.domains?.[domain]);
-    const after = Number(candidate?.domains?.[domain]?.score ?? candidate?.domains?.[domain]);
+    const before = measured(baseline?.domains?.[domain]?.score ?? baseline?.domains?.[domain]);
+    const after = measured(candidate?.domains?.[domain]?.score ?? candidate?.domains?.[domain]);
     domains[domain] = {
       baseline: Number.isFinite(before) ? before : null,
       candidate: Number.isFinite(after) ? after : null,

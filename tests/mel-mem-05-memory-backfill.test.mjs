@@ -130,3 +130,15 @@ test('release smoke token is accepted only on exact MEM05 memory backfill routes
     assert.equal(wrongToken.status,401);
   }finally{DB.close();}
 });
+
+test('R03 malformed archive metadata does not block the next conversation', async t=>{
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  await seed(DB);
+  await DB.prepare("INSERT INTO conversations(id,owner,title,status,created_at,updated_at,metadata) VALUES ('bad','owner','bad','active',1,1,'{}')").run();
+  await DB.prepare("INSERT INTO archive_messages(id,conversation_id,role,content,timestamp,provenance,metadata) VALUES ('broken','bad','user','test',1,'chatgpt_export','{')").run();
+  const result=await backfillChatGPTArchiveToMemory({DB});
+  assert.equal(result.status,'PARTIAL');
+  assert.equal(result.failures[0].message_id,'broken');
+  assert.equal(result.batch.inserted,2);
+});

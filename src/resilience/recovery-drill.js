@@ -23,7 +23,7 @@ function normalizeChecks(value) {
 }
 
 export function normalizeRecoveryDrill(input = {}) {
-  const manifest = text(input.bundle?.manifestSha256, 64).toLowerCase();
+  const manifest = text(input.bundle?.manifestSha256, 65).toLowerCase();
   return {
     schema: RECOVERY_DRILL_SCHEMA,
     drill_id: text(input.drill_id),
@@ -42,7 +42,7 @@ export function normalizeRecoveryDrill(input = {}) {
       approved: input.approval?.approved === true,
       action: text(input.approval?.action, 80),
       drill_id: text(input.approval?.drill_id),
-      manifest_sha256: text(input.approval?.manifest_sha256, 64).toLowerCase(),
+      manifest_sha256: text(input.approval?.manifest_sha256, 65).toLowerCase(),
     },
     manifest_sha256: manifest,
   };
@@ -79,7 +79,12 @@ export function evaluateRecoveryDrill(input = {}) {
   if (!HASH_RE.test(request.manifest_sha256)) failures.push('VALID_MANIFEST_HASH_REQUIRED');
   if (!request.standby) failures.push('COLD_STANDBY_REQUIRED');
 
+  if (!request.expected_checks.length) failures.push('RECOVERY_CHECKS_REQUIRED');
   if (request.standby) {
+    if (request.standby.activation?.requested || input.activation?.requested) failures.push('DRILL_ACTIVATION_FORBIDDEN');
+    if (text(request.standby.recovery?.manifest_sha256, 65).toLowerCase() !== request.manifest_sha256) {
+      failures.push('STANDBY_MANIFEST_MISMATCH');
+    }
     const standbyResult = evaluateColdStandby({
       ...request.standby,
       activation: { ...(request.standby.activation || {}), requested: false },
@@ -147,13 +152,14 @@ export function createRecoveryDrillController({
       let validation = null;
       let primaryError = null;
       try {
-        await adapter.stage({
+        staged = true; // teardown also owns partial preparations
+        const prepared = await adapter.stage({
           drill_id: gate.request.drill_id,
           environment: structuredClone(gate.request.environment),
           bundle: structuredClone(gate.request.bundle),
-          standby: structuredClone(gate.request.standby),
+          standby: structuredClone({ ...gate.request.standby, activation: { requested: false } }),
         }, context);
-        staged = true;
+        requireAdapterSuccess(prepared, 'RECOVERY_DRILL_STAGE_FAILED');
 
         validation = await adapter.validate({
           drill_id: gate.request.drill_id,
@@ -174,10 +180,11 @@ export function createRecoveryDrillController({
       } finally {
         if (staged) {
           try {
-            await adapter.teardown({
+            const cleanup = await adapter.teardown({
               drill_id: gate.request.drill_id,
               environment_id: gate.request.environment.id,
             }, context);
+            requireAdapterSuccess(cleanup, 'RECOVERY_DRILL_TEARDOWN_FAILED');
           } catch (error) {
             if (!primaryError) {
               primaryError = drillError(text(error?.code || error?.name || 'RECOVERY_DRILL_TEARDOWN_FAILED', 120));
@@ -209,6 +216,11 @@ export function createRecoveryDrillController({
       return report;
     },
   });
+}
+
+function requireAdapterSuccess(receipt, code) {
+  // Existing void adapters signal failure by throwing.
+  if (receipt === false || receipt?.ok === false || receipt?.success === false) throw drillError(code);
 }
 
 function normalizeValidationFailures(validation, expectedChecks) {

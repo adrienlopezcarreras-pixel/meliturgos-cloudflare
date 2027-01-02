@@ -98,15 +98,25 @@ export async function backfillChatGPTArchiveToMemory(env,{conversationLimit=MAX_
 
   const conversationIds=(rows?.results||[]).map(row=>String(row.conversation_id||'').trim()).filter(Boolean);
   const totals={scanned:0,eligible:0,inserted:0,alreadyPresent:0,skippedEmpty:0,conversations_processed:0};
+  const failures=[];
   for(const conversationId of conversationIds){
     let loops=0;
+    let invalid=false;
     while(loops<MAX_LOOPS_PER_CONVERSATION){
       loops+=1;
-      const result=await sync.syncToMemory({
-        conversationId,
-        limit:MAX_MESSAGES_PER_CONVERSATION_BATCH,
-        provenance:'chatgpt_export',
-      });
+      let result;
+      try {
+        result=await sync.syncToMemory({
+          conversationId,
+          limit:MAX_MESSAGES_PER_CONVERSATION_BATCH,
+          provenance:'chatgpt_export',
+        });
+      } catch(error) {
+        if(error.code!=='ARCHIVE_METADATA_INVALID') throw error;
+        failures.push({conversation_id:conversationId,message_id:error.message_id,code:error.code});
+        invalid=true;
+        break;
+      }
       totals.scanned+=n(result.scanned);
       totals.eligible+=n(result.eligible);
       totals.inserted+=n(result.inserted);
@@ -114,6 +124,7 @@ export async function backfillChatGPTArchiveToMemory(env,{conversationLimit=MAX_
       totals.skippedEmpty+=n(result.skippedEmpty);
       if(n(result.scanned)<MAX_MESSAGES_PER_CONVERSATION_BATCH) break;
     }
+    if(invalid) continue;
     if(loops>=MAX_LOOPS_PER_CONVERSATION){
       const remaining=await scalar(env.DB,`SELECT COUNT(*) AS count FROM archive_messages a
         WHERE a.conversation_id=?
@@ -139,6 +150,7 @@ export async function backfillChatGPTArchiveToMemory(env,{conversationLimit=MAX_
   const status=await getChatGPTMemoryBackfillStatus(env);
   return {
     ...status,
+    ...(failures.length ? {ok:false,complete:false,status:'PARTIAL',failures} : {}),
     batch:{
       ...totals,
       requested_conversation_limit:limit,

@@ -264,3 +264,31 @@ test('GEN2-48 global permission denial prevents staging', async () => {
   );
   assert.equal(staged, false);
 });
+
+test('D03 D04 reject standby mismatch, activation and empty checks before staging',async()=>{
+  const {input,standby}=await fixture();
+  for(const request of [
+    {...input,standby:{...standby,recovery:{...standby.recovery,manifest_sha256:'a'.repeat(64)}}},
+    {...input,standby:{...standby,activation:{requested:true}}},
+    {...input,expected_checks:[]}
+  ]) assert.equal(evaluateRecoveryDrill(request).allowed,false);
+});
+
+test('D04 D05 partial staging is cleaned and explicit refusals cannot pass',async()=>{
+  const {input}=await fixture();
+  for(const fail of ['stage','partial','cleanup']){
+    let resource=false;
+    const controller=createRecoveryDrillController({authorize:async()=>true,adapter:{
+      async stage({standby}){
+        assert.equal(standby.activation.requested,false);
+        resource=true;
+        if(fail==='partial') throw Object.assign(new Error('PARTIAL'),{code:'PARTIAL'});
+        return {ok:fail!=='stage'};
+      },
+      async validate(){return {ok:true,checks:input.expected_checks.map(id=>({id,ok:true}))};},
+      async teardown(){resource=false;return {ok:false};}
+    }});
+    await assert.rejects(controller.run(input),{code:fail==='partial'?'PARTIAL':fail==='stage'?'RECOVERY_DRILL_STAGE_FAILED':'RECOVERY_DRILL_TEARDOWN_FAILED'});
+    assert.equal(resource,false);
+  }
+});

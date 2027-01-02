@@ -76,3 +76,28 @@ test('failed replacement rolls the transaction back and a missing database is no
   const r=await handleChatObjective(new Request('https://mel.test/api/chat/objective'),{});
   assert.equal(r.status,503);
 });
+
+test('corrupt objective steps are reported and never overwritten by a step update',async t=>{
+  const DB=sqliteD1();t.after(()=>DB.close());
+  const env={DB};
+  const {saveObjective}=await import('../src/api/chat-objective-api.js');
+  const plan=await saveObjective(env,{text:'Créer un document',conversationId:'abc'});
+  const request=async(method,path,body)=>{
+    const response=await handleChatObjective(new Request('https://mel.test'+path,body?{
+      method,headers:{'content-type':'application/json'},body:JSON.stringify(body),
+    }:{method}),env);
+    return {status:response.status,...await response.json()};
+  };
+  for(const corrupt of ['[broken','null','{}']){
+    await DB.prepare('UPDATE mel_chat_objectives SET steps = ? WHERE id = ?').bind(corrupt,plan.id).run();
+    const read=await request('GET','/api/chat/objective?conversation_id=abc');
+    assert.equal(read.status,500);
+    assert.equal(read.code,'OBJECTIVE_STEPS_CORRUPT');
+    const update=await request('POST','/api/chat/objective/step',{conversation_id:'abc',label:'nouvelle étape'});
+    assert.equal(update.status,500);
+    assert.equal(update.code,'OBJECTIVE_STEPS_CORRUPT');
+    assert.equal(await DB.prepare('SELECT steps FROM mel_chat_objectives WHERE id = ?').bind(plan.id).first('steps'),corrupt);
+  }
+  await DB.prepare('UPDATE mel_chat_objectives SET steps = ? WHERE id = ?').bind('[]',plan.id).run();
+  assert.deepEqual((await request('GET','/api/chat/objective?conversation_id=abc')).plan.steps,[]);
+});

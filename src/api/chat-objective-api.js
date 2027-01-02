@@ -28,8 +28,12 @@ function ownerOf(env) {
 
 function planFromRow(row) {
   if (!row) return null;
-  let steps = [];
-  try { steps = JSON.parse(row.steps); } catch { steps = []; }
+  let steps;
+  try { steps = JSON.parse(row.steps); } catch { throw fail('OBJECTIVE_STEPS_CORRUPT', 500); }
+  if (!Array.isArray(steps) || steps.length > MAX_STEPS || steps.some(step =>
+    !step?.id || typeof step.label !== 'string' || !['todo','doing','done'].includes(step.state))) {
+    throw fail('OBJECTIVE_STEPS_CORRUPT', 500);
+  }
   return {
     id: row.id,
     title: row.title,
@@ -59,7 +63,7 @@ export async function readActiveObjective(env, conversationId = '') {
   return planFromRow(row);
 }
 
-export async function saveObjective(env, { text = '', conversationId = '', now = Date.now() } = {}) {
+export async function saveObjective(env, { text = '', conversationId = '', turnId = '', now = Date.now() } = {}) {
   const db = env?.DB;
   if (!db) throw fail('OBJECTIVE_DB_REQUIRED', 503);
   const scope = scopeOf(conversationId);
@@ -69,17 +73,30 @@ export async function saveObjective(env, { text = '', conversationId = '', now =
   const steps = stepsForObjective(title);
   await ensureSchema(db);
   const owner = ownerOf(env);
-  const id = 'obj-' + crypto.randomUUID();
+  if (typeof turnId !== 'string' || turnId.length > 240) throw fail('OBJECTIVE_TURN_INVALID');
+  let id;
+  if (turnId) {
+    const key = new TextEncoder().encode(JSON.stringify([owner, scope, turnId]));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', key));
+    id = 'obj-' + Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  } else id = 'obj-' + crypto.randomUUID();
   // D1 executes a batch as one transaction. If the insert fails the old plan
   // is still active, and two conversations can replace plans independently.
-  await db.batch([
+  const result = await db.batch([
     db.prepare(`UPDATE mel_chat_objectives SET status = 'REPLACED', updated_at = ?
-      WHERE owner = ? AND COALESCE(conversation_id, '') = ? AND status = 'ACTIVE'`)
-      .bind(now, owner, scope),
+      WHERE owner = ? AND COALESCE(conversation_id, '') = ? AND status = 'ACTIVE'
+        AND NOT EXISTS (SELECT 1 FROM mel_chat_objectives WHERE id = ?)`)
+      .bind(now, owner, scope, id),
     db.prepare(`INSERT INTO mel_chat_objectives (id, owner, conversation_id, title, steps, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?) ON CONFLICT(id) DO NOTHING`)
       .bind(id, owner, scope, title, JSON.stringify(steps), now, now),
   ]);
+  if (result?.some(row => row?.success === false)) throw fail('OBJECTIVE_WRITE_FAILED', 503);
+  if (turnId && result?.[1]?.meta?.changes === 0) {
+    const plan = await readActiveObjective(env, scope);
+    if (plan?.id !== id || plan.title !== title) throw fail('OBJECTIVE_CHANGED', 409);
+    return plan;
+  }
   return { id, title, conversation_id: scope, status: 'ACTIVE', steps, updated_at: now };
 }
 
@@ -120,7 +137,7 @@ export async function handleChatObjective(request, env) {
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405 });
     const body = await request.json().catch(() => ({}));
     if (url.pathname === '/api/chat/objective') {
-      const plan = await saveObjective(env, { text: body.text, conversationId: body.conversation_id });
+      const plan = await saveObjective(env, { text: body.text, conversationId: body.conversation_id, turnId: body.client_message_id });
       return Response.json({ ok: true, plan });
     }
     if (url.pathname === '/api/chat/objective/step') {

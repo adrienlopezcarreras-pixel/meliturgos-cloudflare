@@ -103,3 +103,14 @@ test('batch size limit rejects runaway synchronization', async () => {
   );
   assert.equal(sink.store.size, 0);
 });
+
+test('R02 one length policy preserves the original length and truncation flag',async()=>{
+  for(const maxContentLength of [undefined,20000]){
+    const sink=memorySink();
+    await new ExchangeMemorySync({candidateSink:sink.put,maxContentLength}).sync([sample({content:'x'.repeat(13000)})]);
+    const [row]=sink.store.values();
+    assert.equal(row.originalLength,13000);
+    assert.equal(row.truncated,!maxContentLength);
+    assert.equal(row.content.length,maxContentLength?13000:12000);
+  }
+});

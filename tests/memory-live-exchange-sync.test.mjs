@@ -82,3 +82,16 @@ test('empty message remains archived but does not invent a memory candidate', as
   assert.equal(db.archiveIds.size, 1);
   assert.equal(db.candidateIds.size, 0);
 });
+
+test('R01 failed candidate insertion stops checkpoint advancement',async()=>{
+  const db=fakeDb(), original=db.prepare.bind(db);
+  db.prepare=sql=>/INSERT OR IGNORE INTO memory_candidates/.test(sql)
+    ? {bind:()=>({run:async()=>({success:false,meta:{changes:0}})})} : original(sql);
+  const service=new ConversationService(db);
+  service._migrated=true;
+  let advanced=false;
+  service.updateSyncCheckpoint=async()=>{advanced=true;};
+  await assert.rejects(service.archiveMessage({id:'m',conversationId:'c',deviceId:'d',content:'ok',role:'user',timestamp:1}),/MEMORY_CANDIDATE_WRITE_FAILED/);
+  assert.equal(advanced,false);
+  assert.equal(db.archiveIds.size,1);
+});

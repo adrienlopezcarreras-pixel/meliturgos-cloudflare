@@ -20,6 +20,7 @@ function gateError(code, details = {}) {
 }
 
 function scoreOrNull(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0 || n > 1) return null;
   return n;

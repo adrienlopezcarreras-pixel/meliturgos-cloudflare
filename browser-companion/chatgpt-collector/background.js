@@ -51,7 +51,16 @@ function norm(value){
 }
 function idFromUrl(value){const u=norm(value);return u?decodeURIComponent(new URL(u).pathname.match(/(?:^|\/)c\/([^/?#]+)/i)?.[1]||''):''}
 async function state(){const x=await api.storage.local.get('melCollectorState');return {...DEFAULT,...(x.melCollectorState||{})}}
-async function save(p){const n={...(await state()),...p,updatedAt:Date.now()};await api.storage.local.set({melCollectorState:n});return n}
+let collectorWrites=Promise.resolve();
+async function save(p){
+  const write=collectorWrites.then(async()=>{
+    const n={...(await state()),...p,updatedAt:Date.now()};
+    await api.storage.local.set({melCollectorState:n});
+    return n;
+  });
+  collectorWrites=write.catch(()=>{});
+  return write;
+}
 async function runnerState(){const x=await api.storage.local.get('melRunnerState');return {...RUNNER_DEFAULT,...(x.melRunnerState||{}),targets:{...((x.melRunnerState||{}).targets||{})}}}
 async function saveRunner(p){const n={...(await runnerState()),...p,updatedAt:Date.now()};await api.storage.local.set({melRunnerState:n});return n}
 async function config(){const x=await api.storage.local.get('melCollectorConfig'),c=x.melCollectorConfig||{};return{endpoint:String(c.endpoint||'https://meliturgos.adrien-lopezcarreras.workers.dev').replace(/\/$/,''),username:String(c.username||''),password:String(c.password||''),continuous:c.continuous!==false,ecoMode:c.ecoMode!==false,delayMs:Math.max(8000,Math.min(60000,Number(c.delayMs)||30000))}}
@@ -164,7 +173,9 @@ async function sendConversation(conversation,trackActive=false){
       signal:controller.signal
     });
     const t=await r.text();let b={};try{b=t?JSON.parse(t):{}}catch{}
-    if(!r.ok&&r.status!==207) throw Object.assign(new Error(b.code||b.error||`MEL_HTTP_${r.status}`),{code:b.code||`MEL_HTTP_${r.status}`});
+    if(!r.ok) throw Object.assign(new Error(b.code||b.error||`MEL_HTTP_${r.status}`),{code:b.code||`MEL_HTTP_${r.status}`});
+    if(r.status===207||b?.ok!==true||Number(b.failed)>0||b.memory_sync?.ok===false)
+      throw codedError('MEL_IMPORT_INCOMPLETE');
     return b;
   })();
   try{

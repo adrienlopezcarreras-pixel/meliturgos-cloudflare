@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { createGen2Runtime } from '../src/core/orchestrator/gen2-runtime.js';
+import { inferKnowledgeCapability } from '../src/api/knowledge-intent.js';
+import { handleNativeChat } from '../src/api/native-chat.js';
 
 function makeFetch(url){
   const u=String(url);
@@ -70,5 +72,70 @@ test('knowledge.file.create creates a classified durable note', async()=>{
     assert.equal(out.artifact.filename,'note-ia.md');
     assert.equal(out.classification.category,'technique');
     assert.equal(out.memory.stored,true);
+  }finally{DB.close()}
+});
+
+test('a multiline file request retains the exact content through creation and readback',async()=>{
+  const DB=sqliteD1(),MEDIA_BUCKET=bucket();
+  try{
+    const runtime=createGen2Runtime({env:{DB,MEDIA_BUCKET,MELITURGOS_USER:'adrien'}});
+    const content='première ligne\n'+('contenu de la note\n'.repeat(280))+'dernière ligne  \n';
+    const inferred=inferKnowledgeCapability('crée un fichier nommé note.md contenant '+content);
+    assert.equal(inferred.id,'knowledge.file.create');
+    assert.equal(inferred.input.content,content);
+    const created=await runtime.bus.execute(inferred.id,inferred.input,{owner:'adrien',permissions:[],requestId:'k6'});
+    assert.equal(created.ok,true);
+    const read=await runtime.bus.execute('knowledge.file.read',{id:created.artifact.id},{owner:'adrien',permissions:[],requestId:'k7'});
+    assert.equal(read.artifact.content,content);
+    assert.equal(read.artifact.integrity_ok,true);
+    assert.equal(MEDIA_BUCKET.objects.get(created.artifact.r2_key).value,content);
+  }finally{DB.close()}
+});
+
+test('knowledge file input over its storage limit never creates an artifact',async()=>{
+  const DB=sqliteD1(),MEDIA_BUCKET=bucket();
+  try{
+    const runtime=createGen2Runtime({env:{DB,MEDIA_BUCKET,MELITURGOS_USER:'adrien'}});
+    await assert.rejects(runtime.bus.execute('knowledge.file.create',{title:'oversized',content:'x'.repeat(250001)},
+      {owner:'adrien',permissions:[],requestId:'k-too-long'}),{code:'INVALID_LENGTH'});
+    assert.equal(MEDIA_BUCKET.objects.size,0);
+    const table=await DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='knowledge_artifacts'").first();
+    if(table)assert.equal((await DB.prepare('SELECT count(*) AS n FROM knowledge_artifacts').first()).n,0);
+  }finally{DB.close()}
+});
+
+test('native chat preserves an explicit multiline file request and rejects an oversized message',async()=>{
+  const DB=sqliteD1(),MEDIA_BUCKET=bucket();
+  try{
+    const env={DB,MEDIA_BUCKET,MELITURGOS_USER:'adrien',AI:{async run(){return {response:'Réponse'}}}};
+    const content='première ligne\n'+('contenu de la note\n'.repeat(280))+'dernière ligne  \n';
+    const send=text=>handleNativeChat(new Request('https://mel.test/api/chat',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({text,conversation_id:'knowledge-file-test'}),
+    }),env,{authorized:true});
+    const response=await send('crée un fichier nommé note.md contenant '+content);
+    const data=await response.json();
+    assert.equal(response.status,200);
+    assert.ok(data.tool_results?.some(row=>row.capability==='knowledge.file.create'&&row.status==='SUCCEEDED'));
+    const row=await DB.prepare('SELECT content FROM knowledge_artifacts WHERE filename = ?').bind('note.md').first();
+    assert.equal(row?.content,content);
+    const header='crée un fichier nommé limite.md contenant ';
+    const boundaryContent='x'.repeat(100000-header.length);
+    const boundary=await send(header+boundaryContent);
+    assert.equal(boundary.status,200);
+    const boundaryRow=await DB.prepare('SELECT content FROM knowledge_artifacts WHERE filename = ?').bind('limite.md').first();
+    assert.equal(boundaryRow?.content,boundaryContent);
+    const dataText='capture mon écran\nlis mes mails\nne fais rien\nmémorise cette phrase\n';
+    const dataResponse=await send('crée un fichier nommé donnees.md contenant '+dataText);
+    const dataReply=await dataResponse.json();
+    assert.ok(dataReply.tool_results?.some(row=>row.capability==='knowledge.file.create'&&row.status==='SUCCEEDED'));
+    assert.ok(!dataReply.tool_results?.some(row=>row.capability==='computer.quick'||row.capability==='gmail.messages.search'));
+    const dataRow=await DB.prepare('SELECT content FROM knowledge_artifacts WHERE filename = ?').bind('donnees.md').first();
+    assert.equal(dataRow?.content,dataText);
+    const rejected=await send('x'.repeat(100001));
+    assert.equal(rejected.status,413);
+    assert.equal((await rejected.json()).code,'MESSAGE_TOO_LONG');
+    const padded=await send('x'.repeat(100000)+' ');
+    assert.equal(padded.status,413);
   }finally{DB.close()}
 });

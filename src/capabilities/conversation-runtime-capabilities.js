@@ -91,14 +91,14 @@ export function registerConversationRuntimeCapabilities(bus, env = {}) {
   register(bus, env, {
     id: 'conversation.messages.list',
     name: 'Lire les messages d’une conversation',
-    description: 'Returns persisted messages for one conversation.',
+    description: 'Persisted messages in timestamp and ID order. Increase offset by the returned length until a short page.',
     input_schema: {
       type: 'object',
-      properties: { conversationId: { type: 'string', minLength: 1, maxLength: 200 } },
+      properties: { offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:1000}, conversationId: { type: 'string', minLength: 1, maxLength: 200 } },
       required: ['conversationId'],
       additionalProperties: false,
     },
-  }, async input => ({ messages: await serviceFor(env).listMessages({ conversationId: input.conversationId }) }));
+  }, async input => ({ messages: await serviceFor(env).listMessages({ conversationId: input.conversationId, limit:input.limit, offset:input.offset }) }));
 
   register(bus, env, {
     id: 'conversation.messages.add',

@@ -126,12 +126,14 @@ export function listRequest(input = {}) {
   requireValue(isRecord(input), 'EVENT_LIST_INVALID', 400);
   requireValue(input.topic === undefined || nonEmptyString(input.topic), 'EVENT_LIST_TOPIC_INVALID', 400);
   requireValue(input.status === undefined || Object.values(EVENT_STATUSES).includes(input.status), 'EVENT_LIST_STATUS_INVALID', 400);
+  const offset = input.offset ?? 0;
+  requireValue(Number.isSafeInteger(offset) && offset >= 0, 'EVENT_LIST_OFFSET_INVALID', 400);
   const limit = input.limit ?? 100;
   requireValue(Number.isInteger(limit) && limit > 0 && limit <= 500, 'EVENT_LIST_LIMIT_INVALID', 400);
   return {
     ...(input.topic === undefined ? {} : { topic: input.topic.trim() }),
     ...(input.status === undefined ? {} : { status: input.status }),
-    limit,
+    limit, offset,
   };
 }
 
@@ -299,7 +301,7 @@ export function createInMemoryEventBusAdapter(seed = []) {
         .filter(record => query.topic === undefined || record.event.topic === query.topic)
         .filter(record => query.status === undefined || record.status === query.status)
         .sort((a, b) => a.sequence - b.sequence)
-        .slice(0, query.limit)
+        .slice(query.offset, query.offset + query.limit)
         .map(snapshot);
     },
   });

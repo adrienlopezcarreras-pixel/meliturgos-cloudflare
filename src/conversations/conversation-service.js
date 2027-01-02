@@ -2,14 +2,32 @@ import { migrate } from "../persistence/migrations.js";
 import { createD1MemoryCandidateSink, createExchangeMemorySync } from "../memory/exchange-sync.js";
 
 export class ConversationService {
-  constructor(db, { archiveOwner = '' } = {}) {
+  constructor(db, { archiveOwner = '', advanceOnWrite = true } = {}) {
     this.archiveOwner = archiveOwner;
+    this.advanceOnWrite = advanceOnWrite;
     this.db = db;
     this.memorySync = createExchangeMemorySync({ candidateSink: createD1MemoryCandidateSink(db) });
   }
 
   async create({id=crypto.randomUUID(),owner='',title=''}={}) { await this.migrate(); await this.ensureConversation(id,owner,title); return this.get({id}); }
-  async list({owner=''}={}) { await this.migrate(); return (await this.db.prepare("SELECT * FROM conversations WHERE owner=? OR owner='' ORDER BY updated_at DESC LIMIT 100").bind(owner).all()).results; }
+  async list({owner='',limit=100,offset=0}={}) {
+    await this.migrate();
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error('CONVERSATION_PAGE_INVALID');
+    }
+    const rows = await this.db.prepare("SELECT * FROM conversations WHERE owner=? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?")
+      .bind(owner,limit,offset).all();
+    if (rows?.success === false || !Array.isArray(rows?.results)) throw new Error('CONVERSATION_LIST_UNAVAILABLE');
+    return rows.results;
+  }
+
+  async latestForOwner(owner) {
+    if (!owner) return null;
+    await this.migrate();
+    return this.db.prepare(`SELECT * FROM conversations WHERE owner=?
+      ORDER BY CASE WHEN lower(status)='archived' THEN 1 ELSE 0 END, updated_at DESC, id DESC LIMIT 1`)
+      .bind(owner).first();
+  }
   async get({id}) { await this.migrate(); return this.db.prepare('SELECT * FROM conversations WHERE id=?').bind(id).first(); }
   async update({id,title}) { await this.migrate(); await this.db.prepare('UPDATE conversations SET title=?,updated_at=? WHERE id=?').bind(title,Date.now(),id).run(); return this.get({id}); }
   async archive({id}) { await this.migrate(); await this.db.prepare("UPDATE conversations SET status='archived',updated_at=? WHERE id=?").bind(Date.now(),id).run(); return this.get({id}); }
@@ -126,7 +144,7 @@ export class ConversationService {
         provenance: provenance || 'conversation-service',
       }]);
 
-      if (deviceId) {
+      if (deviceId && this.advanceOnWrite) {
         await this.updateSyncCheckpoint(deviceId, conversationId, messageId, timestamp);
       }
 
@@ -180,8 +198,9 @@ export class ConversationService {
     return row.total;
   }
 
-  async getMessages(conversationId, { since = 0, limit = 1000, latest = false } = {}) {
+  async getMessages(conversationId, { since = 0, limit = 1000, latest = false, offset = 0 } = {}) {
     await this.migrate();
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('CONVERSATION_PAGE_INVALID');
     const boundedLimit = Math.max(1, Math.min(10000, Number(limit) || 1000));
     const order = latest ? 'DESC' : 'ASC';
     const rows = await this.db
@@ -189,11 +208,12 @@ export class ConversationService {
         `SELECT * FROM archive_messages
          WHERE conversation_id = ? AND timestamp >= ?
          ORDER BY timestamp ${order}, id ${order}
-         LIMIT ?`
+         LIMIT ? OFFSET ?`
       )
-      .bind(conversationId, since, boundedLimit)
+      .bind(conversationId, since, boundedLimit, offset)
       .all();
-    const messages = (rows.results || []).map(this._rowToMessage);
+    if (rows?.success === false || !Array.isArray(rows?.results)) throw new Error('CONVERSATION_MESSAGES_UNAVAILABLE');
+    const messages = rows.results.map(this._rowToMessage);
     return latest ? messages.reverse() : messages;
   }
 
@@ -249,15 +269,20 @@ export class ConversationService {
          WHERE conversation_id = ?
            AND (timestamp > ? OR (timestamp = ? AND id > ?))
          ORDER BY timestamp ASC, id ASC
-         LIMIT 10000`
+         LIMIT 10001`
       )
       .bind(conversationId, since, since, lastId)
       .all();
+    if (rows?.success === false || !Array.isArray(rows?.results)) throw new Error('SYNC_READ_UNAVAILABLE');
+    const messages = rows.results.slice(0,10000).map(row => this._rowToMessage(row));
+    const last = messages.at(-1);
     return {
       deviceId,
       conversationId,
       since,
-      messages: (rows.results || []).map(row => this._rowToMessage(row)),
+      has_more: rows.results.length > messages.length,
+      cursor: last ? {last_message_id:last.id,last_message_timestamp:last.timestamp} : null,
+      messages,
     };
   }
 

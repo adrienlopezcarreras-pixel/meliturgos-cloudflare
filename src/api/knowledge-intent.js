@@ -21,17 +21,26 @@ function searchQuery(value){
   return clean(q.replace(/[.!?]+$/g,''),800)||clean(value,800);
 }
 function fileCreate(value){
-  const m=String(value||'').match(/\b(?:cr[eé]e|cree|cr[eé]er|fais|faire)\s+(?:moi\s+)?(?:un\s+)?fichier(?:\s+(?:nomm[eé]|appel[eé])\s+([^,:]{1,120}))?\s*(?:contenant|avec|:)\s*([\s\S]{2,250000})$/i);
+  const m=String(value||'').match(/\b(?:cr[eé]e|cree|cr[eé]er|fais|faire)\s+(?:moi\s+)?(?:un\s+)?fichier(?:\s+(?:nomm[eé]|appel[eé])\s+([^,:]{1,120}))?\s*(?:contenant|avec|:)[ \t]?([\s\S]+)$/i);
   if(!m)return null;
   const title=clean(m[1],180)||'Note MEL';
-  const content=String(m[2]||'').trim();
-  if(!content)return null;
-  return {id:'knowledge.file.create',input:{title,filename:/\.[a-z0-9]{1,8}$/i.test(title)?title:undefined,content,remember:/\b(?:m[eé]morise|souviens|garde\s+en\s+m[eé]moire|enregistre\s+dans\s+ta\s+m[eé]moire)\b/i.test(value)}};
+  const content=m[2];
+  if(!content.trim())return null;
+  const directive=String(value).slice(0,m.index+m[0].length-content.length);
+  return {id:'knowledge.file.create',input:{title,filename:/\.[a-z0-9]{1,8}$/i.test(title)?title:undefined,content,remember:/\b(?:m[eé]morise|souviens|garde\s+en\s+m[eé]moire|enregistre\s+dans\s+ta\s+m[eé]moire)\b/i.test(directive)}};
+}
+
+export function inferExplicitKnowledgeFile(text){
+  if(!/^\s*(?:cr[eé]e|cree|cr[eé]er|fais|faire)\s+(?:moi\s+)?(?:un\s+)?fichier\b/i.test(String(text||'')))return null;
+  return fileCreate(text);
 }
 
 export function inferKnowledgeCapability(text){
   const value=clean(text,4000);
   if(!value)return null;
+  const directFile=inferExplicitKnowledgeFile(text);
+  if(directFile)return directFile;
+  const explicitFile=fileCreate(text);
   // Personal connected data (mails, agenda, tasks, files) goes to the owner's connectors.
   if(privateConnectedDataRequest(value))return null;
   const normalized=normalize(value);
@@ -39,7 +48,6 @@ export function inferKnowledgeCapability(text){
   const codeTarget=/\b(?:ton\s+code|code\s+source|repo|repository|github|branche|branch|commit|src\/|tests\/|\.github\/)\b/i.test(value);
   if(codeTarget&&!explicitWeb)return null;
 
-  const explicitFile=fileCreate(value);
   if(explicitFile)return explicitFile;
 
   const readMatch=value.match(/\b(?:lis|lire|ouvre|ouvrir|relis|v[eé]rifie)\s+(?:le\s+|la\s+)?fichier\s+([A-Za-z0-9_. -]{2,180}\.[A-Za-z0-9]{1,8})\b/i);

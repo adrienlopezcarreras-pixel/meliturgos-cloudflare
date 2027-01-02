@@ -62,3 +62,33 @@ test('Companion offline keeps the paid draft and submits it when the PC is back'
   assert.equal(row.status, 'QUEUED');
   assert.ok(row.artifact_id);
 });
+
+test('T06 zero submissions is an explicit stop',async t=>{
+  const env=await setup();
+  t.after(()=>env.DB.close());
+  assert.deepEqual(await queueTaskmarketSubmission({...env,MEL_WORK_DAILY_SUBMISSIONS:'0'},
+    {artifactId:ART,taskId:TASK,mode:'bounty',status:'DRAFT_UNVERIFIED'}),{status:'DAILY_LIMIT_REACHED',limit:0});
+});
+
+test('T05 a completed command behind twenty pending commands is reconciled',async t=>{
+  const env=await setup(), db=env.DB;
+  t.after(()=>db.close());
+  await listTaskmarketSubmissions(db);
+  for(let i=0;i<21;i++){
+    await db.prepare('INSERT INTO computer_commands(id,status) VALUES (?,?)').bind(String(i),i===20?'FAILED':'PENDING').run();
+    await db.prepare("INSERT INTO mel_work_submissions(task_id,artifact_id,command_id,status,created_at,updated_at) VALUES (?,?,?,'QUEUED',?,?)").bind(String(i),ART,String(i),i,i).run();
+  }
+  assert.equal((await refreshTaskmarketSubmissions(env)).updated,1);
+  assert.equal((await db.prepare("SELECT status FROM mel_work_submissions WHERE task_id='20'").first()).status,'FAILED');
+});
+
+test('T01 racing retries can create only one executable command',async t=>{
+  const env=await setup({remote:false});
+  t.after(()=>env.DB.close());
+  const args={artifactId:ART,taskId:TASK,mode:'bounty',status:'DRAFT_UNVERIFIED'};
+  const start=await Promise.all([queueTaskmarketSubmission(env,args),queueTaskmarketSubmission(env,args)]);
+  assert.deepEqual(start.map(x=>x.status).sort(),['ALREADY_SUBMITTED','WAITING_FOR_PC']);
+  await env.DB.prepare('UPDATE computer_devices SET metadata=?').bind(JSON.stringify({ remote_access_enabled:true,engine_heartbeat_at:Date.now() })).run();
+  await Promise.all([refreshTaskmarketSubmissions(env),refreshTaskmarketSubmissions(env)]);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+});

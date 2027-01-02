@@ -322,3 +322,32 @@ test('GEN2-15 control plane survives recreation with exact-SHA activation eviden
   assert.equal(health.healthy, true);
   assert.equal(health.versions, 1);
 });
+
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {PluginVersionManager} from '../../src/plugins/version-manager.js';
+
+test('V01 D1 pointer, statuses and history survive failures at each write',async t=>{
+  const db=sqliteD1();
+  t.after(()=>db.close());
+  const store=new D1PluginVersionStore(db);
+  const manager=new PluginVersionManager(store);
+  const id='fixture.plugin';
+  const proof=version=>({version,tests:true,sandbox:true,security:true,activation:true,
+    artifact_digest:'sha256:'+'1'.repeat(64),source_sha:'a'.repeat(40),approval_id:'local-test'});
+  for(const version of ['1.0.0','2.0.0']) await store.putVersion(record(version,{status:'TESTED'}),{createOnly:true});
+  await manager.activate(id,'1.0.0',proof('1.0.0'));
+  for(const operation of ['UPDATE ON plugin_versions','INSERT ON plugin_activation_history','UPDATE ON plugin_active_versions']){
+    await db.prepare("CREATE TRIGGER refusal BEFORE "+operation+" BEGIN SELECT RAISE(ABORT,'refused'); END").run();
+    await assert.rejects(manager.activate(id,'2.0.0',proof('2.0.0')),/refused/);
+    await db.prepare('DROP TRIGGER refusal').run();
+    const restarted=new D1PluginVersionStore(db);
+    assert.deepEqual((await restarted.listVersions(id)).filter(r=>r.status==='ACTIVE').map(r=>r.version),['1.0.0']);
+    assert.equal((await restarted.getActive(id)).version,'1.0.0');
+    assert.equal((await restarted.activationHistory(id)).length,1);
+  }
+  await manager.activate(id,'2.0.0',proof('2.0.0'));
+  await manager.rollback(id,'1.0.0',proof('1.0.0'));
+  assert.equal((await store.getActive(id)).version,'1.0.0');
+  await manager.disable(id);
+  assert.equal(await store.getActive(id),null);
+});

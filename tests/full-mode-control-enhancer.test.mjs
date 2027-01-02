@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enhanceFullModeControls } from '../src/pages/full-mode-control-enhancer.js';
+import { runInNewContext } from 'node:vm';
+import { enhanceFullModeControls, FULL_MODE_CONTROL_PATCH } from '../src/pages/full-mode-control-enhancer.js';
 import { enhanceMvpBehavior } from '../src/pages/mvp-behavior-enhancer.js';
+
+test('legacy status explanations do not infer proof from the status alone', () => {
+  const definition = FULL_MODE_CONTROL_PATCH.match(/function explainStatus\(status\)\{[^\n]+\}/)?.[0];
+  assert.ok(definition);
+  const explainStatus = runInNewContext(`(${definition})`);
+  assert.match(explainStatus('COMPLETED'), /déclaré terminé/i);
+  assert.match(explainStatus('READY_FOR_REVIEW'), /restent à vérifier/i);
+  assert.doesNotMatch(explainStatus('COMPLETED'), /preuve corrélée/i);
+});
 
 test('full mode receives cycle, STOP, activity and one global clickable recall line without a MAX launch', async () => {
   const source = new Response(`<!doctype html><html><body>

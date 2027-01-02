@@ -1,3 +1,4 @@
+import { isPublicWorkParameter } from './plan-fields.js';
 const SECRET_KEY = /(secret|token|password|authorization|cookie|api[_-]?key|otp|private[_-]?key|credential)/i;
 const SECRET_VALUE = /(bearer\s+[a-z0-9._~+/=-]{8,}|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{12,})/i;
 
@@ -13,7 +14,7 @@ function clean(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value).slice(0, 120)) {
-      if (SECRET_KEY.test(key)) continue;
+      if (SECRET_KEY.test(key) && !isPublicWorkParameter(key, item)) continue;
       out[key] = clean(item, depth + 1);
     }
     return out;

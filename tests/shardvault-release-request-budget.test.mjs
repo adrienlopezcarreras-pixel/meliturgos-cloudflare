@@ -15,7 +15,7 @@ async function run({seconds,counts=[5]}){
  const dir=await mkdtemp(join(tmpdir(),'mel-shard-budget-'));
  try{
   await writeFile(join(dir,'clock'),'0');
-  await writeFile(join(dir,'date'),'#!'+process.execPath+'\n'+`const fs=require('fs');process.stdout.write(fs.readFileSync(process.env.FIXTURE_DIR+'/clock','utf8'));\n`,{mode:0o755});
+  await writeFile(join(dir,'date'),'#!/bin/sh\ncat "$FIXTURE_DIR/clock"\n',{mode:0o755});
   await writeFile(join(dir,'sleep'),'#!/bin/sh\nexit 0\n',{mode:0o755});
   await writeFile(join(dir,'curl'),'#!'+process.execPath+'\n'+`
    const fs=require('fs'),d=process.env.FIXTURE_DIR,args=process.argv.slice(2);
