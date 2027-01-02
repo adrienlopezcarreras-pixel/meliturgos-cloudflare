@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyObjectiveStep, objectiveFromMessage, stepsForObjective } from '../../src/chat/objective-plan.js';
+import { MAX_STEPS, applyObjectiveStep, objectiveFromMessage, stepsForObjective } from '../../src/chat/objective-plan.js';
 import { handleChatObjective } from '../../src/api/chat-objective-api.js';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
 import { onRequestGet } from '../../src/pages/mvp-interface-v3.js';
@@ -23,6 +23,28 @@ test('a chat objective becomes a short followable list', () => {
   const doing = applyObjectiveStep(done, { stepId: 's2', state: 'doing' });
   assert.equal(doing.filter(step => step.state === 'doing').length, 1);
   assert.equal(doing[1].id, 's2');
+});
+
+test('multiline and semicolon objectives keep their individual steps', async () => {
+  const env = { DB: sqliteD1(), MELITURGOS_USER: 'adrien' };
+  const text = 'objectif: cadrer le projet\r\nproduire le document;vérifier le lien';
+  const response = await handleChatObjective(new Request('https://mel.test/api/chat/objective', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text }),
+  }), env);
+  assert.equal(response.status, 200);
+  const { plan } = await response.json();
+  assert.deepEqual(plan.steps.map(step => step.label), [
+    'cadrer le projet', 'produire le document', 'vérifier le lien',
+  ]);
+  const current = await handleChatObjective(new Request('https://mel.test/api/chat/objective'), env);
+  assert.deepEqual((await current.json()).plan.steps, plan.steps);
+
+  const manyLines = Array.from({ length: MAX_STEPS + 2 }, (_, index) => `étape ${index + 1}`).join('\n');
+  const steps = stepsForObjective(objectiveFromMessage('mission: ' + manyLines));
+  assert.equal(steps.length, MAX_STEPS);
+  assert.equal(steps[MAX_STEPS - 1].label, `étape ${MAX_STEPS}`);
 });
 
 test('the active objective is stored, replaced and stepped', async () => {
