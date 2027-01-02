@@ -1,3 +1,4 @@
+import { createColdObjectStoreAdapter } from '../src/resilience/cold-standby-object-adapter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -266,7 +267,6 @@ test('D01 duplicate primary keys cannot pass the isolated SQLite restoration', a
 test('S04 same-bucket loss versus independent encrypted copy and isolated SQLite restore',async()=>{
   const {createHash}=await import('node:crypto');
   const {exportR2Inventory}=await import('../src/backup/system-backup-runtime.js');
-  const {createColdObjectStoreAdapter}=await import('../src/resilience/cold-standby-object-adapter.js');
   const {createBackupEncryptionCodec}=await import('../src/backup/encrypted-backup-storage.js');
   const storage=()=>{const rows=new Map();return {rows,async put(k,b){rows.set(k,Uint8Array.from(b))},async get(k){const b=rows.get(k);return b?{async arrayBuffer(){return b.slice().buffer}}:null},async list(){return {objects:[...rows].map(([key,b])=>({key,size:b.length}))}}}};
   const original=storage(),separate=storage(),codec=createBackupEncryptionCodec({keyBytes:crypto.getRandomValues(new Uint8Array(32)),keyId:'isolated'});
