@@ -219,3 +219,39 @@ MEL-LORA-MODE-01 | Fiabiliser le routage UNCENSORED et ses preuves de modèle ef
 - MEL-MANIFEST-06 — tests/gen2/max3-mission-journal.test.mjs
 
 Les tests roadmap-manifest-links et manifest-business-proof vérifient les liens réciproques, les exclusions, les dépendances et le refus des preuves insuffisantes en isolation. La validation en production reste distincte.
+
+## Retrait des anciens paquets préparés
+
+Les 27 fichiers de [prepared au commit bf5163b](https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/tree/bf5163b56e029082b3e4ce221c5989cd4e969016/prepared) quittent la file. Les 26 copies intégrales reproduisent les fichiers du dépôt octet pour octet. Le paquet LIFE-01 vise deux bases dépassées et réintroduirait le comportement antérieur à #4502. Retirer un paquet ne supprime pas l’objectif. Le dépôt Git garde l’historique sans seconde copie exécutable. Les tests de format et de refus s’exécutent sur des exemples isolés, les contrôles métier sur le code actuel.
+
+Le tableau donne le nombre de contenus déjà identiques parmi les changements du paquet. Aucune conclusion sur les livraisons métier ni sur le contenu des travaux persistés en production. W1 doit conserver le retrait lors de l’intégration de #4510 et vérifier séparément les éventuels travaux en cours ou en cache.
+
+Paquet retiré | Identiques | Motif | SHA-256 du paquet historique
+---|---:|---|---
+MEL-AUDIT-02 | 2/2 | Copie déjà intégrée | 27f3a67f0363f3de58df5950af5fb4033a14004077bf61cae6f5eb3d746ae3fc
+MEL-AUDIT-03 | 2/2 | Copie déjà intégrée | fdb19202769de40d54d49160449121c512098d487cdfd139ae0cbe3a3f41a37d
+MEL-AUDIT-04 | 3/3 | Copie déjà intégrée | 524689543d6422f14d6ba555c1956e5de26d70522243f9cab92cf2e916938a93
+MEL-AUDIT-05 | 2/2 | Copie déjà intégrée | 6a3772c84dbca1378dfe8deeafd81953aae3e97fa1b70d90da75696da5333caf
+MEL-AUDIT-06 | 2/2 | Copie déjà intégrée | 6d9a536277bd282fc5c97bb4bf34544fac01a4c9d3f6ad1803733ba6e526ea77
+MEL-AUDIT-07 | 2/2 | Copie déjà intégrée | 080f7b90459e876553f59ba0baa8b20ce7b26e75e4b2b8afd7daaf9f87f1faa6
+MEL-CHAT-01 | 2/2 | Copie déjà intégrée | 1bec3fb176e6a9ae31f7f9eac88353ddff4c27880e7578ac93f8a21dd0aff766
+MEL-CHAT-02 | 4/4 | Copie déjà intégrée | 9b1d3341a881d75f238daaddcc319129f621d01526e0a589983afd65fa3dd042
+MEL-CHAT-03 | 4/4 | Copie déjà intégrée | a703f6b4d3573363024b0e86db26cf2c15746111a6bdffe0634f1f118f4670e5
+MEL-CHAT-04 | 2/2 | Copie déjà intégrée | 48d4b092087b0300c182e387b1e24f740378db542eed82962a375c5f8fd47838
+MEL-CHAT-05 | 2/2 | Copie déjà intégrée | c3ba98b8b7f2f538d5ad1f06637528ca0d9bec3f62d4e3f77857144b679b7a3d
+MEL-CHAT-06 | 2/2 | Copie déjà intégrée | 12d2d873a59a704fdfe3ae7a20b674192ff481a1f5bcf5837c28934def39874f
+MEL-CHAT-07 | 2/2 | Copie déjà intégrée | a5f6a0b83c78657aaccb6012d61655d2292974916a6069e86269db9238a8899f
+MEL-CHAT-08 | 4/4 | Copie déjà intégrée | b64b68cc3c562a8cdb800825e9aead68c1fdf483ab0343473b8876ae47b0c409
+MEL-FOUNDER-01 | 4/4 | Copie déjà intégrée | 7ff423167f32704f69ddcc00813809edafe2d4ce4056038b516de7b9397ea58a
+MEL-FOUNDER-02 | 2/2 | Copie déjà intégrée | 6c939bb884251512f5a09f9dd112bd84552e3865a5d2eb614b3446d1ef6c0b9f
+MEL-FOUNDER-03 | 2/2 | Copie déjà intégrée | d33f8b1290975242258b16a01623827e85a4eb340125294c71700836f7ec460e
+MEL-FOUNDER-06 | 5/5 | Copie déjà intégrée | 9a6a4e3f680d3363746529bed4205956e1f0b1e166627d291309eddb34c56708
+MEL-FOUNDER-08 | 3/3 | Copie déjà intégrée | 91dc33b7e9da2abe5ce6180aee4d9a1802696edbe7042aeab3489531a77e6e26
+MEL-LIFE-01 | 0/2 | Base dépassée après #4502 | 3193e401eab18015482e83a1e931a1ea87203fb26c097806d98b1e68d09b5118
+MEL-LORA-CHAT-01 | 2/2 | Copie déjà intégrée | d116d0780620b61a3cc6ee1295eabc02a4eece9336d05783ed41e4a579df654e
+MEL-LORA-MODE-01 | 2/2 | Copie déjà intégrée | d778173460b36c885ce2737af46423485c27ac0c9b85045cbd445801dc9be5f9
+MEL-MANIFEST-05 | 3/3 | Copie déjà intégrée | 169b50e3b5d0de5454c196c416c8218d9e7f09dfc9cee5ff4257b0140f072791
+MEL-MANIFEST-06 | 2/2 | Copie déjà intégrée | 8c84e0c63fdb0221b14d73f45f77c9720bee0c60a6d237044cafd102a43cf6a0
+MEL-MANIFEST-08 | 3/3 | Copie déjà intégrée | 3ad23673e4c18ea529fd899f01a070809d9e06fc182a1c0d4a91502c8c61a10f
+MEL-UI-AUDIT-02 | 3/3 | Copie déjà intégrée | 6cc38f629bf04686e0e1f63dfdcb6409772526c50e40be8e4c18ceb3a6dd6409
+MEL-UI-AUDIT-05 | 3/3 | Copie déjà intégrée | 27137fc30b3198ffe217ef24644485e6054a6434d74df3f5251aebda300364fa
