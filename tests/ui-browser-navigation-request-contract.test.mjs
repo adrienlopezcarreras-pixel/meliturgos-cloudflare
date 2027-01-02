@@ -54,7 +54,7 @@ test('FIDES local receipts require a clicked tab or example, changed state and z
 import {draftEditReceipt} from '../scripts/ui-browser-checks.mjs';
 
 test('draft edit receipt binds only the six known draft fields to reversible real input and no command',()=>{
- for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','INPUT'],['/fides','message','TEXTAREA'],['/professor','multiInput','TEXTAREA'],['/professor','workGoal','TEXTAREA'],['/public/wordpress-chat','q','TEXTAREA']]){
+ for(const [path,id,tag] of [['/','promptInput','TEXTAREA'],['/professor','chatInput','TEXTAREA'],['/fides','message','TEXTAREA'],['/professor','multiInput','TEXTAREA'],['/professor','workGoal','TEXTAREA'],['/public/wordpress-chat','q','TEXTAREA']]){
   const control={id,tag,disabled:false};
   const params={path,id,controls:[control],clicked:true,edited:true,restored:true,unchangedLog:true,traffic:[]};
   assert.deepEqual(draftEditReceipt(params),{control,commandRisk:0,passed:true});

@@ -23,8 +23,8 @@ Lancer `node scripts/audit-124-inventory.mjs --details` après installation des 
 | Objet | Octets | Octets gzip | Cache HTML |
 |---|---:|---:|---|
 | Normal | 21 843 | 6 581 | no-store |
-| Complet | 468 155 | 129 193 | no-store |
-| Worker local | 8 220 927 | 1 981 229 | Sans objet |
+| Complet | 468 206 | 129 212 | no-store |
+| Worker local | 8 220 978 | 1 981 248 | Sans objet |
 
 Le graphe de compilation laisse 179 modules sur 868 en dehors du bundle. Les mentions de nom de fichier se recoupent entre 156 modules cités dans les tests, 38 dans les scripts, 88 dans les sources et 57 dans les workflows. Seul `src/evolution/max2-validation-recovery.js` n’a aucune mention par nom de fichier dans ce relevé. Un import construit ou une distribution externe peut échapper au relevé. Aucun retrait de module sur cette seule base.
 
