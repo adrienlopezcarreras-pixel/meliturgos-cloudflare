@@ -104,6 +104,10 @@ function safeRoadmapItem(item) {
 }
 
 // Configuration observation only; neither a readiness receipt nor an owner grant.
+import { cloudRunView } from '../max3/cloud-run-view.js';
+import { changeCloudQueue } from '../max3/cloud-queue.js';
+import { readMax3CloudActivity } from '../max3/cloud-activity.js';
+import { autonomyControlCasValues } from './autonomy-control.js';
 import { cloudEnabled, cloudReady } from '../max3/cloud.js';
 const max3Runtime = env => env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY';
 const runtimeDisabledReason = env => max3Runtime(env)
@@ -368,6 +372,24 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isActivity) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
+    if (cloudEnabled(env)) {
+      const [control,pc] = await Promise.all([
+        readAutonomyControl(env.DB, { memoryState: autonomyControlState }).catch(()=>null),
+        env.DB.prepare("SELECT last_seen,status FROM dev_bridge_state WHERE bridge_id=?").bind("primary").first().catch(()=>null)
+      ]);
+      const now=Date.now();
+      const cloud=await readMax3CloudActivity(env,control,now,{full:true});
+      if(request.headers.get('x-max3-activity')==='steps')cloud.run=await cloudRunView(cloud,env,fetchImpl);
+      const active=cloud.queue?.active;
+      return Response.json({ok:true,observed_at:new Date(now).toISOString(),
+        scheduler_slot:{executing:!!active,roadmap_id:active?.id||null},
+        plan:cloud.queue?{current:active?{roadmap_id:active.id,status:'RUNNING',goal:active.title}:null,
+          next:cloud.queue.waiting.slice(0,4)}:null,
+        timeline:cloud.receipts?.map(r=>({evolution_id:r.id,stage:r.status,status:r.status,at:r.at}))||[],
+        control:control?{paused:control.paused,reason:control.reason,max_autonomy:control.max_autonomy}:null,
+        max3_cloud:cloud,pc_executor:pc?{online:pc.status==='ONLINE'&&pc.last_seen<=now&&now-pc.last_seen<60000}:null},
+        {headers:{'cache-control':'no-store'}});
+    }
     return Response.json(await buildExecutionActivity(env, { repository }), { headers: { 'cache-control': 'no-store' } });
   }
 
@@ -422,6 +444,23 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   if (isNextMission || isDeleteMission) {
     if (request.method !== 'POST') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'POST' } });
+    if (cloudEnabled(env)) {
+      const headers={'cache-control':'no-store'};
+      if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))
+        return Response.json({ok:false,code:'JSON_REQUIRED'},{status:415,headers});
+      const body=await request.json().catch(()=>null);
+      const control=await readAutonomyControl(env.DB,{memoryState:autonomyControlState});
+      const report=await readMax3CloudActivity(env,control);
+      const result=report?.launch_authorized && await changeCloudQueue(env.DB,report,body,isDeleteMission,
+        autonomyControlCasValues(control,{exact:true}));
+      return Response.json(result||{ok:false,code:'MAX3_QUEUE_CHANGED'},{status:result?200:409,headers});
+    }
+    // A Cloud click must never fall through to a local job after a mode change.
+    // Local MAX3 reservations use the existing empty-body command and its own
+    // checks for an untouched assignment, even when the Cloud engine is off.
+    const intent=await request.clone().json().catch(()=>null);
+    if (request.headers.get('x-mel-queue')==='max3'||intent?.sha!=null||intent?.run_id!=null)
+      return Response.json({ok:false,code:'MAX3_QUEUE_UNAVAILABLE'},{status:409});
     if (isNextMission && max2ProductionRetired(env))
       return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
     const repo = repository || new D1DevJobRepository(env.DB);

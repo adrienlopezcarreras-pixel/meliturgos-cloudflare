@@ -1,3 +1,4 @@
+import {nextCloudTask,claimTTL as ttl} from './cloud-queue.js';
 // The cloud runner has no device grant or repository write authority.
 export const cloudEnabled = env => env?.MEL_AUTONOMY_ENGINE === 'MAX3_ONLY' &&
   env.MAX3_CLOUD_ENABLED === 'true' && env.MAX3_ASSIGNMENT_ENABLED === 'false';
@@ -26,7 +27,7 @@ export function cloudStopReason(env, control, sha) {
 }
 
 const prefix = 'max3-cloud:';
-const ttl = 30 * 60 * 1000;
+
 const outcomes = ['TESTED', 'PROPOSAL_TESTED', 'FAILED'];
 // Single atomic admission, including exact owner snapshot and maintenance fence.
 // Expired claims can be retried twice. Old runners cannot finish a newer claim.
@@ -41,23 +42,20 @@ export async function cloudStep(db, identity, body, snapshot, ids, now = Date.no
   const base = prefix + sha + ':';
   if (body?.action === 'claim') {
     // One read when the queue is empty, independent of roadmap length.
-    const next = await db.prepare(`SELECT t.value AS id FROM json_each(?) t
-      LEFT JOIN dev_bridge_state s ON s.bridge_id=? || t.value
-      WHERE s.bridge_id IS NULL OR (s.status='CLOUD_RUNNING' AND s.last_seen<=?
-        AND json_extract(s.metadata_json,'$.attempt')<3)
-      ORDER BY t.key LIMIT 1`).bind(JSON.stringify(ids),base,now-ttl).first();
+    const next = await db.prepare(nextCloudTask).bind(JSON.stringify(ids),base,now-ttl).first();
     if (next && ids.includes(next.id)) {
       const id = next.id;
       const row = await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,last_seen,metadata_json)
         SELECT ?,'CLOUD_RUNNING',?,json_object('run',?,'attempt',1,'version',?)
-        WHERE ${fence} AND NOT EXISTS (SELECT 1 FROM dev_bridge_state
+        WHERE ${fence} AND ?=(${nextCloudTask}) AND NOT EXISTS (SELECT 1 FROM dev_bridge_state
           WHERE bridge_id GLOB 'max3-cloud:*' AND ((status='CLOUD_RUNNING' AND last_seen>?)
           OR json_extract(metadata_json,'$.run')=?))
-        ON CONFLICT(bridge_id) DO UPDATE SET last_seen=excluded.last_seen,
-          metadata_json=json_set(excluded.metadata_json,'$.attempt',json_extract(dev_bridge_state.metadata_json,'$.attempt')+1)
-        WHERE dev_bridge_state.status='CLOUD_RUNNING' AND dev_bridge_state.last_seen<=?
-          AND json_extract(dev_bridge_state.metadata_json,'$.attempt')<3
-        RETURNING bridge_id`).bind(base+id,now,run,body.version,...args,now-ttl,run,now-ttl).first();
+        ON CONFLICT(bridge_id) DO UPDATE SET status=excluded.status,last_seen=excluded.last_seen,
+          metadata_json=CASE WHEN dev_bridge_state.status='CLOUD_DEFERRED' THEN excluded.metadata_json
+          ELSE json_set(excluded.metadata_json,'$.attempt',json_extract(dev_bridge_state.metadata_json,'$.attempt')+1) END
+        WHERE dev_bridge_state.status='CLOUD_DEFERRED' OR (dev_bridge_state.status='CLOUD_RUNNING' AND dev_bridge_state.last_seen<=?
+          AND json_extract(dev_bridge_state.metadata_json,'$.attempt')<3)
+        RETURNING bridge_id`).bind(base+id,now,run,body.version,...args,id,JSON.stringify(ids),base,now-ttl,now-ttl,run,now-ttl).first();
       if (row) return {status:'CLAIMED',id,version:body.version};
     }
     if (!next) return {status:'IDLE',reason:ids.length ? 'NO_ELIGIBLE_TASK' : 'EMPTY_PLAN'};

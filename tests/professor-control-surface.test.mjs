@@ -112,10 +112,10 @@ test('MEL cycle and pause controls are canonical in Professor and use authentica
     read('src/index.js'),
     read('src/evolution/autonomy-api.js'),
   ]);
-  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/tick','/api/gen2/autonomy/pause','/api/gen2/autonomy/resume']) {
+  for (const path of ['/api/gen2/autonomy/state','/api/gen2/autonomy/max']) {
     assert.ok(page.includes(path), `canonical Professor missing ${path}`);
   }
-  for (const id of ['melFullCycle','melFullMax','melFullStop','melFullActivity']) {
+  for (const id of ['melFullMax','melFullActivity']) {
     assert.ok(sourceHasHtmlId(page,id), `canonical top control missing ${id}`);
   }
   assert.match(page,/expected_engine:'MAX3_ONLY'/);

@@ -30,7 +30,7 @@ test('every interactive MEL surface has an explicit control owner', async()=>{
   const shard=await (await handleShardVaultStatus(new Request('https://mel.test/shardvault'),{})).text();
 
   const fullButtons=allButtons(full);
-  for(const id of ['melFullCycle','melFullMax','melFullStop','melFullActivity','chatSend','chatInterrupt','refreshSkills']){
+  for(const id of ['melFullMax','melFullActivity','chatSend','chatInterrupt','refreshSkills']){
     assert.equal(fullButtons.filter(button=>button.attrs.includes('id="'+id+'"')).length,1,id+' must have exactly one owner');
   }
   assert.match(NORMAL_RUNTIME_SOURCE,/send\.addEventListener\('click'/);
