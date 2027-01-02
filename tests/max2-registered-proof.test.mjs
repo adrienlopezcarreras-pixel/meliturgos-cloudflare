@@ -26,7 +26,13 @@ function isolatedRoadmap(t){
     copyFileSync(new URL('src/diagnostics/'+name,root),join(base,'diagnostics',name));
   const dir=join(base,'roadmap');
   mkdirSync(dir);
-  copyFileSync(new URL('src/roadmap/founding-manifest.js',root),join(dir,'founding-manifest.js'));
+  for(const name of ['founding-manifest.js','sovereignty-evidence.js'])
+    copyFileSync(new URL('src/roadmap/'+name,root),join(dir,name));
+  const portability=join(base,'portability');
+  mkdirSync(portability);
+  for(const name of ['prevalidated-alternative-registry.js','technical-sovereignty-live.js',
+    'technical-sovereignty-inventory.js','technical-sovereignty.js'])
+    copyFileSync(new URL('src/portability/'+name,root),join(portability,name));
   return dir;
 }
 const roadmap = flattenRoadmap();
@@ -375,7 +381,14 @@ test('one SQL join checks all supplementary profiles without sharing proof acros
       continue;
     }
     assert.deepEqual(item.proofs.map(p=>p.id),[tools[i],...(source.capabilities||[]),
-      ...(source.requiredCapabilities||[]),...(source.computerActions||[])],row.id);
+      ...(source.requiredCapabilities||[]),...(source.computerActions||[]),
+      ...(source.registryProof?[source.registryProof]:[])],row.id);
+    if(row.id==='MEL-SOV-01'){
+      const registry=item.proofs.find(p=>p.kind==='registry');
+      assert.equal(registry.id,'sovereignty.live.layers');
+      assert.equal(registry.ok,0);
+      assert.equal(registry.error,'SOVEREIGNTY_REGISTRY_UNAVAILABLE');
+    }
     assert.equal(item.proofs[0].job_id,i%4===3?'extra-'+i:undefined,row.id);
     assert.equal(item.truth,i%4===3?'PARTIAL_LIVE':'UNPROVEN',row.id);
   }
