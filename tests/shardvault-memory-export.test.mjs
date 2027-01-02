@@ -14,7 +14,7 @@ function fakeDb(fixtures = {}) {
         bind() {
           return {
             async all() {
-              return { results: structuredClone(fixtures[table] || []) };
+              return { results: structuredClone(fixtures[table] || []).map((row, i) => ({ __shardvault_cursor: String(i + 1), ...row })) };
             },
           };
         },

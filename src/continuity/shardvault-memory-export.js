@@ -30,13 +30,22 @@ async function readTable(db, table, limit, coverage) {
   if (!db?.prepare) throw new Error('SHARDVAULT_DB_REQUIRED');
   const pageSize = Math.max(1, Math.min(1000, Math.trunc(Number(limit)) || DEFAULT_EXPORT_LIMIT));
   const rows = [];
+  let cursor = null;
   try {
     for (;;) {
       const size = Math.min(pageSize, MAX_EXPORT_LIMIT + 1 - rows.length);
-      const result = await db.prepare(`SELECT * FROM ${table} ORDER BY rowid LIMIT ? OFFSET ?`)
-        .bind(size, rows.length).all();
-      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('SHARDVAULT_READ_FAILED');
-      rows.push(...result.results);
+      const statement = db.prepare(`SELECT CAST(rowid AS TEXT) AS __shardvault_cursor, * FROM ${table}
+        ${cursor === null ? '' : 'WHERE rowid > CAST(? AS INTEGER)'} ORDER BY rowid LIMIT ?`);
+      const result = await (cursor === null ? statement.bind(size) : statement.bind(cursor, size)).all();
+      if (result?.success === false || !Array.isArray(result?.results) || result.results.length > size) throw new Error('SHARDVAULT_READ_FAILED');
+      for (const resultRow of result.results) {
+        const { __shardvault_cursor: next, ...row } = resultRow;
+        if (typeof next !== 'string' || !/^-?(0|[1-9]\d*)$/.test(next) || (cursor !== null && BigInt(next) <= BigInt(cursor))) {
+          throw new Error('SHARDVAULT_READ_FAILED');
+        }
+        cursor = next;
+        rows.push(row);
+      }
       if (rows.length > MAX_EXPORT_LIMIT) throw new Error('SHARDVAULT_TABLE_LIMIT');
       if (result.results.length < size) break;
     }
@@ -123,7 +132,7 @@ export async function buildShardVaultMemoryPayload(env, { now = new Date(), limi
     conversations: sanitizeRecoveryValue(conversations),
     archive_messages: sanitizeRecoveryValue(archiveMessages),
     recovery_state: recoveryState,
-    coverage: {tables:coverage, max_rows_per_table:MAX_EXPORT_LIMIT},
+    coverage: {tables:coverage, max_rows_per_table:MAX_EXPORT_LIMIT, consistency:'PAGED_NON_TRANSACTIONAL'},
     policy: {
       memory_candidates: 'EXCLUDED_PENDING_STATE_NOT_RESTORED',
       memory_recovery: 'Rebuild eligible candidates from archive_messages via syncToMemory. Review state and non-archived candidates require a separate D1 backup.',
