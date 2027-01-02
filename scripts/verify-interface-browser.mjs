@@ -218,7 +218,7 @@ try{
    const roadmapSnapshotRead=req.method==='GET'&&req.url===roadmapSnapshotURL;
    const result=isAuditAvatarRequest(request)
     ? await env.ASSETS.fetch(request)
-    : await worker.fetch(request,roadmapSnapshotRead?{...env,DB:roadmapAuditDB}:revenueScope?revenueAuditEnv:scopedMissionOperation?{...env,DB:missionAuditDB,MEL_AUTONOMY_ENGINE:'MAX3_ONLY'}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
+    : await worker.fetch(request,roadmapSnapshotRead?{...env,DB:roadmapAuditDB}:revenueScope?revenueAuditEnv:scopedMissionOperation?{...env,DB:missionAuditDB}:scopedActivityOperation?{...env,DB:activityAuditDB}:scopedPauseOperation?{...env,DB:pauseAuditDB}:scopedWatchOperation?{...env,DB:watchAuditDB}:scopedShardOperation?{...env,MEL_SHARDVAULT_ENABLED:shardAuditMode==='missing'?'true':'false'}:authorityOperation?{...env,DB:computerAuditDB,COMPANION_MISSION_LEASE_ENFORCEMENT:'true'}:scopedComputerOperation?{...env,DB:computerAuditDB}:(scopedTerminalOperation||scopedPairOperation)?{...env,DB:terminalAuditDB}:scopedMemoryOperation?{...env,DB:memoryAuditDB}:env,{waitUntil(p){p.catch(()=>{});}});
    if(revenueScope==='REVENUE_LOCAL_VAULT_WRITE'){
     const d=await result.clone().json(),c=d.channels;
     const leaked=Object.values(revenueAuditFixtures).some(f=>JSON.stringify(d).includes(f.api_key||f.app_password));
@@ -320,7 +320,9 @@ try{
   }finally{if(dialogEvents.length>start+1)throw Error('UNEXPECTED_MULTIPLE_ACTIVITY_DIALOGS');}
  };
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
- for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
+ // Measure Fides in the clean browser before Normal and Professor register
+ // their service worker. Keep the zero-request assertion for every click.
+ for(const path of ['/fides','/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
@@ -380,8 +382,12 @@ try{
    }finally{computerAuditDB.close();computerAuditDB=null;}
    const failStart=requests.length,failedClick=await pointerClick('#'+id);
    for(let i=0;i<100;i++){if(requests.slice(failStart).some(r=>r.path==='/api/computer/v1/status'))break;await pause(50)}
-   await pause(150);
-   const failureObserved=await evaluate(`(()=>document.querySelector('#${prefix}State').textContent==='INDISPONIBLE'&&document.querySelector('#${prefix}Select').value===''&&document.querySelector('#${prefix}Screen').style.display==='none'${work?"&&document.querySelector('#workComputerView').getAttribute('aria-disabled')==='true'&&!document.querySelector('#workComputerControlConsent').checked":""})()`);
+   // Receipt of HTTP 503 can precede the DOM invalidation on a busy runner.
+   let failureObserved=false;
+   for(let retry=0;retry<60&&!failureObserved;retry++){
+    await pause(50);
+    failureObserved=await evaluate(`(()=>document.querySelector('#${prefix}State').textContent==='INDISPONIBLE'&&document.querySelector('#${prefix}Select').value===''&&document.querySelector('#${prefix}Screen').style.display==='none'${work?"&&document.querySelector('#workComputerView').getAttribute('aria-disabled')==='true'&&!document.querySelector('#workComputerControlConsent').checked":""})()`);
+   }
    const statuses=requests.slice(completed).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
    const traffic=navigationTraffic.slice(start),risk=traffic.filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
    const control=snapshot.controls.find(c=>c.id===id&&c.tag==='BUTTON'&&!c.disabled&&c.panel===(work?'multi':'computer'));
@@ -1049,6 +1055,8 @@ try{
    // operation receives its own single synthetic mission, owner STOP and
    // one-shot exact route. A second request with no active mission must be
    // refused by the genuine API, never invoke a runtime tick.
+   // These dev_jobs fixtures exercise the non-Cloud fallback only. MAX3
+   // uses its own SHA-scoped queue, tested in max3-cloud-activity and w2-cloud-receipts.
    const missionPasses=new Map();
    for(const [width,trigger,panel,feedback] of [
     [1440,'melFullActivity','desktopActivityBody','activityResetResult'],
