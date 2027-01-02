@@ -1,21 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { applyDueLifeCountermeasures, actionsRelayDecision, lifeFactsFromSignals } from '../src/continuity/life-contingency.js';
 
-const packet = JSON.parse(readFileSync('prepared/MEL-LIFE-01.json', 'utf8'));
-const source = packet.changes.find(file => file.path === 'src/continuity/life-contingency.js').content;
-// Exercise the actual serialized proposal before MAX applies it. The imported
-// replacement judge is unrelated to this safety batch and is never invoked.
-const { applyDueLifeCountermeasures, actionsRelayDecision } = runInNewContext(
-  source.replace(/^import[^\n]*\n/gm, '').replace(/^export /gm, '')
-    + '\n({ applyDueLifeCountermeasures, actionsRelayDecision });', {}, { timeout: 1000 });
-
-test('the prepared LIFE-01 proposal preserves a safety pause before any recovery executor', async () => {
-  assert.equal(packet.roadmap_id, 'MEL-LIFE-01');
-  assert.deepEqual(packet.changes.map(file => file.path).sort(), [
-    'src/continuity/life-contingency.js', 'tests/life-contingency.test.mjs',
-  ]);
+test('current LIFE-01 preserves a safety pause before any recovery executor', async () => {
+  assert.deepEqual(lifeFactsFromSignals(null), {});
+  assert.deepEqual(lifeFactsFromSignals(Object.create({release:{conclusion:'failure'}})), {});
   const calls = [];
   const result = await applyDueLifeCountermeasures({
     pausedByMistake: true, ownerAbsent: true, pausedBySafety: true, updateCiFailed: true,
