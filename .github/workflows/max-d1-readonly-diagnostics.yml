@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/max-d1-readonly-diagnostics.yml'
+      - 'scripts/read-other-tool-counts.mjs'
+      - 'tests/other-tool-counts.test.mjs'
       - 'scripts/read-gen2-42-handoff-diagnostics.mjs'
       - 'scripts/read-active-mission-diagnostics.mjs'
       - 'tests/gen2-42-readonly-handoff-diagnostics.test.mjs'
@@ -41,6 +43,7 @@ jobs:
           node --check scripts/read-gen2-42-handoff-diagnostics.mjs
           node --check scripts/read-active-mission-diagnostics.mjs
           node --test tests/gen2-42-readonly-handoff-diagnostics.test.mjs tests/active-mission-diagnostics.test.mjs
+          node --test tests/other-tool-counts.test.mjs
       # Manual production diagnostics are read-only, not a release qualification.
       # Keep the focused SQL/privacy tests and runtime security gate on every run.
       # Full regression remains mandatory on code changes and in full-candidate-ci.
@@ -63,6 +66,16 @@ jobs:
           cache: npm
       - name: Install exact lockfile
         run: npm ci
+      - name: Count retained other-tool failure families without replay
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          SQL="$(node --input-type=module -e "import {OTHER_TOOL_SQL} from './scripts/read-other-tool-counts.mjs'; process.stdout.write(OTHER_TOOL_SQL)")"
+          npx wrangler d1 execute DB --remote --config wrangler.jsonc --env="" --json --command "$SQL"
       - name: Read bounded held mission diagnostics
         shell: bash
         env:
