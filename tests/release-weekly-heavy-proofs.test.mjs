@@ -168,9 +168,10 @@ test('ordinary releases can preserve an independently enabled scope but cannot a
   const start=wf.indexOf('case "$EXPECTED_COMPANION_POWERSHELL"');
   const end=wf.indexOf('touch production-deploy-started.marker');
   assert.ok(start>0 && end>start);
-  const check=(mode,desktop,fail='')=>spawnSync('bash',['-c',[
+  const check=(mode,desktop,fail='',runId='12345')=>spawnSync('bash',['-c',[
     'set -eu','node(){ echo "$*"; [[ "$1" != "$FAIL" ]]; }',wf.slice(start,end)
-  ].join('\n')],{encoding:'utf8',env:{EXPECTED_COMPANION_POWERSHELL:mode,COMPANION_MCP_DESKTOP_ENABLED:desktop,FAIL:fail}});
+  ].join('\n')],{encoding:'utf8',env:{GITHUB_RUN_ID:runId,PREDEPLOY_OWNER_CONTROL_VERSION:"42",EXPECTED_COMPANION_POWERSHELL:mode,COMPANION_MCP_DESKTOP_ENABLED:desktop,FAIL:fail}});
+  for(const id of ['', '0', 'invalid'])assert.notEqual(check('true','true','',id).status,0);
   const ok=check('true','true');
   assert.equal(ok.status,0);
   assert.equal(ok.stdout.trim(),'scripts/check-companion-powershell-discovery.mjs enabled\nscripts/verify-production-companion-mcp.mjs true true');
