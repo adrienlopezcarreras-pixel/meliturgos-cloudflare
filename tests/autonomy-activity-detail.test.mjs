@@ -115,7 +115,8 @@ test('header buttons follow the real control state and never act during a releas
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
   assert.match(page, /for\(const id of \['#melFullStop','#mobilePauseAutonomy'\]\)\{[\s\S]*?b\.disabled=releasePause/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
-  assert.match(page, /!awaitingOwnerLaunch&&/);
+  assert.match(page, /const autoResume=observed&&autonomyControl\.paused===true&&autonomyControl\.max_remembered===true&&/);
+  assert.match(page, /const releasePause=autonomyControl\.paused===true&&\(!awaitingOwnerLaunch\|\|autoResume\)&&isReleaseAutonomyPause\(autonomyControl\)/);
   assert.match(page, /b\.disabled=!observed\|\|autonomyLaunchControl\.paused!==false/);
   assert.match(page, /const snapshot=await reloadAutonomyAfterAction\(\)/);
   assert.match(page, /control\.paused!==\(intent==='resume'\)/);
