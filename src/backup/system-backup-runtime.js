@@ -69,25 +69,46 @@ export async function exportD1SystemState(db, {
     // platform state, not MEL-owned recoverable data, so a logical MEL backup
     // must never attempt to export them.
     if (name.startsWith('_cf_')) continue;
+    const columns = checkedRows(await db.prepare(`PRAGMA table_xinfo(${quoteIdentifier(name)})`).all());
+    if (!columns.length || columns.some(column => typeof column?.name !== 'string')) {
+      throw new Error(`BACKUP_TABLE_SCHEMA_UNAVAILABLE:${name}`);
+    }
+    const columnNames = new Set(columns.map(column => column.name.toLowerCase()));
+    const rowidName = ['rowid', '_rowid_', 'oid'].find(key => !columnNames.has(key));
+    if (!rowidName) throw new Error(`BACKUP_TABLE_ROWID_UNAVAILABLE:${name}`);
+    let cursorName = '__mel_backup_rowid';
+    while (columnNames.has(cursorName.toLowerCase())) cursorName += '_';
+    const orderBy = rowidName, cursorKey = quoteIdentifier(cursorName);
     const tableRows = [];
     let offset = 0;
+    let lastRowid = null;
     while (true) {
-      // Re-read the boundary in the same statement as the next page. A
-      // shifted OFFSET must never silently omit a row from the backup.
+      // Re-read both the boundary row and its identity in the next statement.
       const overlap = offset > 0 ? 1 : 0;
       const limit = Math.min(safePageSize, safeMaxRows - offset);
       const page = checkedRows(await db.prepare(
-        `SELECT * FROM ${quoteIdentifier(name)} ORDER BY rowid LIMIT ? OFFSET ?`
+        `SELECT *, CAST(${orderBy} AS TEXT) AS ${cursorKey} FROM ${quoteIdentifier(name)} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
       ).bind(limit + overlap, offset - overlap).all()).slice();
-      if (overlap && JSON.stringify(page.shift()) !== JSON.stringify(tableRows.at(-1))) {
-        throw new Error(`BACKUP_TABLE_CHANGED:${name}`);
+      if (overlap) {
+        const boundary = page.shift();
+        if (!boundary || boundary[cursorName] !== lastRowid) throw new Error(`BACKUP_TABLE_CHANGED:${name}`);
+        const { [cursorName]: ignored, ...row } = boundary;
+        if (JSON.stringify(row) !== JSON.stringify(tableRows.at(-1))) throw new Error(`BACKUP_TABLE_CHANGED:${name}`);
       }
-      tableRows.push(...page);
+      for (const resultRow of page) {
+        const { [cursorName]: rowid, ...row } = resultRow;
+        if (typeof rowid !== 'string' || !/^-?(0|[1-9]\d*)$/.test(rowid) ||
+            (lastRowid !== null && BigInt(rowid) <= BigInt(lastRowid))) {
+          throw new Error(`BACKUP_TABLE_CHANGED:${name}`);
+        }
+        lastRowid = rowid;
+        tableRows.push(row);
+      }
       if (page.length < limit) break;
       offset += page.length;
       if (tableRows.length >= safeMaxRows) {
         const probe = checkedRows(await db.prepare(
-          `SELECT * FROM ${quoteIdentifier(name)} ORDER BY rowid LIMIT 1 OFFSET ?`
+          `SELECT * FROM ${quoteIdentifier(name)} ORDER BY ${orderBy} LIMIT 1 OFFSET ?`
         ).bind(tableRows.length).all());
         if (probe.length) throw new Error(`BACKUP_TABLE_ROW_LIMIT:${name}`);
         break;

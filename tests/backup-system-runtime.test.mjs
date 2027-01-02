@@ -19,6 +19,7 @@ function d1ExportMock() {
   return {
     prepare(sql) {
       if (sql.includes('sqlite_master')) return { async all(){ return {results:[{name:'alpha',sql:'CREATE TABLE alpha'},{name:'beta',sql:'CREATE TABLE beta'}]}; } };
+      if (sql.startsWith('PRAGMA table_xinfo')) return { async all(){ return {results:[{name:'id'},{name:'value'}]}; } };
       const match = sql.match(/FROM "([^"]+)" ORDER BY rowid LIMIT (\?|1)/);
       if (!match) throw new Error(`unexpected sql ${sql}`);
       const table = match[1];
@@ -29,7 +30,7 @@ function d1ExportMock() {
               const source = [...(tables[table] || [])].sort((a,b)=>Number(a.id||0)-Number(b.id||0));
               if (sql.includes('LIMIT 1 OFFSET')) return { results: source.slice(args[0], args[0] + 1) };
               const [limit, offset] = args;
-              return { results: source.slice(offset, offset + limit) };
+              return { results: source.slice(offset, offset + limit).map(row => ({...row,__mel_backup_rowid:String(row.id)})) };
             }
           };
         }
@@ -50,8 +51,8 @@ test('GEN2-47 exports all discovered D1 tables deterministically', async () => {
 
 test('GEN2-47 deterministic D1 ordering is delegated to SQLite instead of Worker JSON sorting', async () => {
   const source = await readFile(new URL('../src/backup/system-backup-runtime.js', import.meta.url), 'utf8');
-  assert.match(source, /SELECT \* FROM \$\{quoteIdentifier\(name\)\} ORDER BY rowid LIMIT \? OFFSET \?/);
-  assert.match(source, /SELECT \* FROM \$\{quoteIdentifier\(name\)\} ORDER BY rowid LIMIT 1 OFFSET \?/);
+  assert.match(source, /ORDER BY \$\{orderBy\} LIMIT \? OFFSET \?/);
+  assert.match(source, /ORDER BY \$\{orderBy\} LIMIT 1 OFFSET \?/);
   assert.doesNotMatch(source, /deterministicRows/);
   assert.doesNotMatch(source, /stableStringify\(row\)/);
 });
@@ -66,6 +67,7 @@ test('GEN2-47 skips Cloudflare internal D1 tables that are visible but unreadabl
           {name:'mel_state',sql:'CREATE TABLE mel_state'},
         ]}; } };
       }
+      if (sql.startsWith('PRAGMA table_xinfo')) return { async all(){ return {results:[{name:'id'}]}; } };
       const match = sql.match(/FROM "([^"]+)" ORDER BY rowid LIMIT (\?|1)/);
       if (!match) throw new Error('unexpected sql '+sql);
       const table = match[1];
@@ -78,7 +80,7 @@ test('GEN2-47 skips Cloudflare internal D1 tables that are visible but unreadabl
               const source=[{id:'ok'}];
               if (sql.includes('LIMIT 1 OFFSET')) return { results: source.slice(args[0], args[0] + 1) };
               const [limit, offset] = args;
-              return { results: source.slice(offset, offset + limit) };
+              return { results: source.slice(offset, offset + limit).map(row=>({...row,__mel_backup_rowid:'1'})) };
             }
           };
         }
@@ -379,7 +381,7 @@ test('S02 a deletion before the next OFFSET or a failed read aborts the export',
     let reads=0;
     db.prepare=sql=>{
       if(sql.includes('FROM "beta"') && ++reads===2) return {bind:()=>({all:async()=>failure?
-        {success:false,results:[]}:{results:[{id:2,value:'z'}]}})};
+        {success:false,results:[]}:{results:[{id:2,value:'z',__mel_backup_rowid:'2'}]}})};
       return prepare(sql);
     };
     await assert.rejects(exportD1SystemState(db,{pageSize:1}),failure?/BACKUP_DB_READ_FAILED/:/BACKUP_TABLE_CHANGED:beta/);
