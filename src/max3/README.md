@@ -48,3 +48,12 @@ réutilisé automatiquement.
 `mission-driver.js` raccorde l'orchestrateur au runtime : point de reprise dans `dev_jobs.result_json.max3_checkpoint` (écrit uniquement s'il change, jamais pendant une commande en vol), tentatives échouées archivées, STOP propriétaire et fence de maintenance respectés, rapport dans `max3_mission_report`. `runtime.js` l'appelle seulement si `MAX3_CODER_ENABLED` et `MAX3_ORCHESTRATOR_ENABLED` valent `true` (désactivé par défaut).
 
 Testé avec des exécuteurs simulés uniquement (`tests/gen2/max3-orchestrator.test.mjs`, `max3-mission-driver.test.mjs`, `max3-assignment.test.mjs`). Intégré au runtime, mais **non** qualifié physiquement : voir `docs/MAX3_FIRST_MISSION_QUALIFICATION.md`. La consultation ChatGPT réelle dépend de #4402 (`chatgpt.consult.*`).
+
+## Activité MAX3 Cloud
+
+La file affichée reprend le plan trié de `cloudPlan()` et les enregistrements de la version déployée. Le panneau se rafraîchit toutes les 15 secondes lorsqu’il est visible. Les missions hors plan restent consultables avec leur statut de roadmap. La version autorisée, la dernière observation et le dernier résultat sont distincts.
+
+- **Pause** utilise la commande propriétaire. La reprise passe par **Démarrer MAX**.
+- **Passer** reporte la mission active ou la première en attente à la fin de la file. **Supprimer** la retire du plan d’exécution pour cette version, après confirmation. Aucune des deux commandes ne valide la roadmap et aucune ne force un nouveau cycle.
+- Le serveur vérifie la version, la cible, la prise en charge et le contrôle propriétaire. Un résultat tardif de l’ancienne exécution est refusé. Un processus GitHub déjà lancé peut terminer son travail local.
+- Les étapes observées proviennent du workflow MAX3 Cloud pour le SHA déployé. Le temps de lecture GitHub est limité à 3,5 secondes. En cas d’indisponibilité, les reçus de la base restent utilisables. Le succès du workflow ou la présence d’une PR ne prouve pas une livraison en production.

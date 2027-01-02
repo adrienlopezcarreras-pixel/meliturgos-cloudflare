@@ -14,7 +14,7 @@ test('Professor presents only the generic MAX identity and no versioned MAX cont
   for (const id of ['melFullMax','mobileMax']) {
     const button=document.getElementById(id);
     assert.ok(button?.disabled,id+' must remain disabled before observing the runtime');
-    assert.equal(button.textContent,'Lancer MAX');
+    assert.equal(button.textContent,'Démarrer MAX');
   }
   for (const id of ['max2LaunchFeedback', 'melFullMax2Mandate', 'max2MandateDialog']) {
     assert.equal(document.getElementById(id), null, id + ' must not be rendered');
@@ -25,9 +25,9 @@ test('Professor presents only the generic MAX identity and no versioned MAX cont
 
 test('MEL core and Companion entry points remain available with a guarded MAX3-only launch', async () => {
   const html = await (await onRequestGet()).text();
-  assert.match(html, /id="melFullCycle"/);
+  assert.doesNotMatch(html, /id="melFullCycle"/);
   assert.match(html, /id="melFullStop"/);
-  assert.match(html, /id="mobileStartCycle"/);
+  assert.doesNotMatch(html, /id="mobileStartCycle"/);
   assert.match(html, /id="mobilePauseAutonomy"/);
   assert.match(html, /id="pcMode"/);
   assert.match(html, /id="chatForm"/);
@@ -75,7 +75,7 @@ test('MAX3 runtime state stays generic, a blocked engine cannot be started, and 
   runInNewContext(html.slice(start,end)+
     '\nrenderAutonomy({control:{paused:false,max_autonomy:false},runtime_configuration:{engine:"MAX3_ONLY",runtime_enabled:false,disabled_reason:"MAX3_ASSIGNMENT_DISABLED"}});',
     {qs,document:{querySelector:()=>null}});
-  assert.equal(qs('#melFullMax').textContent,'Lancer MAX');
+  assert.equal(qs('#melFullMax').textContent,'Démarrer MAX');
   assert.equal(qs('#melFullMax').disabled,true);
   assert.equal(qs('#mobileMax').disabled,true);
   runInNewContext(html.slice(start,end)+

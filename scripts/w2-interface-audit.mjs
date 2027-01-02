@@ -99,17 +99,12 @@ async function run(width){
   if(await page.isVisible('#melModeSwitcher'))await page.click('#melModeSwitcher');
   await collect('complet');
   await page.keyboard.press('Escape');
-  if(await page.isVisible('.advanced-controls summary')){
-    await page.click('.advanced-controls summary');
+  if(await page.isVisible('#melFullActivity')){
+    await page.click('#melFullActivity');
+    await page.waitForSelector('#desktopActivityPanel');
     await collect('complet');
-    if(await page.isVisible('#melFullActivity')){
-      await page.click('#melFullActivity');
-      await page.waitForSelector('#desktopActivityPanel');
-      await collect('complet');
-      await page.keyboard.press('Escape');
-      assert.equal(await page.isVisible('#desktopActivityPanel'),false);
-    }
-    await page.click('.advanced-controls summary');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.isVisible('#desktopActivityPanel'),false);
   }
   for(const view of ['overview','chat','computer','terminal','memory','meeting','development','connections','skills','diagnostics','lora','roadmap']){
     console.log(width,view); const b=page.locator(['meeting','development'].includes(view)?'[data-open-mode="'+view+'"]':'#nav [data-view="'+view+'"],#mobileMoreMenu [data-view="'+view+'"]').filter({visible:true});
