@@ -839,8 +839,7 @@ test('generic MAX status preserves a disabled-runtime veto without exposing reti
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
   assert.match(qs('#autonomyMode').textContent,/Dernier veto moteur.*état actuel non confirmé/);
-  assert.equal(qs('#melFullCycle').disabled,true);
-  assert.equal(qs('#mobileStartCycle').disabled,true);
+  assert.doesNotMatch(src,/id="(?:melFullCycle|mobileStartCycle)"/);
   assert.equal(qs('#melFullMax').disabled,true);
   assert.equal(qs('#mobileMax').disabled,true);
   const note=paint.runtimeConfigurationText(runtime);
@@ -938,7 +937,7 @@ test('retired MAX2 admission details are absent from the generic owner interface
  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
  assert.doesNotMatch(src,/function max2LocalAdmissionText\(/);
  assert.doesNotMatch(src,/max2MandateDialog|LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
-  assert.match(src,/id="melFullMax"[^>]*disabled[^>]*>Lancer MAX/);
+  assert.match(src,/id="melFullMax"[^>]*disabled[^>]*>Démarrer MAX/);
   assert.match(src,/expected_engine:'MAX3_ONLY'/);
 });
 

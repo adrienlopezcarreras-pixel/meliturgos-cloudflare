@@ -235,6 +235,14 @@ test('revocation racing MEL job creation prevents the D1 write', () => fixture(a
 test('owner can cancel a reservation with no external effects', () => fixture(async ({ env, repository, job, authorize }) => {
   assert.equal((await authorize()).status, 200);
   assert.equal((await runAutonomyRuntimeTick(env, { repository })).status, 'MAX3_ASSIGNED');
+  for (const tagged of [true,false]) {
+    const stale=request('/api/gen2/autonomy/delete-mission',tagged?{}:{sha:'a'.repeat(40),run_id:42,id:'MEL-FOUNDER-02'});
+    if(tagged)stale.headers.set('x-mel-queue','max3');
+    const refused=await maybeHandleAutonomyApi(stale,env,{repository,roadmap:[]});
+    assert.equal(refused.status,409);
+    assert.equal((await refused.json()).code,'MAX3_QUEUE_UNAVAILABLE');
+    assert.equal((await repository.get(job.id)).status,'MAX3_ASSIGNED');
+  }
   const response = await maybeHandleAutonomyApi(request('/api/gen2/autonomy/delete-mission', {}), env, {
     repository, roadmap: [],
   });

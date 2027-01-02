@@ -115,9 +115,8 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
   const normalized = buttons().map(row => row.label.toLowerCase());
   const duplicates = [...new Set(normalized.filter((label, index) => normalized.indexOf(label) !== index))];
   const allowed = new Set([
-    'démarrer mel',
-    'lancer max',
-    'mettre mel en pause',
+    'démarrer max',
+    'pause',
     'activité',
     'annuler les travaux ouverts', // Desktop and mobile both confirm the same cancellation.
     'compétences',

@@ -57,3 +57,62 @@ for(const width of [1280,390]){
 }
 }finally{await browser.close()}
 });
+
+test('MAX3 desktop and mobile expose live quota, queue, pause and scoped commands',
+  {skip:!process.env.CHROME_PATH},async()=>{
+  const {chromium}=await import('playwright-core').catch(()=>import('playwright'));
+  const {projectQueue}=await import('../src/max3/cloud-queue.js');
+  const html=await(await onRequestGet()).text();
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH});
+  try{
+    for(const width of [1440,390]){
+      const mobile=width<960;
+      const page=await browser.newPage({viewport:{width,height:900}});
+      page.setDefaultTimeout(4500);
+      const posts=[],errors=[];
+      const queue=projectQueue([],[],Date.now());
+      const sample={...cloud,queue,receipts:[],launch_authorized:true,approved_sha:sha,
+        counts:{running:0,tested:0,failed:0,proposal_tested:0},observed_at:Date.now()};
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>{
+        const req=route.request(),path=new URL(req.url()).pathname;
+        if(path==='/professor')return route.fulfill({contentType:'text/html',body:html});
+        if(path==='/api/mel/neuron-budget')return route.fulfill({json:{paused:false,cap:10000,remaining:8500}});
+        if(req.method()==='POST'&&path.startsWith('/api/gen2/autonomy/')){
+          const body=req.postDataJSON();
+          posts.push({path,body});
+          const task=queue.waiting.shift();
+          const remove=path.endsWith('delete-mission');
+          if(!remove)queue.waiting.push(task);
+          return route.fulfill({json:{ok:true,id:task.id,sha,action:remove?'REMOVED':'DEFERRED'}});
+        }
+        return route.fulfill({json:{ok:true,pc_executor:{online:true},max3_cloud:sample,control:{paused:false,max_autonomy:true},
+          runtime_configuration:{engine:'MAX3_ONLY',runtime_enabled:true},jobs:[],timeline:[]}});
+      });
+      await page.goto('https://mel.example/professor');
+      assert.ok(await openPanel(page,'overview'));
+      await page.waitForFunction(()=>document.querySelector('#neuronBudget').textContent.includes('8500'));
+      assert.ok(await page.locator('#pcMode + .cloud-quota').isVisible());
+      const pause=page.locator(mobile?'#mobilePauseAutonomy':'#melFullStop');
+      assert.equal(await pause.isVisible(),false);
+      await page.click(mobile?'#mobileActivityAutonomy':'#melFullActivity');
+      await page.waitForSelector('[data-max3="next"]');
+      assert.ok(await pause.isVisible());
+      assert.equal(await page.locator('.mq-task').count(),queue.roadmap);
+      assert.ok(await page.locator('.mq-focus').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      const [first,second]=queue.waiting;
+      await page.click('[data-max3="next"]');
+      await page.waitForFunction(id=>document.querySelector('.mq-focus b')?.textContent===id,second.id);
+      page.once('dialog',d=>d.dismiss());
+      await page.click('[data-max3="delete"]');
+      assert.equal(posts.length,1);
+      page.once('dialog',d=>d.accept());
+      await page.click('[data-max3="delete"]');
+      await page.waitForFunction(()=>document.querySelector('[data-mq-feedback]')?.textContent.includes('retirée'));
+      assert.deepEqual(posts.map(p=>[p.path,p.body.id,p.body.sha]),[
+        ['/api/gen2/autonomy/next-mission',first.id,sha],['/api/gen2/autonomy/delete-mission',second.id,sha]]);
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  }finally{await browser.close()}
+});

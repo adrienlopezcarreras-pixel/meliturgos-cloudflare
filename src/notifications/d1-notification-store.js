@@ -1,6 +1,11 @@
 import { DomainError } from '../core/contracts.js';
 import { createNotificationService } from './notification-service.js';
 
+function requireD1Success(result) {
+  if (result?.success === false) throw new DomainError('NOTIFICATION_DB_UNAVAILABLE', 503);
+  return result;
+}
+
 function requiredOwner(value) {
   const owner = String(value || '').trim().slice(0, 220);
   if (!owner) throw new DomainError('NOTIFICATION_OWNER_REQUIRED', 400);
@@ -41,7 +46,7 @@ export class D1NotificationStore {
   async ensure() {
     if (!this.ready) {
       this.ready = (async () => {
-        await this.db.prepare(`
+        requireD1Success(await this.db.prepare(`
           CREATE TABLE IF NOT EXISTS notification_subscriptions (
             owner TEXT NOT NULL,
             id TEXT NOT NULL,
@@ -52,12 +57,12 @@ export class D1NotificationStore {
             updated_at TEXT NOT NULL,
             PRIMARY KEY(owner, id)
           )
-        `).run();
-        await this.db.prepare(`
+        `).run());
+        requireD1Success(await this.db.prepare(`
           CREATE INDEX IF NOT EXISTS idx_notification_subscriptions_owner_channel
           ON notification_subscriptions(owner, channel, enabled)
-        `).run();
-        await this.db.prepare(`
+        `).run());
+        requireD1Success(await this.db.prepare(`
           CREATE TABLE IF NOT EXISTS notification_deliveries (
             owner TEXT NOT NULL,
             idempotency_key TEXT NOT NULL,
@@ -65,19 +70,22 @@ export class D1NotificationStore {
             updated_at TEXT NOT NULL,
             PRIMARY KEY(owner, idempotency_key)
           )
-        `).run();
-        await this.db.prepare(`
+        `).run());
+        requireD1Success(await this.db.prepare(`
           CREATE INDEX IF NOT EXISTS idx_notification_deliveries_owner_updated
           ON notification_deliveries(owner, updated_at DESC)
-        `).run();
-      })();
+        `).run());
+      })().catch(error => {
+        this.ready = null;
+        throw error;
+      });
     }
     await this.ready;
   }
 
   async putSubscription(row) {
     await this.ensure();
-    await this.db.prepare(`
+    requireD1Success(await this.db.prepare(`
       INSERT INTO notification_subscriptions(
         owner,id,channel,target_json,enabled,created_at,updated_at
       ) VALUES(?,?,?,?,?,?,?)
@@ -94,7 +102,7 @@ export class D1NotificationStore {
       row.enabled === false ? 0 : 1,
       String(row.createdAt),
       String(row.updatedAt),
-    ).run();
+    ).run());
     return {
       ...row,
       target: structuredClone(row.target || {}),
@@ -103,27 +111,27 @@ export class D1NotificationStore {
 
   async deleteSubscription(id) {
     await this.ensure();
-    const result = await this.db.prepare(
+    const result = requireD1Success(await this.db.prepare(
       'DELETE FROM notification_subscriptions WHERE owner=? AND id=?'
-    ).bind(this.owner, String(id)).run();
+    ).bind(this.owner, String(id)).run());
     return Number(result?.meta?.changes || 0) === 1;
   }
 
   async listSubscriptions() {
     await this.ensure();
-    const result = await this.db.prepare(`
+    const result = requireD1Success(await this.db.prepare(`
       SELECT id,channel,target_json,enabled,created_at,updated_at
       FROM notification_subscriptions
       WHERE owner=?
       ORDER BY created_at ASC, id ASC
-    `).bind(this.owner).all();
+    `).bind(this.owner).all());
     return (result?.results || []).map(subscriptionFromRow);
   }
 
   async claimDelivery(key, row) {
     await this.ensure();
     const idempotencyKey = String(key);
-    const result = await this.db.prepare(`
+    const result = requireD1Success(await this.db.prepare(`
       INSERT OR IGNORE INTO notification_deliveries(
         owner,idempotency_key,payload_json,updated_at
       ) VALUES(?,?,?,?)
@@ -132,7 +140,7 @@ export class D1NotificationStore {
       idempotencyKey,
       JSON.stringify(row),
       String(row?.completedAt || row?.startedAt || new Date().toISOString()),
-    ).run();
+    ).run());
     return Number(result?.meta?.changes || 0) === 1;
   }
 
@@ -148,7 +156,7 @@ export class D1NotificationStore {
 
   async putDelivery(key, row) {
     await this.ensure();
-    await this.db.prepare(`
+    requireD1Success(await this.db.prepare(`
       INSERT INTO notification_deliveries(
         owner,idempotency_key,payload_json,updated_at
       ) VALUES(?,?,?,?)
@@ -160,8 +168,23 @@ export class D1NotificationStore {
       String(key),
       JSON.stringify(row),
       String(row?.completedAt || row?.startedAt || new Date().toISOString()),
-    ).run();
+    ).run());
     return structuredClone(row);
+  }
+
+  async compareAndSwapDelivery(key, expected, row) {
+    await this.ensure();
+    const result = requireD1Success(await this.db.prepare(`
+      UPDATE notification_deliveries SET payload_json=?, updated_at=?
+      WHERE owner=? AND idempotency_key=? AND payload_json=?
+    `).bind(
+      JSON.stringify(row),
+      String(row?.completedAt || row?.startedAt || new Date().toISOString()),
+      this.owner,
+      String(key),
+      JSON.stringify(expected),
+    ).run());
+    return Number(result?.meta?.changes || 0) === 1;
   }
 
   async status() {

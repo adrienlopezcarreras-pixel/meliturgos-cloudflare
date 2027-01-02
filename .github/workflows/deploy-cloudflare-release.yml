@@ -253,9 +253,16 @@ jobs:
 
       - name: Require owner approval for retirement release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -f src/evolution/max2-retirement.js ]; then
+          if [ "${MAX2_RETIREMENT_RELEASE:-true}" = "false" ] && [ "$AUTONOMOUS_DISPATCH" = "true" ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_SHA" = "$EXPECTED_SHA"
+            test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+            node --input-type=module -e "import {verifyDispatch} from './scripts/max3-release-policy.mjs'; await verifyDispatch(process.env)"
+          elif [ -f src/evolution/max2-retirement.js ]; then
             test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
             test "$AUTONOMOUS_DISPATCH" = "false"
             test "$APPROVAL" = "DEPLOY_APPROVED"
@@ -1137,6 +1144,8 @@ jobs:
             false) ;;
             *) exit 1 ;;
           esac
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          if ! [[ "$PREDEPLOY_OWNER_CONTROL_VERSION" =~ ^[1-9][0-9]*$ ]]; then PREDEPLOY_OWNER_CONTROL_VERSION=0; fi
           touch production-deploy-started.marker
           npx wrangler deploy \
             --var "COMPANION_MCP_HTTP_ENABLED:true" \
@@ -1146,6 +1155,8 @@ jobs:
             --var "COMPANION_SIGNED_PROPOSALS_ENABLED:true" \
             --define "MEL_DEPLOYED_GIT_SHA:'${EXPECTED_SHA}'" \
             --define "MEL_DEPLOYED_GIT_BRANCH:'${RELEASE_BRANCH}'" \
+            --define "MEL_MAX3_RELEASE_RUN_ID:${GITHUB_RUN_ID}" \
+            --define "MEL_MAX3_OWNER_GENERATION:${PREDEPLOY_OWNER_CONTROL_VERSION}" \
             --define "MEL_CRITICAL_CODE_BUNDLE_BYTES:${MEL_CRITICAL_CODE_BUNDLE_BYTES}" \
             --define "MEL_SHARDVAULT_ROADMAP_PAUSED:'${MEL_ROADMAP_SHARDVAULT_PAUSED}'"
           rm -f media-vault-release-secrets.json
@@ -1643,7 +1654,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "::warning::MAX was not automatically restarted. Post-release health and an exact-SHA owner start remain required."
+          echo "MAX3 will recheck the owner decision and exact release health on its next authenticated wake."
 
       - name: Automatic rollback on failed production verification
         if: failure()

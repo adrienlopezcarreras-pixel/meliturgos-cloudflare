@@ -4,9 +4,11 @@ import { readFileSync } from 'node:fs';
 import { maxLaunchPresentation } from '../src/pages/max-launch-presentation.js';
 const source=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
 const api=readFileSync(new URL('../src/evolution/autonomy-api.js',import.meta.url),'utf8');
-test('primary controls are ordered MEL then MAX on desktop and mobile',()=>{
-  assert.match(source,/<button id="melFullCycle"[^>]*>Démarrer MEL<\/button><button id="melFullMax"[^>]*disabled[^>]*>Lancer MAX<\/button>/);
-  assert.match(source,/<button id="mobileStartCycle"[^>]*>Démarrer MEL<\/button><button id="mobileMax"[^>]*disabled[^>]*>Lancer MAX<\/button>/);
+test('MAX stays next to Activity and watch, Pause is inside Activity',()=>{
+  assert.match(source,/id="desktopActivityPanel".*id="melFullStop"[^>]*>Pause/);
+  assert.match(source,/id="mobileMaxDock"><button id="mobilePauseAutonomy"[^>]*>Pause/);
+  assert.match(source,/id="melFullMax"[^>]*>Démarrer MAX<.button><button id="melFullActivity".*Veille des capacités/);
+  assert.doesNotMatch(source,/Démarrer MEL|Mettre MEL en pause|id="(?:melFullCycle|mobileStartCycle)"/);
 });
 test('retired panels and their action paths are removed, skills page remains',()=>{
   for(const x of ['id="councilOwner"','id="chatCapabilityHelp"','id="objectiveShow"','id="objectivePanel"','Options expertes MAX2','loadChatCapabilities','function loadCouncil'])assert.ok(!source.includes(x),x);
@@ -21,7 +23,7 @@ test('MAX3 is the only permitted launch target, state unknown and release pause 
   for(const control of [null,{}, {paused:false}, {max_autonomy:false}, {paused:'false',max_autonomy:true}]){
     assert.equal(maxLaunchPresentation(ready,control).disabled,true);
   }
-  assert.deepEqual(maxLaunchPresentation(ready,idle),{active:false,disabled:false,label:'Lancer MAX',title:'Demander le lancement de MAX ; le serveur contrôle les autorisations.'});
+  assert.deepEqual(maxLaunchPresentation(ready,idle),{active:false,disabled:false,label:'Démarrer MAX',title:'Demander le lancement de MAX ; le serveur contrôle les autorisations.'});
   assert.equal(maxLaunchPresentation({...ready,runtime_enabled:false},{paused:false,max_autonomy:true}).label,'Arrêter MAX');
   assert.match(source,/expected_engine:'MAX3_ONLY'/);
   assert.match(api,/body\.expected_engine!=='MAX3_ONLY'\|\|env\?\.MEL_AUTONOMY_ENGINE!=='MAX3_ONLY'/);
@@ -66,9 +68,9 @@ test('capability refresh rejects malformed health data instead of caching an emp
 test('supplemental reads follow visible panels and coalesce concurrent refreshes',async()=>{
   const {runInNewContext}=await import('node:vm');
   const begin=source.indexOf('const supplementalPending=new Map()');
-  const end=source.indexOf("qs('.advanced-controls')?.addEventListener('toggle'",begin);
+  const end=source.indexOf("// Golden rule:",begin);
   assert.ok(begin>=0&&end>begin);
-  const document={hidden:false},details={open:false,getClientRects:()=>[{}]},neuronAdd={hidden:false,disabled:false};
+  const document={hidden:false},details={getClientRects:()=>[]},neuronAdd={hidden:false,disabled:false};
   const panel={dataset:{panel:'skills'}},calls=[];
   let resolveOwner;
   const ctx={document,neuronAdd,qs:key=>key==='.view.active'?panel:details,
@@ -85,7 +87,7 @@ test('supplemental reads follow visible panels and coalesce concurrent refreshes
   resolveOwner();await first;
   panel.dataset.panel='overview';
   await refreshPanel();assert.deepEqual(calls,['owner','learning']);
-  details.open=true;document.hidden=true;
+  document.hidden=true;
   assert.equal(refreshQuota(),undefined);assert.equal(refreshPanel(),undefined);
   document.hidden=false;details.getClientRects=()=>[];
   assert.equal(refreshQuota(),undefined);
@@ -93,12 +95,12 @@ test('supplemental reads follow visible panels and coalesce concurrent refreshes
   assert.equal(refreshQuota(),undefined);
   neuronAdd.disabled=false;
   await refreshQuota();assert.deepEqual(calls,['owner','learning','quota']);assert.equal(neuronAdd.hidden,true);
-  details.open=false;
+  details.getClientRects=()=>[];
   assert.equal(refreshQuota(),undefined);
   assert.doesNotMatch(source,/setInterval\(load(?:OwnerRequests|NeuronBudget),/);
   assert.match(source,/loadPanel\(target\)\.catch\(\(\)=>\{\}\);\s*void refreshSupplementalPanel\(\)/);
-  assert.match(source,/advanced-controls'\)\?\.addEventListener\('toggle'/);
-  assert.match(source,/if\(document\.hidden\|\|!qs\('\.advanced-controls'\)\?\.open\)return;neuronAdd.disabled=true/);
+  assert.doesNotMatch(source,/advanced-controls/);
+  assert.match(source,/!neuronAdd.getClientRects/);
 });
 
 
@@ -337,7 +339,7 @@ test('mobile Activity exposes its disclosure state and never refreshes on close'
  assert.match(tag,/aria-controls="mobileActivityPanel"/);
  assert.match(tag,/aria-expanded="false"/);
  const begin=source.indexOf('if(mobileActivity)mobileActivity.onclick=');
- const end=source.indexOf('if(topCycle)',begin);
+ const end=source.indexOf('function bindDesktopActivity(',begin);
  assert.ok(begin>=0&&end>begin);
  const panel={hidden:true},states=[],button={setAttribute:(key,value)=>states.push([key,value])};
  let reads=0;
