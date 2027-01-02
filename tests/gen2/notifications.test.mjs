@@ -100,6 +100,43 @@ test('GEN2-41 replays are deduplicated and never redelivered', async () => {
   assert.equal(sends, 1);
 });
 
+test('GEN2-41 binds delivered nested data to the idempotent request snapshot', async () => {
+  const store = createMemoryNotificationStore();
+  const listSubscriptions = store.listSubscriptions;
+  let releaseList;
+  let signalList;
+  const listStarted = new Promise(resolve => { signalList = resolve; });
+  const listReleased = new Promise(resolve => { releaseList = resolve; });
+  const values = [];
+  const service = makeService({
+    store,
+    transports: { COMPANION: { async send({ notification }) {
+      values.push(notification.data.nested.value);
+      notification.data.nested.value = 'changed by transport';
+    } } }
+  });
+  await service.subscribe({ id: 'one', channel: 'COMPANION', target: { deviceId: 'one' } }, context);
+  await service.subscribe({ id: 'two', channel: 'COMPANION', target: { deviceId: 'two' } }, context);
+  store.listSubscriptions = async () => {
+    signalList();
+    await listReleased;
+    return listSubscriptions();
+  };
+  const input = {
+    idempotencyKey: 'snapshot:1',
+    notification: { title: 'Snapshot', body: 'Original', data: { nested: { value: 'original' } } }
+  };
+  const pending = service.send(input, context);
+  await listStarted;
+  input.notification.data.nested.value = 'changed by caller';
+  releaseList();
+  assert.equal((await pending).delivered, 2);
+  assert.deepEqual(values, ['original', 'original']);
+  const replay = { ...input, notification: { ...input.notification, data: { nested: { value: 'original' } } } };
+  assert.equal((await service.send(replay, context)).duplicate, true);
+  await assert.rejects(service.send(input, context), { code: 'NOTIFICATION_IDEMPOTENCY_CONFLICT' });
+});
+
 test('GEN2-41 supports channel targeting without coupling to Event Bus', async () => {
   const calls = [];
   const service = makeService({

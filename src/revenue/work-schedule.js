@@ -30,10 +30,11 @@ export async function retryPendingSubmissions(env, { now = Date.now(), queue = q
   if (fence.paused) return { retried:0, status:'PAUSED_FOR_MAINTENANCE' };
   let rows = [];
   try {
-    rows = (await db.prepare(`SELECT id, result FROM mel_work_cycles WHERE state='COMPLETE' AND updated_at > ?
+    rows = (await db.prepare(`SELECT id, result, updated_at FROM mel_work_cycles WHERE state='COMPLETE' AND updated_at > ?
       AND CASE WHEN json_valid(result) THEN json_extract(result,'$.submission') IN (${Array.from(RETRYABLE, () => '?').join(',')})
         AND json_extract(result,'$.artifactId') <> '' ELSE 0 END
-      ORDER BY updated_at ASC, id ASC LIMIT 10`).bind(new Date(now - 3 * 86_400_000).toISOString(), ...RETRYABLE).all())?.results || [];
+      ORDER BY CASE WHEN json_valid(result) THEN COALESCE(json_extract(result,'$.last_retry_at'),updated_at) ELSE updated_at END,
+        updated_at, id LIMIT 10`).bind(new Date(now - 3 * 86_400_000).toISOString(), ...RETRYABLE).all())?.results || [];
   } catch { return { retried: 0 }; }
   let retried = 0;
   for (const row of rows) {
@@ -41,10 +42,16 @@ export async function retryPendingSubmissions(env, { now = Date.now(), queue = q
     try { result = JSON.parse(row.result || '{}'); } catch { continue; }
     if (!RETRYABLE.has(result?.submission) || !result.artifactId) continue;
     const queued = await queue(env, { artifactId: result.artifactId, taskId: result.missionId, mode: result.mode, status: result.status, now }).catch(e => ({ status: 'QUEUE_FAILED', code: String(e?.message || '') }));
-    if (queued?.status === result.submission) continue;
+    const previous = result.submission;
     result.submission = queued?.status || 'QUEUE_FAILED';
-    await db.prepare('UPDATE mel_work_cycles SET result=?, updated_at=? WHERE id=?').bind(JSON.stringify(result), new Date(now).toISOString(), row.id).run();
-    retried += 1;
+    result.last_retry_at = new Date(now).toISOString();
+    // Rotate attempts even on a repeated refusal without extending the 72h window.
+    // A concurrent receipt takes precedence over this worker's stale copy.
+    const updated = RETRYABLE.has(result.submission) ? row.updated_at : result.last_retry_at;
+    const write = await db.prepare("UPDATE mel_work_cycles SET result=?, updated_at=? WHERE id=? AND state='COMPLETE' AND result=? AND updated_at=?")
+      .bind(JSON.stringify(result), updated, row.id, row.result, row.updated_at).run();
+    if (write?.success === false) throw new Error('WORK_RETRY_WRITE_FAILED');
+    if (write?.meta?.changes === 1 && previous !== result.submission) retried += 1;
     if (['COMPANION_OFFLINE', 'DAILY_LIMIT_REACHED', 'LEGAL_ACCEPTANCE_REQUIRED'].includes(result.submission)) break;
   }
   return { retried };

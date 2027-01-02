@@ -658,6 +658,14 @@ export async function importChatGPTArchive(env, payload, { preview = false, conf
   const syncService = createSyncService(env);
   await service.migrate();
   let inserted = 0, duplicates = 0, failed = 0;
+  const rejected = [];
+  function rejectMessage(conversation, message) {
+    failed++;
+    // Only identifiers are returned. Never echo message or attachment content.
+    if (rejected.length < 500 && conversation.sourceId.length <= 500 && message.messageId.length <= 500) {
+      rejected.push({conversation_id: conversation.sourceId, message_id: message.messageId});
+    }
+  }
   let enrichedDuplicates = 0, attachmentBackfills = 0, contentBackfills = 0;
   const memorySync = { scanned: 0, eligible: 0, inserted: 0, alreadyPresent: 0, skippedEmpty: 0, failed_conversations: 0 };
   for (const conversation of normalized.conversations) {
@@ -673,7 +681,7 @@ export async function importChatGPTArchive(env, payload, { preview = false, conf
           if (enrichment.attachment_backfill) attachmentBackfills++;
           if (enrichment.content_backfill) contentBackfills++;
         } catch {
-          failed++;
+          rejectMessage(conversation, message);
         }
         continue;
       }
@@ -701,7 +709,7 @@ export async function importChatGPTArchive(env, payload, { preview = false, conf
         });
         inserted++;
       } catch {
-        failed++;
+        rejectMessage(conversation, message);
       }
     }
 
@@ -756,6 +764,8 @@ export async function importChatGPTArchive(env, payload, { preview = false, conf
     attachment_backfills: attachmentBackfills,
     content_backfills: contentBackfills,
     failed,
+    rejected,
+    rejected_truncated: rejected.length !== failed,
     provenance: 'chatgpt_export',
     official_export: normalized.summary.official_export === true,
     coverage_confirmed: coverageConfirmation?.ok === true,

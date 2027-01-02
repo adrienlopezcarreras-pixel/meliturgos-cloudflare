@@ -262,3 +262,33 @@ test('D01 duplicate primary keys cannot pass the isolated SQLite restoration', a
   extra.rowCount = extra.rows.length;
   await rejectsSafely(snapshot, 'BACKUP_SQLITE_RESTORE_FAILED');
 });
+
+test('S04 same-bucket loss versus independent encrypted copy and isolated SQLite restore',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {exportR2Inventory}=await import('../src/backup/system-backup-runtime.js');
+  const {createColdObjectStoreAdapter}=await import('../src/resilience/cold-standby-object-adapter.js');
+  const {createBackupEncryptionCodec}=await import('../src/backup/encrypted-backup-storage.js');
+  const storage=()=>{const rows=new Map();return {rows,async put(k,b){rows.set(k,Uint8Array.from(b))},async get(k){const b=rows.get(k);return b?{async arrayBuffer(){return b.slice().buffer}}:null},async list(){return {objects:[...rows].map(([key,b])=>({key,size:b.length}))}}}};
+  const original=storage(),separate=storage(),codec=createBackupEncryptionCodec({keyBytes:crypto.getRandomValues(new Uint8Array(32)),keyId:'isolated'});
+  const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  const plan={standby_id:'isolated',destination_id:'external-cold',activation_allowed:false};
+  async function prepare(){
+   const database=await snapshotFixture();plan.manifest_sha256=digest(database);
+   const envelope=await codec.seal({id:'s04',schema:'test',integritySha256:plan.manifest_sha256,database});
+   const bytes=new TextEncoder().encode(JSON.stringify(envelope));
+   await original.put('source',bytes);
+   const inventory=await exportR2Inventory(original);
+   assert.deepEqual(Object.keys(inventory.objects[0]).sort(),['etag','key','size','uploaded']);
+   return Promise.all([original,separate].map(store=>createColdObjectStoreAdapter({store}).prepare(plan,{encrypted_bundle:bytes})));
+  }
+  const [same,remote]=await prepare();
+  original.rows.clear();
+  const read=(store,receipt)=>createColdObjectStoreAdapter({store}).activate({...plan,activation_allowed:true},{expected_content_sha256:receipt.content_sha256});
+  await assert.rejects(read(original,same),{code:'COLD_STANDBY_OBJECT_NOT_FOUND'});
+  const material=await read(separate,remote);assert.equal(material.traffic_switched,false);
+  const snapshot=await codec.open(JSON.parse(new TextDecoder().decode(await (await separate.get(remote.object_key)).arrayBuffer())));
+  assert.equal(digest(snapshot.database),plan.manifest_sha256);
+  const proof=await proveD1SnapshotRestore(snapshot.database);assert.ok(proof.identical&&proof.patrimony_identical&&proof.isolated&&!proof.production_written);
+  separate.rows.get(remote.object_key)[0]^=1;
+  await assert.rejects(read(separate,remote),{code:'COLD_STANDBY_OBJECT_INTEGRITY_MISMATCH'});
+});
