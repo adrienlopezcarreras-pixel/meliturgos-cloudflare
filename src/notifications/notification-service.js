@@ -67,7 +67,7 @@ const normalizeNotification = input => {
     body: text(input.body, MAX_BODY, 'INVALID_NOTIFICATION_BODY'),
     url: safeUrl(input.url),
     tag: input.tag == null || input.tag === '' ? null : text(input.tag, MAX_TAG, 'INVALID_NOTIFICATION_TAG'),
-    data: input.data && typeof input.data === 'object' && !Array.isArray(input.data) ? { ...input.data } : {}
+    data: input.data && typeof input.data === 'object' && !Array.isArray(input.data) ? structuredClone(input.data) : {}
   });
 };
 
@@ -234,7 +234,7 @@ export function createNotificationService({
           continue;
         }
         try {
-          await transport.send({ subscription: structuredClone(subscription), notification }, context);
+          await transport.send({ subscription: structuredClone(subscription), notification: structuredClone(notification) }, context);
           results.push({ subscriptionId: subscription.id, channel: subscription.channel, ok: true, code: 'DELIVERED' });
         } catch (error) {
           results.push({ subscriptionId: subscription.id, channel: subscription.channel, ok: false, code: safeFailureCode(error) });
