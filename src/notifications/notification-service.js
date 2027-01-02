@@ -76,6 +76,13 @@ const safeFailureCode = error => {
   return /^[A-Z0-9:_-]{1,80}$/.test(code) ? code : 'DELIVERY_FAILED';
 };
 
+const publicDelivery = (row, duplicate) => {
+  const visible = { ...row };
+  delete visible.preparationToken;
+  delete visible.requestDigest;
+  return { ...visible, duplicate };
+};
+
 function assertAdapter(condition, name) {
   if (!condition) throw new DomainError(`NOT_IMPLEMENTED:notifications.${name}`);
 }
@@ -200,12 +207,12 @@ export function createNotificationService({
         }
         const expiry = Date.parse(previous.preparationExpiresAt);
         if (previous.status !== 'PREPARING' || !Number.isFinite(expiry) || expiry > startMs) {
-          return { ...previous, duplicate: true };
+          return publicDelivery(previous, true);
         }
         if (!await store.compareAndSwapDelivery(idempotencyKey, previous, claim)) {
           const current = await store.getDelivery(idempotencyKey);
           requireValue(current, 'NOTIFICATION_DELIVERY_UNAVAILABLE', 503);
-          return { ...current, duplicate: true };
+          return publicDelivery(current, true);
         }
       }
 
@@ -216,7 +223,7 @@ export function createNotificationService({
       if (!await store.compareAndSwapDelivery(idempotencyKey, claim, inProgress)) {
         const current = await store.getDelivery(idempotencyKey);
         requireValue(current, 'NOTIFICATION_DELIVERY_UNAVAILABLE', 503);
-        return { ...current, duplicate: true };
+        return publicDelivery(current, true);
       }
       const results = [];
 
@@ -253,7 +260,7 @@ export function createNotificationService({
         channels: [...new Set(results.map(row => row.channel))],
         requestId: context.requestId || null
       });
-      return { ...finalRow, duplicate: false };
+      return publicDelivery(finalRow, false);
     }
   });
 }

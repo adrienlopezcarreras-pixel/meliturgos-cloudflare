@@ -235,7 +235,10 @@ test('E04 expired preparation is reclaimed once and fences its old worker', asyn
     const input = { idempotencyKey: 'event:resume', notification: { title: 'Test', body: 'Reprise.' } };
     const old = first.send(input, context);
     await reading;
-    assert.equal((await second.send(input, context)).status, 'PREPARING');
+    const preparing = await second.send(input, context);
+    assert.equal(preparing.status, 'PREPARING');
+    assert.equal('preparationToken' in preparing, false);
+    assert.equal('requestDigest' in preparing, false);
     await assert.rejects(second.send({ ...input, notification: { title: 'Other', body: 'Reprise.' } }, context),
       { code: 'NOTIFICATION_IDEMPOTENCY_CONFLICT' });
     at += 60_001;
