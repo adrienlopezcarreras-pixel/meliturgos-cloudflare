@@ -1,10 +1,10 @@
 export const MAX_STEPS = 8;
 
 export function objectiveFromMessage(text) {
-  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
   const spoken = raw.replace(/^(?:ok\s+)?mel[,:]?\s+/i, '');
   if (spoken.length < 8 || spoken.length > 2000) return '';
-  const explicit = spoken.match(/^(?:objectif|but|mission)\s*[:\-–]\s*(.+)$/i);
+  const explicit = spoken.match(/^(?:objectif|but|mission)\s*[:\-–]\s*([\s\S]+)$/i);
   if (explicit?.[1]) return explicit[1].trim().slice(0, 400);
   if (/^(?:je veux|j'aimerais|fais(?:-moi)?|fait|crée|cree|construis|développe|developpe|prépare|prepare|mets en place)\b/i.test(spoken)) {
     return spoken.slice(0, 400);
@@ -14,7 +14,7 @@ export function objectiveFromMessage(text) {
 
 function clauses(text) {
   return text
-    .split(/\s*(?:\n+|;\s+| puis | ensuite | et ensuite )\s*/i)
+    .split(/\s*(?:\n+|;| puis | ensuite | et ensuite )\s*/i)
     .map(part => part.trim())
     .filter(part => part.length >= 3);
 }
