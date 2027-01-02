@@ -455,7 +455,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         autonomyControlCasValues(control,{exact:true}));
       return Response.json(result||{ok:false,code:'MAX3_QUEUE_CHANGED'},{status:result?200:409,headers});
     }
-    if (env.MEL_AUTONOMY_ENGINE==='MAX3_ONLY'||request.headers.get('x-mel-queue')==='max3')
+    // A Cloud click must never fall through to a local job after a mode change.
+    // Local MAX3 reservations use the existing empty-body command and its own
+    // checks for an untouched assignment, even when the Cloud engine is off.
+    const intent=await request.clone().json().catch(()=>null);
+    if (request.headers.get('x-mel-queue')==='max3'||intent?.sha!=null||intent?.run_id!=null)
       return Response.json({ok:false,code:'MAX3_QUEUE_UNAVAILABLE'},{status:409});
     if (isNextMission && max2ProductionRetired(env))
       return Response.json({ok:false,code:MAX2_RETIRED},{status:409,headers:{'cache-control':'no-store'}});
