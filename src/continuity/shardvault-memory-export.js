@@ -126,7 +126,7 @@ export async function buildShardVaultMemoryPayload(env, { now = new Date(), limi
     coverage: {tables:coverage, max_rows_per_table:MAX_EXPORT_LIMIT},
     policy: {
       memory_candidates: 'EXCLUDED_PENDING_STATE_NOT_RESTORED',
-      memory_recovery: 'Rebuild eligible candidates from archive_messages via syncToMemory. Review state and non-archived candidates require a separate D1 backup.',
+      memory_recovery:'Rebuild eligible candidates from archive_messages via syncToMemory. Previously rejected candidates can return as PENDING; reconstructed candidates are not reviewed. Restore review state from a separate D1 backup or review reconstructed candidates again. Non-archived candidates require a separate D1 backup.',
       credential_tables_included: false,
       structured_secret_fields_redacted: true,
       secret_shaped_values_redacted: true,
