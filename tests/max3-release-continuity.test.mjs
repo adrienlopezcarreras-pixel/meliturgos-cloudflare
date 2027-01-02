@@ -141,3 +141,27 @@ test('hourly reconciler dispatches exactly the tested protected version, without
   assert.deepEqual(sent,[{ref:'main',inputs:{release_branch:RELEASE_BRANCH,expected_sha:sha,
     approval:'AUTONOMOUS_POLICY',autonomous_release:'true',owner_max_autorelease:'false'}}]);
 });
+
+test('during predeploy STOP stays clickable and the new Worker reports automatic verification',async t=>{
+  const f=await fixture(t);
+  const control={...f.control,source:'release-predeploy-binder',reason:'predeploy-release-safety'};
+  assert.equal(maxLaunchPresentation({engine:'MAX3_ONLY'},control,true).label,'Arrêter MAX');
+  const {maybeHandleReleaseLaunchBootstrap}=await import('../src/evolution/release-launch-bootstrap.js');
+  const readPause=async()=>{
+    const token='c'.repeat(64);
+    const req=new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+      method:'POST',headers:{'x-mel-launch-bootstrap':token,'content-type':'application/json'},
+      body:JSON.stringify({phase:'pause'})});
+    const result=await maybeHandleReleaseLaunchBootstrap(req,{...f.env,MEL_DEPLOYED_GIT_SHA:sha,MEL_LAUNCH_BOOTSTRAP_TOKEN:token});
+    assert.equal(result.status,200);return result.json();
+  };
+  globalThis.MEL_MAX3_OWNER_GENERATION=f.version;
+  globalThis.MEL_MAX3_RELEASE_RUN_ID=123;
+  t.after(()=>{delete globalThis.MEL_MAX3_OWNER_GENERATION;delete globalThis.MEL_MAX3_RELEASE_RUN_ID});
+  const waiting=await readPause();
+  assert.equal(waiting.owner_launch_required,false);
+  assert.equal(waiting.automatic_resume_pending,true);
+  assert.equal(waiting.autonomy_started,false);
+  await f.save(f.env.DB,{source:'owner-ui',reason:'owner-stop',paused:true,max_autonomy:false});
+  assert.equal((await readPause()).owner_launch_required,true);
+});

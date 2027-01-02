@@ -1193,8 +1193,8 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   }
 
   // A deployment may inherit RUNNING/MAX control state from the previous SHA.
-  // While the owner is present, force the new release into PAUSED. Only the
-  // owner-authenticated Resume/MAX endpoint may approve and start this SHA.
+  // Keep the new SHA idle until release checks finish. A remembered MAX3
+  // choice can resume through the verified Cloud wake, never in this handler.
   // Legacy survival cannot authorize a new MAX2 release.
   const survival = (phase === 'pause' || phase === 'all')
     ? await readSurvivalState(env?.DB).catch(() => ({ active: false }))
@@ -1797,7 +1797,12 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     }, { status: ok ? 200 : 500, headers: { 'cache-control': 'no-store' } });
   }
 
-  if (phase === 'pause') return releasePauseResponse(releaseControl);
+  if (phase === 'pause') {
+    const {canContinue}=await import('../max3/release-continuity.js');
+    const pending=typeof MEL_MAX3_RELEASE_RUN_ID!=='undefined' && MEL_MAX3_RELEASE_RUN_ID>0 &&
+      typeof MEL_MAX3_OWNER_GENERATION!=='undefined' && canContinue(env,releaseControl,MEL_MAX3_OWNER_GENERATION);
+    return releasePauseResponse(releaseControl,pending);
+  }
 
   if (phase === 'backup') {
     let existing = null;
@@ -1970,7 +1975,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
 export const __launchBootstrapTest = Object.freeze({
   runConnectionProof, equalToken, safeReadiness, requestPhase, exactShaReusableAlternative });
 
-function releasePauseResponse(releaseControl) {
+function releasePauseResponse(releaseControl,pending=false) {
   const paused = releaseControl?.paused === true;
   const maxDisabled = releaseControl?.max_autonomy === false;
   return Response.json({
@@ -1981,6 +1986,7 @@ function releasePauseResponse(releaseControl) {
     max_autonomy: releaseControl?.max_autonomy === true,
     control_status: releaseControl?.status || null,
     autonomy_started: false,
-    owner_launch_required: true,
+    owner_launch_required: !pending,
+    ...(pending?{automatic_resume_pending:true}:{}),
   }, { status: paused && maxDisabled ? 200 : 409, headers: { 'cache-control': 'no-store' } });
 }

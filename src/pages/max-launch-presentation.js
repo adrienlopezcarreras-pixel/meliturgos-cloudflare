@@ -5,7 +5,8 @@ export function maxLaunchPresentation(runtime,control,releasePause=false){
   const awaitingOwner=control?.source==='release-launch-bootstrap'&&
     control.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH';
   // STOP must remain available while health is being verified.
-  const continuing=awaitingOwner&&control.max_remembered===true&&control.paused===true&&
+  const preparing=control?.source==='release-predeploy-binder'&&control.reason==='predeploy-release-safety';
+  const continuing=(awaitingOwner||preparing)&&control.max_remembered===true&&control.paused===true&&
     control.max_autonomy===false&&!control.owner_stopped&&!control.repair&&!control.repair_invalid&&
     !control.max2_cutover&&!control.max2_release_reauthorization_required;
   const active=max3&&controlKnown&&((control.paused===false&&control.max_autonomy===true)||continuing);
