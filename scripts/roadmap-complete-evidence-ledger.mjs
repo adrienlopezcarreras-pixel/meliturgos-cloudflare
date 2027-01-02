@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Read-only, exhaustive ledger: source mappings are NOT runtime certifications.
 import { flattenRoadmap } from '../src/roadmap/master-roadmap.js';
-import { ROADMAP_PROOF_SOURCES, ROADMAP_TRUTH } from '../src/roadmap/roadmap-truth.js';
+import { ROADMAP_PROOF_SOURCES, ROADMAP_TRUTH, ROADMAP_TRUTH_WINDOW_MS } from '../src/roadmap/roadmap-truth.js';
 
 export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources = ROADMAP_PROOF_SOURCES, runtimeTruth = null) {
   const runtimeAvailable = runtimeTruth?.available === true;
@@ -27,7 +27,8 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
         throw new Error('ROADMAP_EXTERNAL_RECEIPT_REQUIRED: '+item.id);
       const proofs = runtime.proofs;
       if (!Array.isArray(proofs) || proofs.length === 0 ||
-          !proofs.every(p => p && ['capability','computer','max-delivery'].includes(p.kind) &&
+          !proofs.every(p => p && (['capability','computer','max-delivery'].includes(p.kind) ||
+            (p.kind === 'registry' && source?.registryProof === p.id)) &&
             typeof p.id === 'string' && p.id.trim() && Number.isSafeInteger(p.ok) && p.ok > 0 &&
             (!(p.ko > 0) || (Number.isFinite(p.last_ko) && Number.isFinite(p.last_ok) && p.last_ok > p.last_ko))) ||
           !Number.isFinite(Date.parse(runtime.last_proof_at))) {
@@ -45,6 +46,17 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
       } else {
         const expected = [...capabilities.map(id => 'capability:'+id),
           ...(source?.computerActions || []).map(id => 'computer:'+id)];
+        if (source?.registryProof) {
+          expected.push('registry:'+source.registryProof);
+          const receipt = proofs.find(p => p.kind === 'registry');
+          const at = Date.parse(runtimeTruth.computed_at);
+          if (!receipt || !/^[a-f0-9]{40}$/.test(runtimeTruth.deployed_sha || '') ||
+              receipt.deployed_sha !== runtimeTruth.deployed_sha || receipt.ready_layer_count !== 10 ||
+              !Number.isFinite(at) || !Number.isFinite(receipt.last_ok) ||
+              receipt.last_ok <= at - ROADMAP_TRUTH_WINDOW_MS || receipt.last_ok > at) {
+            throw new Error('ROADMAP_REGISTRY_RECEIPT_INVALID: '+item.id);
+          }
+        }
         const observed = proofs.map(p => p.kind+':'+p.id);
         if (!expected.length || observed.length !== expected.length ||
             new Set(observed).size !== observed.length ||
@@ -58,6 +70,7 @@ export function createCompleteEvidenceLedger(items = flattenRoadmap(), sources =
       title: item.title,
       declared_status: item.status,
       dependencies,
+      ...(source?.registryProof ? { required_registry_proof: source.registryProof } : {}),
       required_external_receipt: source?.external_receipt_required || null,
       priority: item.priority,
       source_mapping: hasRuntimeMapping ? 'MAPPED_NOT_CERTIFIED' : 'NO_SOURCE',
