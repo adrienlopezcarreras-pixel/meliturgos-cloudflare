@@ -123,15 +123,17 @@ export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idle
     try { payload = JSON.parse(data); } catch { return false; }
     const terminal = ['response.completed', 'response.incomplete'].includes(payload?.type);
     if (payload?.type === 'response.failed' || payload?.type === 'error' || payload?.error) throw new Error('STREAM_PROVIDER_ERROR');
-    const text = terminal && !received ? extractModelText(payload.response) : sseEventText(payload);
+    const snapshot = terminal && !progressed ? extractModelText(payload.response) : '';
+    const text = snapshot || sseEventText(payload);
     if (text?.trim()) received = true;
     // The consumer may withhold private narration or an incomplete tool block.
     // These fragments must not buy another full wait.
-    if (text && received && onText?.(text) !== false && text.trim()) {
+    if (text && received && onText?.(text, Boolean(snapshot)) !== false && text.trim()) {
       progressed = true;
       arm(idleMs);
     }
     finishReason = extractFinishReason(terminal ? payload.response : payload) || finishReason;
+    if (payload?.type === "response.incomplete") finishReason = "length";
     return terminal;
   };
   arm(firstMs);
@@ -148,7 +150,9 @@ export async function readWorkersAiSse(stream, { onText, onFinish, firstMs, idle
         if (handleLine(line)) { onFinish?.(finishReason); return; }
       }
     }
-    if (buffer) handleLine(buffer);
+    buffer += decoder.decode();
+    const ended = buffer && handleLine(buffer);
+    if (!ended && !finishReason) throw new Error('STREAM_MISSING_TERMINAL');
     onFinish?.(finishReason);
   } finally {
     clearTimeout(timer);
@@ -195,7 +199,7 @@ export function withNoToolsNote(messages, {preserveToolExamples=false, local=fal
   return list;
 }
 
-const REASONING_STARTER = /^\s*(?:We|Let's|Let us|Attempt|Attempting|Possibly|Maybe|Might|Given|But we|Now we|Need to|I need|I should|Search(?:ing)? (?:code|the)|The user|Should|So we|Probably)\b/;
+const REASONING_STARTER = /^\s*(?:We\s+(?:need|should|must|might|could|have to|want to|can use|will (?:use|call|try|check)|are (?:going to|asked|supposed|trying))|Let's|Let us|Attempt|Attempting|Possibly|Maybe|Might|Given|But we|Now we|Need to|I need|I should|Search(?:ing)? (?:code|the)|The user|Should|So we|Probably)\b/;
 const FRENCH = /[àâçéèêëîïôûùüÿœ«»’]|\b(?:je|tu|il|elle|le|la|les|des|est|pas|pour|avec|une|dans|mon|ton|sur|qui|que)\b/i;
 
 function scanObject(text, state = {depth:0,inString:false,escaped:false}) {
@@ -370,7 +374,7 @@ export function streamChatResponse({ env, messages, onOutcome=null, archive = as
           usedModel = candidate;
           try {
             assertActiveWorkersAIModel(candidate);
-            const filter = createToolLeakFilter({preserveToolExamples});
+            let filter = createToolLeakFilter({preserveToolExamples});
             const emit = text => {
               if (!text || (!fullText && !text.trim())) return false;
               fullText += text;
@@ -409,7 +413,10 @@ export function streamChatResponse({ env, messages, onOutcome=null, archive = as
                 // Ungated answers can run for as long as they keep arriving.
                 // Code is invisible until the final evidence check succeeds.
                 finishBy: gated ? deadlineAt : undefined,
-                onText: text => emit(filter.push(text)),
+                onText: (text, replaceBuffered) => {
+                  if (replaceBuffered) filter = createToolLeakFilter({preserveToolExamples});
+                  return emit(filter.push(text));
+                },
                 onFinish: reason => { finishReason = reason; },
               });
             }

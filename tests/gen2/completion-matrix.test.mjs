@@ -9,6 +9,7 @@ import {
 } from '../../src/roadmap/completion-matrix.js';
 import {
   MASTER_ROADMAP,
+  ROADMAP_REGISTRY_REVISION,
   flattenRoadmap,
   roadmapSummary,
 } from '../../src/roadmap/master-roadmap.js';
@@ -101,7 +102,8 @@ test('GEN2-60 binds the matrix to the exact roadmap revision and a deterministic
   const first = generateCompletionMatrix({ generatedAt: '2026-09-25T09:30:00.000Z' });
   const second = generateCompletionMatrix({ generatedAt: '2026-09-25T10:30:00.000Z' });
 
-  assert.match(first.registry_revision, /^2026-/);
+  assert.equal(first.registry_revision, ROADMAP_REGISTRY_REVISION);
+  assert.match(first.registry_revision, /^\d{4}-\d{2}-\d{2}\.\d+$/);
   assert.match(first.matrix_fingerprint, /^fnv1a-[a-f0-9]{8}$/);
   assert.equal(first.matrix_fingerprint, second.matrix_fingerprint);
   assert.equal(first.summary.verified <= first.summary.complete, true);

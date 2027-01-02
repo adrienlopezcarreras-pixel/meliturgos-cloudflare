@@ -34,9 +34,9 @@ class FakeStatement {
     }
 
     if (sql.startsWith('UPDATE mel_projects')) {
-      const [status, updated_at, record_json, project_id, maxUpdatedAt] = this.args;
+      const [status, updated_at, record_json, project_id, previousJson] = this.args;
       const row = this.db.projects.get(project_id);
-      if (!row || row.updated_at > maxUpdatedAt) return { success: true, meta: { changes: 0 } };
+      if (!row || row.record_json !== previousJson) return { success: true, meta: { changes: 0 } };
       Object.assign(row, { status, updated_at, record_json });
       return { success: true, meta: { changes: 1 } };
     }
@@ -49,9 +49,9 @@ class FakeStatement {
     }
 
     if (sql.startsWith('UPDATE mel_decisions')) {
-      const [status, updated_at, record_json, decision_id, maxUpdatedAt] = this.args;
+      const [status, updated_at, record_json, decision_id, previousJson] = this.args;
       const row = this.db.decisions.get(decision_id);
-      if (!row || row.updated_at > maxUpdatedAt) return { success: true, meta: { changes: 0 } };
+      if (!row || row.record_json !== previousJson) return { success: true, meta: { changes: 0 } };
       Object.assign(row, { status, updated_at, record_json });
       return { success: true, meta: { changes: 1 } };
     }

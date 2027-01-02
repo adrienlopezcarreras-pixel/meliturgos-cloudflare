@@ -107,7 +107,7 @@ export async function runStableEvalWatch({
         reasons: ['BASELINE_ESTABLISHED'],
       },
     };
-    await store.save(structuredClone(next));
+    await store.save(structuredClone(next), previous.revision);
     return Object.freeze({
       ok: true,
       status: 'BASELINE_ESTABLISHED',
@@ -134,7 +134,7 @@ export async function runStableEvalWatch({
     last_candidate: candidate,
     last_comparison: structuredClone(comparison),
   };
-  await store.save(structuredClone(next));
+  await store.save(structuredClone(next), previous.revision);
 
   return Object.freeze({
     ok: true,
@@ -154,7 +154,8 @@ export function createInMemoryStableEvalWatchStore(initial = {}) {
     async load() {
       return structuredClone(state);
     },
-    async save(value) {
+    async save(value, expectedRevision) {
+      if (normalizeState(state).revision !== expectedRevision) throw evalError('STABLE_EVAL_REVISION_CONFLICT', 409);
       state = structuredClone(value);
     },
   });

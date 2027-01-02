@@ -313,7 +313,7 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
       });
       const collectorPromise = sources.includes('archive_messages') && !Object.keys(filters).length
         ? RAGService.searchCollector(db, owner, query, { limit: Math.min(100, Math.max(limit * 2, limit)) })
-            .catch(() => ({ results: [], total: 0, retrieval: 'collector-lexical' }))
+            .catch(() => ({ results: [], total: null, partial: true, retrieval: 'collector-lexical' }))
         : Promise.resolve({ results: [], total: 0, retrieval: 'collector-filtered-through-hybrid' });
       const [rag, collector] = await Promise.all([ragPromise, collectorPromise]);
 
@@ -331,9 +331,17 @@ export function createMemoryService(db, { semanticProvider = null } = {}) {
         || Number(b?.timestamp || 0) - Number(a?.timestamp || 0));
       const results = rows.slice(0, limit);
 
+      const failed = new Set(rag.failed_sources || []);
+      if (collector.partial) failed.add('archive_messages');
+      const partial = failed.size > 0;
+      const unavailable = partial && !results.length && sources.every(source=>failed.has(source));
       return {
         results,
-        total: results.length,
+        total: unavailable ? null : results.length,
+        partial,
+        failed_sources: [...failed].sort(),
+        status: unavailable ? 'UNAVAILABLE' : partial ? 'PARTIAL' : 'COMPLETE',
+        ...(partial ? {warning: 'Recherche incomplète. Sources indisponibles ou partielles : ' + [...failed].sort().join(', ')} : {}),
         retrieval: rag.retrieval === 'hybrid-exact-lexical-semantic'
           ? 'unified-operational-memory-hybrid'
           : 'unified-operational-memory',

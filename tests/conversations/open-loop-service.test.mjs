@@ -397,8 +397,11 @@ for (const kind of ['memory', 'd1']) {
     try {
       const first = await service.capture({ owner: 'owner-a', conversationId: 'a::b', taskId: 'c',
         sourceEventId: 'same', checkpoint: { step: 1 } });
-      await assert.rejects(service.capture({ owner: 'owner-a', conversationId: 'a', taskId: 'b::c',
-        sourceEventId: 'same' }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+      const second = await service.capture({ owner: 'owner-a', conversationId: 'a', taskId: 'b::c',
+        sourceEventId: 'same' });
+      assert.notEqual(first.id, second.id);
+      await assert.rejects(service.capture({ id:first.id, owner:'owner-a', conversationId:'a', taskId:'b::c' }),
+        { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
       await assert.rejects(store.upsert({ ...first, taskId: 'different' }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
       assert.deepEqual(await store.get(first.id), first);
     } finally { DB?.close(); }

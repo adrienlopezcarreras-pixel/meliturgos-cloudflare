@@ -13,28 +13,51 @@ function sanitizeRecoveryValue(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      out[key] = SECRET_KEY.test(key) ? '[REDACTED]' : sanitizeRecoveryValue(item, depth + 1);
+      if (SECRET_KEY.test(key)) out[key] = '[REDACTED]';
+      else if (typeof item === 'string' && (/_json$/i.test(key) || /^\s*[\[{]/.test(item) && key === 'metadata')) {
+        try { out[key] = JSON.stringify(sanitizeRecoveryValue(JSON.parse(item), depth + 1)); }
+        catch { out[key] = '[REDACTED]'; }
+      } else out[key] = sanitizeRecoveryValue(item, depth + 1);
     }
     return out;
   }
   return String(value);
 }
 
-async function safeRows(db, table, limit = DEFAULT_EXPORT_LIMIT) {
-  if (!db?.prepare) return [];
-  const bounded = Math.max(1, Math.min(MAX_EXPORT_LIMIT, Number(limit) || DEFAULT_EXPORT_LIMIT));
+const REQUIRED = new Set(['memories', 'conversations', 'archive_messages']);
+
+async function readTable(db, table, limit, coverage) {
+  if (!db?.prepare) throw new Error('SHARDVAULT_DB_REQUIRED');
+  const pageSize = Math.max(1, Math.min(1000, Math.trunc(Number(limit)) || DEFAULT_EXPORT_LIMIT));
+  const rows = [];
   try {
-    const result = await db.prepare(`SELECT * FROM ${table} LIMIT ?`).bind(bounded).all();
-    return Array.isArray(result?.results) ? result.results : [];
-  } catch {
-    return [];
+    for (;;) {
+      const size = Math.min(pageSize, MAX_EXPORT_LIMIT + 1 - rows.length);
+      const result = await db.prepare(`SELECT * FROM ${table} ORDER BY rowid LIMIT ? OFFSET ?`)
+        .bind(size, rows.length).all();
+      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('SHARDVAULT_READ_FAILED');
+      rows.push(...result.results);
+      if (rows.length > MAX_EXPORT_LIMIT) throw new Error('SHARDVAULT_TABLE_LIMIT');
+      if (result.results.length < size) break;
+    }
+  } catch (error) {
+    if (!REQUIRED.has(table) && rows.length === 0 && /no such table/i.test(error?.message)) {
+      coverage[table] = {state:'ABSENT_OPTIONAL', total:null};
+      return [];
+    }
+    const code = error?.message === 'SHARDVAULT_TABLE_LIMIT' ? error.message : 'SHARDVAULT_READ_FAILED';
+    throw Object.assign(new Error(code), {code, table});
   }
+  coverage[table] = {state:'READ', total:rows.length};
+  return rows;
 }
 
 export async function buildShardVaultMemoryPayload(env, { now = new Date(), limit = DEFAULT_EXPORT_LIMIT } = {}) {
   const date = now instanceof Date ? now : new Date(now ?? Date.now());
   if (Number.isNaN(date.getTime())) throw new TypeError('INVALID_SHARDVAULT_EXPORT_DATE');
 
+  const coverage = {};
+  const safeRows = (db, table, size) => readTable(db, table, size, coverage);
   const [
     memories,
     conversations,
@@ -100,7 +123,10 @@ export async function buildShardVaultMemoryPayload(env, { now = new Date(), limi
     conversations: sanitizeRecoveryValue(conversations),
     archive_messages: sanitizeRecoveryValue(archiveMessages),
     recovery_state: recoveryState,
+    coverage: {tables:coverage, max_rows_per_table:MAX_EXPORT_LIMIT},
     policy: {
+      memory_candidates: 'EXCLUDED_PENDING_STATE_NOT_RESTORED',
+      memory_recovery: 'Rebuild eligible candidates from archive_messages via syncToMemory. Review state and non-archived candidates require a separate D1 backup.',
       credential_tables_included: false,
       structured_secret_fields_redacted: true,
       secret_shaped_values_redacted: true,

@@ -23,17 +23,18 @@ export async function loadConversationFocusState(env = {}, conversationId = '') 
     await ensureTable(env.DB);
     const row = await env.DB.prepare('SELECT * FROM conversation_focus_state WHERE conversation_id=?').bind(id).first();
     if (!row) return null;
-    const constraints = parseJson(row.constraints_json, []);
-    const excluded = parseJson(row.excluded_topics_json, []);
+    const constraints = parseJson(row.constraints_json, null);
+    const excluded = parseJson(row.excluded_topics_json, null);
+    if (!Array.isArray(constraints) || !Array.isArray(excluded)) throw new Error('INVALID_FOCUS');
     return {
       conversation_id:id,
       anchor:String(row.anchor || ''),
-      constraints:Array.isArray(constraints) ? constraints : [],
-      excluded_topics:Array.isArray(excluded) ? excluded : [],
+      constraints,
+      excluded_topics:excluded,
       updated_at:Number(row.updated_at || 0),
     };
   } catch {
-    return null;
+    throw Object.assign(new Error('CONVERSATION_FOCUS_READ_FAILED'), {code:'CONVERSATION_FOCUS_READ_FAILED',status:503});
   }
 }
 
@@ -43,7 +44,7 @@ export async function saveConversationFocusState(env = {}, conversationId = '', 
   if (!id) return false;
   try {
     await ensureTable(env.DB);
-    await env.DB.prepare("INSERT INTO conversation_focus_state(conversation_id,anchor,constraints_json,excluded_topics_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET anchor=excluded.anchor,constraints_json=excluded.constraints_json,excluded_topics_json=excluded.excluded_topics_json,updated_at=excluded.updated_at")
+    const result = await env.DB.prepare("INSERT INTO conversation_focus_state(conversation_id,anchor,constraints_json,excluded_topics_json,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET anchor=excluded.anchor,constraints_json=excluded.constraints_json,excluded_topics_json=excluded.excluded_topics_json,updated_at=excluded.updated_at")
       .bind(
         id,
         String(focus.anchor || '').slice(0, 1200),
@@ -52,7 +53,7 @@ export async function saveConversationFocusState(env = {}, conversationId = '', 
         Date.now(),
       )
       .run();
-    return true;
+    return result?.success !== false && result?.meta?.changes !== 0 && result != null;
   } catch {
     return false;
   }

@@ -111,11 +111,12 @@ export function registerPlanningCapabilities(bus, { db } = {}) {
 
   capability(bus, {
     id: 'project.list', name: 'Lister les projets', category: 'planning',
-    description: 'Lists durable projects with optional status filter and deterministic ordering.',
+    description: 'Lists durable projects ordered by creation time and ID. Advance offset by page length.',
     input_schema: {
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['PLANNED','ACTIVE','PAUSED','COMPLETED','CANCELLED'] },
+        offset: { type:'integer', minimum:0 },
         limit: { type: 'integer', minimum: 1, maximum: 500 },
         order: { type: 'string', enum: ['asc','desc'] },
       },

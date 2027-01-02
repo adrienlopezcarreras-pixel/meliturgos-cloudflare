@@ -187,6 +187,11 @@ export async function handleFileUpload(request, env, options = {}) {
     return Response.json({ ok:false, code:'FILE_REQUIRED' }, { status:415 });
   }
 
+  // Leave room for multipart framing. The per-file check below is still
+  // required when the client omits the length or streams the payload.
+  if (Number(request.headers.get('content-length')) > MAX_FILE_BYTES + 1024 * 1024) {
+    return Response.json({ ok:false, code:'FILE_TOO_LARGE', max_bytes:MAX_FILE_BYTES }, { status:413 });
+  }
   let form;
   try { form = await request.formData(); }
   catch { return Response.json({ ok:false, code:'FILE_REQUIRED' }, { status:415 }); }
@@ -267,12 +272,15 @@ export async function handleFileUpload(request, env, options = {}) {
   }
 
   let preview_text = null;
+  let textLength = null;
   let analysis_status = null;
   let analysis_provider = null;
   if (isTextual(mime, name) && size <= 512_000) {
     try {
-      preview_text = new TextDecoder('utf-8', { fatal:false }).decode(bytes).slice(0, 120_000);
-      analysis_status = 'TEXT_EXTRACTED';
+      const decoded = new TextDecoder('utf-8', { fatal:false }).decode(bytes);
+      textLength = decoded.length;
+      preview_text = decoded.slice(0, 120_000);
+      analysis_status = preview_text.length < textLength ? 'TEXT_EXTRACTED_PARTIAL' : 'TEXT_EXTRACTED';
     } catch {}
   }
 
@@ -303,6 +311,7 @@ export async function handleFileUpload(request, env, options = {}) {
     expires_at:stored?expiresAt.toISOString():null,
     ttl_seconds:stored?ttlSeconds:null,
     preview_text,
+    ...(textLength === null ? {} : {text_length:textLength, extracted_length:preview_text.length, truncated:preview_text.length < textLength}),
     analysis_status: analysis_status || (stored ? 'STORED_PRIVATE' : 'RECEIVED_NOT_PERSISTED'),
     analysis_provider,
   }, { headers:{'cache-control':'no-store'} });

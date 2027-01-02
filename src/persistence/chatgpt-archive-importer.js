@@ -774,9 +774,9 @@ export async function importChatGPTArchive(env, payload, { preview = false, conf
 async function scalar(db, sql, ...bindings) {
   try {
     const row = await db.prepare(sql).bind(...bindings).first();
-    return Number(row?.count || 0);
+    return Number.isSafeInteger(row?.count) && row.count >= 0 ? row.count : null;
   } catch {
-    return 0;
+    return null;
   }
 }
 
@@ -842,6 +842,9 @@ export async function getChatGPTImportStatus(env) {
         AND COALESCE(json_extract(j.value,'$.binary_content_indexed'),0)=1`)
   ]);
 
+  const counts = {conversations, messages, userMessages, assistantMessages, memoryCandidates, pendingCandidates,
+    unsyncedMessages, attachmentMessages, attachmentDescriptors, attachmentBinaryAvailable, attachmentBinaryIndexed};
+  const failed_counts = Object.keys(counts).filter(key => counts[key] === null);
   const [receiptAggregate, coverageManifest, storedConversationRows] = await Promise.all([
     archiveReceiptAggregate(env.DB), loadChatGPTCollectorCoverage(env.DB), archiveConversationRows(env.DB),
   ]);
@@ -890,7 +893,7 @@ export async function getChatGPTImportStatus(env) {
     && underfilledDone === 0
     && archivedMissingFromInventory === 0
     && archivedCountMatchesDone);
-  const fullArchiveConfirmed = serverArchiveComplete && inventoryConfirmed;
+  const fullArchiveConfirmed = !failed_counts.length && serverArchiveComplete && inventoryConfirmed;
 
   let lastReceived = null;
   try {
@@ -906,11 +909,12 @@ export async function getChatGPTImportStatus(env) {
 
   return {
     ok: true,
-    status: 'ONLINE',
+    status: failed_counts.length ? 'PARTIAL' : 'ONLINE',
+    failed_counts,
     db_bound: true,
     conversations,
     messages,
-    roles: { user: userMessages, assistant: assistantMessages, other: Math.max(0, messages - userMessages - assistantMessages) },
+    roles: { user: userMessages, assistant: assistantMessages, other: [messages,userMessages,assistantMessages].includes(null) ? null : Math.max(0, messages - userMessages - assistantMessages) },
     memory_candidates: memoryCandidates,
     pending_memory_candidates: pendingCandidates,
     unsynced_messages: unsyncedMessages,
@@ -958,7 +962,7 @@ export async function getChatGPTImportStatus(env) {
     } : null,
     stages: {
       archive: messages > 0 ? 'RECEIVING' : 'EMPTY',
-      memory_candidate_extraction: unsyncedMessages === 0 && messages > 0 ? 'UP_TO_DATE' : 'IN_PROGRESS',
+      memory_candidate_extraction: unsyncedMessages === null || messages === null ? 'UNAVAILABLE' : unsyncedMessages === 0 && messages > 0 ? 'UP_TO_DATE' : 'IN_PROGRESS',
       archive_retrieval: messages > 0 ? 'AVAILABLE' : 'EMPTY',
       semantic_memory: 'CANDIDATES_AVAILABLE_FOR_CONSOLIDATION',
       completeness: fullArchiveConfirmed ? 'CONFIRMED_FULL' : (serverArchiveComplete ? 'SERVER_COMPLETE_AWAITING_COLLECTOR_INVENTORY' : 'NOT_CONFIRMED')

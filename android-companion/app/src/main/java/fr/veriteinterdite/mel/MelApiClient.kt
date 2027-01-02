@@ -254,12 +254,14 @@ class MelApiClient(
         voice: Boolean = false,
         uiMode: String = "normal",
         preferCompanionCompute: Boolean = false,
-        contextMessages: JSONArray? = null
+        contextMessages: JSONArray? = null,
+        turnId: String = java.util.UUID.randomUUID().toString()
     ): JSONObject {
         require(text.isNotBlank())
         val mode = if (uiMode.lowercase() == "complete") "complete" else "normal"
         val payload = JSONObject()
             .put("text", text)
+            .put("client_message_id", turnId)
             .put("conversation_id", conversationId)
             .put("ui_mode", mode)
             .put("ui_theme", "futuristic")
@@ -316,7 +318,7 @@ class MelApiClient(
 
     fun sync(conversationId: String): JSONObject {
         val path = "/api/android/v1/sync?conversation_id=" +
-            java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+            java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name()) + "&limit=100"
         return readJson(connection(path, "GET"))
     }
 
@@ -364,13 +366,4 @@ class MelApiClient(
         return readJson(connection, maxBodyBytes = MAX_TRANSCRIPTION_RESPONSE_BYTES)
     }
 
-    fun syncAndAck(conversationId: String): JSONArray {
-        val response = sync(conversationId)
-        val messages = response.optJSONArray("messages") ?: JSONArray()
-        if (messages.length() > 0) {
-            val last = messages.getJSONObject(messages.length() - 1)
-            ack(conversationId, last.getString("id"), last.getLong("timestamp"))
-        }
-        return messages
-    }
 }

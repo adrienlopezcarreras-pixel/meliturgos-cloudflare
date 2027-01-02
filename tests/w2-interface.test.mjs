@@ -139,3 +139,23 @@ test('LoRA timer respects visibility and prevents unnecessary status reads',()=>
   panel='chat';tick();panel='lora';doc.hidden=true;tick();
   assert.equal(reads,1);
 });
+
+test('C05 older history is loaded on demand, with retry and stable order',async t=>{
+  const dom=new JSDOM('<main></main>');t.after(()=>dom.window.close());
+  const doc=dom.window.document,log=doc.querySelector('main');
+  const rows=Array.from({length:101},(_,i)=>({id:String(i),role:'user',content:String(i)}));
+  const conversation={id:'a',status:'active'};
+  let attempts=0;
+  const fetch=async url=>{
+    assert.match(url,/before_id=21&before_timestamp=1/);
+    if(!attempts++)return {ok:false};
+    return {ok:true,json:async()=>({ok:true,conversation,messages:rows.slice(0,21),has_more:false})};
+  };
+  const show=new Function('document','fetch',CHAT_HISTORY_SOURCE+';return melHistoryWindow')(doc,fetch);
+  show({conversation,messages:rows.slice(21),has_more:true,before:{id:'21',timestamp:1}},log,row=>{
+    const node=doc.createElement('p');node.textContent=row.content;log.appendChild(node);return node;
+  });
+  for(let i=0;i<4;i++)await log.querySelector('button').onclick();
+  assert.deepEqual([...log.querySelectorAll('p')].map(p=>p.textContent),rows.map(m=>m.content));
+  assert.equal(log.querySelector('button'),null);
+});

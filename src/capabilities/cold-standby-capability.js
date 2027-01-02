@@ -47,16 +47,17 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     approved: true,
     now,
   });
-  requireValue(drill?.ok === true && drill?.state === 'PASSED', 'COLD_STANDBY_RECOVERY_DRILL_REQUIRED', 409);
+  requireValue(drill?.inspection_ok === true && drill?.state === 'INSPECTED', 'COLD_STANDBY_INSPECTION_REQUIRED', 409);
 
   const runtimeVerified = hasPassedCheck(drill, 'runtime-descriptor');
   const integrityVerified = drill.restore_candidate_verified === true
     && hasPassedCheck(drill, 'snapshot-integrity');
-  const restoreTested = drill.teardown_completed === true
+  const sourceInspected = drill.restore_tested === false
     && drill.production_access_used === false
     && drill.activation_performed === false
-    && hasPassedCheck(drill, 'd1-logical-state');
+    && hasPassedCheck(drill, 'd1-logical-counts');
 
+  requireValue(sourceInspected && integrityVerified, 'COLD_STANDBY_SOURCE_NOT_VERIFIED',409);
   const standby = {
     standby_id: `cold-${snapshot.id}`,
     recovery: {
@@ -67,10 +68,12 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     },
     destination: target,
     readiness: {
-      snapshot_present: true,
+      // This operation reads the source exclusively. The destination has
+      // neither been read nor restored, even if it is authorized.
+      snapshot_present: false,
       config_present: runtimeVerified,
       identity_present: runtimeVerified && Boolean(drill.deployed_sha),
-      restore_tested: restoreTested,
+      restore_tested: false,
       integrity_verified: integrityVerified,
       checked_at: now(),
     },
@@ -80,12 +83,16 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     },
   };
   const gate = evaluateColdStandby(standby);
-  requireValue(gate.state === COLD_STANDBY_STATE.READY, gate.failures[0] || 'COLD_STANDBY_NOT_READY', 409);
+  requireValue(gate.state === COLD_STANDBY_STATE.NOT_READY && gate.failures.every(code =>
+    ['SNAPSHOT_REQUIRED','RESTORE_TEST_REQUIRED'].includes(code)), gate.failures[0] || 'COLD_STANDBY_NOT_READY', 409);
   const plan = createColdStandbyPlan(standby);
 
   return Object.freeze({
     ok: true,
     status: 'PREPARED_MANUAL_COLD_STANDBY',
+    plan_only: true,
+    destination_copy_verified: false,
+    destination_restore_verified: false,
     snapshot_id: snapshot.id,
     standby_id: plan.standby_id,
     manifest_sha256: plan.manifest_sha256,
@@ -94,13 +101,13 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     plan,
     recovery_drill: Object.freeze({
       state: drill.state,
-      drill_id: drill.drill_id,
+      inspection_ok: drill.inspection_ok,
       restore_candidate_verified: drill.restore_candidate_verified,
       reconstructed_tables: drill.reconstructed_tables,
       reconstructed_rows: drill.reconstructed_rows,
       production_access_used: drill.production_access_used,
       activation_performed: drill.activation_performed,
-      teardown_completed: drill.teardown_completed,
+      restore_tested: drill.restore_tested,
     }),
     activation_performed: false,
     automatic_activation: false,

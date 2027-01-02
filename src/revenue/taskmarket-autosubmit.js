@@ -54,31 +54,42 @@ export async function queueTaskmarketSubmission(env, { artifactId, taskId, mode,
   const db = env.DB;
   await ensureTable(db);
   if (await db.prepare('SELECT task_id FROM mel_work_submissions WHERE task_id=?').bind(taskId.toLowerCase()).first()) return { status: 'ALREADY_SUBMITTED' };
-  const limit = Math.max(0, Math.min(10, Number(env.MEL_WORK_DAILY_SUBMISSIONS) || 3));
-  const today = (await db.prepare('SELECT COUNT(*) AS n FROM mel_work_submissions WHERE created_at > ?').bind(now - 86_400_000).first())?.n || 0;
+  const limit = Math.max(0, Math.min(10, Math.floor(Number(env.MEL_WORK_DAILY_SUBMISSIONS ?? 3)) || 0));
+  const today = (await db.prepare('SELECT COUNT(*) AS n FROM mel_work_submissions WHERE created_at > ?').bind(now - 86_400_000).first())?.n;
+  if (!Number.isSafeInteger(today) || today < 0) return { status: 'DAILY_COUNT_UNAVAILABLE' };
   if (today >= limit) return { status: 'DAILY_LIMIT_REACHED', limit };
   // PC off is no longer a blocker: with the keystore in MEL's vault the hand-in
   // is signed and sent from the cloud. Without it, the PC route below is used.
   const draft = await db.prepare('SELECT content FROM mel_work_artifacts WHERE id=?').bind(artifactId).first();
   if (!draft?.content) return { status: 'DRAFT_NOT_FOUND' };
-  const cloud = await submitTaskmarketCloud(env, { taskId, content: draft.content }).catch(error => ({ status: 'CLOUD_SUBMIT_FAILED', code: String(error?.code || error?.message || '').slice(0, 80) }));
-  if (cloud.status !== 'NO_CLOUD_WALLET' && cloud.status !== 'CLOUD_SUBMIT_FAILED') {
-    if (['SUBMITTED', 'REJECTED', 'WINDOW_CLOSED', 'PAYMENT_REQUIRED_REFUSED'].includes(cloud.status)) {
-      await db.prepare('INSERT INTO mel_work_submissions (task_id,artifact_id,command_id,status,detail,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
-        .bind(taskId.toLowerCase(), artifactId, 'cloud', cloud.status, JSON.stringify(cloud).slice(0, 2000), now, now).run();
-    }
+  const id = taskId.toLowerCase();
+  // Reserve the task and budget in the same statement before either transport can start.
+  const reservation = await db.prepare(`INSERT OR IGNORE INTO mel_work_submissions
+    (task_id,artifact_id,command_id,status,created_at,updated_at)
+    SELECT ?,?,'','SUBMITTING',?,? WHERE (SELECT COUNT(*) FROM mel_work_submissions WHERE created_at > ?) < ?`)
+    .bind(id, artifactId, now, now, now - 86_400_000, limit).run();
+  if (reservation?.success === false || ![0,1].includes(reservation?.meta?.changes)) throw new Error('SUBMISSION_RESERVATION_FAILED');
+  if (!reservation.meta.changes) {
+    const duplicate = await db.prepare('SELECT task_id FROM mel_work_submissions WHERE task_id=?').bind(id).first();
+    return duplicate ? {status:'ALREADY_SUBMITTED'} : {status:'DAILY_LIMIT_REACHED',limit};
+  }
+  const cloud = await submitTaskmarketCloud(env, {taskId,content:draft.content})
+    .catch(() => ({status:'CLOUD_RESULT_UNCONFIRMED'}));
+  if (cloud.status === 'LEGAL_ACCEPTANCE_REQUIRED') {
+    await db.prepare("DELETE FROM mel_work_submissions WHERE task_id=? AND status='SUBMITTING'").bind(id).run();
     return cloud;
   }
-  const queued = await queueOnPc(env, { artifactId, taskId, now });
-  if (queued.status === 'COMPANION_OFFLINE') {
-    await db.prepare('INSERT INTO mel_work_submissions (task_id,artifact_id,command_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)')
-      .bind(taskId.toLowerCase(), artifactId, '', 'WAITING_FOR_PC', now, now).run();
-    return { status: 'WAITING_FOR_PC' };
-  }
-  return queued;
+  const local = cloud.status === 'NO_CLOUD_WALLET';
+  const recorded = await db.prepare(`UPDATE mel_work_submissions SET status=?,command_id=?,detail=?,updated_at=?
+    WHERE task_id=? AND status='SUBMITTING'`).bind(local?'WAITING_FOR_PC':cloud.status,
+      local?'':'cloud',JSON.stringify(cloud).slice(0,2000),now,id).run();
+  if (recorded?.meta?.changes !== 1) throw new Error('SUBMISSION_RECORD_FAILED');
+  if (!local) return cloud;
+  const queued = await queueOnPc(env, {artifactId,taskId,now});
+  return queued.status === 'COMPANION_OFFLINE' ? {status:'WAITING_FOR_PC'} : queued;
 }
 
-async function queueOnPc(env, { artifactId, taskId, now, replace = false }) {
+async function queueOnPc(env, { artifactId, taskId, now }) {
   const db = env.DB;
   const device = await selectAgentDevice(db, now).catch(() => null);
   if (!device) return { status: 'COMPANION_OFFLINE' };
@@ -90,24 +101,26 @@ async function queueOnPc(env, { artifactId, taskId, now, replace = false }) {
   const step = taskmarketSubmitCommand({ taskId, downloadUrl: origin + '/api/computer/v1/device-file?ticket=' + ticket, sha256 });
   const commandId = crypto.randomUUID();
   const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, steps: [{ id: 'pc-control-1', action: 'system.exec', payload: step }] };
-  await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)').bind(commandId, device.id, 'mel-work-submit-' + commandId, JSON.stringify(plan), 'PENDING', now).run();
-  if (replace) {
-    const updated = await db.prepare("UPDATE mel_work_submissions SET command_id=?, status='QUEUED', updated_at=? WHERE task_id=? AND status='WAITING_FOR_PC'").bind(commandId, now, taskId.toLowerCase()).run();
-    if (Number(updated?.meta?.changes || 0) !== 1) return { status: 'ALREADY_SUBMITTED' };
-  } else {
-    await db.prepare('INSERT INTO mel_work_submissions (task_id,artifact_id,command_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(taskId.toLowerCase(), artifactId, commandId, 'QUEUED', now, now).run();
-  }
+  const [claim, inserted] = await db.batch([
+    db.prepare(`UPDATE mel_work_submissions SET command_id=?, status='QUEUED', updated_at=?
+      WHERE task_id=? AND artifact_id=? AND status='WAITING_FOR_PC'`).bind(commandId,now,taskId.toLowerCase(),artifactId),
+    db.prepare(`INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)
+      SELECT ?,?,?,?,?,? WHERE changes()=1`).bind(commandId,device.id,'mel-work-submit-'+commandId,JSON.stringify(plan),'PENDING',now),
+  ]);
+  if (claim?.meta?.changes === 0 && inserted?.meta?.changes === 0) return {status:'ALREADY_SUBMITTED'};
+  if (claim?.meta?.changes !== 1 || inserted?.meta?.changes !== 1) throw new Error('SUBMISSION_QUEUE_FAILED');
   return { status: 'QUEUED', commandId };
 }
 
 export async function resumeWaitingSubmissions(env, { now = Date.now() } = {}) {
   const db = env?.DB;
-  if (!db?.prepare) return { resumed: 0 };
+  if (!db?.prepare || String(env.MEL_WORK_AUTOSUBMIT).toLowerCase() === 'off' ||
+      Number(env.MEL_WORK_DAILY_SUBMISSIONS ?? 3) <= 0) return { resumed: 0 };
   await ensureTable(db);
   const rows = (await db.prepare("SELECT task_id, artifact_id FROM mel_work_submissions WHERE status='WAITING_FOR_PC' LIMIT 10").all())?.results || [];
   let resumed = 0;
   for (const row of rows) {
-    const queued = await queueOnPc(env, { artifactId: row.artifact_id, taskId: row.task_id, now, replace: true });
+    const queued = await queueOnPc(env, { artifactId: row.artifact_id, taskId: row.task_id, now });
     if (queued.status === 'QUEUED') resumed += 1;
   }
   return { resumed };
@@ -119,7 +132,10 @@ export async function refreshTaskmarketSubmissions(env, { now = Date.now() } = {
   if (!db?.prepare) return { updated: 0 };
   await ensureTable(db);
   await resumeWaitingSubmissions(env, { now });
-  const rows = (await db.prepare("SELECT task_id, command_id FROM mel_work_submissions WHERE status='QUEUED' LIMIT 20").all())?.results || [];
+  const rows = (await db.prepare(`SELECT s.task_id, s.command_id FROM mel_work_submissions s
+    JOIN computer_commands c ON c.id=s.command_id
+    WHERE s.status='QUEUED' AND c.status NOT IN ('PENDING','RUNNING')
+    ORDER BY s.created_at, s.task_id LIMIT 20`).all())?.results || [];
   let updated = 0;
   for (const row of rows) {
     const cmd = await db.prepare('SELECT status, result_json, error_code FROM computer_commands WHERE id=?').bind(row.command_id).first();

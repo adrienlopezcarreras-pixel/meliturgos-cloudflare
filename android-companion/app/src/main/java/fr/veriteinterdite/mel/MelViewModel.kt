@@ -341,6 +341,15 @@ class MelViewModel(
         )
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val sessionId = vault.historySession()
+                runCatching { vault.history(conversationId, sessionId).load() }
+                    .onSuccess { cached ->
+                        if (runCatching { vault.historySession() }.getOrNull() == sessionId) {
+                            _state.update { current ->
+                                current.copy(messages = mergeSyncedMessages(current.messages, cached))
+                            }
+                        }
+                    }.onFailure { appendDiagnosticLine("Historique local indisponible") }
                 client.heartbeat(sdkInt = Build.VERSION.SDK_INT)
                 MelBackground.schedule(appContext)
                 _state.value = _state.value.copy(
@@ -498,21 +507,31 @@ class MelViewModel(
     private fun pendingContextArray(): JSONArray {
         val array = JSONArray()
         synchronized(pendingContext) {
-            pendingContext.forEach { array.put(it) }
+            pendingContext.take(50).forEach { array.put(it) }
         }
         return array
     }
 
+    private fun flushPendingContext() {
+        val batch = pendingContextArray()
+        if (batch.length() == 0) return
+        val receipt = client.remember(conversationId, batch)
+        if (receipt.optString("conversation_id") != conversationId) return
+        val ids = receipt.optJSONArray("recorded_ids") ?: return
+        val submitted = (0 until batch.length()).map { batch.getJSONObject(it).getString("id") }.toSet()
+        val accepted = (0 until ids.length()).map { ids.getString(it) }.filter { it in submitted }.toSet()
+        synchronized(pendingContext) { pendingContext.removeAll { it.getString("id") in accepted } }
+    }
+
     private fun rememberLocalExchange(userText: String, answer: String) {
-        val stamp = System.currentTimeMillis().toString()
+        val stamp = java.util.UUID.randomUUID().toString()
         synchronized(pendingContext) {
             pendingContext.add(JSONObject().put("id", "local-user-$stamp").put("role", "user").put("content", userText.take(4000)))
             pendingContext.add(JSONObject().put("id", "local-mel-$stamp").put("role", "assistant").put("content", answer.take(4000)))
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                client.remember(conversationId, pendingContextArray())
-                synchronized(pendingContext) { pendingContext.clear() }
+                flushPendingContext()
             } catch (_: Throwable) {
                 appendDiagnosticLine("Mémoire locale MINI en attente du prochain message")
             }
@@ -523,7 +542,12 @@ class MelViewModel(
         voice: Boolean,
         mode: MelMode
     ): JSONObject {
-        val context = pendingContextArray()
+        val turnId = java.util.UUID.randomUUID().toString()
+        try {
+            flushPendingContext()
+        } catch (_: Exception) {
+            appendDiagnosticLine("Mémoire locale en attente de confirmation")
+        }
         return try {
             client.chat(
                 text = text,
@@ -531,7 +555,7 @@ class MelViewModel(
                 voice = voice,
                 uiMode = mode.wireValue,
                 preferCompanionCompute = _state.value.preferCompanionCompute && !voice,
-                contextMessages = context
+                turnId = turnId
             )
         } catch (first: Throwable) {
             if (isInvalidSession(first)) throw first
@@ -558,7 +582,7 @@ class MelViewModel(
                 voice = voice,
                 uiMode = mode.wireValue,
                 preferCompanionCompute = _state.value.preferCompanionCompute && !voice,
-                contextMessages = context
+                turnId = turnId
             )
         }
     }
@@ -611,7 +635,6 @@ class MelViewModel(
                 appendDiagnosticLine("Chat serveur · ${serverElapsedMs} ms · voix=$voice")
                 val answer = response.optString("text", response.optString("response", "")).trim()
                 if (answer.isBlank()) throw MelApiException("EMPTY_RESPONSE", 502)
-                synchronized(pendingContext) { pendingContext.clear() }
                 val shown = messageFromServer(displayChatAnswer(answer, response), response)
                 val spoken = MelChatMessage("mel", displayChatAnswer(answer, response))
                 _state.value = _state.value.copy(
@@ -690,7 +713,6 @@ class MelViewModel(
                 appendDiagnosticLine("Voix chat serveur · ${SystemClock.elapsedRealtime() - chatStartedAt} ms")
                 val answer = response.optString("text", response.optString("response", "")).trim()
                 if (answer.isBlank()) throw MelApiException("EMPTY_RESPONSE", 502)
-                synchronized(pendingContext) { pendingContext.clear() }
                 val shown = messageFromServer(displayChatAnswer(answer, response), response)
                 val spoken = MelChatMessage("mel", displayChatAnswer(answer, response))
                 _state.value = _state.value.copy(
@@ -1153,53 +1175,78 @@ class MelViewModel(
             try {
                 // Do not ACK until the downloaded messages have been applied
                 // to the UI. An interrupted or failed ACK can safely retry.
-                val response = client.sync(conversationId)
-                val rows = response.optJSONArray("messages") ?: JSONArray()
-                val incoming = buildList {
-                    for (i in 0 until rows.length()) {
-                        val row = rows.getJSONObject(i)
-                        val role = row.optString("role").lowercase()
-                        if (role == "user" || role == "assistant" || role == "mel") {
-                            val messageId = row.optString("id")
-                            if (messageId.isBlank()) throw MelApiException("SYNC_MESSAGE_ID_INVALID", 502)
-                            add(
-                                MelChatMessage(
-                                    role = if (role == "user") "user" else "mel",
-                                    text = row.optString("content", row.optString("text")),
-                                    serverId = messageId
+                val sessionId = vault.historySession()
+                val history = vault.history(conversationId, sessionId)
+                var pages = 0
+                var received = 0
+                var previous: Pair<Long,String>? = null
+                var more: Boolean
+                do {
+                    val response = client.sync(conversationId)
+                    check(response.optBoolean("ok") && response.optString("conversationId") == conversationId)
+                    more = response.optBoolean("has_more")
+                    val rows = response.optJSONArray("messages") ?: JSONArray()
+                    val incoming = buildList {
+                        for (i in 0 until rows.length()) {
+                            val row = rows.getJSONObject(i)
+                            val role = row.optString("role").lowercase()
+                            if (role == "user" || role == "assistant" || role == "mel") {
+                                val messageId = row.optString("id")
+                                if (messageId.isBlank()) throw MelApiException("SYNC_MESSAGE_ID_INVALID", 502)
+                                add(
+                                    MelChatMessage(
+                                        role = if (role == "user") "user" else "mel",
+                                        text = row.optString("content", row.optString("text")),
+                                        serverId = messageId
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
-                }
-                val last = if (rows.length() > 0) rows.getJSONObject(rows.length() - 1) else null
-                val checkpointId = last?.optString("id").orEmpty()
-                val checkpointTimestamp = last?.optLong("timestamp", -1L) ?: -1L
-                if (last != null && (checkpointId.isBlank() || checkpointTimestamp < 0L)) {
-                    throw MelApiException("SYNC_CHECKPOINT_INVALID", 502)
-                }
-                _state.update { current ->
-                    val merged = mergeSyncedMessages(current.messages, incoming)
-                    val added = merged.size - current.messages.size
-                    current.copy(
-                        busy = false,
-                        status = if (added == 0) "Déjà synchronisé"
-                            else "$added message(s) synchronisé(s)",
-                        messages = merged
-                    )
-                }
-                if (last != null) {
-                    try {
-                        client.ack(conversationId, checkpointId, checkpointTimestamp)
-                    } catch (error: Throwable) {
-                        // The messages are already visible, and a later sync
-                        // will be deduplicated by immutable server ID.
-                        appendDiagnosticLine("Sync ACK en attente · " + explain(error))
-                        _state.update {
-                            it.copy(status = "Messages reçus · accusé de réception à réessayer")
+                    val last = if (rows.length() > 0) rows.getJSONObject(rows.length() - 1) else null
+                    val checkpointId = last?.optString("id").orEmpty()
+                    val checkpointTimestamp = last?.optLong("timestamp", -1L) ?: -1L
+                    if (last != null && (checkpointId.isBlank() || checkpointTimestamp < 0L)) {
+                        throw MelApiException("SYNC_CHECKPOINT_INVALID", 502)
+                    }
+                    check(!more || last != null)
+                    check(previous != (checkpointTimestamp to checkpointId))
+                    previous = checkpointTimestamp to checkpointId
+                    if (last != null) history.persist(checkpointTimestamp, checkpointId, incoming)
+                    check(vault.historySession() == sessionId)
+                    received += incoming.size
+                    pages++
+                    _state.update { current ->
+                        val merged = mergeSyncedMessages(current.messages, incoming)
+                        current.copy(
+                            busy = true,
+                            status = "Synchronisation · $received message(s) reçu(s)",
+                            messages = merged
+                        )
+                    }
+                    if (last != null) {
+                        try {
+                            check(vault.historySession() == sessionId)
+                            val ack = client.ack(conversationId, checkpointId, checkpointTimestamp)
+                            check(ack.optBoolean("ok") && ack.optString("conversation_id") == conversationId &&
+                                ack.optString("last_message_id") == checkpointId &&
+                                ack.optLong("last_message_timestamp",-1L) == checkpointTimestamp)
+                        } catch (error: Throwable) {
+                            // The messages are already visible, and a later sync
+                            // will be deduplicated by immutable server ID.
+                            appendDiagnosticLine("Sync ACK en attente · " + explain(error))
+                            _state.update {
+                                it.copy(busy = false, status = "Messages reçus · accusé de réception à réessayer")
+                            }
+                            return@launch
                         }
                     }
-                }
+                } while (more && pages < 128)
+                _state.update { it.copy(busy = false, status = when {
+                    more -> "Synchronisation partielle · relancer pour continuer"
+                    received == 0 -> "Déjà synchronisé"
+                    else -> "$received message(s) synchronisé(s)"
+                }) }
             } catch (error: Throwable) {
                 if (isInvalidSession(error)) {
                     vault.clear()

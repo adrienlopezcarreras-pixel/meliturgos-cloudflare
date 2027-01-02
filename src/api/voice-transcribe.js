@@ -15,6 +15,12 @@ function resultText(value) {
     ?? '';
 }
 
+export function numericAudio(bytes) {
+  const values = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) values[i] = bytes[i];
+  return values;
+}
+
 function bytesToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x4000;
@@ -40,6 +46,11 @@ export async function handleVoiceTranscription(request, env, options = {}) {
     return Response.json({ ok:false, code:'AI_BINDING_MISSING', available:false, fallback:'text', reason:'AI_BINDING_MISSING' }, { status:503 });
   }
 
+  // Leave room for multipart framing. The per-file check below is still
+  // required when the client omits the length or streams the payload.
+  if (Number(request.headers.get('content-length')) > MAX_AUDIO_BYTES + 1024 * 1024) {
+    return Response.json({ ok:false, code:'AUDIO_TOO_LARGE', available:false, fallback:'text' }, { status:413 });
+  }
   let form;
   try { form = await request.formData(); }
   catch { return Response.json({ ok:false, code:'AUDIO_REQUIRED', available:false, fallback:'text' }, { status:415 }); }
@@ -87,7 +98,7 @@ export async function handleVoiceTranscription(request, env, options = {}) {
   // temporarily unavailable or rejects one input.
   try {
     const result = await env.AI.run(FALLBACK_MODEL, {
-      audio: Array.from(audioBytes),
+      audio: numericAudio(audioBytes),
     });
     const text = String(resultText(result) || '').trim();
     if (text) {

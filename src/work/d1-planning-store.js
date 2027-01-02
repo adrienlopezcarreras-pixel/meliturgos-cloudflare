@@ -1,3 +1,4 @@
+import { isPublicWorkParameter } from './plan-fields.js';
 import { validateWorkPlan } from './planning-engine.js';
 
 export const PLAN_STATUSES = Object.freeze({
@@ -36,7 +37,7 @@ function cleanEventDetail(value, depth = 0) {
   if (typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value).slice(0, 80)) {
-      if (SECRET_KEY.test(key)) continue;
+      if (SECRET_KEY.test(key) && !isPublicWorkParameter(key, item)) continue;
       out[key] = cleanEventDetail(item, depth + 1);
     }
     return out;
@@ -115,7 +116,7 @@ export class D1PlanningStore {
     }
   }
 
-  async appendEvent(planId, eventType, detail = {}) {
+  async appendEvent(planId, eventType, detail = {}, transition = null) {
     await this.init();
     const now = Date.now();
     const event = {
@@ -127,8 +128,17 @@ export class D1PlanningStore {
     };
     const serialized = JSON.stringify(event.detail);
     if (new TextEncoder().encode(serialized).length > 50_000) throw planningError('WORK_PLAN_EVENT_TOO_LARGE');
-    await this.db.prepare(`INSERT INTO work_plan_events(event_id,plan_id,event_type,detail_json,created_at)
-      VALUES(?,?,?,?,?)`).bind(event.event_id, event.plan_id, event.event_type, serialized, event.created_at).run();
+    const insert = this.db.prepare(`INSERT INTO work_plan_events(event_id,plan_id,event_type,detail_json,created_at)
+      SELECT ?,?,?,?,? ${transition ? 'WHERE changes() = 1' : ''}`)
+      .bind(event.event_id, event.plan_id, event.event_type, serialized, event.created_at);
+    if (transition) {
+      // The update and its journal entry run on the same connection in one D1 batch.
+      const results = await this.db.batch([transition, insert]);
+      if (results?.[0]?.meta?.changes === 0) throw planningError('WORK_PLAN_CONCURRENT_UPDATE');
+      if (results?.length !== 2 || results.some(r => r?.success === false || r?.meta?.changes !== 1)) {
+        throw planningError('WORK_PLAN_BATCH_FAILED');
+      }
+    } else await insert.run();
     return event;
   }
 
@@ -163,14 +173,14 @@ export class D1PlanningStore {
     const serialized = JSON.stringify(record);
     if (new TextEncoder().encode(serialized).length > MAX_RECORD_BYTES) throw planningError('WORK_PLAN_RECORD_TOO_LARGE');
 
-    await this.db.prepare(`INSERT INTO work_plans(id,status,goal,work_dag_id,record_json,created_at,updated_at)
+    const transition = this.db.prepare(`INSERT INTO work_plans(id,status,goal,work_dag_id,record_json,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?)`)
-      .bind(record.id, record.status, record.goal, null, serialized, now, now).run();
+      .bind(record.id, record.status, record.goal, null, serialized, now, now);
 
     await this.appendEvent(record.id, 'PLAN_CREATED', {
       step_count: record.tasks.length,
       source: plan.source,
-    });
+    }, transition);
     return publicRecord(record);
   }
 
@@ -226,12 +236,13 @@ export class D1PlanningStore {
     }));
   }
 
-  async history(planId, { limit = 100 } = {}) {
+  async history(planId, { limit = 100, offset = 0 } = {}) {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw planningError('WORK_PLAN_OFFSET_INVALID');
     await this.init();
     const bounded = Math.max(1, Math.min(200, Number(limit) || 100));
     const result = await this.db.prepare(
-      'SELECT event_id,event_type,detail_json,created_at FROM work_plan_events WHERE plan_id=? ORDER BY created_at ASC LIMIT ?'
-    ).bind(String(planId), bounded).all();
+      'SELECT event_id,event_type,detail_json,created_at FROM work_plan_events WHERE plan_id=? ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?'
+    ).bind(String(planId), bounded, offset).all();
     return (result?.results || []).map((row) => {
       let detail = {};
       try { detail = JSON.parse(row.detail_json || '{}'); } catch { detail = { corrupt: true }; }
@@ -246,6 +257,7 @@ export class D1PlanningStore {
 
   async updateTask(planId, taskId, status, detail = {}) {
     const record = await this.loadRecord(planId);
+    const original = JSON.stringify(record);
     if (!record) throw planningError('WORK_PLAN_NOT_FOUND');
     if (record.work_dag_id) throw planningError('WORK_TASK_MANUAL_UPDATE_DENIED_AFTER_MATERIALIZATION');
     const task = record.tasks.find((candidate) => candidate.id === String(taskId));
@@ -264,20 +276,21 @@ export class D1PlanningStore {
 
     const serialized = JSON.stringify(record);
     if (new TextEncoder().encode(serialized).length > MAX_RECORD_BYTES) throw planningError('WORK_PLAN_RECORD_TOO_LARGE');
-    await this.db.prepare('UPDATE work_plans SET status=?,record_json=?,updated_at=? WHERE id=?')
-      .bind(record.status, serialized, now, record.id).run();
+    const transition = this.db.prepare('UPDATE work_plans SET status=?,record_json=?,updated_at=?,work_dag_id=? WHERE id=? AND record_json=?')
+      .bind(record.status, serialized, now, record.work_dag_id, record.id, original);
     await this.appendEvent(record.id, 'TASK_STATUS_CHANGED', {
       task_id: task.id,
       from: previous,
       to: next,
       detail: detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : {},
-    });
+    }, transition);
     return publicRecord(record);
   }
 
 
   async syncFromWork(planId, dag) {
     const record = await this.loadRecord(planId);
+    const original = JSON.stringify(record);
     if (!record) throw planningError('WORK_PLAN_NOT_FOUND');
     if (!record.work_dag_id) throw planningError('WORK_PLAN_DAG_NOT_LINKED');
     if (!dag || dag.id !== record.work_dag_id || !Array.isArray(dag.nodes)) {
@@ -311,18 +324,19 @@ export class D1PlanningStore {
     record.updated_at = now;
     const serialized = JSON.stringify(record);
     if (new TextEncoder().encode(serialized).length > MAX_RECORD_BYTES) throw planningError('WORK_PLAN_RECORD_TOO_LARGE');
-    await this.db.prepare('UPDATE work_plans SET status=?,record_json=?,updated_at=? WHERE id=?')
-      .bind(record.status, serialized, now, record.id).run();
+    const transition = this.db.prepare('UPDATE work_plans SET status=?,record_json=?,updated_at=?,work_dag_id=? WHERE id=? AND record_json=?')
+      .bind(record.status, serialized, now, record.work_dag_id, record.id, original);
     await this.appendEvent(record.id, 'WORK_DAG_SYNCED', {
       work_dag_id: record.work_dag_id,
       work_status: String(dag.status || ''),
       changed,
-    });
+    }, transition);
     return publicRecord(record);
   }
 
   async linkWorkDag(planId, workDagId) {
     const record = await this.loadRecord(planId);
+    const original = JSON.stringify(record);
     if (!record) throw planningError('WORK_PLAN_NOT_FOUND');
     const normalized = String(workDagId || '').trim().slice(0, 200);
     if (!normalized) throw planningError('WORK_DAG_ID_REQUIRED');
@@ -333,9 +347,9 @@ export class D1PlanningStore {
     record.work_dag_id = normalized;
     record.updated_at = now;
     const serialized = JSON.stringify(record);
-    await this.db.prepare('UPDATE work_plans SET work_dag_id=?,record_json=?,updated_at=? WHERE id=?')
-      .bind(normalized, serialized, now, record.id).run();
-    await this.appendEvent(record.id, 'WORK_DAG_LINKED', { work_dag_id: normalized });
+    const transition = this.db.prepare('UPDATE work_plans SET status=?,record_json=?,updated_at=?,work_dag_id=? WHERE id=? AND record_json=?')
+      .bind(record.status, serialized, now, record.work_dag_id, record.id, original);
+    await this.appendEvent(record.id, 'WORK_DAG_LINKED', { work_dag_id: normalized }, transition);
     return publicRecord(record);
   }
 }

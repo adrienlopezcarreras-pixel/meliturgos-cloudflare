@@ -83,6 +83,10 @@ export function openLoopId({ taskId, conversationId }) {
   const conversation = asText(conversationId);
   if (!task) throw new Error('taskId required');
   if (!conversation) throw new Error('conversationId required');
+  // The new form contains no literal separator, so legacy IDs never collide.
+  if (conversation.includes('::') || task.includes('::') || conversation.endsWith(':') || task.startsWith(':')) {
+    return 'pair-' + encodeURIComponent(JSON.stringify([conversation, task]));
+  }
   return `${conversation}::${task}`;
 }
 
@@ -232,7 +236,7 @@ export class D1OpenLoopStore {
       // Still reject the stale write; do not retry an obsolete snapshot.
       throw loopWriteConflict();
     }
-    if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
+    if (result?.success === false || changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
     const saved = await this.get(loop.id);
     assertLoopIdentity(saved, loop);
     return saved;
@@ -416,11 +420,20 @@ export class OpenLoopService {
     this.cancel = cancel;
   }
 
-  async capture(input = {}) {
-    const now = this.now();
+  async resolveId(input) {
     const id = asText(input.id) || openLoopId(input);
+    if (input.id || !id.startsWith('pair-') || id.includes('::')) return id;
+    const legacy = asText(input.conversationId) + '::' + asText(input.taskId);
+    const previous = await this.store.get(legacy);
+    return previous && previous.taskId === asText(input.taskId) && previous.conversationId === asText(input.conversationId) ? legacy : id;
+  }
+
+  async capture(input = {}, { onlyIfMissing = false } = {}) {
+    const now = this.now();
+    const id = await this.resolveId(input);
     const previous = await this.store.get(id);
     assertLoopIdentity(previous, input);
+    if (previous && onlyIfMissing) return previous;
     if (previous && input.sourceEventId && previous.sourceEventId === input.sourceEventId) return previous;
     assertLoopUnclaimed(previous);
     return this.store.upsert(normalizeLoop({
@@ -438,7 +451,7 @@ export class OpenLoopService {
 
   async recordEvent({ id = '', type, taskId, conversationId, owner = '', payload = {}, at } = {}) {
     const now = asNumber(at, this.now());
-    const loopId = asText(id) || openLoopId({ taskId, conversationId });
+    const loopId = await this.resolveId({ id, taskId, conversationId });
     const previous = await this.store.get(loopId);
     assertLoopIdentity(previous, { owner, taskId, conversationId });
     if (!previous) {
@@ -459,6 +472,7 @@ export class OpenLoopService {
       }, now), { expected: null });
     }
 
+    if (TERMINAL_STATUSES.has(previous.status) && now < previous.updatedAt) return previous;
     const eventId = asText(payload.eventId);
     if (eventId && previous.sourceEventId === eventId) return previous;
     assertLoopUnclaimed(previous);

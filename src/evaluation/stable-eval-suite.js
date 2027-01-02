@@ -205,7 +205,8 @@ export function scoreStableEvalResults(results = [], suite = SUITE) {
     overall: totalWeight ? weighted / totalWeight : 0,
     case_count: rows.length,
     expected_case_count: expected,
-    complete: expected > 0 && rows.length === expected,
+    complete: expected > 0 && rows.length === expected && rows.every(row => !row.error)
+      && new Set(rows.map(row => row.id)).size === expected,
     domains,
     results: rows,
   });
@@ -234,7 +235,7 @@ export async function runStableEvalSuite({
     try {
       const observation = await evaluator(structuredClone(testCase));
       const rawScore = typeof observation === 'number' ? observation : observation?.score;
-      if (!Number.isFinite(Number(rawScore))) {
+      if (!Number.isFinite(rawScore)) {
         throw Object.assign(new Error('STABLE_EVAL_SCORE_REQUIRED'), {
           code: 'STABLE_EVAL_SCORE_REQUIRED',
           case_id: testCase.id,

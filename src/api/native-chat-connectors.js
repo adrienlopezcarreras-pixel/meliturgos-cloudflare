@@ -20,7 +20,9 @@ function mailSendRequested(text) {
 
 function connectedSearchQuery(value, providerPattern) {
   const raw = String(value || '').trim();
-  const stripped = raw
+  const literals = [];
+  const stripped = raw.replace(/[\uE000\uE001]/g,' ')
+    .replace(/[\p{L}\p{N}_+@%-]+(?:\.[\p{L}\p{N}_+@%-]+)+/gu, term => '\uE000'+(literals.push(term)-1)+'\uE001')
     .replace(MAIL_QUANTITY, ' ')
     .replace(/^(?:bonjour|bonsoir|salut)\b[,! ]*/i, '')
     .replace(/^(?:peux|pourrais)[- ]tu (?:me )?|^merci de (?:me )?/i, '')
@@ -31,6 +33,7 @@ function connectedSearchQuery(value, providerPattern) {
     .replace(/[?!.,;:]+/g, ' ')
     .replace(/(?:^|\s)(?:ai[- ]je|j['’]ai|est[- ]ce\s+que|y\s+a[- ]t[- ]il|quels?|quelles?|sont|re[çc]us?|non\s+lus?|nouveaux|nouvelles?|derniers?|derni[eè]res?|r[ée]cents?|r[ée]centes?)(?=\s|$)/gi, ' ')
     .replace(/\s+/g, ' ')
+    .replace(/\uE000(\d+)\uE001/g, (_,index)=>literals[Number(index)])
     .trim();
   return stripped.length >= 2 ? stripped.slice(0, 300) : '';
 }
@@ -45,7 +48,7 @@ function withoutConnectedUnread(raw) {
 
 function gmailConnectedQuery(query, unread, defaultQuery) {
   if (!unread) return query || defaultQuery;
-  return query ? (query.startsWith('is:unread ') ? query : 'is:unread ' + query) : 'is:unread newer_than:14d';
+  return query ? (query.startsWith('is:unread ') ? query : 'is:unread ' + query) : 'is:unread';
 }
 
 export function inferConnectedDataCapability(value) {

@@ -16,6 +16,7 @@ const probes = [
   ['memory.export','GEN2-47'],
   ['chatgpt.history.search','MEL-MEM-05 MEL-MEM-09'],
   ['autonomy.status autonomy.activity','GEN2-17'],
+  ['autonomy.activity','MEL-FOUNDER-02'],
   ['capability.audit.status','MEL-SEC-02'],
   ['resilience.recovery.drill.latest','GEN2-48 MEL-RES-02'],
   ['resilience.cold-standby.prepare.latest','MEL-RES-04 MEL-SOV-02'],

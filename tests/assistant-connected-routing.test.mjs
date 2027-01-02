@@ -49,7 +49,7 @@ test('multi-provider read plans route Outlook and OneDrive natively without fall
 test('mail search keeps only the useful words of the request', () => {
   assert.deepEqual(inferConnectedDataCapability('cherche dans mes mails la facture EDF').input, { query: 'facture EDF', limit: 15 });
   assert.deepEqual(inferConnectedDataCapability('lis mes derniers mails').input, { query: 'newer_than:7d', limit: 15 });
-  assert.equal(inferConnectedDataCapability('ai-je des mails non lus ?').input.query, 'is:unread newer_than:14d');
+  assert.equal(inferConnectedDataCapability('ai-je des mails non lus ?').input.query, 'is:unread');
 });
 
 test('general questions are not hijacked into private data', () => {
@@ -126,7 +126,7 @@ test('Gmail natural searches preserve unread intent with keyword filters', () =>
     assert.deepEqual(inferConnectedDataCapability(phrase),
       { id: 'gmail.messages.search', input: { query: 'is:unread facture', limit } });
   }
-  assert.equal(inferConnectedDataCapability('Liste mes mails Gmail non lus').input.query, 'is:unread newer_than:14d');
+  assert.equal(inferConnectedDataCapability('Liste mes mails Gmail non lus').input.query, 'is:unread');
 });
 
 test('joint Gmail and Outlook keyword searches preserve unread intent for both providers', () => {
@@ -141,4 +141,15 @@ test('joint Drive and OneDrive searches retain the requested keyword', () => {
     { id: 'drive.files.search', input: { query: 'facture EDF', limit: 5 } },
     { id: 'onedrive.files.search', input: { query: 'facture EDF', limit: 5 } },
   ]);
+});
+
+test('C14 calendar uses local date boundaries, search retains literal dots',()=>{
+  const now=new Date('2027-03-27T14:00:00Z');
+  const expected={time_min:'2027-03-28T00:00:00+01:00',time_max:'2027-03-28T12:00:00+02:00'};
+  for(const name of ['demain matin','28/03/2027 matin','28 mars 2027 matin','2027-03-28 matin']){
+    assert.deepEqual(parisTimeWindow(name,now),expected);
+  }
+  assert.throws(()=>parisTimeWindow('31 février 2027',now),/INVALID_CALENDAR_DATE/);
+  assert.equal(inferConnectedDataCapability('Cherche dans Gmail les mails de jean.dupont@gmail.com').input.query,'jean.dupont@gmail.com');
+  assert.equal(inferConnectedDataCapability('Cherche dans mon Drive le fichier devis.final.pdf').input.query,'devis.final.pdf');
 });

@@ -7,6 +7,8 @@ import {
 /**
  * InternetService — bounded web research with provenance, rate limiting and safe fetches.
  */
+const startsByEnvironment = new WeakMap();
+
 class InternetService {
   constructor(env = {}) {
     this.env = env;
@@ -19,15 +21,20 @@ class InternetService {
     return `web-svc-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
   }
 
-  ensureRateLimit() {
-    const now = Date.now();
-    const elapsed = now - this.lastFetch;
-    if (elapsed < this.minInterval) {
-      const delay = this.minInterval - elapsed;
-      return new Promise(resolve => setTimeout(() => { this.lastFetch = Date.now(); resolve(); }, delay));
+  async ensureRateLimit() {
+    if (!this.minInterval) return;
+    // Keep only timestamps across requests. Worker promises cannot be shared across request contexts.
+    for (;;) {
+      const now = Date.now();
+      const last = Math.max(this.lastFetch || -Infinity, startsByEnvironment.get(this.env) ?? -Infinity);
+      const delay = last + this.minInterval - now;
+      if (delay <= 0) {
+        this.lastFetch = now;
+        startsByEnvironment.set(this.env, now);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, this.minInterval)));
     }
-    this.lastFetch = now;
-    return Promise.resolve();
   }
 
   pageSource(page, fallbackUrl, kind = 'DIRECT_SOURCE') {
@@ -112,7 +119,6 @@ class InternetService {
   }
 
   async research(query, domains = null, maxDepth = 1, seedUrls = null) {
-    await this.ensureRateLimit();
     const querySanitized = String(query || '').trim();
     if (!querySanitized) throw new Error('INVALID_QUERY');
     const depth = Math.max(1, Math.min(3, Number(maxDepth) || 1));

@@ -71,7 +71,7 @@ test('MEL-EVAL-01 blocks regression and preserves previous baseline',async()=>{
 test('MEL-EVAL-01 missing domain evaluator cannot silently replace baseline',async()=>{
   const store=createInMemoryStableEvalWatchStore();
   await runStableEvalWatch({store,evaluators:evaluators(),source_sha:SHA_A});
-  const result=await runStableEvalWatch({
+  await assert.rejects(runStableEvalWatch({
     store,
     evaluators:{
       conversation:evaluators().conversation,
@@ -79,10 +79,8 @@ test('MEL-EVAL-01 missing domain evaluator cannot silently replace baseline',asy
       search:evaluators().search,
     },
     source_sha:SHA_B,
-  });
-  assert.equal(result.promoted,false);
-  assert.equal(result.baseline_source_sha,SHA_A);
-  assert.ok(result.comparison.reasons.includes('memory:DOMAIN_BELOW_FLOOR'));
+  }), /STABLE_EVAL_RUN_INCOMPLETE/);
+  assert.equal((await store.load()).baseline.source_sha,SHA_A);
 });
 
 test('MEL-EVAL-01 rejects non-exact SHA provenance before evaluation',async()=>{
@@ -105,4 +103,24 @@ test('MEL-EVAL-01 requires a durable store and fails closed',async()=>{
     ()=>runStableEvalWatch({evaluators:evaluators(),source_sha:SHA_A}),
     error=>error?.code==='STABLE_EVAL_WATCH_STORE_REQUIRED',
   );
+});
+
+test('V04 no evaluator cannot establish a baseline', async () => {
+  const store = createInMemoryStableEvalWatchStore();
+  await assert.rejects(runStableEvalWatch({store, evaluators:{}, source_sha:SHA_A}), /STABLE_EVAL_RUN_INCOMPLETE/);
+  assert.equal((await store.load()).baseline, undefined);
+});
+
+test('V05 a delayed rejected candidate cannot restore a previous baseline', async () => {
+  const store = createInMemoryStableEvalWatchStore();
+  await runStableEvalWatch({store,evaluators:evaluators(),source_sha:SHA_A});
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const slow = runStableEvalWatch({store, source_sha:SHA_B, evaluators:{
+    ...evaluators(), memory:async () => { started.resolve(); await resume.promise; return 0; }
+  }});
+  await started.promise;
+  await runStableEvalWatch({store,evaluators:evaluators(),source_sha:SHA_C});
+  resume.resolve();
+  await assert.rejects(slow,/STABLE_EVAL_REVISION_CONFLICT/);
+  assert.equal((await store.load()).baseline.source_sha,SHA_C);
 });

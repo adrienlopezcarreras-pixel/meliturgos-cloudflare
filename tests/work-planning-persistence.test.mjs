@@ -37,8 +37,8 @@ class Statement {
       return { success:true };
     }
     if (this.sql.startsWith('UPDATE work_plans SET status=')) {
-      const [status,record_json,updated_at,id] = this.args;
-      const row=this.db.plans.get(id); Object.assign(row,{status,record_json,updated_at}); return { success:true };
+      const [status,record_json,updated_at,work_dag_id,id] = this.args;
+      const row=this.db.plans.get(id); Object.assign(row,{status,record_json,updated_at,work_dag_id}); return { success:true };
     }
     if (this.sql.startsWith('UPDATE work_plans SET work_dag_id=')) {
       const [work_dag_id,record_json,updated_at,id] = this.args;
@@ -109,6 +109,11 @@ class Statement {
 }
 
 class FakeD1 {
+  async batch(statements){
+    const results=[];
+    for(const stmt of statements) results.push({...await stmt.run(),meta:{changes:1}});
+    return results;
+  }
   constructor(){ this.plans=new Map(); this.events=[]; this.dags=new Map(); this.leases=new Map(); }
   prepare(sql){ return new Statement(this,sql); }
 }
@@ -270,4 +275,20 @@ test('concurrent plan materialization never replaces the winning DAG', async () 
   assert.equal(writes,1);
   assert.equal(db.dags.size,1);
   for (const result of results) assert.equal(result.plan.work_dag_id,'work-race-plan');
+});
+
+test('P01 plans with 195 shared characters retain separate DAGs and inputs',async()=>{
+  const db=new FakeD1();
+  const bus=createDefaultCapabilityBus({env:{DB:db}});
+  const ids=new Set();
+  for(const value of ['A','B']){
+    const id='a'.repeat(195)+value;
+    const context={owner:'adrien',requestId:value,permissions:[]};
+    await bus.execute('work.plan.save',{id,goal:'Shared description',steps:[
+      {id:'step',capability:'echo',input:{value},idempotent:true},
+    ]},context);
+    const result=await bus.execute('work.plan.materialize',{id},{...context,requestId:'materialize-'+value});
+    ids.add(result.plan.work_dag_id);
+  }
+  assert.equal(ids.size,2);
 });
