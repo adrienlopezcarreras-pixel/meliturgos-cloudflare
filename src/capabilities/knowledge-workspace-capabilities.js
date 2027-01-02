@@ -148,8 +148,9 @@ async function researchAndSave(env,input){
 }
 
 async function createFile(env,input){
-  const title=txt(input?.title,300)||'Note MEL',content=String(input?.content||'').trim();
-  if(!content)throw Object.assign(new Error('CONTENT_REQUIRED'),{code:'CONTENT_REQUIRED'});
+  const title=txt(input?.title,300)||'Note MEL',content=String(input?.content||'');
+  if(!content.trim())throw Object.assign(new Error('CONTENT_REQUIRED'),{code:'CONTENT_REQUIRED'});
+  if(content.length>250000)throw Object.assign(new Error('CONTENT_TOO_LONG'),{code:'CONTENT_TOO_LONG'});
   const classification=classifyKnowledgeQuery(title+' '+content.slice(0,2000));
   if(txt(input?.category,80))classification.category=txt(input.category,80);
   if(Array.isArray(input?.tags)&&input.tags.length)classification.tags=[...new Set([...classification.tags,...input.tags.map(x=>txt(x,80)).filter(Boolean)])].slice(0,24);

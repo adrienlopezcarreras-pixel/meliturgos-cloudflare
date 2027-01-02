@@ -33,7 +33,7 @@ test('full chat stages uploaded attachments and allows removal before explicit s
   assert.match(html, /pendingChatFiles\.splice\(index,1\)/);
   assert.match(html, /Retirer /);
   assert.match(html, /const staged=submittedFiles\?\?pendingChatFiles\.splice\(0\)/);
-  assert.match(html, /if\(!text&&!staged\.length\)return/);
+  assert.match(html, /if\(!originalText&&!staged\.length\)return/);
 });
 
 
@@ -44,7 +44,7 @@ test('normal chat stages uploaded attachments and allows removal before explicit
   assert.match(NORMAL_RUNTIME_SOURCE, /pendingFiles=\[\]/);
   assert.match(NORMAL_RUNTIME_SOURCE, /pendingFiles\.push/);
   assert.match(NORMAL_RUNTIME_SOURCE, /pendingFiles\.splice\(index,1\)/);
-  assert.match(NORMAL_RUNTIME_SOURCE, /const original=.*staged=pendingFiles\.splice\(0\)/);
+  assert.match(NORMAL_RUNTIME_SOURCE, /staged=pendingFiles\.slice\(\)/);
   assert.match(NORMAL_RUNTIME_SOURCE, /pièce jointe prête/);
 });
 
