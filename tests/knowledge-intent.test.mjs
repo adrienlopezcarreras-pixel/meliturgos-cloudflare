@@ -23,6 +23,9 @@ test('explicit file creation with content creates a durable knowledge file',()=>
   assert.equal(out.id,'knowledge.file.create');
   assert.equal(out.input.filename,'synthese.md');
   assert.equal(out.input.content,'Bonjour MEL');
+  const quoted=inferKnowledgeCapability('crée un fichier nommé note.md contenant mémorise cette phrase\n');
+  assert.equal(quoted.input.content,'mémorise cette phrase\n');
+  assert.equal(quoted.input.remember,false);
 });
 
 test('explicit durable file read is recognized',()=>{

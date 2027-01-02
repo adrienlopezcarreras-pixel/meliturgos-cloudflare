@@ -64,6 +64,42 @@ test('normal page delivers the first answer before EOF, preserves the owner and 
   assert.equal(el('send').textContent,'Envoyer');
 });
 
+test('normal queue preserves exact file content and retains attachments after a length rejection',async t=>{
+  const w=browser(t,await (await onRequestGet()).text());
+  const calls=[];
+  let release;
+  w.fetch=async (url,options)=>{
+    if(url!=='/api/chat')return Response.json({});
+    calls.push(JSON.parse(options.body));
+    if(calls.length===1)await new Promise(resolve=>{release=resolve});
+    return Response.json({text:'Réponse.',archive_saved:true});
+  };
+  w.eval(NORMAL_RUNTIME_SOURCE+'\nwindow.testPendingFiles=pendingFiles;window.testRenderPendingFiles=renderPendingFiles;');
+  const el=id=>w.document.getElementById(id);
+  const send=text=>{el('promptInput').value=text;el('send').click()};
+  send('premier message');
+  const exact='crée un fichier nommé note.md contenant ligne 1\nligne 2  \n';
+  send(exact);
+  release();
+  await next();
+  assert.equal(calls[1].text,exact);
+
+  w.testPendingFiles.push({name:'note.txt',preview:'texte joint'});
+  w.testRenderPendingFiles();
+  send('x'.repeat(100001));
+  assert.equal(w.testPendingFiles.length,1);
+  assert.match(el('status').textContent,/trop long/i);
+  assert.equal(el('promptInput').value.length,100001);
+  send('x'.repeat(100000));
+  assert.equal(w.testPendingFiles.length,1);
+  assert.match(el('status').textContent,/trop long/i);
+  send('texte corrigé');
+  await next();
+  assert.equal(w.testPendingFiles.length,0);
+  assert.equal(calls.length,3);
+  assert.match(calls[2].text,/note\.txt/);
+});
+
 test('heartbeat traffic cannot renew the browser timer and a stopped request is never resubmitted',async t=>{
   const w=browser(t);
   w.eval(MEL_CHAT_STREAM_SOURCE);
@@ -402,6 +438,41 @@ async function professorDrafts(t, reply) {
   w.eval(html.slice(html.indexOf('function chatQueueStatus('),html.indexOf('const pendingChatFiles=[]')));
   return {w,calls,input:w.qs('#chatInput'),files:w.pendingChatFiles};
 }
+
+test('Professor retains exact whitespace in immediate and queued messages',async t=>{
+  const first=Promise.withResolvers();
+  const {w,calls,input}=await professorDrafts(t,n=>n===1?first.promise:{text:'ok'});
+  const firstText='première ligne\nfin  \n';
+  const queuedText='crée un fichier nommé note.md contenant ligne 1\nligne 2  \n';
+  input.value=firstText;
+  const active=w.sendChat();
+  input.value=queuedText;
+  await w.sendChat();
+  first.resolve({text:'ok'});
+  await active;await next();
+  assert.deepEqual(calls.map(call=>call.text),[firstText,queuedText]);
+});
+
+test('Professor submits with Enter and retains Shift+Enter and IME composition',async t=>{
+  const {onRequestGet:fullPage}=await import('../src/pages/full-interface-v2.js');
+  const html=await (await fullPage()).text();
+  const w=browser(t,html),input=w.document.querySelector('#chatInput');
+  assert.equal(input.tagName,'TEXTAREA');
+  w.qs=selector=>w.document.querySelector(selector);
+  let submissions=0;
+  w.qs('#chatForm').requestSubmit=()=>{submissions++};
+  const start=html.indexOf("qs('#chatInput').addEventListener('keydown'");
+  const end=html.indexOf("qs('#chatInterrupt').addEventListener",start);
+  assert.ok(start>0&&end>start);
+  w.eval(html.slice(start,end));
+  const key=options=>input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options}));
+  assert.equal(key({}),false);
+  assert.equal(submissions,1);
+  assert.equal(key({repeat:true}),false);
+  assert.equal(key({shiftKey:true}),true);
+  assert.equal(key({isComposing:true}),true);
+  assert.equal(submissions,1);
+});
 
 test('Professor preserves the failed text and attachments and resumes dependent turns only after manual retry',async t=>{
   const first=Promise.withResolvers();
