@@ -165,3 +165,11 @@ test('explicit owner STOP survives signal conversion and contradictory restart i
   }
   assert.deepEqual(dueLifeEvents({owner_stopped:false,control:{source:'owner-ui-launch-gate'}}),[]);
 });
+
+test('MAX3 continuity rejects absent and inherited outage signals', () => {
+  assert.deepEqual(lifeFactsFromSignals(null), {});
+  assert.deepEqual(lifeFactsFromSignals(Object.create({release:{conclusion:'failure'}})), {});
+  assert.deepEqual(lifeFactsFromSignals({smoke:Object.create({ok:false})}), {});
+  assert.deepEqual(lifeFactsFromSignals({release:{ci:'failure'},control:{owner_stopped:true}}),
+    {update_ci_failed:true,paused_by_safety:true});
+});
