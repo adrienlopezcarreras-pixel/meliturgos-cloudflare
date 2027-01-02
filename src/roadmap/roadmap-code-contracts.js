@@ -28,8 +28,8 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-AUDIT-02": {
-    "revision": "2026-12-26-council-retired-v1",
-    "title": "Automatiser le rapport hebdomadaire du développement MAX",
+    "revision": "2027-01-02-max3-v1",
+    "title": "Rapprocher le rapport hebdomadaire des reçus MAX3",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
@@ -39,7 +39,7 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
       "tests/development-audit.test.mjs"
     ],
     "acceptance": [
-      "Un jeu de missions livrées, bloquées et répétées produit un rapport persisté et un constat dédupliqué, sans lancer de réparation hors priorité roadmap."
+      "Séparer les tests, les propositions, les livraisons vérifiées et les échecs par mission et SHA. Dédupliquer les constats et ne jamais compter les anciennes exécutions comme du travail MAX3."
     ],
     "max_attempts": 3
   },
@@ -141,23 +141,26 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-FOUNDER-02": {
-    "title": "Corriger la reprise durable et le verrou unique de MAX",
+    "title": "Garantir la reprise et la mission unique dans MAX3 Cloud",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
-      "src/evolution/autonomy-runtime-core.js",
-      "src/evolution/autonomy-runtime-lease.js"
+      "src/max3/cloud.js",
+      "src/max3/cloud-activity.js"
     ],
     "test_paths": [
-      "tests/autonomy-runtime.test.mjs",
-      "tests/autonomy-runtime-lease.test.mjs"
+      "tests/max3-cloud.test.mjs",
+      "tests/max3-cloud-activity.test.mjs"
     ],
     "acceptance": [
-      "Trois ticks reprennent le même identifiant et son étape persistée, libèrent le lease et distinguent absence de progrès de réussite.",
-      "Une interruption entre deux écritures reprend le même checkpoint après expiration du lease, sans double étape ni nouveau job."
+      "Deux exécutions concurrentes ne prennent pas deux missions. Une interruption entre deux écritures permet la reprise du même identifiant après expiration, sans double clôture.",
+      "Refuser le reçu tardif, le mauvais SHA ou un contrôle propriétaire périmé. Relire le reçu durable au SHA servi. TESTED et PROPOSAL_TESTED ne prouvent pas la livraison."
     ],
-    "focus_symbols": ["runAutonomyRuntimeTick", "autonomyTickAdvanced", "tryAcquireAutonomyRuntimeLease", "releaseAutonomyRuntimeLease"],
-    "revision": "2026-11-06-consolidated-v1",
+    "focus_symbols": [
+      "cloudStep",
+      "readMax3CloudActivity"
+    ],
+    "revision": "2027-01-02-max3-v1",
     "max_attempts": 3
   },
   "MEL-FOUNDER-03": {
@@ -165,12 +168,11 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
-      "src/evolution/autonomy-supervisor.js",
       "src/roadmap/evolution-storage.js",
       "src/capabilities/capability-bus.js"
     ],
     "test_paths": [
-      "tests/autonomy-runtime-evolution-queue-progress.test.mjs",
+      "tests/roadmap/evolution-measured.test.mjs",
       "tests/expanded-capability-bus.test.mjs"
     ],
     "acceptance": [
@@ -178,9 +180,13 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
       "Une livraison validée enregistre un descripteur unique; échec CI, conflit de nom ou preuve absente empêchent l’enregistrement.",
       "Seul un écart avec preuves ouvre une évolution idempotente; l’ancienne compétence reste active jusqu’à la livraison vérifiée de la nouvelle."
     ],
-    "focus_symbols": ["ensureNextJob", "selectNextAutonomyItem", "AutonomySupervisor"],
+    "focus_symbols": [
+      "openEvolutionFromMeasuredGap",
+      "registerVerifiedEvolution",
+      "activeCompetenceVersion"
+    ],
     "max_attempts": 3,
-    "revision": "2026-12-26-council-retired-v1"
+    "revision": "2027-01-02-max3-v1"
   },
   "MEL-FOUNDER-05": {
     "title": "Raccorder une demande WORK gratuite à un livrable consultable",
@@ -280,37 +286,42 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-UI-AUDIT-03": {
-    "title": "Automatiser la recette du panneau d’activité et de ses commandes",
+    "title": "Vérifier le panneau d’activité MAX3 et ses commandes",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
       "scripts/ui-production-audit.mjs",
-      "src/pages/objective-panel-runtime.js",
+      "src/max3/cloud-activity.js",
       "src/evolution/autonomy-activity.js"
     ],
     "test_paths": [
-      "tests/autonomy-activity-detail.test.mjs"
+      "tests/autonomy-activity-detail.test.mjs",
+      "tests/max3-cloud-activity.test.mjs"
     ],
     "acceptance": [
-      "Réduire, rouvrir, défiler et actualiser ne perdent aucun événement; attente et mission active sont affichées séparément avec compteur au maximum égal à un."
+      "Comparer la vue MAX3 aux reçus du SHA courant après réduction, réouverture, défilement et actualisation. Distinguer attente, mission unique, tests et livraison. Exclure les événements de la file historique."
     ],
-    "max_attempts": 3
+    "max_attempts": 3,
+    "revision": "2027-01-02-max3-v1"
   },
   "MEL-UI-AUDIT-04": {
-    "title": "Aligner les boutons MAX et les états UI/API durables",
+    "title": "Raccorder les commandes du panneau aux états durables MAX3",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
-      "src/evolution/autonomy-activity.js",
+      "src/evolution/autonomy-api.js",
       "src/evolution/autonomy-control.js"
     ],
     "test_paths": [
-      "tests/autonomy-activity-detail.test.mjs"
+      "tests/autonomy-api.test.mjs",
+      "tests/max3-cloud-activity.test.mjs",
+      "tests/max3-cloud.test.mjs"
     ],
     "acceptance": [
-      "Pause, reprise, trois échecs et release conservent le contrôle propriétaire; aucun blocage externe ne devient un succès ou une seconde mission active."
+      "Les commandes visent la mission MAX3 affichée. Après une publication, relire la version et le contrôle propriétaire. Un arrêt explicite reste prioritaire, une erreur ne crée ni succès ni deuxième mission."
     ],
-    "max_attempts": 3
+    "max_attempts": 3,
+    "revision": "2027-01-02-max3-v1"
   },
   "MEL-UI-AUDIT-05": {
     "title": "Automatiser la recette hors ligne des contrôles matériels",
@@ -415,19 +426,20 @@ export const ROADMAP_CODE_CONTRACTS = Object.freeze({
     "max_attempts": 3
   },
   "MEL-MANIFEST-06": {
-    "title": "Renforcer la recette d’époque et de non-reprise des jobs annulés",
+    "title": "Empêcher la reprise des missions MAX3 terminées ou annulées",
     "mode": "IMPLEMENT",
     "required_proof": "DIFF_TESTS_EXACT_SHA_CI",
     "code_paths": [
-      "src/evolution/autonomy-job-epoch.js"
+      "src/max3/mission-journal.js"
     ],
     "test_paths": [
-      "tests/autonomy-runtime-epoch.test.mjs"
+      "tests/gen2/max3-mission-journal.test.mjs"
     ],
     "acceptance": [
-      "Un reset conserve l’historique mais exclut les anciennes missions; un job annulé ne peut reprendre même si ses timestamps changent."
+      "Une mission annulée, terminée ou en échec terminal reste dans le journal sans redevenir exécutable après réouverture ou changement des horodatages. Une transition périmée ou concurrente ne remplace jamais un état plus récent."
     ],
-    "max_attempts": 3
+    "max_attempts": 3,
+    "revision": "2027-01-02-max3-v1"
   },
   "MEL-MANIFEST-07": {
     "title": "Rendre l’admission des découvertes atomique et dédupliquée",

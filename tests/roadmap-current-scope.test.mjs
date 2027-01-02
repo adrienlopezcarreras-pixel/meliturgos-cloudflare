@@ -22,8 +22,8 @@ test('retired objectives have one live replacement and cannot re-enter an otherw
 
 test('consolidation keeps crash, registration, versioning and truthful progress criteria under revised contracts', () => {
   const resume = ROADMAP_CODE_CONTRACTS['MEL-FOUNDER-02'];
-  assert.ok(resume.test_paths.includes('tests/autonomy-runtime.test.mjs'));
-  assert.ok(resume.test_paths.includes('tests/autonomy-runtime-lease.test.mjs'));
+  assert.ok(resume.test_paths.includes('tests/max3-cloud.test.mjs'));
+  assert.ok(resume.test_paths.includes('tests/max3-cloud-activity.test.mjs'));
   assert.match(resume.acceptance.join(' '), /interruption entre deux écritures/);
   const capability = ROADMAP_CODE_CONTRACTS['MEL-FOUNDER-03'];
   assert.ok(capability.test_paths.includes('tests/expanded-capability-bus.test.mjs'));
@@ -33,15 +33,13 @@ test('consolidation keeps crash, registration, versioning and truthful progress 
   assert.match(manifest.acceptance.join(' '), /appareil non testé interdit 100/);
   assert.deepEqual(manifest.depends_on, ['MEL-FOUNDER-02']);
   for (const id of ['MEL-FOUNDER-02', 'MEL-FOUNDER-03', 'MEL-MANIFEST-01']) {
-    const expectedRevision = id === 'MEL-FOUNDER-02'
-      ? '2026-11-06-consolidated-v1'
+    const expectedRevision = id !== 'MEL-MANIFEST-01'
+      ? '2027-01-02-max3-v1'
       : '2026-12-26-council-retired-v1';
     assert.equal(roadmapContractRevision(id), expectedRevision);
-    if (id !== 'MEL-FOUNDER-02') {
-      assert.throws(() => assertRoadmapCodeChanges({ requested_by: 'mel-autonomy', optional_context: {
-        roadmap_id: id, roadmap_contract_revision: '2026-11-06-consolidated-v1',
-      } }, []), { code: 'ROADMAP_CODE_CONTRACT_STALE' });
-    }
+    assert.throws(() => assertRoadmapCodeChanges({ requested_by: 'mel-autonomy', optional_context: {
+      roadmap_id: id, roadmap_contract_revision: '2026-11-06-consolidated-v1',
+    } }, []), { code: 'ROADMAP_CODE_CONTRACT_STALE' });
     assert.throws(() => assertRoadmapCodeChanges({ requested_by: 'mel-autonomy', optional_context: {
       roadmap_id: id, roadmap_contract_revision: '2026-10-31-code-v2',
     } }, []), { code: 'ROADMAP_CODE_CONTRACT_STALE' });
