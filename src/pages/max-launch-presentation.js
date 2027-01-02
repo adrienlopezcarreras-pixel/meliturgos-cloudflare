@@ -14,5 +14,5 @@ export function maxLaunchPresentation(runtime,control,releasePause=false){
     : releasePause;
   const disabled=!max3||(!active&&(runtime.runtime_enabled!==true||Boolean(runtime.disabled_reason)||Boolean(releaseBlocked)||!controlKnown));
   const title=!max3?'MAX indisponible : moteur non confirmé.':active?'Demander l’arrêt de MAX.':disabled?'MAX non prêt ou en pause de release.':'Demander le lancement de MAX ; le serveur contrôle les autorisations.';
-  return {active,disabled,label:active?'Arrêter MAX':'Lancer MAX',title};
+  return {active,disabled,label:active?'Arrêter MAX':'Démarrer MAX',title};
 }

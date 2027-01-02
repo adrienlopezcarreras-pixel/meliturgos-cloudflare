@@ -287,7 +287,6 @@ export async function observeActivityJourney(page) {
     const mobile = await page.locator('#mobileActivityAutonomy').isVisible();
     const button = page.locator(mobile ? '#mobileActivityAutonomy' : '#melFullActivity');
     const panel = page.locator(mobile ? '#mobileActivityPanel' : '#desktopActivityBody');
-    if (!mobile && !await button.isVisible()) await press(page.locator('.advanced-controls > summary').first());
     if (!await button.isVisible() || !await button.isEnabled()) return unavailable();
     const origin = new URL(page.url()).origin;
     const read = async () => {
