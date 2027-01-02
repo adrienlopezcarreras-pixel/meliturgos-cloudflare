@@ -73,3 +73,26 @@ test('hourly maintenance wires the Media Vault cleanup into the canonical Worker
   assert.match(source,/runExpiredMediaCleanup\(env\)\.catch/);
   assert.match(source,/\[MEL MediaVault\] expired media cleanup failed/);
 });
+
+test('E06 progress survives across sweeps and a rejected deletion does not advance either prefix',async t=>{
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const DB=sqliteD1();t.after(()=>DB.close());
+  let fail=true;
+  const removed=[];
+  const env={DB,MEDIA_BUCKET:{
+    async list({prefix,cursor,limit}){
+      if(!cursor)return {truncated:true,cursor:prefix+'next',objects:Array.from({length:limit},(_,i)=>({key:prefix+i}))};
+      assert.equal(cursor,prefix+'next');
+      return {truncated:false,objects:[{key:prefix+'expired',customMetadata:{owner:'owner',expiresAt:'2026-01-01T00:00:00Z'}}]};
+    },
+    async delete(keys){if(fail)throw new Error('offline');removed.push(...keys);}
+  }};
+  const sweep=()=>runExpiredMediaCleanup(env,{now:Date.parse('2027-01-01T00:00:00Z')});
+  const first=await sweep();
+  assert.equal(first.scanned,1000);assert.equal(first.has_more,true);
+  await assert.rejects(sweep(),/offline/);
+  fail=false;
+  assert.equal((await sweep()).has_more,false);
+  assert.deepEqual(removed,['uploads/expired','computer/screenshots/expired']);
+  assert.equal((await sweep()).scanned,1000);
+});

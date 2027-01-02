@@ -1,6 +1,7 @@
 import { benchmarkSuiteFingerprint, CANONICAL_LEARNING_BENCHMARK_SUITE, compareBenchmarkScores } from './benchmarks.js';
 
 function finiteOrNull(value) {
+  if (value == null) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -33,7 +34,14 @@ export function buildBenchmarkComparisonEvidence({ baseline = {}, candidate = {}
   const repeatedErrors = Array.isArray(candidate?.repeated_errors) ? candidate.repeated_errors.filter(Boolean) : [];
   const proofs = normalizeArtifacts(artifacts);
   const delta = finiteOrNull(comparison.delta);
-  const xpEligible = delta != null && delta > 0 && regressions.length === 0 && repeatedErrors.length === 0 && proofs.length > 0;
+  const covered = [baseline, candidate].every(run =>
+    run?.suite_digest === suiteDigest && run.cases === CANONICAL_LEARNING_BENCHMARK_SUITE.length &&
+    Number.isFinite(run.overall) && run.overall >= 0 && run.overall <= 1 &&
+    CANONICAL_LEARNING_BENCHMARK_SUITE.every(({ domain }) => {
+      const row = run.domains?.[domain];
+      return Number.isFinite(row?.score) && row.score >= 0 && row.score <= 1 && row.cases > 0;
+    }));
+  const xpEligible = covered && delta != null && delta > 0 && regressions.length === 0 && repeatedErrors.length === 0 && proofs.length > 0;
 
   return {
     schema: 'mel.canonical-benchmark-comparison',

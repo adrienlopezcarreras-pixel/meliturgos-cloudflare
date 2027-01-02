@@ -83,3 +83,17 @@ test('collector RAG finds attachment metadata even when the message has no text'
     assert.equal(out.results[0].provenance.attachment_binary_content_indexed,false);
   } finally { DB.close(); }
 });
+
+test('C11 collector finds short acronyms and French accents in both normal forms',async()=>{
+  const DB=sqliteD1();
+  try{
+    await migrate(DB);
+    await importChatGPTArchive({DB,MELITURGOS_USER:'adrien'},[{id:'unicode',title:'Unicode',messages:[
+      {id:'m1',role:'user',content:'IA ÉTÉ',timestamp:10},
+      {id:'m2',role:'user',content:'IA été'.normalize('NFD'),timestamp:11},
+    ]}],{preview:false});
+    for(const term of ['IA','été','ÉTÉ','été'.normalize('NFD')]){
+      assert.equal((await RAGService.searchCollector(DB,'adrien',term)).total,2);
+    }
+  }finally{DB.close();}
+});

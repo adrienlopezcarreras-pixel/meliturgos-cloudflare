@@ -214,3 +214,141 @@ test('GEN2-41 D1 service factory fails closed on owner-context mismatch', async 
     db.close();
   }
 });
+
+test('E04 expired preparation is reclaimed once and fences its old worker', async () => {
+  const db = sqliteD1();
+  try {
+    let at = Date.parse('2027-01-02T10:00:00Z');
+    let releaseRead;
+    let readStarted;
+    const reading = new Promise(resolve => { readStarted = resolve; });
+    const gate = new Promise(resolve => { releaseRead = resolve; });
+    let sends = 0;
+    const firstStore = createD1NotificationStore(db, { owner: 'adrien' });
+    const list = firstStore.listSubscriptions.bind(firstStore);
+    firstStore.listSubscriptions = async () => { readStarted(); await gate; return list(); };
+    const options = { authorize: allowAll, clock: () => new Date(at).toISOString(),
+      transports: { COMPANION: { async send() { sends++; } } } };
+    const first = createNotificationService({ ...options, store: firstStore });
+    const second = createNotificationService({ ...options, store: createD1NotificationStore(db, { owner: 'adrien' }) });
+    await second.subscribe({ id: 'pc', channel: 'COMPANION', target: { deviceId: 'pc' } }, context);
+    const input = { idempotencyKey: 'event:resume', notification: { title: 'Test', body: 'Reprise.' } };
+    const old = first.send(input, context);
+    await reading;
+    const preparing = await second.send(input, context);
+    assert.equal(preparing.status, 'PREPARING');
+    assert.equal('preparationToken' in preparing, false);
+    assert.equal('requestDigest' in preparing, false);
+    await assert.rejects(second.send({ ...input, notification: { title: 'Other', body: 'Reprise.' } }, context),
+      { code: 'NOTIFICATION_IDEMPOTENCY_CONFLICT' });
+    at += 60_001;
+    const [recovered, competing] = await Promise.all([second.send(input, context), second.send(input, context)]);
+    assert.equal([recovered, competing].filter(row => !row.duplicate).length, 1);
+    releaseRead();
+    assert.equal((await old).duplicate, true);
+    assert.equal(sends, 1);
+    assert.equal((await createD1NotificationStore(db, { owner: 'adrien' }).getDelivery(input.idempotencyKey)).status, 'DELIVERED');
+  } finally {
+    db.close();
+  }
+});
+
+test('E04 an uncertain started delivery is never resent after the preparation lease', async () => {
+  const db = sqliteD1();
+  try {
+    let at = Date.parse('2027-01-02T10:00:00Z');
+    let releaseSend;
+    let sendStarted;
+    const sending = new Promise(resolve => { sendStarted = resolve; });
+    const gate = new Promise(resolve => { releaseSend = resolve; });
+    let sends = 0;
+    const options = { authorize: allowAll, clock: () => new Date(at).toISOString(),
+      transports: { COMPANION: { async send() { sends++; sendStarted(); await gate; } } } };
+    const first = createNotificationService({ ...options, store: createD1NotificationStore(db, { owner: 'adrien' }) });
+    const restarted = createNotificationService({ ...options, store: createD1NotificationStore(db, { owner: 'adrien' }) });
+    await first.subscribe({ id: 'pc', channel: 'COMPANION', target: { deviceId: 'pc' } }, context);
+    const input = { idempotencyKey: 'event:uncertain', notification: { title: 'Test', body: 'Livraison.' } };
+    const pending = first.send(input, context);
+    await sending;
+    at += 120_000;
+    const result = await restarted.send(input, context);
+    assert.equal(result.status, 'IN_PROGRESS');
+    assert.equal(result.duplicate, true);
+    assert.equal(sends, 1);
+    releaseSend();
+    assert.equal((await pending).status, 'DELIVERED');
+    const store = createD1NotificationStore(db, { owner: 'adrien' });
+    await store.claimDelivery('event:legacy', {
+      idempotencyKey: 'event:legacy', status: 'IN_PROGRESS', startedAt: '2020-01-01T00:00:00Z',
+    });
+    const legacy = await restarted.send({ ...input, idempotencyKey: 'event:legacy' }, context);
+    assert.equal(legacy.status, 'IN_PROGRESS');
+    assert.equal(legacy.duplicate, true);
+    assert.equal(sends, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('E04 a transient setup or pre-send read failure can be retried', async () => {
+  const db = sqliteD1();
+  try {
+    let at = Date.parse('2027-01-02T10:00:00Z');
+    let sends = 0;
+    const prepare = db.prepare.bind(db);
+    let setupFailed = false;
+    db.prepare = sql => {
+      if (!setupFailed) { setupFailed = true; throw Error('temporary setup failure'); }
+      return prepare(sql);
+    };
+    const store = createD1NotificationStore(db, { owner: 'adrien' });
+    const instance = createNotificationService({ store, authorize: allowAll,
+      clock: () => new Date(at).toISOString(),
+      transports: { COMPANION: { async send() { sends++; } } } });
+    await assert.rejects(instance.listSubscriptions({}, context), /temporary setup failure/);
+    await instance.subscribe({ id: 'pc', channel: 'COMPANION', target: { deviceId: 'pc' } }, context);
+    const list = store.listSubscriptions.bind(store);
+    let readFailed = false;
+    store.listSubscriptions = async () => {
+      if (!readFailed) { readFailed = true; throw Error('temporary read failure'); }
+      return list();
+    };
+    const input = { idempotencyKey: 'event:read-failure', notification: { title: 'Test', body: 'Réessai.' } };
+    await assert.rejects(instance.send(input, context), /temporary read failure/);
+    at += 60_001;
+    assert.equal((await instance.send(input, context)).status, 'DELIVERED');
+    assert.equal(sends, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('E04 an unsuccessful D1 read is not reported as an empty successful delivery', async () => {
+  const db = sqliteD1();
+  try {
+    let at = Date.parse('2027-01-02T10:00:00Z');
+    let sends = 0;
+    const store = createD1NotificationStore(db, { owner: 'adrien' });
+    const instance = createNotificationService({ store, authorize: allowAll,
+      clock: () => new Date(at).toISOString(),
+      transports: { COMPANION: { async send() { sends++; } } } });
+    await instance.subscribe({ id: 'pc', channel: 'COMPANION', target: { deviceId: 'pc' } }, context);
+    const prepare = db.prepare.bind(db);
+    let broken = true;
+    db.prepare = sql => {
+      if (broken && sql.includes('SELECT id,channel,target_json')) {
+        return { bind() { return { async all() { return { success: false }; } }; } };
+      }
+      return prepare(sql);
+    };
+    const input = { idempotencyKey: 'event:unavailable', notification: { title: 'Test', body: 'Réessai.' } };
+    await assert.rejects(instance.send(input, context), { code: 'NOTIFICATION_DB_UNAVAILABLE' });
+    assert.equal(sends, 0);
+    broken = false;
+    at += 60_001;
+    assert.equal((await instance.send(input, context)).status, 'DELIVERED');
+    assert.equal(sends, 1);
+  } finally {
+    db.close();
+  }
+});

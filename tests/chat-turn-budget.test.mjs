@@ -55,7 +55,7 @@ test('long visible answers keep streaming after the first-answer deadline while 
     write();
     await next();
     t.mock.timers.tick(10001);
-    if(!gated){write();c.close();}
+    if(!gated){write();c.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));c.close();}
     const events=await result;
     assert.equal(events.at(-1).type,gated?'error':'done');
     assert.equal(events.filter(x=>x.type==='delta').length,gated?0:2);

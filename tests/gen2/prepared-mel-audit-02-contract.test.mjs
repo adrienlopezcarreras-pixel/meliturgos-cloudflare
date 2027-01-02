@@ -1,3 +1,4 @@
+import { deliveredPackage } from '../helpers/delivered-package.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -10,8 +11,8 @@ import { fileURLToPath } from 'node:url';
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const sha256 = source => createHash('sha256').update(source, 'utf8').digest('hex');
 
-test('MEL-AUDIT-02 prepared package is a bounded, syntactically valid and base-pinned code/test change', () => {
-  const pkg = JSON.parse(readFileSync(join(project, 'prepared/MEL-AUDIT-02.json'), 'utf8'));
+test('MEL-AUDIT-02 isolated fixture is a bounded, syntactically valid and base-pinned code/test change', () => {
+  const pkg = deliveredPackage('MEL-AUDIT-02');
   assert.equal(pkg.roadmap_id, 'MEL-AUDIT-02');
   assert.deepEqual(pkg.tests, ['test']);
   assert.deepEqual(pkg.changes.map(row => row.path), [

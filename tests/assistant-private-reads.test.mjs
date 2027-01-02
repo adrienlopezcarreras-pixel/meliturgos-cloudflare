@@ -44,7 +44,7 @@ test('Paris uses calendar dates and the offset at each midnight, including 23 an
 
 test('service and command words stay out of searches and mail counts do not strip document numbers', () => {
   for (const text of ['Montre-moi mes 3 derniers mails non lus', 'Lis mes trois derniers courriels non lus', 'Affiche mes 3 derniers messages Gmail non-lus']) {
-    assert.deepEqual(infer(text),{id:'gmail.messages.search',input:{limit:3,query:'is:unread newer_than:14d'}},text);
+    assert.deepEqual(infer(text),{id:'gmail.messages.search',input:{limit:3,query:'is:unread'}},text);
   }
   assert.deepEqual(infer('Lis-moi mes 2 derniers mails Outlook non lus'),{id:'outlook.messages.search',input:{limit:2,unread_only:true}});
   assert.deepEqual(infer('Recherche la facture 2026 dans mes mails'),{id:'gmail.messages.search',input:{query:'facture 2026',limit:15}});
@@ -55,7 +55,7 @@ test('service and command words stay out of searches and mail counts do not stri
     {id:'onedrive.files.search',input:{query:'facture 42',limit:5}},
   ]);
   assert.deepEqual(plan('Lis mes 2 derniers mails Gmail et Outlook non lus'),[
-    {id:'gmail.messages.search',input:{query:'is:unread newer_than:14d',limit:2}},
+    {id:'gmail.messages.search',input:{query:'is:unread',limit:2}},
     {id:'outlook.messages.search',input:{unread_only:true,limit:2}},
   ]);
 });
@@ -86,12 +86,13 @@ test('native chat calls only the requested read adapter with transport fixtures 
   };
   try{
     const env={DB,MEL_OWNER_PERSONAL_AGENT:'true',GMAIL_ACCESS_TOKEN:'fixture',GOOGLE_CALENDAR_ACCESS_TOKEN:'fixture'};
-    for(const [text,capability,limit] of [
-      ['Qu’est-ce que j’ai demain ?','calendar.events.read','20'],
+    for(const [text,capability,limit,window] of [
+      ['Qu’est-ce que j’ai demain ?','calendar.events.read','20','demain'],
+      ['Mon agenda le 28 mars 2027 matin','calendar.events.read','20','2027-03-28 matin'],
       ['Montre-moi mes 3 derniers mails non lus','gmail.messages.search','3'],
     ]){
       calls.length=0;
-      const body=JSON.stringify({text,conversation_id:'reads-'+limit,client_message_id:'asked-'+limit});
+      const body=JSON.stringify({text,conversation_id:'reads-'+limit+(window?.slice(0,4)||''),client_message_id:'asked-'+limit});
       const send=()=>handleNativeChat(new Request('https://mel.example/api/chat',{method:'POST',headers:{'content-type':'application/json'},body}),env,{authorized:true});
       const data=await (await send()).json();
       assert.match(data.text,limit==='3'?/Aucun message/:/Aucun événement/);
@@ -103,9 +104,9 @@ test('native chat calls only the requested read adapter with transport fixtures 
       const call=calls[1];
       assert.equal(call.method,'GET');
       assert.equal(call.params.get('maxResults'),limit);
-      if(limit==='3')assert.equal(call.params.get('q'),'is:unread newer_than:14d');
+      if(limit==='3')assert.equal(call.params.get('q'),'is:unread');
       else{
-        const {time_min,time_max}=parisTimeWindow('demain');
+        const {time_min,time_max}=parisTimeWindow(window);
         assert.equal(call.params.get('timeMin'),time_min);
         assert.equal(call.params.get('timeMax'),time_max);
       }

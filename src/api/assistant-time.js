@@ -42,7 +42,31 @@ export function parisTimeWindow(text, now = new Date()) {
   const value = String(text || '').toLowerCase();
   const local = parisParts(now);
   const today = local.weekday;
-  const range = (startDays, endDays) => ({ time_min: parisMidnight(local, startDays), time_max: parisMidnight(local, endDays) });
+  const morning = /\bmatin(?:[ée]e)?\b/.test(value);
+  function range(startDays,endDays) {
+    const time_min = parisMidnight(local,startDays);
+    if (!morning || endDays!==startDays+1) return {time_min,time_max:parisMidnight(local,endDays)};
+    const day = time_min.slice(0,10);
+    const noon = parisParts(new Date(day+'T12:00:00Z'));
+    return {time_min,time_max:day+'T12:00:00'+noon.offset};
+  }
+  const normalized = value.normalize('NFD').replace(/\p{M}/gu,'');
+  const months = 'janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre'.split(' ');
+  const iso = normalized.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  const french = normalized.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})\b/);
+  const namedDate = normalized.match(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)(?:\s+(\d{4}))?\b/);
+  if (iso || french || namedDate) {
+    const year = Number(iso?.[1] ?? french?.[3] ?? namedDate?.[3] ?? local.y);
+    const month = Number(iso?.[2] ?? french?.[2] ?? (months.indexOf(namedDate?.[2])+1));
+    const day = Number(iso?.[3] ?? french?.[1] ?? namedDate?.[1]);
+    const date = new Date(Date.UTC(year,month-1,day));
+    if (date.getUTCFullYear()!==year || date.getUTCMonth()!==month-1 || date.getUTCDate()!==day) {
+      throw Object.assign(new Error('INVALID_CALENDAR_DATE'),{code:'INVALID_CALENDAR_DATE',status:400});
+    }
+    const ahead = (date.getTime()-Date.UTC(+local.y,+local.m-1,+local.d))/DAY_MS;
+    return range(ahead,ahead+1);
+  }
+  if (/\bce matin\b/.test(value)) return range(0,1);
   if (/apr[eè]s[- ]demain/.test(value)) return range(2, 3);
   if (/\bdemain\b/.test(value)) return range(1, 2);
   if (/\baujourd['’]?hui\b|\bce\s+soir\b|\bcette\s+journ[ée]e\b|\bma\s+journ[ée]e\b/.test(value)) {

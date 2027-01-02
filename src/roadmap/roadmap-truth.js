@@ -179,7 +179,8 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-AUDIT-05': { capabilities: ['audit.core-clock.verify'] },
   'MEL-AUDIT-06': { capabilities: ['audit.new-model.verify'] },
   'MEL-AUDIT-07': { capabilities: ['audit.outcome-loop.verify'] },
-  'MEL-FOUNDER-02': { capabilities: ['autonomy.runtime-lease.verify'] },
+  // The activity read needs a separate recovery receipt (REQUIRED_OUTCOMES).
+  'MEL-FOUNDER-02': { capabilities: ['autonomy.activity'] },
   'MEL-FOUNDER-07': { capabilities: ['backup.isolated-restore.verify'] },
 });
 

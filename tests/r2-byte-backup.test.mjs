@@ -29,6 +29,7 @@ class FakeBucket {
     const bytes=new Uint8Array(row.bytes);
     return {
       httpMetadata:row.httpMetadata,
+      customMetadata:row.customMetadata,
       async arrayBuffer(){return bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);},
     };
   }
@@ -241,4 +242,19 @@ test('backup preserves exact R2 key bytes, including boundary spaces and Unicode
  const restored=await restoreR2ObjectBytes(bucket,target,manifest,{concurrency:4});
  assert.equal(restored.objectCount,keys.length);
  for(const key of keys)assert.deepEqual(target.objects.get(key).bytes,bucket.objects.get(key).bytes);
+});
+
+test('S03 restore checks owner and expiration without copying unrelated custom metadata',async()=>{
+  const bucket=new FakeBucket({'uploads/doc':'text'});
+  const lifecycle={owner:'owner',expiresAt:'2026-10-12T00:00:00Z'};
+  bucket.objects.get('uploads/doc').customMetadata={...lifecycle,unrelated:'omit-this'};
+  const snapshot=await backupR2ObjectBytes(bucket,{snapshotId:'s03'});
+  assert.equal(JSON.stringify(snapshot).includes('omit-this'),false);
+  const target=new FakeBucket();
+  const result=await restoreR2ObjectBytes(bucket,target,snapshot);
+  assert.deepEqual(target.objects.get(result.objects[0].target_key).customMetadata,lifecycle);
+  const lossy=new FakeBucket();
+  lossy.put=(key,bytes)=>FakeBucket.prototype.put.call(lossy,key,bytes);
+  await assert.rejects(restoreR2ObjectBytes(bucket,lossy,snapshot),/BACKUP_R2_RESTORE_METADATA_MISMATCH/);
+  assert.equal(lossy.objects.size,0);
 });

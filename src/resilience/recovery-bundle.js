@@ -81,6 +81,12 @@ export function sanitize(value, { preserveDigests = false } = {}) {
   if (!value || typeof value !== 'object') return value;
   const out = {};
   for (const [key, item] of Object.entries(value)) {
+    // Logical D1 backups are redacted. Restore an empty JSON array so
+    // consumers can decode the field and explicitly rebind their references.
+    if (preserveDigests && key === 'secret_references' && typeof item === 'string') {
+      out[key] = '[]';
+      continue;
+    }
     out[key] = SENSITIVE_KEY.test(key) && !(preserveDigests && DIGEST_KEY.test(key))
       ? '[REDACTED]' : sanitize(item, { preserveDigests });
   }

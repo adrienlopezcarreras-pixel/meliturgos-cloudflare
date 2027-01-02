@@ -51,7 +51,16 @@ function norm(value){
 }
 function idFromUrl(value){const u=norm(value);return u?decodeURIComponent(new URL(u).pathname.match(/(?:^|\/)c\/([^/?#]+)/i)?.[1]||''):''}
 async function state(){const x=await api.storage.local.get('melCollectorState');return {...DEFAULT,...(x.melCollectorState||{})}}
-async function save(p){const n={...(await state()),...p,updatedAt:Date.now()};await api.storage.local.set({melCollectorState:n});return n}
+let collectorWrites=Promise.resolve();
+async function save(p){
+  const write=collectorWrites.then(async()=>{
+    const n={...(await state()),...p,updatedAt:Date.now()};
+    await api.storage.local.set({melCollectorState:n});
+    return n;
+  });
+  collectorWrites=write.catch(()=>{});
+  return write;
+}
 async function runnerState(){const x=await api.storage.local.get('melRunnerState');return {...RUNNER_DEFAULT,...(x.melRunnerState||{}),targets:{...((x.melRunnerState||{}).targets||{})}}}
 async function saveRunner(p){const n={...(await runnerState()),...p,updatedAt:Date.now()};await api.storage.local.set({melRunnerState:n});return n}
 async function config(){const x=await api.storage.local.get('melCollectorConfig'),c=x.melCollectorConfig||{};return{endpoint:String(c.endpoint||'https://meliturgos.adrien-lopezcarreras.workers.dev').replace(/\/$/,''),username:String(c.username||''),password:String(c.password||''),continuous:c.continuous!==false,ecoMode:c.ecoMode!==false,delayMs:Math.max(8000,Math.min(60000,Number(c.delayMs)||30000))}}
@@ -157,15 +166,37 @@ async function sendConversation(conversation,trackActive=false){
   const controller=new AbortController();
   if(trackActive)activeAbortController=controller;
   const request=(async()=>{
-    const r=await fetch(c.endpoint+'/api/gen2/import/chatgpt-archive',{
-      method:'POST',
-      headers:{'content-type':'application/json','authorization':auth(c.username,c.password)},
-      body:JSON.stringify({archive:[conversation],preview:false}),
-      signal:controller.signal
-    });
-    const t=await r.text();let b={};try{b=t?JSON.parse(t):{}}catch{}
-    if(!r.ok&&r.status!==207) throw Object.assign(new Error(b.code||b.error||`MEL_HTTP_${r.status}`),{code:b.code||`MEL_HTTP_${r.status}`});
-    return b;
+    let batch=conversation, prior=null;
+    for(let attempt=0;attempt<2;attempt++){
+      const r=await fetch(c.endpoint+'/api/gen2/import/chatgpt-archive',{
+        method:'POST',
+        headers:{'content-type':'application/json','authorization':auth(c.username,c.password)},
+        body:JSON.stringify({archive:[batch],preview:false}),
+        signal:controller.signal
+      });
+      const t=await r.text();let b={};try{b=t?JSON.parse(t):{}}catch{}
+      if(!r.ok) throw Object.assign(new Error(b.code||b.error||`MEL_HTTP_${r.status}`),{code:b.code||`MEL_HTTP_${r.status}`});
+      if(r.status!==207&&b?.ok===true&&b.failed===0&&b.memory_sync?.ok!==false){
+        if(prior)for(const key of ['inserted','duplicates','enriched_duplicates','attachment_backfills','content_backfills'])
+          b[key]=Number(b[key]||0)+Number(prior[key]||0);
+        return b;
+      }
+      const rejects=b?.rejected;
+      if(attempt||b?.ok!==false||b.rejected_truncated!==false||!Array.isArray(rejects)||
+          !rejects.length||rejects.length!==b.failed||b.memory_sync?.ok===false||
+          !Array.isArray(conversation.messages)||conversation.mapping||
+          b.messages!==conversation.messages.length||
+          rejects.some(x=>x?.conversation_id!==conversation.id||!x?.message_id))
+        throw codedError('MEL_IMPORT_INCOMPLETE');
+      const ids=new Set(rejects.map(x=>x.message_id));
+      const messages=conversation.messages.filter(m=>m.id&&ids.has(m.id));
+      if(ids.size!==rejects.length||messages.length!==ids.size||new Set(messages.map(m=>m.id)).size!==ids.size)
+        throw codedError('MEL_IMPORT_INCOMPLETE');
+      prior=b;
+      batch={...conversation,messages,collector:{...conversation.collector,
+        totalMessages:Math.max(conversation.messages.length,Number(conversation.collector?.totalMessages)||0)}};
+    }
+    throw codedError('MEL_IMPORT_INCOMPLETE');
   })();
   try{
     return await withTimeout(request,NETWORK_TIMEOUT_MS,'MEL_IMPORT_TIMEOUT',()=>controller.abort());

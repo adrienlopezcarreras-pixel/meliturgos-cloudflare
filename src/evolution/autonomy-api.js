@@ -258,6 +258,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     return Response.json({
       ok: true,
       ...(cloudEnabled(env) && url.searchParams.get('max3_cloud') === '1' ? {
+        deployed_sha: readRuntimeConfiguration(env,control).deployed_sha,
+        release_run_id: typeof MEL_MAX3_RELEASE_RUN_ID === 'undefined' ? null : MEL_MAX3_RELEASE_RUN_ID,
         cloud_ready: cloudReady(env,control,readRuntimeConfiguration(env,control).deployed_sha)
           && (await readMaintenanceFence(env.DB)).paused === false,
       } : {}),
@@ -270,7 +272,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       max_remembered: control.max_remembered === true,
       ...(control.max2_continuity?.deliveryRun?await (await import('./max2-delivery.js')).deliveryProjection(env,control):{}),
       max2_release_reauthorization_required: control.max2_release_reauthorization_required === true ||
-        ((max2OnlyRuntime(env) || control.max2_cutover != null) && !continuousDeliveryPolicy(env,control)),
+        (((!max3Runtime(env) && max2OnlyRuntime(env)) || control.max2_cutover != null) && !continuousDeliveryPolicy(env,control)),
       owner_stopped: isOwnerAutonomyStop(control),
       repairing: Boolean(control.repair) && !control.repair_invalid,
       repair_state_invalid: control.repair_invalid === true,

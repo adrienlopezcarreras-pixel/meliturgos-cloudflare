@@ -324,9 +324,10 @@ function approximateNetworkLocation(request) {
 
 function contextMessages(body) {
   const rows = Array.isArray(body?.context_messages) ? body.context_messages : [];
-  return rows.slice(0, 8).map(row => {
+  return rows.slice(0, 50).map(row => {
     const role = row?.role === "assistant" || row?.role === "mel" ? "assistant" : row?.role === "user" ? "user" : "";
-    const content = safe(row?.content, 4000);
+    if (typeof row?.content !== 'string' || row.content.length > 4000 || typeof row.id !== 'string' || row.id.length > 120) return null;
+    const content = safe(row.content, 4000);
     const id = safe(row?.id, 120);
     if (!role || !content || !/^[a-zA-Z0-9_.:-]{8,120}$/.test(id)) return null;
     return { id, role, content };
@@ -334,33 +335,48 @@ function contextMessages(body) {
 }
 
 async function rememberContext(env, auth, conversationId, messages) {
-  if (!env?.DB || !messages.length) return 0;
-  const service = createConversationService(env);
-  let saved = 0;
+  const recorded_ids = [];
+  if (!messages.length || !env?.DB) return recorded_ids;
+  const service = createConversationService(env, {archiveOwner:env.MELITURGOS_USER || '',advanceOnWrite:false});
   for (const message of messages) {
-    await service.archiveMessage({
-      id: message.id,
-      conversationId,
-      deviceId: auth.deviceId,
-      role: message.role,
-      content: message.content,
-      timestamp: Date.now() + saved,
-      provenance: "android-local-context",
-    });
-    saved += 1;
+    try {
+      await service.archiveMessage({
+        ...message, conversationId, deviceId:auth.deviceId,
+        timestamp: Date.now() + recorded_ids.length, provenance:'android-local-context',
+      });
+      const row = await env.DB.prepare('SELECT id FROM archive_messages WHERE id=? AND conversation_id=? AND device_id=? AND role=? AND content=?')
+        .bind(message.id,conversationId,auth.deviceId,message.role,message.content).first();
+      if (row?.id === message.id) recorded_ids.push(message.id);
+    } catch { break; }
   }
-  return saved;
+  return recorded_ids;
 }
 
 async function deviceChat(request,env,auth) {
   const body = await request.json().catch(()=>({}));
   const conversationId = conversationIdFor(auth,body);
-  const remembered = await rememberContext(env, auth, conversationId, contextMessages(body)).catch(() => 0);
-  if (body.record_context === true) {
-    return json({ ok:true, recorded:remembered, conversation_id:conversationId });
+  const submitted = Array.isArray(body.context_messages) ? body.context_messages : [];
+  const recorded_ids = await rememberContext(env, auth, conversationId, contextMessages(body));
+  if (body.record_context === true || recorded_ids.length !== submitted.length) {
+    const ok = submitted.length > 0 && recorded_ids.length === submitted.length;
+    return json({ok,recorded:recorded_ids.length,recorded_ids,conversation_id:conversationId,
+      ...(!ok ? {code:'ANDROID_CONTEXT_INCOMPLETE'} : {})},ok ? 200 : recorded_ids.length ? 207 : 503);
   }
   const text = safe(body.text ?? body.message,100000);
   if (!text) return json({ok:false,code:"MESSAGE_REQUIRED"},400);
+  const turn = body.client_message_id;
+  if (turn !== undefined) {
+    if (typeof turn !== 'string' || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(turn) || conversationId.length + turn.length > 169)
+      return json({ok:false,code:'ANDROID_TURN_INVALID'},400);
+    const prior = await createConversationService(env).getArchivedTurn(conversationId,turn,{includePartial:true});
+    if (prior) {
+      if (prior.user?.deviceId !== auth.deviceId || prior.user?.content !== text || prior.assistant?.deviceId !== auth.deviceId ||
+          !prior.assistant?.content || prior.assistant.metadata?.partial || prior.assistant.metadata?.interrupted) {
+        return json({ok:false,code:'ANDROID_TURN_RECONCILIATION_REQUIRED'},409);
+      }
+      return json({ok:true,replayed:true,conversation_id:conversationId,text:prior.assistant.content});
+    }
+  }
   const inputSource = body.input_source === "voice-server-transcription" ? "voice-server-transcription" : "text";
   const uiMode = safe(body.ui_mode,20).toLowerCase() === "complete" ? "complete" : "normal";
   const conversation = await answerOwnedDeviceConversation(text, env, {
@@ -376,6 +392,7 @@ async function deviceChat(request,env,auth) {
       text,
       conversation_id:conversationId,
       device_id:auth.deviceId,
+      client_message_id:turn,
       ui_theme:safe(body.ui_theme,40)||"futuristic",
       ui_mode:uiMode,
       input_source:inputSource,
@@ -394,7 +411,9 @@ async function deviceChat(request,env,auth) {
 async function syncMessages(request,env,auth,url) {
   const conversationId = conversationIdFor(auth,url);
   const service = createConversationService(env);
-  const result = await service.sync({deviceId:auth.deviceId,conversationId});
+  const limit = Number(url.searchParams.get('limit') ?? 10000);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10000) return json({ok:false,code:'SYNC_LIMIT_INVALID'},400);
+  const result = await service.sync({deviceId:auth.deviceId,conversationId,limit});
   return json({ok:true,...result});
 }
 

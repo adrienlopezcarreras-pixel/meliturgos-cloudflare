@@ -48,7 +48,7 @@ test('Professor no longer renders the floating objective or its launcher; Normal
     assert.ok(!prof.includes('id="'+id+'"'),id);
     assert.ok(!normal.includes('id="'+id+'"'),id);
   }
-  assert.ok(prof.includes('maybeTrackObjective(originalText)'),'objective tracking remains server-backed');
+  assert.ok(prof.includes('maybeTrackObjective(originalText,turnId)'),'objective tracking remains server-backed');
 });
 
 test('dragging, keyboard movement, collapse, hide and restore retain local position',()=>{

@@ -1707,7 +1707,7 @@ export async function runShardVaultCycle(env,{force=false,skipExternalCode=false
     payload.code_survival=codeBackup;
     const manifest=await publishSnapshot(env,c,payload);
     manifest.autonomousSelection=autonomous?{discovered:autonomous.discovered||0,probed:autonomous.probed||0,selected:autonomous.selected?.length||0,diversity:autonomous.diversity||null,error:autonomous.error||null}:null;
-    return {ok:true,enabled:true,skipped:false,snapshot_id:manifest.snapshotId,created_at:manifest.createdAt,shards:manifest.totalShards,data_shards:manifest.dataShards,health_before:health,counts:manifest.source.counts,autonomous:manifest.autonomousSelection,diversity:manifest.diversity,storage_mode:c.storageMode,degraded:c.degraded,external_only:c.endpoints.length>=c.n&&c.endpoints.every(e=>!e.backend),used_endpoint_ids:c.endpoints.map(e=>e.id),code_backup:codeBackup};
+    return {ok:true,enabled:true,skipped:false,snapshot_id:manifest.snapshotId,created_at:manifest.createdAt,shards:manifest.totalShards,data_shards:manifest.dataShards,health_before:health,counts:manifest.source.counts,coverage:payload.coverage,memory_candidates:payload.policy.memory_candidates,autonomous:manifest.autonomousSelection,diversity:manifest.diversity,storage_mode:c.storageMode,degraded:c.degraded,external_only:c.endpoints.length>=c.n&&c.endpoints.every(e=>!e.backend),used_endpoint_ids:c.endpoints.map(e=>e.id),code_backup:codeBackup};
   }catch(error){return {ok:false,enabled:true,skipped:false,reason:'CYCLE_FAILED',error:String(error?.message||error),diversity:diversity(c.endpoints),storage_mode:c.storageMode,degraded:c.degraded,code_backup:codeBackup};}
 }
 export async function syncShardVaultCodeExternally(env){

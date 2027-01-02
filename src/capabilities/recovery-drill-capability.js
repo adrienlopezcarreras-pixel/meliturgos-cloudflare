@@ -260,91 +260,36 @@ export async function runRecoveryDrillAgainstSnapshot(snapshot, {
     destinations: [{ id: 'runtime-memory-sandbox', kind: 'ephemeral-memory', authorized: true, encrypted: true }],
   });
 
-  const standby = {
-    standby_id: `runtime-${snapshot.id}`,
-    recovery: {
-      bundle_id: snapshot.id,
-      source_commit: sourceCommit,
-      manifest_sha256: bundle.manifestSha256,
-      verified: true,
-    },
-    destination: {
-      id: 'runtime-memory-sandbox',
-      provider: 'in-process',
-      authorized: true,
-      encrypted: true,
-    },
-    readiness: {
-      snapshot_present: true,
-      config_present: true,
-      identity_present: true,
-      restore_tested: logicalRestore.ok === true,
-      integrity_verified: verification.ok === true,
-      checked_at: now(),
-    },
-  };
-
-  let staged = null;
-  const audits = [];
-  const controller = createRecoveryDrillController({
-    bundleBuilder: builder,
-    authorize: async (permission, scope) => permission === 'resilience:recovery:drill' && scope?.owner === true,
-    audit: async (row) => audits.push(row),
-    adapter: {
-      async stage(payload) {
-        requireValue(payload?.environment?.isolated === true, 'RECOVERY_DRILL_ISOLATION_REQUIRED');
-        requireValue(payload?.environment?.production_access === false, 'RECOVERY_DRILL_PRODUCTION_ACCESS_FORBIDDEN');
-        // The full snapshot has already passed cryptographic/integrity verification
-        // before staging. Do not clone and re-hash the entire production backup
-        // inside a single Worker request: real snapshots can be large enough to
-        // exceed Cloudflare CPU limits. Stage only the verified evidence needed
-        // for the isolated logical drill.
-        staged = {
-          snapshot_id: snapshot.id,
-          integrity_sha256: snapshot.integritySha256,
-          verification_ok: verification.ok === true,
-          runtime_sha: String(verification.runtime?.deployedGitSha || ''),
-          r2_object_count: Number(verification.r2?.objectCount ?? -1),
-          logical_restore_ok: logicalRestore.ok === true,
-        };
-      },
-      async validate() {
-        requireValue(staged, 'RECOVERY_DRILL_STAGE_REQUIRED');
-        const checks = [
-          { id: 'snapshot-integrity', ok: staged.verification_ok === true && Boolean(staged.integrity_sha256) },
-          { id: 'd1-logical-state', ok: staged.logical_restore_ok === true },
-          { id: 'r2-inventory', ok: staged.r2_object_count >= 0 },
-          { id: 'runtime-descriptor', ok: SHA_RE.test(staged.runtime_sha) },
-          { id: 'activation-forbidden', ok: true },
-        ];
-        return { ok: checks.every((row) => row.ok), checks };
-      },
-      async teardown() {
-        staged = null;
-      },
-    },
-  });
-
-  const drillId = `system-backup-${snapshot.id}`.slice(0, 240);
-  const report = await controller.run({
-    drill_id: drillId,
-    dry_run: true,
-    environment: { id: `sandbox-${snapshot.id}`.slice(0, 240), kind: 'SANDBOX', isolated: true, production_access: false },
-    bundle,
-    standby,
-    expected_checks: ['snapshot-integrity', 'd1-logical-state', 'r2-inventory', 'runtime-descriptor', 'activation-forbidden'],
-    approval: { approved: approved === true, action: 'RUN_RECOVERY_DRILL', drill_id: drillId, manifest_sha256: bundle.manifestSha256 },
-  }, { owner: owner === true });
-
+  // The Worker can inspect the export. Only the isolated predeploy runner
+  // actually executes the schema and reinserts rows under SQLite constraints.
+  requireValue(owner === true, 'GLOBAL_PERMISSION_DENIED', 403);
+  requireValue(approved === true, 'EXACT_DRILL_APPROVAL_REQUIRED', 403);
+  const integrity = await builder.verify(bundle);
+  requireValue(integrity?.ok === true, 'RECOVERY_DRILL_BUNDLE_INVALID', 409);
+  const checks = [
+    { id: 'snapshot-integrity', ok: Boolean(snapshot.integritySha256) },
+    { id: 'd1-logical-counts', ok: logicalRestore.ok === true },
+    { id: 'r2-inventory', ok: Number(verification.r2?.objectCount ?? -1) >= 0 },
+    { id: 'runtime-descriptor', ok: SHA_RE.test(sourceCommit) },
+    { id: 'activation-forbidden', ok: true },
+  ];
+  requireValue(checks.every(check => check.ok), 'RECOVERY_INSPECTION_FAILED', 409);
   return {
-    ...report,
+    ok: false,
+    inspection_ok: true,
+    state: 'INSPECTED',
+    code: 'ISOLATED_RESTORE_REQUIRED',
+    restore_tested: false,
+    production_access_used: false,
+    activation_performed: false,
+    checks,
+    manifest_sha256: bundle.manifestSha256,
     snapshot_id: snapshot.id,
     snapshot_integrity_sha256: snapshot.integritySha256,
     deployed_sha: sourceCommit,
     restore_candidate_verified: verification.ok === true,
     reconstructed_tables: logicalRestore.table_count,
     reconstructed_rows: logicalRestore.row_count,
-    audit_events: audits.length,
   };
 }
 
@@ -356,7 +301,7 @@ export function registerRecoveryDrillCapability(bus, env = {}) {
     category: 'resilience',
     version: '1.0.0',
     provider: 'core',
-    description: 'Runs an owner-approved isolated in-memory recovery drill against a verified system backup without production activation.',
+    description: 'Inspects a backup without activation. Release checks can reuse persisted restore evidence.',
     input_schema: {
       type: 'object',
       properties: {

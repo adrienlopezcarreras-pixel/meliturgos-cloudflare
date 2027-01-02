@@ -316,7 +316,7 @@ export function fidesLocalReceipt({control,clicked,observed,traffic}={}){
 // A text field is qualified only for reversible editing in this isolated UI.
 // This does not certify sending, durable persistence, model inference or a live service.
 export function draftEditReceipt({path,id,controls,clicked,edited,restored,unchangedLog,traffic}={}) {
-  const fields={'/':{promptInput:'TEXTAREA'},'/professor':{chatInput:'INPUT',multiInput:'TEXTAREA',workGoal:'TEXTAREA',computerText:'INPUT'},'/fides':{message:'TEXTAREA'},'/public/wordpress-chat':{q:'TEXTAREA'}};
+  const fields={'/':{promptInput:'TEXTAREA'},'/professor':{chatInput:'TEXTAREA',multiInput:'TEXTAREA',workGoal:'TEXTAREA',computerText:'INPUT'},'/fides':{message:'TEXTAREA'},'/public/wordpress-chat':{q:'TEXTAREA'}};
   const page=Object.hasOwn(fields,path)?fields[path]:null;
   const tag=page&&Object.hasOwn(page,id)?page[id]:null;
   const matches=tag&&Array.isArray(controls)?controls.filter(c=>c?.id===id):[];

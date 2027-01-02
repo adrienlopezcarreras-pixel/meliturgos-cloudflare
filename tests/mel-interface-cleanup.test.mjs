@@ -13,7 +13,7 @@ test('MAX stays next to Activity and watch, Pause is inside Activity',()=>{
 test('retired panels and their action paths are removed, skills page remains',()=>{
   for(const x of ['id="councilOwner"','id="chatCapabilityHelp"','id="objectiveShow"','id="objectivePanel"','Options expertes MAX2','loadChatCapabilities','function loadCouncil'])assert.ok(!source.includes(x),x);
   assert.ok(source.includes('data-panel="skills"'));
-  assert.ok(source.includes('maybeTrackObjective(originalText)'));
+  assert.ok(source.includes('maybeTrackObjective(originalText,turnId)'));
 });
 test('MAX3 is the only permitted launch target, state unknown and release pause fail closed',()=>{
   const ready={engine:'MAX3_ONLY',runtime_enabled:true,disabled_reason:null};

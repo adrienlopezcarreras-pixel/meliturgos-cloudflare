@@ -10,7 +10,7 @@ const run = (overall, domainScores, repeated_errors = []) => ({
   overall,
   cases: CANONICAL_LEARNING_BENCHMARK_SUITE.length,
   repeated_errors,
-  domains: Object.fromEntries(Object.entries(domainScores).map(([k, score]) => [k, { score, cases: 1 }])),
+  domains: Object.fromEntries(CANONICAL_LEARNING_BENCHMARK_SUITE.map(({ domain }) => [domain, { score: domainScores[domain] ?? 0.75, cases: 1 }])),
 });
 
 test('benchmark comparison becomes XP-eligible only for evidenced non-regressive gain', () => {

@@ -28,12 +28,17 @@ function attachmentList(row) {
 }
 
 function archiveSearchableText(row) {
-  return `${String(row?.content || '')} ${JSON.stringify(attachmentList(row))}`.toLowerCase();
+  return `${String(row?.content || '')} ${JSON.stringify(attachmentList(row))}`.normalize('NFC').toLowerCase();
+}
+
+function checkedSearchRows(result) {
+  if (result?.success === false || !Array.isArray(result?.results)) throw new Error('SEARCH_READ_UNAVAILABLE');
+  return result.results;
 }
 
 async function archiveSearchRows(db, owner, where, patterns, fallbackWhere = where) {
   try {
-    return (await db.prepare(`
+    return checkedSearchRows(await db.prepare(`
       SELECT a.id,a.content,a.attachments_json,a.timestamp,a.conversation_id,a.role,
              a.provenance archive_provenance,a.metadata message_metadata,
              c.title conversation_title,c.metadata conversation_metadata,
@@ -43,9 +48,9 @@ async function archiveSearchRows(db, owner, where, patterns, fallbackWhere = whe
       WHERE (c.owner=? OR c.owner='') AND (${where})
       ORDER BY a.timestamp DESC
       LIMIT ?
-    `).bind(owner, ...patterns, ARCHIVE_SCAN_LIMIT).all()).results || [];
+    `).bind(owner, ...patterns, ARCHIVE_SCAN_LIMIT).all());
   } catch {
-    return (await db.prepare(`
+    return checkedSearchRows(await db.prepare(`
       SELECT a.id,a.content,NULL attachments_json,a.timestamp,a.conversation_id,a.role,
              NULL archive_provenance,NULL message_metadata,
              c.title conversation_title,NULL conversation_metadata,
@@ -55,14 +60,14 @@ async function archiveSearchRows(db, owner, where, patterns, fallbackWhere = whe
       WHERE (c.owner=? OR c.owner='') AND (${fallbackWhere})
       ORDER BY a.timestamp DESC
       LIMIT ?
-    `).bind(owner, ...patterns, ARCHIVE_SCAN_LIMIT).all()).results || [];
+    `).bind(owner, ...patterns, ARCHIVE_SCAN_LIMIT).all());
   }
 }
 
 async function collectorSearchRows(db, owner, roles, where, patterns, fallbackWhere = where) {
   const rolePlaceholders = roles.map(() => '?').join(',');
   try {
-    return (await db.prepare(`
+    return checkedSearchRows(await db.prepare(`
       SELECT a.id,a.content,a.attachments_json,a.timestamp,a.conversation_id,a.role,
              a.provenance archive_provenance,a.metadata message_metadata,
              c.title conversation_title,c.metadata conversation_metadata
@@ -74,9 +79,9 @@ async function collectorSearchRows(db, owner, roles, where, patterns, fallbackWh
         AND (${where})
       ORDER BY a.timestamp DESC
       LIMIT ?
-    `).bind(owner, ...roles, ...patterns, ARCHIVE_SCAN_LIMIT).all()).results || [];
+    `).bind(owner, ...roles, ...patterns, ARCHIVE_SCAN_LIMIT).all());
   } catch {
-    return (await db.prepare(`
+    return checkedSearchRows(await db.prepare(`
       SELECT a.id,a.content,NULL attachments_json,a.timestamp,a.conversation_id,a.role,
              NULL archive_provenance,NULL message_metadata,
              c.title conversation_title,NULL conversation_metadata
@@ -88,7 +93,7 @@ async function collectorSearchRows(db, owner, roles, where, patterns, fallbackWh
         AND (${fallbackWhere})
       ORDER BY a.timestamp DESC
       LIMIT ?
-    `).bind(owner, ...roles, ...patterns, ARCHIVE_SCAN_LIMIT).all()).results || [];
+    `).bind(owner, ...roles, ...patterns, ARCHIVE_SCAN_LIMIT).all());
   }
 }
 
@@ -217,14 +222,14 @@ async function searchWindow(db, sources) {
   return sources.includes('memories') ? activeMemoryWindow(db).catch(() => null) : null;
 }
 
-async function exactCandidateRows(db, owner, query, sources, memory, limit = 80) {
+async function exactCandidateRows(db, owner, query, sources, memory, limit = 80, failures = new Set()) {
   const phrase = String(query || '').trim();
   if (!phrase) return [];
   const bounded = Math.max(8, Math.min(200, Number(limit) || 80));
   const rows = [];
   if (sources.includes('archive_messages')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT a.id,a.content,a.attachments_json,a.timestamp,a.conversation_id,a.role,
                a.provenance archive_provenance,a.metadata message_metadata,
                c.title conversation_title,c.metadata conversation_metadata,
@@ -235,52 +240,52 @@ async function exactCandidateRows(db, owner, query, sources, memory, limit = 80)
           AND (${containsLiteralSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))")})
         ORDER BY a.timestamp DESC
         LIMIT ?
-      `).bind(owner,phrase,bounded).all()).results || []));
-    } catch {}
+      `).bind(owner,phrase,bounded).all()));
+    } catch { failures.add('archive_messages'); }
   }
   if (sources.includes('conversations')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,title content,updated_at timestamp,title conversation_title,'conversations' source
         FROM conversations
         WHERE (owner=? OR owner='') AND ${containsLiteralSql('title')}
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,phrase,bounded).all()).results || []));
-    } catch {}
+      `).bind(owner,phrase,bounded).all()));
+    } catch { failures.add('conversations'); }
   }
   if (memory) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,metadata,'memories' source
         FROM memories
         WHERE ${memory.active} AND ${containsLiteralSql('content')}
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(...memory.values,phrase,bounded).all()).results || []));
-    } catch {}
+      `).bind(...memory.values,phrase,bounded).all()));
+    } catch { failures.add('memories'); }
   }
   if (sources.includes('knowledge_artifacts')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,content,updated_at timestamp,filename,title,verification_status,content_sha256,'knowledge_artifacts' source
         FROM knowledge_artifacts
         WHERE owner=? AND (${containsLiteralSql('content')} OR ${containsLiteralSql('title')} OR ${containsLiteralSql('filename')})
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,phrase,phrase,phrase,bounded).all()).results || []));
-    } catch {}
+      `).bind(owner,phrase,phrase,phrase,bounded).all()));
+    } catch { failures.add('knowledge_artifacts'); }
   }
   return rows;
 }
 
-async function semanticCandidateRows(db, owner, sources, memory, filters = {}, limit = 24) {
+async function semanticCandidateRows(db, owner, sources, memory, filters = {}, limit = 24, failures = new Set()) {
   const bounded = Math.max(8, Math.min(64, Number(limit) || 24));
   const perSource = Math.max(4, Math.ceil(bounded / Math.max(1, sources.length)));
   const rows = [];
   if (sources.includes('archive_messages')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT a.id,a.content,a.attachments_json,a.timestamp,a.conversation_id,a.role,
                a.provenance archive_provenance,a.metadata message_metadata,
                c.title conversation_title,c.metadata conversation_metadata,
@@ -290,41 +295,41 @@ async function semanticCandidateRows(db, owner, sources, memory, filters = {}, l
         WHERE (c.owner=? OR c.owner='')
         ORDER BY a.timestamp DESC
         LIMIT ?
-      `).bind(owner,perSource).all()).results || []));
-    } catch {}
+      `).bind(owner,perSource).all()));
+    } catch { failures.add('archive_messages'); }
   }
   if (memory) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,content,created_at timestamp,provenance,metadata,'memories' source
         FROM memories
         WHERE ${memory.active}
         ORDER BY created_at DESC
         LIMIT ?
-      `).bind(...memory.values,perSource).all()).results || []));
-    } catch {}
+      `).bind(...memory.values,perSource).all()));
+    } catch { failures.add('memories'); }
   }
   if (sources.includes('conversations')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,title content,updated_at timestamp,title conversation_title,'conversations' source
         FROM conversations
         WHERE owner=? OR owner=''
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,perSource).all()).results || []));
-    } catch {}
+      `).bind(owner,perSource).all()));
+    } catch { failures.add('conversations'); }
   }
   if (sources.includes('knowledge_artifacts')) {
     try {
-      rows.push(...((await db.prepare(`
+      rows.push(...checkedSearchRows(await db.prepare(`
         SELECT id,content,updated_at timestamp,filename,title,verification_status,content_sha256,'knowledge_artifacts' source
         FROM knowledge_artifacts
         WHERE owner=?
         ORDER BY updated_at DESC
         LIMIT ?
-      `).bind(owner,perSource).all()).results || []));
-    } catch {}
+      `).bind(owner,perSource).all()));
+    } catch { failures.add('knowledge_artifacts'); }
   }
   return rows.filter(row => rowPassesFilters(row, filters)).slice(0, bounded);
 }
@@ -405,10 +410,11 @@ function decorateHybridRow(row) {
 
 export class RAGService {
   static async search(db, owner, query, options = {}) {
-    return RAGService.#lexical(db, owner, query, undefined, options);
+    requireValue(typeof db?.prepare === 'function', 'DB.prepare unavailable',503);
+    return RAGService.#lexical(db, owner, query, undefined, {...options,failures:new Set()});
   }
 
-  static async #lexical(db, owner, query, memory, {sources = ['archive_messages','conversations','memories','knowledge_artifacts'], limit = 10, minSimilarity = 0} = {}) {
+  static async #lexical(db, owner, query, memory, {sources = ['archive_messages','conversations','memories','knowledge_artifacts'], limit = 10, minSimilarity = 0, failures = new Set()} = {}) {
     requireValue(typeof owner === 'string' && owner.length > 0, 'AUTH_REQUIRED',401);
     requireValue(typeof query === 'string' && query.trim().length > 0 && query.length <= 12000, 'INVALID_QUERY');
     requireValue(Array.isArray(sources) && sources.every(s => ['archive_messages','conversations','memories','knowledge_artifacts'].includes(s)), 'INVALID_SOURCES');
@@ -419,46 +425,53 @@ export class RAGService {
     const rows = [];
 
     if (sources.includes('archive_messages')) {
-      const attachmentWhere = lexicalSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))", tokens);
-      const contentWhere = lexicalSql('a.content', tokens);
-      rows.push(...await archiveSearchRows(db, owner, attachmentWhere, patterns, contentWhere));
+      try {
+        const attachmentWhere = lexicalSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))", tokens);
+        const contentWhere = lexicalSql('a.content', tokens);
+        rows.push(...await archiveSearchRows(db, owner, attachmentWhere, patterns, contentWhere));
+      } catch { failures.add('archive_messages'); }
     }
 
     if (sources.includes('conversations')) {
-      const where = lexicalSql('title', tokens);
-      rows.push(...(await db.prepare(`
-        SELECT id,title content,updated_at timestamp,'conversations' source
-        FROM conversations
-        WHERE (owner=? OR owner='') AND (${where})
-        ORDER BY updated_at DESC
-        LIMIT ?
-      `).bind(owner, ...patterns, CONVERSATION_SCAN_LIMIT).all()).results);
+      try {
+        const where = lexicalSql('title', tokens);
+        rows.push(...checkedSearchRows(await db.prepare(`
+          SELECT id,title content,updated_at timestamp,'conversations' source
+          FROM conversations
+          WHERE (owner=? OR owner='') AND (${where})
+          ORDER BY updated_at DESC
+          LIMIT ?
+        `).bind(owner, ...patterns, CONVERSATION_SCAN_LIMIT).all()));
+      } catch { failures.add('conversations'); }
     }
 
     if (memory === undefined) memory = await searchWindow(db, sources);
+    if (!memory && sources.includes('memories')) failures.add('memories');
     if (memory) {
-      const where = lexicalSql('content', tokens);
-      rows.push(...(await db.prepare(`
-        SELECT id,content,created_at timestamp,provenance,'memories' source
-        FROM memories
-        WHERE ${memory.active} AND (${where})
-        ORDER BY created_at DESC
-        LIMIT ?
-      `).bind(...memory.values, ...patterns, MEMORY_SCAN_LIMIT).all()).results);
+      try {
+        const where = lexicalSql('content', tokens);
+        rows.push(...checkedSearchRows(await db.prepare(`
+          SELECT id,content,created_at timestamp,provenance,'memories' source
+          FROM memories
+          WHERE ${memory.active} AND (${where})
+          ORDER BY created_at DESC
+          LIMIT ?
+        `).bind(...memory.values, ...patterns, MEMORY_SCAN_LIMIT).all()));
+      } catch { failures.add('memories'); }
     }
 
     if (sources.includes('knowledge_artifacts')) {
       const where = lexicalSql('content', tokens);
       try {
-        rows.push(...(await db.prepare(`
+        rows.push(...checkedSearchRows(await db.prepare(`
           SELECT id,content,updated_at timestamp,filename,title,verification_status,content_sha256,'knowledge_artifacts' source
           FROM knowledge_artifacts
           WHERE owner=? AND (${where})
           ORDER BY updated_at DESC
           LIMIT ?
-        `).bind(owner, ...patterns, KNOWLEDGE_SCAN_LIMIT).all()).results);
+        `).bind(owner, ...patterns, KNOWLEDGE_SCAN_LIMIT).all()));
       } catch {
-        // Compatibility with databases that have not migrated this workspace yet.
+        failures.add('knowledge_artifacts');
       }
     }
 
@@ -496,7 +509,7 @@ export class RAGService {
       .filter(r => r.similarity > 0 && r.similarity >= minSimilarity)
       .sort((a,b) => b.rank_score-a.rank_score || b.timestamp-a.timestamp)
       .slice(0,limit);
-    return {results,total:results.length,retrieval:'lexical'};
+    return {results,total:results.length,retrieval:'lexical',...(failures.size?{partial:true,failed_sources:[...failures].sort()}:{})};
   }
 
   static async searchCollector(db, owner, query, { limit = 12, roles = ['user','assistant'] } = {}) {
@@ -505,10 +518,15 @@ export class RAGService {
     requireValue(Number.isInteger(limit) && limit > 0 && limit <= 100, 'INVALID_LIMIT');
     requireValue(Array.isArray(roles) && roles.length > 0 && roles.every(role => ['user','assistant','system','tool'].includes(String(role))), 'INVALID_ROLES');
 
-    const tokens = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].slice(0,32);
+    const tokens = [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0,32);
     if (!tokens.length) return { results: [], total: 0, retrieval: 'collector-lexical' };
-    const where = lexicalSql("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))", tokens);
-    const fallbackWhere = lexicalSql('a.content', tokens);
+    // SQLite lower() only folds ASCII. Use fixed literals for the accents
+    // present in the query, keeping user input exclusively in bound parameters.
+    const accented = [...new Set(tokens.join('').match(/[àâäçéèêëîïôöùûüÿœæ]/g) || [])];
+    const fold = column => accented.reduce((sql, ch) =>
+      `replace(replace(replace(${sql},'${ch.toUpperCase()}','${ch}'),'${ch.normalize('NFD')}','${ch}'),'${ch.toUpperCase().normalize('NFD')}','${ch}')`, column);
+    const where = lexicalSql(fold("(COALESCE(a.content,'') || ' ' || COALESCE(a.attachments_json,''))"), tokens);
+    const fallbackWhere = lexicalSql(fold('a.content'), tokens);
     const patterns = tokens;
     const rows = await collectorSearchRows(db, owner, roles, where, patterns, fallbackWhere);
 
@@ -564,18 +582,20 @@ export class RAGService {
       requireValue(normalizedFilterSet.from <= normalizedFilterSet.to, 'INVALID_DATE_RANGE');
     }
 
+    const failures = new Set();
     const memory = await searchWindow(db, sources);
+    if (!memory && sources.includes('memories')) failures.add('memories');
     const [lexical, exactRows] = await Promise.all([
       RAGService.#lexical(db, owner, query, memory, {
         sources,
         limit: Math.min(100, Math.max(limit * 5, 30)),
-        minSimilarity: 0,
+        minSimilarity: 0, failures,
       }),
-      exactCandidateRows(db, owner, query, sources, memory, Math.min(100, Math.max(limit * 4, 24))),
+      exactCandidateRows(db, owner, query, sources, memory, Math.min(100, Math.max(limit * 4, 24)), failures),
     ]);
 
     const broad = semanticProvider
-      ? await semanticCandidateRows(db, owner, sources, memory, filters, semanticCandidateLimit)
+      ? await semanticCandidateRows(db, owner, sources, memory, filters, semanticCandidateLimit, failures)
       : [];
 
     const merged = [];
@@ -640,6 +660,8 @@ export class RAGService {
       .slice(0, limit);
 
     return {
+      partial: failures.size > 0,
+      failed_sources: [...failures].sort(),
       results: reranked,
       total: reranked.length,
       retrieval: semanticStatus === 'SUCCEEDED' ? 'hybrid-exact-lexical-semantic' : 'hybrid-exact-lexical',

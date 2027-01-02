@@ -78,6 +78,49 @@ test('SyncService does not loop forever on empty or unsupported archive messages
   }finally{DB.close();}
 });
 
+test('backfill reports corrupt archive rows and progresses past them without losing them',async()=>{
+  const DB=sqliteD1();
+  try{
+    await seed(DB);
+    await DB.prepare(`INSERT INTO conversations(id,owner,title,status,created_at,updated_at,metadata)
+      VALUES(?,?,?,?,?,?,?)`).bind('chatgpt:aaa','adrien','corrupt','active',1,1,'{}').run();
+    await DB.prepare(`INSERT INTO archive_messages(id,conversation_id,role,content,timestamp,provenance,metadata)
+      VALUES(?,?,?,?,?,?,?)`).bind('bad','chatgpt:aaa','user','à préserver',1,'chatgpt_export','{bad').run();
+    const first=await backfillChatGPTArchiveToMemory({DB},{conversationLimit:1});
+    assert.equal(first.batch.inserted,2);
+    assert.deepEqual(first.batch.invalid_archives,[{conversation_id:'chatgpt:aaa',message_id:'bad'}]);
+    assert.equal(first.complete,false);
+    assert.equal(first.remaining_eligible_messages,1);
+    assert.equal((await DB.prepare("SELECT COUNT(*) AS count FROM memory_candidates WHERE message_id='bad'").first()).count,0);
+    await DB.prepare("UPDATE archive_messages SET metadata='{}' WHERE id='bad'").run();
+    const repaired=await backfillChatGPTArchiveToMemory({DB},{conversationLimit:1});
+    assert.equal(repaired.batch.inserted,1);
+    assert.equal(repaired.complete,true);
+  }finally{DB.close();}
+});
+
+test('backfill isolates each malformed JSON field within a conversation and bounds reports',async()=>{
+  const DB=sqliteD1();
+  try{
+    await seed(DB);
+    for(let i=0;i<101;i++){
+      await DB.prepare(`INSERT INTO archive_messages(id,conversation_id,role,content,timestamp,provenance,metadata,attachments_json,capabilities_used_json)
+        VALUES(?,?,?,?,?,?,?,?,?)`).bind(`bad-${String(i).padStart(3,'0')}`,'chatgpt:mem05','user','bad json',i,'chatgpt_export',
+        i%3===0?'{bad':'{}',i%3===1?'{bad':null,i%3===2?'{bad':null).run();
+    }
+    await assert.rejects(()=>createSyncService({DB}).syncToMemory({conversationId:'chatgpt:mem05',provenance:'chatgpt_export'}),SyntaxError);
+    const result=await backfillChatGPTArchiveToMemory({DB},{conversationLimit:1});
+    assert.equal(result.batch.inserted,2);
+    assert.equal(result.batch.invalid_archives.length,100);
+    assert.equal(result.batch.invalid_archives_truncated,true);
+    assert.equal(result.remaining_eligible_messages,101);
+    assert.equal(result.complete,false);
+    const replay=await backfillChatGPTArchiveToMemory({DB},{conversationLimit:1});
+    assert.equal(replay.batch.inserted,0);
+    assert.equal(replay.batch.invalid_archives_truncated,true);
+  }finally{DB.close();}
+});
+
 test('MEL-MEM-05 backfill enforces batch limit',async()=>{
   const DB=sqliteD1();
   try{
@@ -129,4 +172,16 @@ test('release smoke token is accepted only on exact MEM05 memory backfill routes
     }),env,{});
     assert.equal(wrongToken.status,401);
   }finally{DB.close();}
+});
+
+test('R03 malformed archive metadata does not block the next conversation', async t=>{
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  await seed(DB);
+  await DB.prepare("INSERT INTO conversations(id,owner,title,status,created_at,updated_at,metadata) VALUES ('bad','owner','bad','active',1,1,'{}')").run();
+  await DB.prepare("INSERT INTO archive_messages(id,conversation_id,role,content,timestamp,provenance,metadata) VALUES ('broken','bad','user','test',1,'chatgpt_export','{')").run();
+  const result=await backfillChatGPTArchiveToMemory({DB});
+  assert.equal(result.status,'PARTIAL');
+  assert.equal(result.failures[0].message_id,'broken');
+  assert.equal(result.batch.inserted,2);
 });

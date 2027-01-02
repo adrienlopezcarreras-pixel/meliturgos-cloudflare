@@ -63,12 +63,16 @@ export function normalizeExchange(input, { maxContentLength = DEFAULT_MAX_CONTEN
     content,
     timestamp,
     provenance,
+    originalLength: rawContent.length,
     truncated: rawContent.length > content.length,
   });
 }
 
 export async function exchangeToMemoryCandidate(exchange) {
-  const normalized = normalizeExchange(exchange);
+  return candidateFromNormalized(normalizeExchange(exchange));
+}
+
+async function candidateFromNormalized(normalized) {
   if (!normalized) return null;
   const digest = await sha256Hex(`${normalized.conversationId}\u0000${normalized.messageId}`);
   const confidence = normalized.role === 'user' ? 0.72 : normalized.role === 'assistant' ? 0.45 : 0.3;
@@ -81,6 +85,7 @@ export async function exchangeToMemoryCandidate(exchange) {
     source: `conversation:${normalized.provenance}:${normalized.role}`,
     status: 'PENDING',
     createdAt: normalized.timestamp,
+    originalLength: normalized.originalLength,
     truncated: normalized.truncated,
   });
 }
@@ -124,7 +129,7 @@ export class ExchangeMemorySync {
         skippedEmpty += 1;
         continue;
       }
-      prepared.push(await exchangeToMemoryCandidate(normalized));
+      prepared.push(await candidateFromNormalized(normalized));
     }
 
     const unique = new Map();
@@ -178,7 +183,11 @@ export function createD1MemoryCandidateSink(db) {
       candidate.status,
       candidate.createdAt,
     ).run();
-    const changes = Number(result?.meta?.changes ?? result?.changes ?? 0);
+    const changes = result?.meta?.changes ?? result?.changes;
+    if (result?.success === false || ![0, 1].includes(changes)) {
+      const code = 'MEMORY_CANDIDATE_WRITE_FAILED';
+      throw Object.assign(new Error(code), { code });
+    }
     return { inserted: changes > 0 };
   };
 }

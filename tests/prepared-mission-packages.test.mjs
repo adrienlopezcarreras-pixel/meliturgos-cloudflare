@@ -1,3 +1,4 @@
+import { deliveredPackage } from './helpers/delivered-package.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,8 +9,22 @@ import { roadmapCodeContract } from '../src/roadmap/roadmap-code-contracts.js';
 const sha = text => createHash('sha256').update(text).digest('hex');
 const packages = fs.existsSync('prepared') ? fs.readdirSync('prepared').filter(f => f.endsWith('.json')) : [];
 
+test('the prepared queue excludes retired packages, obsolete commands and delivered copies', () => {
+  const history=fs.readFileSync('docs/w3/manifest-missions-20270102.md','utf8').split('## Retrait des anciens paquets préparés')[1];
+  const retired=new Set([...history.matchAll(/^(?:MEL|GEN2)-[^|]+\|.*\| ([a-f0-9]{64})$/gm)].map(match=>match[1]));
+  assert.equal(retired.size,27);
+  for(const name of packages){
+    const text=fs.readFileSync('prepared/'+name,'utf8');
+    assert.ok(!retired.has(sha(text)),name);
+    const packet=JSON.parse(text);
+    assert.ok(packet.changes.some(c=>!fs.existsSync(c.path)||fs.readFileSync(c.path,'utf8')!==c.content),name);
+    for(const c of packet.changes) assert.doesNotMatch(c.path,/autonomy-(?:runtime|supervisor|job-epoch)|max2/i,name);
+    assert.doesNotMatch(JSON.stringify(packet.tests),/max2|autonomy-runtime|gen2-42/i,name);
+  }
+});
+
 test('retired Council cannot be replayed by the delivered MEL-CHAT-08 package', async () => {
-  const pkg = JSON.parse(fs.readFileSync('prepared/MEL-CHAT-08.json', 'utf8'));
+  const pkg = deliveredPackage('MEL-CHAT-08');
   const byPath = new Map(pkg.changes.map(change => [change.path, change]));
   const agent = byPath.get('src/api/agent-tools.js');
   const regression = byPath.get('tests/expanded-capability-bus.test.mjs');
@@ -30,7 +45,7 @@ test('retired Council cannot be replayed by the delivered MEL-CHAT-08 package', 
 });
 
 test('delivered founder package cannot restore the retired Council allowlist',async()=>{
-  const pkg=JSON.parse(fs.readFileSync('prepared/MEL-FOUNDER-01.json','utf8'));
+  const pkg=deliveredPackage('MEL-FOUNDER-01');
   const agent=pkg.changes.find(change=>change.path==='src/api/agent-tools.js');
   assert.ok(agent);
   assert.doesNotMatch(agent.content,/['"]model\.council['"]/);

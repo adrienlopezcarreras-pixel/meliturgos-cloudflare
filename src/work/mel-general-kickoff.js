@@ -143,8 +143,12 @@ export function buildSubstantialMelNodes(text) {
   return nodes;
 }
 
-async function stableGoalId(conversationId, text) {
-  const encoded = new TextEncoder().encode(String(conversationId) + '\n' + String(text));
+async function stableGoalId(conversationId, text, clientMessageId) {
+  // Legacy clients do not identify their turn. Preserve their existing goal
+  // lookup, but scope new clients to the immutable turn across retries.
+  const key = clientMessageId ? JSON.stringify([conversationId,clientMessageId,text])
+    : String(conversationId) + '\n' + String(text);
+  const encoded = new TextEncoder().encode(key);
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', encoded));
   return 'mel-goal-' + [...bytes].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -169,8 +173,8 @@ export async function getSubstantialMelStatus({ bus, id, context, includeArtifac
   return output;
 }
 
-export async function launchSubstantialMelTask({ bus, text, conversationId, context }) {
-  const id = await stableGoalId(conversationId, text);
+export async function launchSubstantialMelTask({ bus, text, conversationId, context, clientMessageId = null }) {
+  const id = await stableGoalId(conversationId, text, clientMessageId);
   let created = false;
   try {
     const goal = ('MEL: travail utilisateur persistant (cycle de production). ' + text).slice(0, 3900);

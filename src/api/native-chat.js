@@ -127,7 +127,7 @@ import {
 import { buildConversationFocusInstruction, deriveConversationFocus } from './conversation-focus.js';
 import { loadConversationFocusState, saveConversationFocusState } from './conversation-focus-store.js';
 import { assessResponseQuality, enforceResponseQuality, persistResponseQualityEvent, replaceUnusableResponse, UNUSABLE_RESPONSE_CODES } from './response-quality-audit.js';
-import { inferKnowledgeCapability } from './knowledge-intent.js';
+import { inferExplicitKnowledgeFile, inferKnowledgeCapability } from './knowledge-intent.js';
 import { plainChatMayStream, streamChatResponse } from './chat-stream.js';
 import { instrumentBus } from './chat-progress.js';
 import { runLocalPcModel, localPcModelReady, chooseLocalModel, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
@@ -757,9 +757,11 @@ export async function handleNativeChat(request, env, options = {}) {
   if (!(request.headers.get('content-type') || '').includes('application/json')) return Response.json({ error: 'JSON_REQUIRED', code: 'JSON_REQUIRED' }, { status: 415 });
 
   const body = await request.json().catch(() => ({}));
-  const text = String(body.text ?? body.message ?? body.prompt ?? '').trim();
+  const rawText = String(body.text ?? body.message ?? body.prompt ?? '');
+  const text = rawText.trim();
   if (!text) return Response.json({ error: 'MESSAGE_REQUIRED', code: 'MESSAGE_REQUIRED' }, { status: 400 });
-  if (text.length > 100000) return Response.json({ error: 'MESSAGE_TOO_LONG', code: 'MESSAGE_TOO_LONG', max_input_chars: 100000 }, { status: 413 });
+  if (rawText.length > 100000) return Response.json({ error: 'MESSAGE_TOO_LONG', code: 'MESSAGE_TOO_LONG', max_input_chars: 100000 }, { status: 413 });
+  const explicitKnowledgeFile = inferExplicitKnowledgeFile(rawText);
 
   const learn=(payload,technical=false)=>observeReply(env?.DB,payload,{waitUntil:options?.waitUntil,releaseSmoke,technical});
   const chatResult=(payload,init)=>{
@@ -829,7 +831,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // A screenshot is an asynchronous, owner-consented Companion command, not an
   // AI inference request. Return the durable queue ID before the chat timeout;
   // the UI must verify the exact command result before displaying an image.
-  const screenshotIntent = !releaseSmoke && !body.capability?.id
+  const screenshotIntent = !releaseSmoke && !body.capability?.id && !explicitKnowledgeFile
     ? inferNativeComputerCapability(text) : null;
   if (screenshotIntent?.id === 'computer.quick' && screenshotIntent.input?.kind === 'screenshot') {
     try {
@@ -881,7 +883,7 @@ export async function handleNativeChat(request, env, options = {}) {
   if (env.DB && !releaseSmoke) {
     try {
       const archiveOwner = String(env.MELITURGOS_USER || '');
-      const archive = createConversationService(env, { archiveOwner });
+      const archive = createConversationService(env, { archiveOwner, advanceOnWrite: options.source !== 'android-companion' });
       if (archiveOwner) {
         const existing = await archive.get({ id: conversationId });
         if (existing?.owner && existing.owner !== archiveOwner) {
@@ -1044,7 +1046,7 @@ export async function handleNativeChat(request, env, options = {}) {
     } catch { return reply(answer, false); }
   }
 
-  const codeCheck=!releaseSmoke && !body.capability?.id && inputSource==='text' &&
+  const codeCheck=!releaseSmoke && !body.capability?.id && !explicitKnowledgeFile && inputSource==='text' &&
     !body.intent_context?.approval_replay && codeDiagnosticIntent(text);
   if(codeCheck) {
     const report=await diagnoseChatCodeAccess({bus:runtime.bus,env,...codeCheck,
@@ -1064,7 +1066,7 @@ export async function handleNativeChat(request, env, options = {}) {
       tool_results:report.receipts,code_access:report.summary},{headers:{'cache-control':'no-store'}});
   }
 
-  if (!releaseSmoke && !body.capability?.id && inputSource === 'text' && isRoadmapStatusQuestion(text)) {
+  if (!releaseSmoke && !body.capability?.id && !explicitKnowledgeFile && inputSource === 'text' && isRoadmapStatusQuestion(text)) {
     const status = await roadmapChatStatus(runtime.bus, nativeCapabilityContext(env, request, options));
     let saved = false;
     if (service) {
@@ -1084,7 +1086,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // General large-work path: archive a durable job and return before a
   // 90-second browser timeout. A bounded step runs in waitUntil, while the
   // existing cron/open-loop mechanism resumes remaining checkpoints.
-  if (!releaseSmoke && !body.capability?.id && inputSource === 'text') {
+  if (!releaseSmoke && !body.capability?.id && !explicitKnowledgeFile && inputSource === 'text') {
     const refId = findMelWorkReference(text, recent);
     const goalRequested = !refId && (isSubstantialMelTask(text) || requiresOperationalMelWork(text));
     if (refId || goalRequested) {
@@ -1102,7 +1104,7 @@ export async function handleNativeChat(request, env, options = {}) {
           outcome = {ok: false, id: refId, code: String(error?.code || error?.message || 'MEL_WORK_STATUS_FAILED')};
         }
       } else {
-        outcome = await launchSubstantialMelTask({bus: runtime.bus, text, conversationId, context: workContext});
+        outcome = await launchSubstantialMelTask({bus: runtime.bus, text, conversationId, clientMessageId, context: workContext});
       }
       const count = Number(outcome.completed_steps || 0);
       const lastSection = Array.isArray(outcome.sections) ? outcome.sections.at(-1) : null;
@@ -1137,9 +1139,16 @@ export async function handleNativeChat(request, env, options = {}) {
     }
   }
 
-  const persistedFocus = releaseSmoke ? null : await loadConversationFocusState(env, conversationId);
+  let persistedFocus = null;
+  try {
+    if (!releaseSmoke) persistedFocus = await loadConversationFocusState(env, conversationId);
+  } catch {
+    return Response.json({ok:false,code:'CONVERSATION_FOCUS_READ_FAILED'}, {status:503});
+  }
   const conversationFocus = deriveConversationFocus(recent, text, persistedFocus);
-  if (!releaseSmoke) await saveConversationFocusState(env, conversationId, conversationFocus);
+  if (!releaseSmoke && env.DB && !await saveConversationFocusState(env, conversationId, conversationFocus)) {
+    return Response.json({ok:false,code:'CONVERSATION_FOCUS_WRITE_FAILED'}, {status:503});
+  }
   const conversationFocusInstruction = buildConversationFocusInstruction(recent, text, persistedFocus);
 
   // Owner-authorized MEL WORK kickoff: persist and execute the first real,
@@ -1149,7 +1158,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // A long message is an instruction for MEL, not a status question: it always
   // gets a real model answer (streamed), never a keyword-routed status sheet.
   const instructionPrompt = text.length > INSTRUCTION_PROMPT_CHARS;
-  if (!releaseSmoke && !instructionPrompt && !body.capability?.id && inputSource === 'text' && isMelWorkKickoff(text)) {
+  if (!releaseSmoke && !instructionPrompt && !body.capability?.id && !explicitKnowledgeFile && inputSource === 'text' && isMelWorkKickoff(text)) {
     const kickoff = await startMelWorkKickoff({
       bus: runtime.bus, text, conversationId,
       context: nativeCapabilityContext(env, request, options),
@@ -1179,7 +1188,7 @@ export async function handleNativeChat(request, env, options = {}) {
   // verify → screenshot proof). The web chat streams each step. The phone
   // and MINI use the same agent and receive one JSON result.
   const fromOwnedDevice = options?.source === 'android-companion' || options?.source === 'waveshare-terminal';
-  const computerAgentGoal = (!releaseSmoke && (!voiceReply || fromOwnedDevice) && (body.stream === true || fromOwnedDevice))
+  const computerAgentGoal = (!releaseSmoke && !explicitKnowledgeFile && (!voiceReply || fromOwnedDevice) && (body.stream === true || fromOwnedDevice))
     ? inferComputerAgentGoal(text) : null;
   if (computerAgentGoal && fromOwnedDevice && body.stream !== true) {
     let spoken = '';
@@ -1235,7 +1244,7 @@ export async function handleNativeChat(request, env, options = {}) {
   const inferredSelfActivityCapability = releaseSmoke ? null : inferNativeSelfActivityCapability(activeTaskText);
   // A conversation that forbids execution (or is only social/opinion) never selects a tool.
   const conversationOnlyTurn = !releaseSmoke && !body.capability?.id && !instructionPrompt && isConversationOnlyTurn(activeTaskText);
-  const executionForbidden = !releaseSmoke && !body.capability?.id && ownerForbidsExecution(activeTaskText);
+  const executionForbidden = !releaseSmoke && !body.capability?.id && !explicitKnowledgeFile && ownerForbidsExecution(activeTaskText);
   const rawOrdinaryCapability = conversationOnlyTurn
     ? null
     : releaseSmoke
@@ -1246,9 +1255,9 @@ export async function handleNativeChat(request, env, options = {}) {
         // et sans danger avec un chemin réel. Le modèle ne doit pas simuler
         // un résultat code.read en JSON sans passer par le CapabilityBus.
         const explicitCodeRead = inferNativeCodeCapability(activeTaskText, recent);
-        return explicitCodeRead?.id === 'code.read' ? explicitCodeRead : (melWorkReadiness ? { id: 'self.state', input: {} } : null);
+        return explicitKnowledgeFile || (explicitCodeRead?.id === 'code.read' ? explicitCodeRead : (melWorkReadiness ? { id: 'self.state', input: {} } : null));
       })()
-    : (melWorkReadiness ? { id: 'self.state', input: {} } : null)
+    : explicitKnowledgeFile || (melWorkReadiness ? { id: 'self.state', input: {} } : null)
       || inferExplicitRegisteredCapability(activeTaskText, runtime)
       || (!suppliedSource && inferChatMediaCapability(activeTaskText))
       || inferredExecutionCapability

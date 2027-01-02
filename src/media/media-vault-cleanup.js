@@ -17,8 +17,19 @@ export async function runExpiredMediaCleanup(env = {}, options = {}) {
   const scannedPrefixes = [];
   const perPrefixBudget = Math.max(1, Math.ceil(maxObjects / MEDIA_PREFIXES.length));
 
+  const db = env.DB;
+  const checkpoints = [];
+  if (db) {
+    const schema = await db.prepare(`CREATE TABLE IF NOT EXISTS media_cleanup_progress (
+      owner TEXT NOT NULL, prefix TEXT NOT NULL, cursor TEXT NOT NULL, PRIMARY KEY(owner,prefix)
+    )`).run();
+    if (schema?.success === false) throw new Error('MEDIA_PROGRESS_UNAVAILABLE');
+  }
   for (const prefix of MEDIA_PREFIXES) {
-    let cursor = null;
+    const start = db ? (await db.prepare('SELECT cursor FROM media_cleanup_progress WHERE owner=? AND prefix=?')
+      .bind(owner, prefix).first())?.cursor || '' : options.cursors?.[prefix] || '';
+    let cursor = start;
+    let pages = 0;
     let prefixScanned = 0;
     do {
       const remaining = Math.min(maxObjects - scanned, perPrefixBudget - prefixScanned);
@@ -29,7 +40,9 @@ export async function runExpiredMediaCleanup(env = {}, options = {}) {
         include: ['customMetadata'],
         ...(cursor ? { cursor } : {}),
       });
-      const objects = Array.isArray(page?.objects) ? page.objects : [];
+      if (!Array.isArray(page?.objects)) throw new Error('MEDIA_LIST_INVALID');
+      const objects = page.objects;
+      pages++;
       scanned += objects.length;
       prefixScanned += objects.length;
       scannedPrefixes.push(prefix);
@@ -37,16 +50,30 @@ export async function runExpiredMediaCleanup(env = {}, options = {}) {
         if (String(object?.customMetadata?.owner || '') !== owner) continue;
         eligible.push(object);
       }
-      cursor = page?.truncated && page?.cursor && scanned < maxObjects && prefixScanned < perPrefixBudget
-        ? String(page.cursor) : null;
-    } while (cursor);
+      if (page.truncated && (!page.cursor || page.cursor === cursor)) throw new Error('MEDIA_CURSOR_INVALID');
+      cursor = page.truncated ? String(page.cursor) : '';
+    } while (cursor && pages < 10 && scanned < maxObjects && prefixScanned < perPrefixBudget);
+    checkpoints.push({prefix,start,cursor});
     if (scanned >= maxObjects) break;
   }
 
   const keys = expiredMediaKeys(eligible, now).slice(0, MAX_SCAN_OBJECTS);
   if (keys.length) await bucket.delete(keys);
 
+  // Checkpoint only after deletion. A failed batch can be replayed safely.
+  if (db) {
+    for (const {prefix,start,cursor} of checkpoints) {
+      if (start === cursor) continue;
+      const saved = await db.prepare(`INSERT INTO media_cleanup_progress(owner,prefix,cursor) VALUES(?,?,?)
+        ON CONFLICT(owner,prefix) DO UPDATE SET cursor=excluded.cursor WHERE media_cleanup_progress.cursor=?`)
+        .bind(owner,prefix,cursor,start).run();
+      if (saved?.success === false) throw new Error('MEDIA_PROGRESS_WRITE_FAILED');
+    }
+  }
+  const cursors = Object.fromEntries(checkpoints.filter(c => c.cursor).map(c => [c.prefix,c.cursor]));
   return {
+    has_more: Object.keys(cursors).length > 0,
+    ...(db ? {} : {cursors}),
     ok:true,
     skipped:false,
     status:'MEDIA_CLEANUP_COMPLETE',

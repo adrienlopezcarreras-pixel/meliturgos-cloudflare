@@ -52,7 +52,11 @@ export async function exportD1SystemState(db, {
   requireValue(db?.prepare, 'BACKUP_DB_UNAVAILABLE', 503);
   const safePageSize = Math.max(1, Math.min(5000, Number(pageSize) || DEFAULT_ROWS_PER_PAGE));
   const safeMaxRows = Math.max(safePageSize, Math.min(250_000, Number(maxRowsPerTable) || DEFAULT_MAX_ROWS_PER_TABLE));
-  const discovered = rows(await db.prepare(
+  function checkedRows(result) {
+    if (result?.success === false || !Array.isArray(result?.results)) throw new Error('BACKUP_DB_READ_FAILED');
+    return result.results;
+  }
+  const discovered = checkedRows(await db.prepare(
     "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   ).all());
   const tables = [];
@@ -68,14 +72,21 @@ export async function exportD1SystemState(db, {
     const tableRows = [];
     let offset = 0;
     while (true) {
-      const page = rows(await db.prepare(
+      // Re-read the boundary in the same statement as the next page. A
+      // shifted OFFSET must never silently omit a row from the backup.
+      const overlap = offset > 0 ? 1 : 0;
+      const limit = Math.min(safePageSize, safeMaxRows - offset);
+      const page = checkedRows(await db.prepare(
         `SELECT * FROM ${quoteIdentifier(name)} ORDER BY rowid LIMIT ? OFFSET ?`
-      ).bind(safePageSize, offset).all());
+      ).bind(limit + overlap, offset - overlap).all()).slice();
+      if (overlap && JSON.stringify(page.shift()) !== JSON.stringify(tableRows.at(-1))) {
+        throw new Error(`BACKUP_TABLE_CHANGED:${name}`);
+      }
       tableRows.push(...page);
-      if (page.length < safePageSize) break;
+      if (page.length < limit) break;
       offset += page.length;
       if (tableRows.length >= safeMaxRows) {
-        const probe = rows(await db.prepare(
+        const probe = checkedRows(await db.prepare(
           `SELECT * FROM ${quoteIdentifier(name)} ORDER BY rowid LIMIT 1 OFFSET ?`
         ).bind(tableRows.length).all());
         if (probe.length) throw new Error(`BACKUP_TABLE_ROW_LIMIT:${name}`);

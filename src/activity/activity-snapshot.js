@@ -28,8 +28,8 @@ function explainJob(job) {
     WAITING_TEACHER: 'Demande transmise au Teacher ; MEL peut poursuivre d’autres travaux compatibles.',
     TEACHER_APPROVED: 'Plan validé par le Teacher ; implémentation candidate autorisée.',
     READY_FOR_REVIEW: 'Implémentation candidate produite ; preuves de tests/CI en cours de réconciliation.',
-    COMPLETED: 'Travail terminé avec preuve de completion corrélée.',
-    COMMITTED: 'Travail terminé et commit identifié.',
+    COMPLETED: 'Travail déclaré terminé ; reçu et livraison restent à vérifier.',
+    COMMITTED: 'Commit déclaré ; identification et livraison restent à vérifier.',
     CANCELLED: 'Ancien travail retiré de la file active mais conservé pour traçabilité.',
     FAILED: 'Travail en échec ; voir le diagnostic associé.',
   };

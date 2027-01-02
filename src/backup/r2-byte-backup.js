@@ -153,7 +153,12 @@ export async function backupR2ObjectBytes(bucket, {
         : await sha256Hex(await readObjectBytes(stored, descriptor.size, destination));
       requireValue(storedDigest === digest, 'BACKUP_R2_COPY_INTEGRITY_MISMATCH', 409);
       totalBytes += descriptor.size;
+      // Preserve only lifecycle fields, never copy arbitrary provider metadata into the manifest.
+      const lifecycle = Object.fromEntries(['owner','expiresAt']
+        .filter(key => typeof source.customMetadata?.[key] === 'string')
+        .map(key => [key,source.customMetadata[key]]));
       copied.push({
+        ...(Object.keys(lifecycle).length ? { lifecycle } : {}),
         key: descriptor.key,
         backup_key: destination,
         size: descriptor.size,
@@ -199,10 +204,18 @@ export async function restoreR2ObjectBytes(sourceBucket, targetBucket, manifest,
         const targetKey = `${targetPrefix}${descriptor.key}`;
         requireValue(!(await targetBucket.get(targetKey)), 'BACKUP_R2_RESTORE_TARGET_NOT_EMPTY', 409);
         written.add(targetKey);
-        await targetBucket.put(targetKey, bytes, source?.httpMetadata ? { httpMetadata: source.httpMetadata } : undefined);
+        const lifecycle = Object.fromEntries(['owner','expiresAt']
+          .filter(key => typeof descriptor.lifecycle?.[key] === 'string')
+          .map(key => [key,descriptor.lifecycle[key]]));
+        await targetBucket.put(targetKey, bytes, {
+          ...(source?.httpMetadata ? {httpMetadata:source.httpMetadata} : {}),
+          ...(Object.keys(lifecycle).length ? {customMetadata:lifecycle} : {}),
+        });
         if (verify) {
           const target = await targetBucket.get(targetKey);
           requireValue(target, 'BACKUP_R2_RESTORE_MISSING', 503);
+          requireValue(Object.entries(lifecycle).every(([key,value]) => target.customMetadata?.[key] === value),
+            'BACKUP_R2_RESTORE_METADATA_MISMATCH',409);
           const restoredBytes = await readObjectBytes(target, bytes.byteLength, targetKey);
           requireValue(await sha256Hex(restoredBytes) === descriptor.sha256, 'BACKUP_R2_RESTORE_INTEGRITY_MISMATCH', 409);
         }

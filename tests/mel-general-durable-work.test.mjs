@@ -495,3 +495,43 @@ test('a racing insertion with a different signed goal cannot become a successful
   assert.equal(retry.code,'WORK_DAG_GOAL_MISMATCH');
   assert.equal(audit.at(-1).status,'FAILED');
 });
+
+test('T08 tracking failure returns a durable receipt and retry repairs only the missing loop',async t=>{
+  const {db,bus,context}=workProbeFixture(t);
+  const input={id:'repair-tracking',goal:GOAL,conversationId:'repair',nodes:buildSubstantialMelNodes(GOAL)};
+  const prepare=db.prepare.bind(db);
+  let broken=true;
+  db.prepare=sql=>{
+    if(broken && sql.includes('INSERT INTO mel_open_loops'))throw Error('offline');
+    return prepare(sql);
+  };
+  const first=await bus.execute('work.create',input,context);
+  assert.equal(first.created,true);
+  assert.equal(first.tracking,'PENDING');
+  assert.equal(first.id,input.id);
+  broken=false;
+  await assert.rejects(bus.execute('work.create',input,{owner:'other'}),{code:'WORK_DAG_ALREADY_EXISTS'});
+  await assert.rejects(bus.execute('work.create',{...input,goal:'different'},context),{code:'WORK_DAG_ALREADY_EXISTS'});
+  const again=await bus.execute('work.create',input,context);
+  assert.equal(again.created,false);
+  assert.equal(again.tracking,'REGISTERED');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM work_dags').first()).n,1);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM mel_open_loops').first()).n,1);
+});
+
+test('C17 retries reuse a blocked job while a deliberate new turn gets its own job',async()=>{
+  const jobs=new Set();
+  const bus={async execute(name,input){
+    if(name==='work.status'){
+      if(!jobs.has(input.id))throw Object.assign(Error('missing'),{code:'WORK_DAG_NOT_FOUND'});
+      return {id:input.id,status:'BLOCKED',node_counts:{BLOCKED:1}};
+    }
+    if(name==='work.create'){jobs.add(input.id);return {id:input.id};}
+    return {};
+  }};
+  const send=clientMessageId=>launchSubstantialMelTask({bus,text:GOAL,conversationId:'same',clientMessageId,context:{}});
+  const first=await send('first'),retry=await send('first'),next=await send('second');
+  assert.equal(first.id,retry.id);
+  assert.notEqual(first.id,next.id);
+  assert.equal(jobs.size,2);
+});

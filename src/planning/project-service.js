@@ -110,7 +110,8 @@ export function requiredId(input, key, code) {
 
 export function listQuery(input = {}, { statuses = null } = {}) {
   requireValue(isRecord(input), 'PLANNING_QUERY_INVALID', 400);
-  const { project_id, status, limit = 100, order = 'asc' } = input;
+  const { project_id, status, limit = 100, offset = 0, order = 'asc' } = input;
+  requireValue(Number.isSafeInteger(offset) && offset >= 0, 'PLANNING_QUERY_OFFSET_INVALID', 400);
   requireValue(project_id === undefined || nonEmptyString(project_id), 'PLANNING_QUERY_PROJECT_ID_INVALID', 400);
   requireValue(status === undefined || (statuses && statuses.includes(status)), 'PLANNING_QUERY_STATUS_INVALID', 400);
   requireValue(Number.isInteger(limit) && limit > 0 && limit <= 500, 'PLANNING_QUERY_LIMIT_INVALID', 400);
@@ -119,6 +120,7 @@ export function listQuery(input = {}, { statuses = null } = {}) {
     ...(project_id === undefined ? {} : { project_id: project_id.trim() }),
     ...(status === undefined ? {} : { status }),
     limit,
+    offset,
     order,
   };
 }
@@ -153,6 +155,10 @@ export function createInMemoryProjectAdapter(seed = {}) {
   }
 
   return Object.freeze({
+    exportRecords() {
+      return clone({projects:[...projects.values()],decisions:[...decisions.values()],lessons:[...lessons.values()]});
+    },
+
     async createProject(input) {
       const project = projectEntity(input);
       requireValue(!projects.has(project.project_id), 'PROJECT_EXISTS', 409);
@@ -173,7 +179,7 @@ export function createInMemoryProjectAdapter(seed = {}) {
       return [...projects.values()]
         .filter(project => query.status === undefined || project.status === query.status)
         .sort((a, b) => direction * (a.created_at - b.created_at || a.project_id.localeCompare(b.project_id)))
-        .slice(0, query.limit)
+        .slice(query.offset, query.offset + query.limit)
         .map(clone);
     },
 

@@ -16,12 +16,13 @@ function json(value, status = 200) {
   });
 }
 
-async function safeRows(db, sql, limit) {
+async function activityRows(db, sql, limit) {
   try {
     const result = await db.prepare(sql).bind(limit).all();
-    return result?.results || [];
+    if (result?.success === false || !Array.isArray(result?.results)) return { rows: [], status: 'unavailable' };
+    return { rows: result.results, status: 'ok' };
   } catch {
-    return [];
+    return { rows: [], status: 'unavailable' };
   }
 }
 
@@ -44,12 +45,19 @@ async function activityResponse(request, env) {
   try {
     await migrate(env.DB);
     const [jobs, audits, lessons, backups] = await Promise.all([
-      safeRows(env.DB, 'SELECT * FROM dev_jobs ORDER BY updated_at DESC LIMIT ?', 50),
-      safeRows(env.DB, 'SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?', 80),
-      safeRows(env.DB, 'SELECT * FROM mentor_lessons ORDER BY created_at DESC LIMIT ?', 30),
-      safeRows(env.DB, 'SELECT * FROM backup_objects ORDER BY created_at DESC LIMIT ?', 30),
+      activityRows(env.DB, 'SELECT * FROM dev_jobs ORDER BY updated_at DESC LIMIT ?', 50),
+      activityRows(env.DB, 'SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?', 80),
+      activityRows(env.DB, 'SELECT * FROM mentor_lessons ORDER BY created_at DESC LIMIT ?', 30),
+      activityRows(env.DB, 'SELECT * FROM backup_objects ORDER BY created_at DESC LIMIT ?', 30),
     ]);
-    return json({ ok: true, ...buildActivitySnapshot({ jobs, audits, lessons, backups, deployment: deployedBuild(), limit: 100 }) });
+    const sources = { dev_jobs: jobs.status, audit_logs: audits.status, mentor_lessons: lessons.status, backup_objects: backups.status };
+    const partial = Object.values(sources).some(status => status !== 'ok');
+    const snapshot = buildActivitySnapshot({ jobs: jobs.rows, audits: audits.rows, lessons: lessons.rows, backups: backups.rows, deployment: deployedBuild(), limit: 100 });
+    for (const [key, source] of Object.entries({ jobs, audits, lessons, backups })) {
+      if (source.status !== 'ok') snapshot.counts[key] = null;
+    }
+    if (partial) snapshot.counts.events = null;
+    return json({ ok: !partial, ...(partial ? { error: 'ACTIVITY_PARTIAL' } : {}), partial, sources, ...snapshot }, partial ? 503 : 200);
   } catch (error) {
     return json({ ok: false, error: 'ACTIVITY_UNAVAILABLE', detail: String(error?.message || 'unknown').slice(0, 180) }, 503);
   }
@@ -206,11 +214,9 @@ async function latestConversationResponse(request, env) {
   if (!auth.ok) return auth.response;
   try {
     const service = createConversationService(env);
-    const rows = await service.list({ owner: env.MELITURGOS_USER || '' });
-    const active = rows.filter((row) => String(row?.status || 'active').toLowerCase() !== 'archived');
-    const latest = active[0] || rows[0] || null;
+    const latest = await service.latestForOwner(env.MELITURGOS_USER || '');
     if (!latest?.id) return json({ ok: true, conversation: null, messages: [], source: 'global-archive' });
-    const messages = await service.getMessages(latest.id, { limit: 80, latest: true });
+    const page = await service.historyPage(latest.id);
     return json({
       ok: true,
       conversation: {
@@ -220,7 +226,7 @@ async function latestConversationResponse(request, env) {
         created_at: latest.created_at,
         updated_at: latest.updated_at,
       },
-      messages,
+      ...page,
       source: 'global-archive',
     });
   } catch (error) {
@@ -235,7 +241,11 @@ async function conversationByIdResponse(request, env) {
   if (!auth.ok) return auth.response;
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
-  if (!id || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id) || url.searchParams.size !== 1) {
+  const beforeId = url.searchParams.get('before_id');
+  const stamp = url.searchParams.get('before_timestamp');
+  const before = beforeId && beforeId.length<=512 && /^\d+$/.test(stamp) && Number.isSafeInteger(Number(stamp))
+    ? {id:beforeId,timestamp:Number(stamp)} : null;
+  if (!id || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id) || url.searchParams.size !== (before ? 3 : 1)) {
     return json({ ok:false, code:'INVALID_CONVERSATION_ID' }, 400);
   }
   try {
@@ -245,14 +255,14 @@ async function conversationByIdResponse(request, env) {
     if (!owner || conversation?.owner !== owner) {
       return json({ ok:false, code:'CONVERSATION_NOT_FOUND' }, 404);
     }
-    const messages = await service.getMessages(id, { limit:80, latest:true });
+    const page = await service.historyPage(id,before);
     return json({
       ok:true,
       conversation:{
         id:conversation.id, title:conversation.title, status:conversation.status,
         created_at:conversation.created_at, updated_at:conversation.updated_at,
       },
-      messages, source:'owner-archive-by-id',
+      ...page, source:'owner-archive-by-id',
     });
   } catch {
     return json({ ok:false, code:'CONVERSATION_LOOKUP_UNAVAILABLE' }, 503);

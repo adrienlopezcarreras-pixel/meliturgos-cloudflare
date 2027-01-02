@@ -94,6 +94,23 @@ test('content is bounded and assistant candidates have lower confidence', async 
   assert.equal(assistant.confidence, 0.45);
 });
 
+test('sync applies the configured limit once and keeps the original length and truncation', async () => {
+  for (const [limit, length, expectedLength, truncated] of [
+    [12000, 13000, 12000, true],
+    [20000, 13000, 13000, false],
+    [256, 257, 256, true],
+    [256, 256, 256, false],
+  ]) {
+    const sink = memorySink();
+    const service = new ExchangeMemorySync({ candidateSink: sink.put.bind(sink), maxContentLength: limit });
+    await service.sync([sample({ content: 'x'.repeat(length) })]);
+    const candidate = [...sink.store.values()][0];
+    assert.equal(candidate.content.length, expectedLength);
+    assert.equal(candidate.originalLength, length);
+    assert.equal(candidate.truncated, truncated);
+  }
+});
+
 test('batch size limit rejects runaway synchronization', async () => {
   const sink = memorySink();
   const service = new ExchangeMemorySync({ candidateSink: sink.put.bind(sink), maxBatchSize: 1 });
@@ -102,4 +119,15 @@ test('batch size limit rejects runaway synchronization', async () => {
     (error) => error.code === 'MEMORY_EXCHANGE_BATCH_TOO_LARGE',
   );
   assert.equal(sink.store.size, 0);
+});
+
+test('R02 one length policy preserves the original length and truncation flag',async()=>{
+  for(const maxContentLength of [undefined,20000]){
+    const sink=memorySink();
+    await new ExchangeMemorySync({candidateSink:sink.put,maxContentLength}).sync([sample({content:'x'.repeat(13000)})]);
+    const [row]=sink.store.values();
+    assert.equal(row.originalLength,13000);
+    assert.equal(row.truncated,!maxContentLength);
+    assert.equal(row.content.length,maxContentLength?13000:12000);
+  }
 });
