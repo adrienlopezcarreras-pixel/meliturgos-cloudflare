@@ -58,7 +58,7 @@ async function verifyInterface(app){
  });
  await page('/professor',[
   'button#melFullActivity',
-  'button#melFullCycle','button#melFullMax[disabled]','button#mobileMax[disabled]',
+  '#desktopActivityPanel #melFullStop','button#melFullMax[disabled]','button#mobileMax[disabled]',
   '#melCodeLivePanel #melCodeLiveStatus[role="status"][aria-live="polite"]','#melCodeLiveEvents',
   '[data-panel="diagnostics"]','[data-panel="memory"] #memoryRefresh','button#shardVaultSnapshot'
  ],doc=>{

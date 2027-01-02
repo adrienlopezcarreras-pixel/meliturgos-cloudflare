@@ -18,14 +18,14 @@ test('Professor hot path has one functional UI owner', async () => {
   assert.doesNotMatch(index,/mvp-behavior-enhancer|enhanceMvpBehavior/);
   assert.doesNotMatch(learning,/PROFESSOR_LIVE_LEARNING_PATCH|enhanceProfessorLearning/);
   assert.doesNotMatch(html,/mel-full-control-runtime|mel-roadmap-live-refresh-runtime|mel-work-truth-runtime|mel-professor-live-learning-runtime/);
-  assert.match(html,/id="melFullCycle"/);
+  assert.match(html,/id="melFullMax"/);
   assert.match(html,/id="melRunBenchmark"/);
   assert.match(html,/id="melPrepareLora"/);
 });
 
 test('Professor mobile controls are unambiguous and secondary navigation is collapsed', async () => {
   const html = await (await renderProfessor()).text();
-  assert.match(html,/Mettre MEL en pause/);
+  assert.doesNotMatch(html,/Mettre MEL en pause/);
   assert.match(html,/Veille des capacités/);
   assert.doesNotMatch(html,/<button id="mobilePauseAutonomy">Veille<\/button>/);
   assert.match(html,/id="mobileMoreNav"/);

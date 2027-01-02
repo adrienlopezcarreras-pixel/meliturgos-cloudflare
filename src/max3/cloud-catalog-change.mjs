@@ -1,3 +1,4 @@
+import {auditContractForTask} from './audit-edit-contracts.js';
 import {posix} from 'node:path';
 import {createHash} from 'node:crypto';
 
@@ -45,11 +46,28 @@ function transposition(a,b) {
 
 // The implementation and the consuming test must independently agree on
 // the module. Preserve the existing export for other callers. No model input.
+// Only use reviewed repository contracts. The publication job reconstructs
+// both files independently and never executes the proposed test.
+function reviewedChange(task, read) {
+  const c=auditContractForTask({roadmapId:task.id,files:[...task.code,...task.tests],tests:task.tests});
+  if(!c || !task.code.includes(c.path) || !task.tests.includes(c.testPath))return null;
+  const source=read(c.path), tests=read(c.testPath);
+  const hits=source.split('\n').filter(line=>line.trim()===c.before);
+  if(hits.length!==1 || source.includes(c.expected) || tests.includes(c.regressionName))return null;
+  const line=hits[0], replacement=line.replace(c.before,()=>c.expected);
+  const addition="\ntest("+JSON.stringify(c.regressionName)+", async () => {\n  "+c.regression+"\n});\n";
+  return {name:c.regressionName,title:c.commitTitle,requireRed:true,files:[
+    {path:c.path,content:source.split('\n').map(l=>l===line?replacement:l).join('\n')},
+    {path:c.testPath,content:tests+addition}]};
+}
+
 export function missionChange(task,read) {
   if(!task?.canEdit||task.blockedBy?.length||!task.code?.length||!task.tests?.length)return null;
   const catalog=catalogChange(task,read);
   if(catalog&&task.code.includes(catalog[0].path))
     return {files:catalog,name:'MAX3 catalog boolean eligibility',title:'Refuser les indicateurs ambigus du catalogue'};
+  const reviewed=reviewedChange(task,read);
+  if(reviewed)return reviewed;
   const candidates=[];
   for(const path of task.code){
     const source=read(path);
