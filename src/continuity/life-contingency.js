@@ -135,12 +135,17 @@ export function dueLifeEvents(facts = {}) {
 
 export function lifeFactsFromSignals(signals = {}) {
   const facts = {};
-  if (stopRequested(signals) || stopRequested(signals.control)) facts.paused_by_safety = true;
-  const release = signals.release || {};
-  const smoke = signals.smoke || {};
-  const memory = signals.memory || {};
-  const migration = signals.migration || {};
-  const patch = signals.patch || {};
+  if (stopRequested(signals) || stopRequested(signals?.control)) facts.paused_by_safety = true;
+  function ownRecord(value) {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.assign(Object.create(null), value) : Object.create(null);
+  }
+  const input = ownRecord(signals);
+  const release = ownRecord(input.release);
+  const smoke = ownRecord(input.smoke);
+  const memory = ownRecord(input.memory);
+  const migration = ownRecord(input.migration);
+  const patch = ownRecord(input.patch);
   if (release.ci === 'failure') facts.update_ci_failed = true;
   if (release.conclusion === 'failure') facts.deploy_failed = true;
   if (release.in_progress === true) facts.release_in_progress = true;

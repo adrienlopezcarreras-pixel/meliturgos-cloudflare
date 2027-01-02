@@ -1,6 +1,6 @@
 import {missionChange, changeDigest} from './cloud-catalog-change.mjs';
 const repo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
-export async function publishProposal({task,env,read,verify,api}) {
+export async function publishProposal({task,env,read,verify,api,graphql}) {
   const sha=env.GITHUB_SHA, run=env.GITHUB_RUN_ID;
   if(env.GITHUB_REPOSITORY!==repo || env.GITHUB_REF!=='refs/heads/main' ||
     !['workflow_dispatch','schedule'].includes(env.GITHUB_EVENT_NAME) ||
@@ -46,5 +46,26 @@ export async function publishProposal({task,env,read,verify,api}) {
       '\n\nEmpreinte des fichiers testés : '+env.CHANGE_DIGEST+'\n\nTests : '+task.tests.join(', ')+
       '\n\nLa fusion et la livraison exigent leurs propres contrôles.'});
   if(pr.head?.sha!==head || pr.base?.sha!==sha || !Number.isSafeInteger(pr.number)||pr.number<1)throw Error('PR_UNCONFIRMED');
-  return {status:'PULL_REQUEST',number:pr.number};
+  if(!graphql)return {status:'PULL_REQUEST',number:pr.number};
+  // Request GitHub's protected merge only. No fallback to a direct merge or deploy.
+  if(!pr.node_id)throw Error('PR_NODE_MISSING');
+  const state=await graphql(`query($id:ID!){node(id:$id){... on PullRequest{
+    headRefOid baseRefOid baseRefName isDraft state
+    baseRef{branchProtectionRule{requiresStatusChecks requiredStatusCheckContexts}}
+  }}}`,{id:pr.node_id});
+  const current=state?.data?.node;
+  if(state?.errors || current?.headRefOid!==head || current.baseRefOid!==sha ||
+     current.baseRefName!=='main'||current.state!=='OPEN'||current.isDraft!==false)
+    throw Error('PR_STATE_UNCONFIRMED');
+  const rule=current.baseRef?.branchProtectionRule;
+  if(!rule?.requiresStatusChecks || !rule.requiredStatusCheckContexts?.length)
+    return {status:'PR_WAITING_REQUIRED_CHECKS_CONFIGURATION',number:pr.number};
+  await guard();
+  const result=await graphql(`mutation($input:EnablePullRequestAutoMergeInput!){
+    enablePullRequestAutoMerge(input:$input){pullRequest{number headRefOid autoMergeRequest{enabledAt}}}
+  }`,{input:{pullRequestId:pr.node_id,expectedHeadOid:head,mergeMethod:'MERGE'}});
+  const queued=result?.data?.enablePullRequestAutoMerge?.pullRequest;
+  if(result?.errors||queued?.number!==pr.number||queued.headRefOid!==head||!queued.autoMergeRequest?.enabledAt)
+    throw Error('AUTO_MERGE_UNCONFIRMED');
+  return {status:'AUTO_MERGE_PENDING',number:pr.number};
 }
