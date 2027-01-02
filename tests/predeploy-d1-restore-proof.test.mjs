@@ -254,3 +254,11 @@ test('a risky change waits for a fresh exact-SHA backup receipt and a matching i
 function snapshotIdentity({ snapshot_id, snapshot_integrity_sha256, snapshot_created_at, snapshot_deployed_sha }) {
   return { snapshot_id, snapshot_integrity_sha256, snapshot_created_at, snapshot_deployed_sha };
 }
+
+test('D01 duplicate primary keys cannot pass the isolated SQLite restoration', async () => {
+  const snapshot = await snapshotFixture();
+  const extra = table(snapshot, 'extra_data');
+  extra.rows.push({ ...extra.rows[0] });
+  extra.rowCount = extra.rows.length;
+  await rejectsSafely(snapshot, 'BACKUP_SQLITE_RESTORE_FAILED');
+});

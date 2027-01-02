@@ -49,7 +49,7 @@ async function snapshotFixture() {
   const created = await backups.create({ id: 'runtime-drill-fixture' });
   return storage.rows.get(created.id);
 }
-test('GEN2-48 runtime drill reconstructs verified logical state without production activation', async () => {
+test('GEN2-48 runtime inspects counts without asserting a restore without production activation', async () => {
   const snapshot = await snapshotFixture();
   let verifyCalls = 0;
   const report = await runRecoveryDrillAgainstSnapshot(snapshot, {
@@ -62,15 +62,17 @@ test('GEN2-48 runtime drill reconstructs verified logical state without producti
     now: () => '2026-09-25T12:05:00.000Z',
   });
 
-  assert.equal(report.ok, true);
-  assert.equal(report.state, 'PASSED');
+  assert.equal(report.ok, false);
+  assert.equal(report.state, 'INSPECTED');
+  assert.equal(report.inspection_ok, true);
+  assert.equal(report.restore_tested, false);
   assert.equal(report.snapshot_id, snapshot.id);
   assert.equal(report.restore_candidate_verified, true);
   assert.equal(report.reconstructed_tables, 2);
   assert.equal(report.reconstructed_rows, 3);
   assert.equal(report.production_access_used, false);
   assert.equal(report.activation_performed, false);
-  assert.equal(report.teardown_completed, true);
+  assert.equal(report.code, 'ISOLATED_RESTORE_REQUIRED');
   assert.equal(report.deployed_sha, 'a'.repeat(40));
   assert.ok(report.checks.every((row) => row.ok));
   assert.equal(verifyCalls, 1);
@@ -173,8 +175,9 @@ test('GEN2-48 latest recovery drill reads an encrypted system backup with the ca
     assert.equal(typeof handler,'function');
 
     const report=await handler({approved:true},{owner:true});
-    assert.equal(report.ok,true);
-    assert.equal(report.state,'PASSED');
+    assert.equal(report.ok,false);
+    assert.equal(report.state,'INSPECTED');
+    assert.equal(report.restore_tested,false);
     assert.equal(report.snapshot_id,backup.id);
     assert.equal(report.restore_candidate_verified,true);
     assert.equal(report.production_access_used,false);

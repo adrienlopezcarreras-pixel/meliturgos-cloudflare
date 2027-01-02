@@ -187,6 +187,11 @@ export async function handleFileUpload(request, env, options = {}) {
     return Response.json({ ok:false, code:'FILE_REQUIRED' }, { status:415 });
   }
 
+  // Leave room for multipart framing. The per-file check below is still
+  // required when the client omits the length or streams the payload.
+  if (Number(request.headers.get('content-length')) > MAX_FILE_BYTES + 1024 * 1024) {
+    return Response.json({ ok:false, code:'FILE_TOO_LARGE', max_bytes:MAX_FILE_BYTES }, { status:413 });
+  }
   let form;
   try { form = await request.formData(); }
   catch { return Response.json({ ok:false, code:'FILE_REQUIRED' }, { status:415 }); }

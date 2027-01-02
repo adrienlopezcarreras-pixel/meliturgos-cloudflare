@@ -346,7 +346,7 @@ test('MEL-REL-03 release token runs only echo then exposes persisted observabili
   assert.ok(body.dashboard.components.some(row => row.id === 'runtime_observability'));
 });
 
-test('GEN2-48 release token runs the isolated recovery drill but never activates production', async () => {
+test('GEN2-48 release token does not certify a plain export without a real restore', async () => {
   const runtimeEnv = await recoveryEnv();
   const response = await worker.fetch(
     smokeRequest('/api/gen2/capabilities/execute', 'POST', {
@@ -360,12 +360,12 @@ test('GEN2-48 release token runs the isolated recovery drill but never activates
   const body = await response.json();
   assert.equal(body.ok, true);
   assert.equal(body.capability, 'resilience.recovery.drill.latest');
-  assert.equal(body.result.ok, true);
-  assert.equal(body.result.state, 'PASSED');
+  assert.equal(body.result.ok, false);
+  assert.equal(body.result.state, 'INSPECTED');
   assert.equal(body.result.restore_candidate_verified, true);
   assert.equal(body.result.production_access_used, false);
   assert.equal(body.result.activation_performed, false);
-  assert.equal(body.result.teardown_completed, true);
+  assert.equal(body.result.restore_tested, false);
   assert.equal(body.result.reconstructed_tables, 1);
 });
 

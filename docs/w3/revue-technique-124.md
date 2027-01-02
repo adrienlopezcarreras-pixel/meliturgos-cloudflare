@@ -24,7 +24,7 @@ Lancer `node scripts/audit-124-inventory.mjs --details` après installation des 
 |---|---:|---:|---|
 | Normal | 21 843 | 6 581 | no-store |
 | Complet | 458 746 | 126 134 | no-store |
-| Worker local | 8 192 590 | 1 973 553 | Sans objet |
+| Worker local | 8 191 214 | 1 973 366 | Sans objet |
 
 Le graphe de compilation laisse 179 modules sur 865 en dehors du bundle. Les mentions de nom de fichier se recoupent entre 156 modules cités dans les tests, 38 dans les scripts, 88 dans les sources et 57 dans les workflows. Seul `src/evolution/max2-validation-recovery.js` n’a aucune mention par nom de fichier dans ce relevé. Un import construit ou une distribution externe peut échapper au relevé. Aucun retrait de module sur cette seule base.
 
@@ -35,3 +35,15 @@ Les scripts w2-navigation et w2-interface-audit ont parcouru 11 vues aux largeur
 ## Classement historique proposé
 
 Les 18 fichiers de reprise à la racine restent sur place. Les 14 fichiers CHECKPOINT-*.md, le compte rendu du matin et le relevé des correctifs en attente sont datés de septembre 2026. RESUME-CHECKPOINT-SESSION.md pointe sur CHECKPOINT-2026-09-08-18-08.md. Conserver ce lien en cas de déplacement groupé vers `archive/checkpoints-2026-09/`. MEL_CLEAN_AUTONOMY_CHECKPOINT.md désigne une candidate figée et nécessite une vérification séparée. Le relevé des références par nom ne couvre pas les liens externes. Aucun changement de .gitignore.
+
+## M11 · Mémoire du processus Node
+
+Exécuter séparément `node --expose-gc scripts/audit-124-memory.mjs legacy`, puis les modes `voice` et `file`. Seuls des octets fictifs sont utilisés. La mesure porte sur le processus entier, sans inférence ni envoi. Le maximum RSS est en Kio sous Linux.
+
+| Scénario | Avant formulaire | Après analyse | Après lecture binaire | Après conversion |
+|---|---:|---:|---:|---:|
+| Voix 5 Mo, Array.from | 46 408 | 65 848 | 75 704 | 268 284 |
+| Voix 5 Mo, tableau préalloué | 45 896 | 65 608 | 75 464 | 118 088 |
+| Fichier 25 Mo | 65 356 | 163 276 | 187 596 | Sans objet |
+
+Le coût d’un gros fichier reste élevé. Le refus anticipé utilise la taille annoncée avec une marge de 1 Mio pour le formulaire. Sans longueur annoncée, le contrôle du fichier intervient après analyse. Le pic sur le Worker, la sérialisation fournisseur et les lectures simultanées restent à mesurer.

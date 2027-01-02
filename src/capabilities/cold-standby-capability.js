@@ -47,15 +47,15 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     approved: true,
     now,
   });
-  requireValue(drill?.ok === true && drill?.state === 'PASSED', 'COLD_STANDBY_RECOVERY_DRILL_REQUIRED', 409);
+  requireValue(drill?.inspection_ok === true && drill?.state === 'INSPECTED', 'COLD_STANDBY_INSPECTION_REQUIRED', 409);
 
   const runtimeVerified = hasPassedCheck(drill, 'runtime-descriptor');
   const integrityVerified = drill.restore_candidate_verified === true
     && hasPassedCheck(drill, 'snapshot-integrity');
-  const sourceInspected = drill.teardown_completed === true
+  const sourceInspected = drill.restore_tested === false
     && drill.production_access_used === false
     && drill.activation_performed === false
-    && hasPassedCheck(drill, 'd1-logical-state');
+    && hasPassedCheck(drill, 'd1-logical-counts');
 
   requireValue(sourceInspected && integrityVerified, 'COLD_STANDBY_SOURCE_NOT_VERIFIED',409);
   const standby = {
@@ -101,13 +101,13 @@ export async function prepareColdStandbyAgainstSnapshot(snapshot, {
     plan,
     recovery_drill: Object.freeze({
       state: drill.state,
-      drill_id: drill.drill_id,
+      inspection_ok: drill.inspection_ok,
       restore_candidate_verified: drill.restore_candidate_verified,
       reconstructed_tables: drill.reconstructed_tables,
       reconstructed_rows: drill.reconstructed_rows,
       production_access_used: drill.production_access_used,
       activation_performed: drill.activation_performed,
-      teardown_completed: drill.teardown_completed,
+      restore_tested: drill.restore_tested,
     }),
     activation_performed: false,
     automatic_activation: false,

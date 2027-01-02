@@ -23,6 +23,7 @@ for(const file of refs.keys()){
 }
 const groups={};
 for(const file of files.filter(path=>/\.(?:[cm]?js|ts|md|ps1|py|yml|sh|jsonc?)$/i.test(path))){
+  if(file==='docs/w3/revue-technique-124.md')continue;
   const content=readFileSync(file,'utf8');
   for(const name of new Set(content.match(/[a-zA-Z0-9._-]+\.(?:[cm]?js|md)\b/g)||[])){
     for(const target of byName.get(name)||[])if(file!==target)refs.get(target).push(file);

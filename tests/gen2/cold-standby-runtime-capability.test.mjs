@@ -56,7 +56,7 @@ const destination = {
   encrypted: true,
 };
 
-test('MEL-RES-04 prepares a manual-only cold standby after a passed recovery drill', async () => {
+test('MEL-RES-04 prepares a manual-only cold standby after inspecting only the source', async () => {
   const snapshot = await snapshotFixture();
   const result = await prepareColdStandbyAgainstSnapshot(snapshot, {
     owner: true,
@@ -78,10 +78,10 @@ test('MEL-RES-04 prepares a manual-only cold standby after a passed recovery dri
   assert.equal(result.activation_performed, false);
   assert.equal(result.automatic_activation, false);
   assert.equal(result.manual_activation_required, true);
-  assert.equal(result.recovery_drill.state, 'PASSED');
+  assert.equal(result.recovery_drill.state, 'INSPECTED');
   assert.equal(result.recovery_drill.production_access_used, false);
   assert.equal(result.recovery_drill.activation_performed, false);
-  assert.equal(result.recovery_drill.teardown_completed, true);
+  assert.equal(result.recovery_drill.restore_tested, false);
 });
 test('MEL-RES-04 requires owner and explicit approval', async () => {
   const snapshot = await snapshotFixture();
@@ -209,6 +209,6 @@ test('the encrypted archive reader cannot write backups and legacy plaintext nee
   assert.equal(gets(),0);
   await DB.prepare('UPDATE backup_objects SET object_key=?,metadata_json=?').bind('backups/system/'+snapshot.id+'.json',JSON.stringify({integritySha256:snapshot.integritySha256})).run();
   const result=await run({body:snapshot,config:{},expectedKey:'backups/system/'+snapshot.id+'.json'});
-  assert.equal(result.recovery_drill.state,'PASSED');
+  assert.equal(result.recovery_drill.state,'INSPECTED');
   assert.equal(result.activation_performed,false);
 });
