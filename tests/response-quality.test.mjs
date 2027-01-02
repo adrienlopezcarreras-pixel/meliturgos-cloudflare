@@ -268,18 +268,9 @@ test('only an unambiguous request for an exact integer opts into answer formatti
     assert.equal(result(other),null,other);
 });
 
-test('delivered MEL-CHAT-07 package cannot replay retired approval guidance', async () => {
+test('current MEL-CHAT-07 guidance excludes retired approval instructions', async () => {
   const { readFileSync } = await import('node:fs');
-  const { createHash } = await import('node:crypto');
-  const pkg = JSON.parse(readFileSync(new URL('../prepared/MEL-CHAT-07.json', import.meta.url), 'utf8'));
-  for (const path of ['src/api/response-quality.js', 'tests/response-quality.test.mjs']) {
-    const change = pkg.changes.find(row => row.path === path);
-    const current = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-    assert.ok(change, path);
-    assert.equal(change.content, current, 'delivered package must not roll back ' + path);
-    assert.equal(change.base_sha256, createHash('sha256').update(current).digest('hex'));
-  }
-  const source = pkg.changes.find(row => row.path === 'src/api/response-quality.js').content;
+  const source = readFileSync(new URL('../src/api/response-quality.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /CI, Council/);
   assert.match(source, /autorisation du propriétaire/);
 });

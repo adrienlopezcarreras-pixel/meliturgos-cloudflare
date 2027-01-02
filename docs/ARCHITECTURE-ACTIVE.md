@@ -1,7 +1,7 @@
 # Gen2 — architecture active (source of truth)
 
 Entrypoint configured in `wrangler.jsonc`: `src/visual-final-entry.js`. The earlier `src/index.js` chain is not the configured deploy entrypoint. Verify actual imports and routes separately before describing their runtime status.
-`/` and `/mvp` are served by `src/pages/mvp-interface.js`; validated contract: 401 without auth, 200 HTML with auth. `worker.js` is a compatibility dependency for APIs still being extracted, never an entrypoint or primary UI. `src/pages/index.html` and old routers are `LEGACY_DO_NOT_USE`.
+`/` and `/mvp` are served by `src/pages/mvp-interface-v3.js`; validated contract: 401 without auth, 200 HTML with auth. `worker.js` is a compatibility dependency for APIs still being extracted, never an entrypoint or primary UI. `src/pages/index.html` and old routers are `LEGACY_DO_NOT_USE`.
 
 Ports use `src/core/contracts.js`: `method(input, context)`, fail-closed `NOT_IMPLEMENTED` without an injected adapter. D1 is `DB`; binaries are R2 `MEDIA_BUCKET`; AI is injected and mockable. Existing tables are reused; `migrations/0004_gen2_foundations.sql` is ADD-ONLY and was not applied to production.
 
@@ -27,7 +27,7 @@ Ports use `src/core/contracts.js`: `method(input, context)`, fail-closed `NOT_IM
 | Security | `src/security/permissions.js`, `validation.js`, core security | contract/security tests | PARTIAL |
 | Audit/Backup | `src/audit/`, `src/backup/` | existing audit + contract tests | SCAFFOLDED |
 | API | `src/api/routes/conversations.js`, `src/router.js`, legacy delegation | route/MVP tests | PARTIAL |
-| UI/PWA | `src/pages/mvp-interface.js`; manifest route in worker | MVP/UI/PWA tests | PARTIAL |
+| UI/PWA | `src/pages/mvp-interface-v3.js`; manifest route in worker | MVP/UI/PWA tests | PARTIAL |
 
 Connector status is never `CONNECTED` without a successful real probe. Secrets are environment names only. No secret values are documented or committed.
 

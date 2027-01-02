@@ -5,17 +5,13 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {runInNewContext} from 'node:vm';
 import {sqliteD1} from './helpers/sqlite-d1.mjs';
-import {architectureFindings,readArchitectureReport} from '../src/diagnostics/architecture-audit-store.js';
-import {hasLeakedToolProtocol,isToolProtocolExampleRequest} from '../src/api/agent-tools.js';
+import {deliveredPackage} from './helpers/delivered-package.mjs';
+import {runDomainAudit} from '../src/diagnostics/domain-audit.js';
 
-const packet=JSON.parse(readFileSync('prepared/MEL-AUDIT-03.json','utf8'));
-const source=packet.changes.find(row=>row.path==='src/diagnostics/domain-audit.js').content;
-const {runDomainAudit}=runInNewContext(source.replace(/^import[^\n]*\n/gm,'').replace(/^export /gm,'')
- +'\n({runDomainAudit});',{architectureFindings,readArchitectureReport,hasLeakedToolProtocol,isToolProtocolExampleRequest},{timeout:1000});
+const packet=deliveredPackage('MEL-AUDIT-03');
 
-test('the actual serialized AUDIT-03 packet correlates a finding to a persisted row',async t=>{
+test('the current AUDIT-03 implementation correlates a finding to a persisted row',async t=>{
  assert.equal(packet.roadmap_id,'MEL-AUDIT-03');
  assert.deepEqual(packet.changes.map(row=>row.path),['src/diagnostics/domain-audit.js','tests/domain-audit.test.mjs']);
  const db=sqliteD1();t.after(()=>db.close());

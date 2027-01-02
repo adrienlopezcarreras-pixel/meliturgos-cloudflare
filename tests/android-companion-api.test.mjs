@@ -610,6 +610,12 @@ test('A01 A02 A03 A06 Android receipts retain rejections, newer writes cannot co
   const page=await service.getSyncMessages(paired.device_id,'phone');
   assert.equal(page.messages[0].id,'older');
   await DB.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO archive_messages(id,conversation_id,role,content,timestamp) SELECT 'seq'||i,'phone','user','x',2 FROM n").run();
+  const requestPage=limit=>worker.fetch(new Request('https://mel.test/api/android/v1/sync?conversation_id=phone&limit='+limit,{headers}),env);
+  const small=await (await requestPage(100)).json();
+  assert.equal(small.messages.length,100);
+  assert.equal(small.has_more,true);
+  assert.equal(small.conversationId,'phone');
+  assert.equal((await requestPage(0)).status,400);
   const first=await service.getSyncMessages(paired.device_id,'phone');
   assert.equal(first.has_more,true);
   await service.updateSyncCheckpoint(paired.device_id,'phone',first.cursor.last_message_id,first.cursor.last_message_timestamp);

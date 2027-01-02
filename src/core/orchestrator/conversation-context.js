@@ -260,9 +260,9 @@ export async function retrieveContext(db, owner, query, {
     : '';
 
   return {
-    rag: { ...(unified.rag || {}), results: combined, total: combined.length, retrieval: unified.retrieval },
+    rag: { ...(unified.rag || {}), results: combined, total: unified.total === null ? null : combined.length, partial: unified.partial, failed_sources: unified.failed_sources, retrieval: unified.retrieval },
     collector: unified.collector || { results: [], total: 0, retrieval: 'collector-unavailable' },
     unified,
-    prompt,
+    prompt: unified.partial ? "\n" + unified.warning + ". Signale cette limite pour toute réponse fondée sur la mémoire." + prompt : prompt,
   };
 }

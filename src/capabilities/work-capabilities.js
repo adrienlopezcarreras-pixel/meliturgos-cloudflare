@@ -1,5 +1,5 @@
 import { checkCreationProbe, verifiedCompetingInsert } from '../work/work-creation-probe.js';
-import { createWorkDag, WorkDagRunner } from '../work/work-dag.js';
+import { createWorkDag, WorkDagRunner, signWorkDagCheckpoint } from '../work/work-dag.js';
 import { summarizeWorkDag } from '../work/work-dag-state.js';
 import { D1WorkDagStore } from '../work/d1-work-dag-store.js';
 import { acquireD1WorkRunLease, releaseD1WorkRunLease, startD1WorkRunHeartbeat } from '../work/d1-work-run-lease.js';
@@ -207,7 +207,7 @@ async function syncWorkOpenLoop(db, dag, context = {}, { passive = false } = {})
       resumeAt: PASSIVE_RESUME_AT,
       checkpoint,
       metadata,
-    });
+    }, {onlyIfMissing:true});
   }
   const status = String(dag.status || '').toUpperCase();
   const type = status === 'COMPLETED'
@@ -772,18 +772,34 @@ export function registerWorkCapabilities(bus, { db } = {}) {
       candidateSha: input.candidateSha || null,
       nodes,
     });
+    const owner = contextOwner(context);
+    const tracked = Boolean(owner && dag.conversation_id);
+    if (tracked) dag.audit[0].tracking_owner = owner;
     const store = new D1WorkDagStore(db, dagId);
     let saved;
+    let created = true;
     try {
       saved = await store.createNew(dag);
     } catch (error) {
       if (error?.code !== 'WORK_DAG_ALREADY_EXISTS') throw error;
       const reused = await verifiedCompetingInsert(context, store, dag);
-      if (!reused) throw error;
-      return reused;
+      if (reused) return reused;
+      if (!tracked) throw error;
+      saved = await store.load();
+      const definition = work => JSON.stringify([work.job_id,work.goal,work.conversation_id,
+        work.candidate_branch,work.candidate_sha,work.nodes]);
+      if (saved?.audit?.[0]?.tracking_owner !== owner || saved.status !== 'RUNNING' ||
+          saved.audit.length !== 1 || definition(saved) !== definition(await signWorkDagCheckpoint(dag))) throw error;
+      created = false;
     }
-    await syncWorkOpenLoop(db, saved, context, { passive: true });
-    return publicState(saved);
+    if (!tracked) return publicState(saved);
+    try {
+      const loop = await syncWorkOpenLoop(db, saved, context, { passive: true });
+      if (!loop) throw workError('WORK_TRACKING_MISSING');
+      return {...publicState(saved),created,tracking:'REGISTERED'};
+    } catch {
+      return {...publicState(saved),created,tracking:'PENDING',partial:true,code:'WORK_TRACKING_PENDING'};
+    }
   });
 
   bus.discover({

@@ -214,8 +214,17 @@ export class D1PluginVersionStore {
           activated_at=excluded.activated_at, previous_version=excluded.previous_version`)
         .bind(id,activated.version,at,previous?.version ?? null)
       : this.db.prepare('DELETE FROM plugin_active_versions WHERE plugin_id=?').bind(id);
-    const results = await this.db.batch([history,...writes,pointer]);
-    requireValue(results?.length === writes.length + 2 && results.every(r => r?.success !== false && r?.meta?.changes === 1),
+    // Keep both transitions visible on rollback without ever clearing
+    // the live pointer between the old and new version.
+    const journal = [];
+    if (retired?.status === 'ROLLED_BACK') {
+      journal.push(this.db.prepare(`INSERT INTO plugin_activation_history
+        (plugin_id,version,action,occurred_at,previous_version) VALUES(?,?,?,?,?)`)
+        .bind(id,retired.version,'ROLLBACK',at,previous.previous_version ?? null));
+    }
+    journal.push(history);
+    const results = await this.db.batch([...journal,...writes,pointer]);
+    requireValue(results?.length === writes.length + journal.length + 1 && results.every(r => r?.success !== false && r?.meta?.changes === 1),
       'PLUGIN_TRANSITION_UNCONFIRMED', 500);
   }
 

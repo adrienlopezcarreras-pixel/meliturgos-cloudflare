@@ -236,7 +236,7 @@ export class D1OpenLoopStore {
       // Still reject the stale write; do not retry an obsolete snapshot.
       throw loopWriteConflict();
     }
-    if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
+    if (result?.success === false || changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
     const saved = await this.get(loop.id);
     assertLoopIdentity(saved, loop);
     return saved;
@@ -428,11 +428,12 @@ export class OpenLoopService {
     return previous && previous.taskId === asText(input.taskId) && previous.conversationId === asText(input.conversationId) ? legacy : id;
   }
 
-  async capture(input = {}) {
+  async capture(input = {}, { onlyIfMissing = false } = {}) {
     const now = this.now();
     const id = await this.resolveId(input);
     const previous = await this.store.get(id);
     assertLoopIdentity(previous, input);
+    if (previous && onlyIfMissing) return previous;
     if (previous && input.sourceEventId && previous.sourceEventId === input.sourceEventId) return previous;
     assertLoopUnclaimed(previous);
     return this.store.upsert(normalizeLoop({

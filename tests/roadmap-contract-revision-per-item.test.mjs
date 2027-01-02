@@ -29,7 +29,7 @@ test('a contract that forbids VERIFY_EXISTING marks its goal and the planner ref
 test('a contract with focus symbols puts them in the goal for the coder excerpt', async () => {
   const { roadmapCodeMissionGoal } = await import('../src/evolution/roadmap-code-missions.js');
   const goal = roadmapCodeMissionGoal({ id: 'MEL-FOUNDER-02', ...ROADMAP_TECHNICAL_WORK['MEL-FOUNDER-02'] });
-  assert.match(goal, /FOCUS_CODE runAutonomyRuntimeTick autonomyTickAdvanced/);
+  assert.match(goal, /FOCUS_CODE cloudStep readMax3CloudActivity/);
 });
 
 test('the CHAT-01 contract carries the exact polite forms measured as lost', () => {

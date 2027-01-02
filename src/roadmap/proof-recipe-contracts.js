@@ -24,7 +24,7 @@ export function proofRecipeContract(id, parentContract = null) {
       'La recette est sans mutation réelle, appel payant ni action physique automatique. Une preuve externe, un matériel, un compte ou une autorisation absents doivent produire un blocage typé, jamais ok=true. Les tests de simulation ne certifient pas un appareil réel.',
       'La livraison de cette instrumentation ne valide pas le point parent : seule sa vérification réelle ultérieure, fraîche, liée au SHA déployé et à un audit SUCCEEDED, peut le rendre vert. Conserver les prérequis et refus existants.',
     ],
-    revision: PROOF_RECIPE_REVISION, max_attempts: 3, verify_existing: false,
+    revision: target === 'MEL-FOUNDER-02' ? '2027-01-02-max3-resume-v1' : PROOF_RECIPE_REVISION, max_attempts: 3, verify_existing: false,
     focus_symbols: ['createDefaultCapabilityBus', 'ROADMAP_RECERTIFICATION_PROFILES'],
     verification_target_id: target,
   };

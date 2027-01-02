@@ -17,3 +17,10 @@ test('ACK failure preserves visible messages and flags retryable state',()=>{
  assert.match(block,/Messages reçus · accusé de réception à réessayer/);
  assert.match(block,/mergeSyncedMessages\(current.messages, incoming\)/);
 });
+
+test('A04 A06 encrypted history must be committed before display and ACK, with bounded continuation',()=>{
+ const persist=block.indexOf('history.persist(');
+ assert.ok(persist>block.indexOf('client.sync(conversationId)') && persist<block.indexOf('_state.update { current ->'));
+ assert.match(block,/while \(more && pages < 128\)/);
+ assert.match(code,/vault\.history\(conversationId, sessionId\)\.load\(\)/);
+});

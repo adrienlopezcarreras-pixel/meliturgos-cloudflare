@@ -1104,7 +1104,7 @@ export async function handleNativeChat(request, env, options = {}) {
           outcome = {ok: false, id: refId, code: String(error?.code || error?.message || 'MEL_WORK_STATUS_FAILED')};
         }
       } else {
-        outcome = await launchSubstantialMelTask({bus: runtime.bus, text, conversationId, context: workContext});
+        outcome = await launchSubstantialMelTask({bus: runtime.bus, text, conversationId, clientMessageId, context: workContext});
       }
       const count = Number(outcome.completed_steps || 0);
       const lastSection = Array.isArray(outcome.sections) ? outcome.sections.at(-1) : null;

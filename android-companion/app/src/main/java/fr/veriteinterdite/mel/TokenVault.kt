@@ -32,12 +32,28 @@ class TokenVault(private val context: Context) {
         return generator.generateKey()
     }
 
+    private val historyRoot = java.io.File(context.noBackupFilesDir, "mel-synced-history")
+
+    internal fun historySession(): String {
+        check(prefs.contains("ciphertext"))
+        return prefs.getString("historySession", null) ?: "initial"
+    }
+
+    internal fun history(conversation: String, session: String): SyncedHistory {
+        check(session == historySession())
+        return SyncedHistory(java.io.File(historyRoot,session),conversation) {
+            check(session == historySession())
+            key()
+        }
+    }
+
     fun save(token: String) {
         require(token.isNotBlank())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
         prefs.edit()
+            .putString("historySession",java.util.UUID.randomUUID().toString())
             .putString("ciphertext", Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .apply()
@@ -62,6 +78,7 @@ class TokenVault(private val context: Context) {
 
     fun clear() {
         prefs.edit().clear().apply()
+        historyRoot.deleteRecursively()
         runCatching {
             KeyStore.getInstance("AndroidKeyStore").apply {
                 load(null)

@@ -114,7 +114,23 @@ test('an unavailable memory schema cannot result in an unfiltered semantic query
   };
   const service=createMemoryService(DB,{semanticProvider:async()=>{sent++;return [1];}});
   const result=await service.retrieve({owner:'test',query:'cedre',sources:['memories']});
-  assert.deepEqual([result.total,probes,sent,reads],[0,1,0,0]);
+  assert.deepEqual([result.total,probes,sent,reads],[null,1,0,0]);
+  assert.equal(result.status,"UNAVAILABLE");
+  assert.deepEqual(result.failed_sources,["memories"]);
   await assert.rejects(service.search({query:'cedre'}));
   assert.equal(reads,0);
+});
+
+test('C10 partial retrieval preserves healthy results and names only failed sources',async t=>{
+  const DB=sqliteD1();
+  t.after(()=>DB.close());
+  await prepareGen2(DB);
+  await DB.prepare("INSERT INTO memories(created_at,content) VALUES(1,'cedre actif')").run();
+  const prepare=DB.prepare.bind(DB);
+  DB.prepare=sql=>/FROM knowledge_artifacts/i.test(sql)?{bind:()=>({all:async()=>({success:false,results:[]})})}:prepare(sql);
+  const out=await createMemoryService(DB).retrieve({owner:'test',query:'cedre',sources:['memories','knowledge_artifacts']});
+  assert.equal(out.status,'PARTIAL');
+  assert.equal(out.partial,true);
+  assert.deepEqual(out.failed_sources,['knowledge_artifacts']);
+  assert.ok(out.results.length);
 });

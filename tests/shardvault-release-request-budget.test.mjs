@@ -17,19 +17,32 @@ async function run({seconds,counts=[5]}){
   await writeFile(join(dir,'clock'),'0');
   await writeFile(join(dir,'date'),'#!/bin/sh\ncat "$FIXTURE_DIR/clock"\n',{mode:0o755});
   await writeFile(join(dir,'sleep'),'#!/bin/sh\nexit 0\n',{mode:0o755});
-  await writeFile(join(dir,'curl'),'#!'+process.execPath+'\n'+`
-   const fs=require('fs'),d=process.env.FIXTURE_DIR,args=process.argv.slice(2);
-   const arg=name=>args[args.indexOf(name)+1],limit=Number(arg('--max-time'));
-   const log=d+'/calls',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').filter(Boolean):[];
-   const seconds=Number(process.env.PROVIDER_SECONDS),counts=JSON.parse(process.env.ACTIVE_COUNTS);
-   const timedOut=seconds>limit;
-   fs.appendFileSync(log,JSON.stringify({limit,payload:JSON.parse(arg('--data')),seconds:Math.min(seconds,limit)})+'\\n');
-   fs.writeFileSync(d+'/clock',String(Number(fs.readFileSync(d+'/clock','utf8'))+Math.min(seconds,limit)));
-   fs.writeFileSync(arg('--output'),JSON.stringify({ok:true,active_external_count:counts[Math.min(calls.length,counts.length-1)],target_count:7}));
-   process.stdout.write(timedOut?'000':'200');if(timedOut)process.exitCode=28;
-  `,{mode:0o755});
+  // The fake transport only records arguments and advances a fake clock.
+  // Avoid starting 17 extra Node processes while the real phase runs under load.
+  await writeFile(join(dir,'curl'),String.raw`#!/bin/bash
+set -eu
+while (( $# )); do
+  case "$1" in
+    --max-time) limit=$2; shift ;;
+    --data) payload=$2; shift ;;
+    --output) output=$2; shift ;;
+  esac
+  shift
+done
+read -ra counts <<< "$ACTIVE_COUNTS"
+index=0
+if [[ -f calls ]]; then index=$(wc -l < calls); fi
+if (( index >= ${'$'}{#counts[@]} )); then index=$(( ${'$'}{#counts[@]} - 1 )); fi
+elapsed=$((PROVIDER_SECONDS > limit ? limit : PROVIDER_SECONDS))
+printf '{"limit":%d,"payload":%s,"seconds":%d}\n' "$limit" "$payload" "$elapsed" >> calls
+clock=$(<clock)
+printf '%d' "$((clock + elapsed))" > clock
+printf '{"ok":true,"active_external_count":%d,"target_count":7}' "${'$'}{counts[index]}" > "$output"
+if (( PROVIDER_SECONDS > limit )); then printf '000'; exit 28; fi
+printf '200'
+`,{mode:0o755});
   const phase='set -euo pipefail\nSHARD_ACTIVE=4\nSHARD_RELEASE_QUORUM=5\nBASE_URL=https://fixture.invalid\nBOOTSTRAP_TOKEN=local-test-only\n'+script.slice(start,end);
-  const result=spawnSync('bash',['-c',phase],{cwd:dir,encoding:'utf8',timeout:10000,env:{...process.env,PATH:dir+':'+process.env.PATH,FIXTURE_DIR:dir,PROVIDER_SECONDS:String(seconds),ACTIVE_COUNTS:JSON.stringify(counts)}});
+  const result=spawnSync('bash',['-c',phase],{cwd:dir,encoding:'utf8',timeout:10000,env:{...process.env,PATH:dir+':'+process.env.PATH,FIXTURE_DIR:dir,PROVIDER_SECONDS:String(seconds),ACTIVE_COUNTS:counts.join(' ')}});
   assert.equal(result.error,undefined);
   const calls=(await readFile(join(dir,'calls'),'utf8')).trim().split('\n').filter(Boolean).map(l=>JSON.parse(l));
   return {...result,calls,elapsed:Number(await readFile(join(dir,'clock'),'utf8'))};

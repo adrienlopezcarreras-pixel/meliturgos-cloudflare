@@ -266,12 +266,13 @@ export const SOFTWARE_CONTRACT_PROOFS = Object.freeze([
   { roadmapId: 'MEL-AUDIT-05', id: 'audit.core-clock.verify', name: 'Horloge injectée du noyau', prove: proveCoreClock },
   { roadmapId: 'MEL-AUDIT-06', id: 'audit.new-model.verify', name: 'Modèle nouveau signalé', prove: proveNewModelFinding },
   { roadmapId: 'MEL-AUDIT-07', id: 'audit.outcome-loop.verify', name: 'Mesure avant et après réparation', prove: proveOutcomeLoop },
-  { roadmapId: 'MEL-FOUNDER-02', id: 'autonomy.runtime-lease.verify', name: 'Reprise du même bail', prove: proveRuntimeLease },
   { roadmapId: 'MEL-FOUNDER-07', id: 'backup.isolated-restore.verify', name: 'Restauration isolée', prove: proveIsolatedRestore },
 ]);
 
 export function registerSoftwareContractProofs(bus) {
-  for (const proof of SOFTWARE_CONTRACT_PROOFS) {
+  // Keep the standalone diagnostic for older clients, outside roadmap execution.
+  const legacyLease = { id: 'autonomy.runtime-lease.verify', name: 'Diagnostic du bail historique', prove: proveRuntimeLease };
+  for (const proof of [...SOFTWARE_CONTRACT_PROOFS, legacyLease]) {
     bus.discover({
       id: proof.id, name: proof.name, category: 'diagnostic', version: '1.0.0', provider: 'core',
       description: 'Rejoue le contrôle logiciel du contrat. N’appelle aucun modèle et ne certifie ni appareil ni LoRA.',

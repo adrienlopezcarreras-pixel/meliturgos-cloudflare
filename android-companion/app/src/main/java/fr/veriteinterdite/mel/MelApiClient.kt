@@ -318,7 +318,7 @@ class MelApiClient(
 
     fun sync(conversationId: String): JSONObject {
         val path = "/api/android/v1/sync?conversation_id=" +
-            java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+            java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name()) + "&limit=100"
         return readJson(connection(path, "GET"))
     }
 
@@ -366,13 +366,4 @@ class MelApiClient(
         return readJson(connection, maxBodyBytes = MAX_TRANSCRIPTION_RESPONSE_BYTES)
     }
 
-    fun syncAndAck(conversationId: String): JSONArray {
-        val response = sync(conversationId)
-        val messages = response.optJSONArray("messages") ?: JSONArray()
-        if (messages.length() > 0) {
-            val last = messages.getJSONObject(messages.length() - 1)
-            ack(conversationId, last.getString("id"), last.getLong("timestamp"))
-        }
-        return messages
-    }
 }

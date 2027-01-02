@@ -12,7 +12,7 @@ export function isClosedRoadmapStatus(status) {
   return [ROADMAP_STATUSES.VERIFIED, 'DONE', 'DONE_VERIFIED', 'VERIFIED', 'ACCEPTED'].includes(String(status || '').trim().toUpperCase());
 }
 
-export const ROADMAP_REGISTRY_REVISION = '2026-12-26.1';
+export const ROADMAP_REGISTRY_REVISION = '2027-01-02.1';
 
 const phase = (id, title, items) => ({ id, title, items });
 const item = (id, title, status, next = '', priority = 'P2') => ({ id, title, status, next, priority });
@@ -36,7 +36,7 @@ const normalizeRoadmapText = (value) => String(value || '')
 /**
  * Product-level roadmap used by the control center.
  * This intentionally goes beyond the historical GEN2-01..63 checklist and
- * includes the product targets agreed for MEL: multi-AI council, Work,
+ * includes the product targets agreed for MEL: model selection, Work,
  * continuous memory, voice/avatar, Android/Windows companions, evolution,
  * resilience and deployment maturity.
  *
@@ -91,12 +91,12 @@ export const MASTER_ROADMAP = Object.freeze([
     item('GEN2-50', 'Compatibilité MCP', 'DONE_VERIFIED', 'Implémentation livrée par PR #26: adaptateur MCP natif sur CapabilityBus, négociation moderne/legacy, tools/list + tools/call et compatibilité écosystème. Présent dans le main exact déployé e749551d6c2786c225d5194a5a3556e4f47c84fd; conserver les tests de compatibilité. Certification finale: présent sur le SHA exact 02709095088bf71567350b1b4f4465231440d448, full-suite CI verte avant fusion et déploiement Cloudflare release 36232449914 vert avec preuve identite SHA, autonomie production et HTTP final.', 'P2')
   ]),
 
-  phase('P05', 'Multi-IA, .augmentio et Council', [
+  phase('P05', 'Multi-IA, .augmentio et choix des modèles', [
     item('MEL-AUG-01', '.augmentio fan-out parallèle', 'DONE_VERIFIED', 'Mesurer qualité et latence par fournisseur', 'P0'),
     item('MEL-AUG-02', 'Zero-Euro Governor fail-closed', 'DONE_VERIFIED', 'Maintenir le refus des coûts inconnus, non autorisés ou non prouvés à zéro', 'P0'),
-    item('GEN2-05', 'Model Council / benchmarks', 'DONE_VERIFIED', 'Preuve live Cloudflare run 35708004479 sur SHA 1a0f1bdf0461b133c31eb5447873ced85ccb4bc3 : capability model.council via CapabilityBus, 2 modèles Workers AI distincts, 0 échec provider, synthèse MEL séparée complète, provenance/coût zéro/latences vérifiés et preuve Workers Free courte fail-closed.', 'P0'),
-    item('MEL-COUNCIL-01', 'Pré-audit multi-IA obligatoire avant développement', 'DONE_VERIFIED', 'Brancher le Council réel au Module Lab', 'P0'),
-    item('MEL-COUNCIL-02', 'Critiques indépendantes + synthèse MEL', 'DONE_VERIFIED', 'Production certifiée sur SHA 53774b4dfbac645e250e518c62254365d4bfd3c8 par run 36193962224: Council réel avec au moins deux critiques indépendantes, modèles distincts, provenance complète, coût ajouté zéro sous MEL_ZERO_EURO_V1 et synthèse MEL séparée complète.', 'P1'),
+    item('GEN2-05', '[Archive] Model Council / benchmarks', 'DONE_VERIFIED', 'Preuve live Cloudflare run 35708004479 sur SHA 1a0f1bdf0461b133c31eb5447873ced85ccb4bc3 : capability model.council via CapabilityBus, 2 modèles Workers AI distincts, 0 échec provider, synthèse MEL séparée complète, provenance/coût zéro/latences vérifiés et preuve Workers Free courte fail-closed.', 'P0'),
+    item('MEL-COUNCIL-01', '[Archive] Pré-audit multi-IA obligatoire avant développement', 'DONE_VERIFIED', 'Historique uniquement. Aucun travail à planifier.', 'P0'),
+    item('MEL-COUNCIL-02', '[Archive] Critiques indépendantes + synthèse MEL', 'DONE_VERIFIED', 'Production certifiée sur SHA 53774b4dfbac645e250e518c62254365d4bfd3c8 par run 36193962224: Council réel avec au moins deux critiques indépendantes, modèles distincts, provenance complète, coût ajouté zéro sous MEL_ZERO_EURO_V1 et synthèse MEL séparée complète.', 'P1'),
     item('MEL-COUNCIL-03', 'Teacher escalation vers ChatGPT/autres IA', 'DONE_VERIFIED', 'Round-trip Teacher externe reel verifie le 2026-09-26: handoff production lie au SHA exact lu via Teacher Bridge, reponse ChatGPT NEEDS_CHANGES ecrite sur teacher-bridge/runtime (commit 4ceccc7b) sans mutation du candidat, puis maintenance runtime observée requeueant le handoff stale et ramenant pending_count/waiting_teacher_count a 0. Le canal, la provenance, le digest SHA et le fail-closed ont donc ete exerces de bout en bout.', 'P0'),
     item('MEL-COUNCIL-04', 'Apprentissage du meilleur modèle selon la tâche', 'DONE_VERIFIED', 'Implémentation fusionnée par PR #367: preuves D1 persistantes modèle/tâche, ordre appris des candidats, ingestion qualité des benchmarks et fallback statique; le choix explicite utilisateur reste autoritatif. Inclus dans le main exact déployé e749551d6c2786c225d5194a5a3556e4f47c84fd. Certification finale: présent sur le SHA exact 02709095088bf71567350b1b4f4465231440d448, full-suite CI verte avant fusion et déploiement Cloudflare release 36232449914 vert avec preuve identite SHA, autonomie production et HTTP final.', 'P1'),
     item('MEL-COUNCIL-05', 'Récupération automatique après feedback négatif propriétaire', 'DONE_VERIFIED', 'Production certifiée sur le SHA exact 1054e06986bc00d09eef29344df6f95ac7d557ba par release #669 : tests de feedback négatif « non / tu n’y arrives pas / ça ne marche pas / ce n’est pas ça / réessaie », retry borné d’une capacité de lecture sûre, interdiction de retry silencieux des actions ordinateur, et exécution live Model Council via /api/gen2/capabilities/execute. Job council-rich-ui / production-proof 112808317393 SUCCESS.', 'P0'),

@@ -216,7 +216,7 @@ async function latestConversationResponse(request, env) {
     const service = createConversationService(env);
     const latest = await service.latestForOwner(env.MELITURGOS_USER || '');
     if (!latest?.id) return json({ ok: true, conversation: null, messages: [], source: 'global-archive' });
-    const messages = await service.getMessages(latest.id, { limit: 80, latest: true });
+    const page = await service.historyPage(latest.id);
     return json({
       ok: true,
       conversation: {
@@ -226,7 +226,7 @@ async function latestConversationResponse(request, env) {
         created_at: latest.created_at,
         updated_at: latest.updated_at,
       },
-      messages,
+      ...page,
       source: 'global-archive',
     });
   } catch (error) {
@@ -241,7 +241,11 @@ async function conversationByIdResponse(request, env) {
   if (!auth.ok) return auth.response;
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
-  if (!id || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id) || url.searchParams.size !== 1) {
+  const beforeId = url.searchParams.get('before_id');
+  const stamp = url.searchParams.get('before_timestamp');
+  const before = beforeId && beforeId.length<=512 && /^\d+$/.test(stamp) && Number.isSafeInteger(Number(stamp))
+    ? {id:beforeId,timestamp:Number(stamp)} : null;
+  if (!id || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id) || url.searchParams.size !== (before ? 3 : 1)) {
     return json({ ok:false, code:'INVALID_CONVERSATION_ID' }, 400);
   }
   try {
@@ -251,14 +255,14 @@ async function conversationByIdResponse(request, env) {
     if (!owner || conversation?.owner !== owner) {
       return json({ ok:false, code:'CONVERSATION_NOT_FOUND' }, 404);
     }
-    const messages = await service.getMessages(id, { limit:80, latest:true });
+    const page = await service.historyPage(id,before);
     return json({
       ok:true,
       conversation:{
         id:conversation.id, title:conversation.title, status:conversation.status,
         created_at:conversation.created_at, updated_at:conversation.updated_at,
       },
-      messages, source:'owner-archive-by-id',
+      ...page, source:'owner-archive-by-id',
     });
   } catch {
     return json({ ok:false, code:'CONVERSATION_LOOKUP_UNAVAILABLE' }, 503);

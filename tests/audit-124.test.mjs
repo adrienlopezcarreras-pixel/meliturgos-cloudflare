@@ -155,6 +155,14 @@ test('C02 C03 stable pagination and owner-bound latest conversation',async t=>{
   for(let i=0;i<1001;i++) await env.DB.prepare("INSERT INTO archive_messages(id,conversation_id,role,content,timestamp) VALUES(?,'c0','user','test',1)").bind('m'+i).run();
   const messages=[...await service.getMessages('c0'),...await service.getMessages('c0',{offset:1000})];
   assert.equal(new Set(messages.map(m=>m.id)).size,1001);
+  let page=await service.historyPage('c0');
+  const history=page.messages;
+  await env.DB.prepare("INSERT INTO archive_messages(id,conversation_id,role,content,timestamp) VALUES('new','c0','user','new',2)").run();
+  while(page.has_more){
+    page=await service.historyPage('c0',page.before);
+    history.unshift(...page.messages);
+  }
+  assert.deepEqual(history.map(m=>m.id),messages.map(m=>m.id));
 });
 
 test('C13 text extraction distinguishes the exact limit and one extra character',async()=>{

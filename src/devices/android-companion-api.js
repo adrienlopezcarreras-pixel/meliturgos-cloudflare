@@ -411,7 +411,9 @@ async function deviceChat(request,env,auth) {
 async function syncMessages(request,env,auth,url) {
   const conversationId = conversationIdFor(auth,url);
   const service = createConversationService(env);
-  const result = await service.sync({deviceId:auth.deviceId,conversationId});
+  const limit = Number(url.searchParams.get('limit') ?? 10000);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10000) return json({ok:false,code:'SYNC_LIMIT_INVALID'},400);
+  const result = await service.sync({deviceId:auth.deviceId,conversationId,limit});
   return json({ok:true,...result});
 }
 
