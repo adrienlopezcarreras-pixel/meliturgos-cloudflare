@@ -22,12 +22,13 @@ function fixture(overrides={}){
     if(url.startsWith('/git/matching-refs/'))return [];
     if(url==='/git/commits/'+sha)return {sha,tree:{sha}};
     if(url==='/git/trees'){
-      assert.deepEqual(body.tree.map(t=>t.path),[path,...task.tests]);
+      const scope=overrides.task||task;
+      assert.deepEqual(body.tree.map(t=>t.path),[scope.code[0],scope.tests[0]]);
       return {sha:tree};
     }
     if(url==='/git/commits')return {sha:commit};
     if(url==='/git/refs'){assert.match(body.ref,/^refs\/heads\/fix\/max3-/);return {};}
-    if(url==='/pulls'){assert.equal(body.base,'main');return {number:91,head:{sha:commit},base:{sha}};}
+    if(url==='/pulls'){assert.equal(body.base,'main');return {node_id:'PR91',number:91,head:{sha:commit},base:{sha}};}
     throw Error('unexpected operation');
   };
   return {writes,go:()=>publishProposal({task,env,read,verify:async()=>{},api,...overrides})};
@@ -102,4 +103,61 @@ test('other contracts can restore one missing export and publish a tested two-fi
   assert.equal(missionChange({...other,canEdit:false},get),null);
   assert.equal(missionChange(other,p=>p===path?source+ "\nexport function biuldReport(){}":tests),null);
   assert.equal(missionChange(other,p=>change.files.find(f=>f.path===p).content),null);
+});
+
+test('reviewed continuity change produces code, regression, digest and a reconstructible PR',async t=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {spawnSync}=await import('node:child_process');
+  const root=mkdtempSync(join(tmpdir(),'max3-review-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const life={id:'MEL-LIFE-01',canEdit:true,blockedBy:[],
+    code:['src/continuity/life-contingency.js'],tests:['tests/life-contingency.test.mjs']};
+  const source="export function dueLifeEvents(facts){\n  const due = [];\n  if(facts.ownerAbsent)due.push('OWNER_ABSENT');\n  return due;\n}";
+  const tests="import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport {dueLifeEvents} from './life.mjs';\n";
+  const get=p=>p===life.code[0]?source:tests;
+  const change=missionChange(life,get);
+  assert.equal(change.requireRed,true);
+  assert.equal(missionChange({...life,blockedBy:['P']},get),null);
+  assert.equal(missionChange(life,p=>get(p)+get(p)),null);
+  assert.equal(missionChange(life,p=>change.files.find(f=>f.path===p).content),null);
+  const childEnv={...process.env};delete childEnv.NODE_TEST_CONTEXT;
+  const run=()=>spawnSync(process.execPath,['--test','--test-reporter=tap','check.mjs'],{cwd:root,env:childEnv,encoding:'utf8'});
+  writeFileSync(join(root,'check.mjs'),change.files[1].content);
+  writeFileSync(join(root,'life.mjs'),source);
+  const red=run();
+  assert.equal(red.status,1,red.stdout);
+  assert.match(red.stdout,/not ok 1 - max3-life-own-facts-regression/);
+  assert.match(red.stdout,/code: 'ERR_ASSERTION'/);
+  writeFileSync(join(root,'life.mjs'),change.files[0].content);
+  const green=run();
+  assert.equal(green.status,0,green.stdout);
+  const opts={task:life,read:get,env:{...env,TASK:life.id,CHANGE_DIGEST:changeDigest(change.files)}};
+  assert.equal((await fixture(opts).go()).status,'PULL_REQUEST');
+  await assert.rejects(fixture({...opts,read:p=>get(p)+'\n'}).go(),/TESTED_CONTENT_MISMATCH/);
+});
+
+test('only request protected GitHub auto-merge for the tested head, never claim deployment',async()=>{
+  for(const mode of ['protected','no checks','moved','denied','stop']){
+    let mutations=0,checks=0;
+    const graphql=async(query,variables)=>{
+      if(query.startsWith('query')){
+        assert.equal(variables.id,'PR91');
+        return {data:{node:{headRefOid:mode==='moved'?tree:commit,baseRefOid:sha,baseRefName:'main',
+          state:'OPEN',isDraft:false,baseRef:{branchProtectionRule:{requiresStatusChecks:true,
+            requiredStatusCheckContexts:mode==='no checks'?[]:['contracts']}}}}};
+      }
+      mutations++;
+      assert.match(query,/enablePullRequestAutoMerge/);
+      assert.deepEqual(variables.input,{pullRequestId:'PR91',expectedHeadOid:commit,mergeMethod:'MERGE'});
+      if(mode==='denied')return {errors:[{}]};
+      return {data:{enablePullRequestAutoMerge:{pullRequest:{number:91,headRefOid:commit,autoMergeRequest:{enabledAt:'now'}}}}};
+    };
+    const f=fixture({graphql,verify:async()=>{if(++checks===4&&mode==='stop')throw Error('STOP');}});
+    if(mode==='protected')assert.equal((await f.go()).status,'AUTO_MERGE_PENDING');
+    else if(mode==='no checks')assert.equal((await f.go()).status,'PR_WAITING_REQUIRED_CHECKS_CONFIGURATION');
+    else await assert.rejects(f.go(),/PR_STATE_UNCONFIRMED|AUTO_MERGE_UNCONFIRMED|STOP/);
+    assert.equal(mutations,['protected','denied'].includes(mode)?1:0);
+  }
 });

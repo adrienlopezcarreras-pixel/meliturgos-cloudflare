@@ -15,6 +15,7 @@ test('Professor opens direct links and falls back to chat for unknown views', ()
   }
 });
 
-test('technical controls (MAX, cycle, pause…) are folded under « Avancé »', () => {
-  assert.match(source, /<details class="advanced-controls"><summary>Avancé<\/summary><div class="canonical-autonomy-controls"/);
+test('cloud quota is visible beside Companion without an Advanced tab', () => {
+  assert.match(source,/id="pcMode".*?<.button><div class="cloud-quota".*?id="neuronBudget"/);
+  assert.doesNotMatch(source,/advanced-controls|>Avancé</);
 });

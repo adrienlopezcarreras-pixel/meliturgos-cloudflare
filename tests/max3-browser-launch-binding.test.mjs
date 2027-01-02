@@ -28,7 +28,7 @@ test('real browser handler binds launch, refuses incomplete snapshot and leaves 
   let snapshot={runtime_configuration:runtime,control};
   const calls=[],feedback={};
   const request=runInNewContext(source.slice(a,b)+'\nrequestMaxLaunch',{
-    pendingMaxLaunch:false,syncMaxLaunchControls:()=>{},
+    pendingMaxLaunch:false,pendingAutonomyActions:new Set(),syncMaxLaunchControls:()=>{},
     reloadAutonomyAfterAction:async()=>snapshot,maxLaunchPresentation,max3ObservedLaunchControl,
     isReleaseAutonomyPause:()=>false,autonomyAction:async(...args)=>{calls.push(args);return {ok:true}},
   });
@@ -44,7 +44,7 @@ test('real browser handler binds launch, refuses incomplete snapshot and leaves 
   await request({},feedback);
   assert.equal(calls.length,1);
   snapshot={runtime_configuration:runtime,control:{paused:false,max_autonomy:true}};
-  await request({},feedback);
+  await request({textContent:'Arrêter MAX'},feedback);
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1][2])),{enabled:false,expected_engine:'MAX3_ONLY'});
 });
 
@@ -70,7 +70,7 @@ test('a completed release allows the explicit MAX3 click without a preliminary r
   let snapshot={runtime_configuration:runtime,control:finished};
   const calls=[];
   const request=runInNewContext(source.slice(a,b)+'\nrequestMaxLaunch',{
-    pendingMaxLaunch:false,syncMaxLaunchControls:()=>{},
+    pendingMaxLaunch:false,pendingAutonomyActions:new Set(),syncMaxLaunchControls:()=>{},
     reloadAutonomyAfterAction:async()=>snapshot,maxLaunchPresentation,max3ObservedLaunchControl,
     isReleaseAutonomyPause,autonomyAction:async(...args)=>{calls.push(args);return {ok:true}},
   });

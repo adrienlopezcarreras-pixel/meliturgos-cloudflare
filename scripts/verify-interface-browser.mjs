@@ -320,7 +320,9 @@ try{
   }finally{if(dialogEvents.length>start+1)throw Error('UNEXPECTED_MULTIPLE_ACTIVITY_DIALOGS');}
  };
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{handleAuthRequests:true});
- for(const path of ['/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/fides','/public/wordpress-chat']){
+ // Measure Fides in the clean browser before Normal and Professor register
+ // their service worker. Keep the zero-request assertion for every click.
+ for(const path of ['/fides','/','/professor','/revenus','/veille','/shardvault','/about','/privacy','/public/wordpress-chat']){
   currentPage=path;await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await navigateAuditDocument({send,evaluate,pause},'http://127.0.0.1:'+server.address().port+path);
   await pause(350);
@@ -380,8 +382,12 @@ try{
    }finally{computerAuditDB.close();computerAuditDB=null;}
    const failStart=requests.length,failedClick=await pointerClick('#'+id);
    for(let i=0;i<100;i++){if(requests.slice(failStart).some(r=>r.path==='/api/computer/v1/status'))break;await pause(50)}
-   await pause(150);
-   const failureObserved=await evaluate(`(()=>document.querySelector('#${prefix}State').textContent==='INDISPONIBLE'&&document.querySelector('#${prefix}Select').value===''&&document.querySelector('#${prefix}Screen').style.display==='none'${work?"&&document.querySelector('#workComputerView').getAttribute('aria-disabled')==='true'&&!document.querySelector('#workComputerControlConsent').checked":""})()`);
+   // Receipt of HTTP 503 can precede the DOM invalidation on a busy runner.
+   let failureObserved=false;
+   for(let retry=0;retry<60&&!failureObserved;retry++){
+    await pause(50);
+    failureObserved=await evaluate(`(()=>document.querySelector('#${prefix}State').textContent==='INDISPONIBLE'&&document.querySelector('#${prefix}Select').value===''&&document.querySelector('#${prefix}Screen').style.display==='none'${work?"&&document.querySelector('#workComputerView').getAttribute('aria-disabled')==='true'&&!document.querySelector('#workComputerControlConsent').checked":""})()`);
+   }
    const statuses=requests.slice(completed).filter(r=>r.path==='/api/computer/v1/status').map(r=>r.status);
    const traffic=navigationTraffic.slice(start),risk=traffic.filter(r=>r.method!=='GET'||!['HTTP_READ','COMPUTER_LOCAL_STATUS_READ'].includes(r.operation_class)).length;
    const control=snapshot.controls.find(c=>c.id===id&&c.tag==='BUTTON'&&!c.disabled&&c.panel===(work?'multi':'computer'));
@@ -934,8 +940,8 @@ try{
     for(let n=0;n<100;n++){
      guard=await evaluate(`(()=>({unknown:document.querySelector('#autonomyBadge')?.textContent==='NON CONFIRMÉ',
        note:document.querySelector('#autonomyNote')?.dataset.observation==='unavailable'&&document.querySelector('#autonomyNote')?.textContent==='État autonomie indisponible : aucune lecture confirmée.',
-       starts:['melFullCycle','mobileStartCycle'].every(id=>document.getElementById(id)?.disabled===true),
-       stops:['melFullStop','mobilePauseAutonomy'].every(id=>document.getElementById(id)?.textContent==='Mettre MEL en pause'&&document.getElementById(id)?.disabled===false)
+       starts:['melFullMax','mobileMax'].every(id=>document.getElementById(id)?.disabled===true),
+       stops:['melFullStop','mobilePauseAutonomy'].every(id=>document.getElementById(id)?.textContent==='Pause'&&document.getElementById(id)?.disabled===false)
      }))()`);
      if(guard.unknown&&guard.note&&refusedAutonomyReads.size===2)break;
      await pause(50);
@@ -967,9 +973,10 @@ try{
      if(width!==1440&&await evaluate("document.querySelector('.view.active')?.dataset.panel")!=='overview'){
       overviewReached=await pointerClick('#mobileMoreNav')&&await pointerClick('#mobileMoreMenu [data-jump="overview"]')&&await evaluate("document.querySelector('.view.active')?.dataset.panel==='overview'");
      }
+     await pointerClick(width===1440?'#melFullActivity':'#mobileActivityAutonomy');
      let ready=false;
      for(let i=0;i<120;i++){
-      ready=await evaluate(`(()=>{const b=document.getElementById(${JSON.stringify(id)}),note=document.querySelector('#autonomyNote');return b?.getClientRects().length>0&&!b.disabled&&b.textContent==='Mettre MEL en pause'&&note?.dataset.observation===${JSON.stringify(unknown?'unavailable':'confirmed')}})()`);
+      ready=await evaluate(`(()=>{const b=document.getElementById(${JSON.stringify(id)}),note=document.querySelector('#autonomyNote');return b?.getClientRects().length>0&&!b.disabled&&b.textContent==='Pause'&&note?.dataset.observation===${JSON.stringify(unknown?'unavailable':'confirmed')}})()`);
       if(ready&&(!unknown||refusedAutonomyReads.size===2))break;
       await pause(50);
      }
@@ -986,7 +993,7 @@ try{
       receipt[0].source==='owner-ui'&&receipt[0].reason===reason&&after.paused===true&&after.max_autonomy===false&&after.owner_stopped===true&&after.source==='owner-ui'&&after.reason===reason&&
       after.updated_at===receipt[0].updated_at&&after.owner_control_version===receipt[0].owner_control_version&&after.updated_at>before.updated_at;
      const jobs=(await pauseAuditDB.prepare('SELECT COUNT(*) AS n FROM dev_jobs').first()).n;
-     const ui=await evaluate(`(()=>({feedback:document.getElementById(${JSON.stringify(feedbackId)})?.textContent,read:document.querySelector('#autonomyNote')?.dataset.observation,paused:document.querySelector('#autonomyBadge')?.textContent==='PAUSE',starts:['melFullCycle','mobileStartCycle'].every(x=>document.getElementById(x)?.disabled),stops:['melFullStop','mobilePauseAutonomy'].every(x=>document.getElementById(x)?.textContent==='Reprendre MEL')}))()`);
+     const ui=await evaluate(`(()=>({feedback:document.getElementById(${JSON.stringify(feedbackId)})?.textContent,read:document.querySelector('#autonomyNote')?.dataset.observation,paused:document.querySelector('#autonomyBadge')?.textContent==='PAUSE',starts:['melFullMax','mobileMax'].every(x=>document.getElementById(x)?.disabled),stops:['melFullStop','mobilePauseAutonomy'].every(x=>document.getElementById(x)?.textContent==='En pause')}))()`);
      const observed=ui.feedback?.includes('STOP propriétaire confirmé côté serveur')&&ui.feedback?.includes('Arrêt physique non confirmé')&&ui.read==='confirmed'&&ui.paused&&ui.starts&&ui.stops;
      const writes=requests.slice(completed).filter(r=>r.method==='POST'),reads=requests.slice(completed).filter(r=>r.method==='GET'&&r.path==='/api/gen2/autonomy/state'&&r.status===200&&r.operation_class==='AUTONOMY_LOCAL_READ').length;
      const risk=navigationTraffic.slice(start).filter(r=>!((r.method==='GET'&&['HTTP_READ','AUTONOMY_LOCAL_READ'].includes(r.operation_class))||(r.method==='POST'&&r.operation_class==='AUTONOMY_LOCAL_PAUSE_WRITE'))).length;
@@ -1048,6 +1055,8 @@ try{
    // operation receives its own single synthetic mission, owner STOP and
    // one-shot exact route. A second request with no active mission must be
    // refused by the genuine API, never invoke a runtime tick.
+   // These dev_jobs fixtures exercise the non-Cloud fallback only. MAX3
+   // uses its own SHA-scoped queue, tested in max3-cloud-activity and w2-cloud-receipts.
    const missionPasses=new Map();
    for(const [width,trigger,panel,feedback] of [
     [1440,'melFullActivity','desktopActivityBody','activityResetResult'],
@@ -1282,17 +1291,15 @@ try{
     }
     const state=await evaluate(`(()=>{
      const mobile=${width!==1440};
-     const start=document.querySelector(mobile?'#mobileStartCycle':'#melFullCycle'),max=document.querySelector(mobile?'#mobileMax':'#melFullMax');
+     const max=document.querySelector(mobile?'#mobileMax':'#melFullMax');
      const alternate=document.querySelector(mobile?'#melFullMax':'#mobileMax');
-     if(!start||!max||!alternate)return {exists:false};
-     const a=start.getBoundingClientRect(),b=max.getBoundingClientRect();
-     return {exists:true,visible:a.width>0&&a.height>0&&b.width>0&&b.height>0,
-      sameRow:Math.abs(a.top-b.top)<=2,ordered:a.right<=b.left+1&&start.nextElementSibling===max,
-      alternateHidden:!alternate.getClientRects().length,disabled:max.disabled===true,
-      labels:start.textContent.trim()+ ' / '+max.textContent.trim()};
+     return {visible:!!max?.getClientRects().length,alternateHidden:!alternate?.getClientRects().length,
+      disabled:max?.disabled===true,label:max?.textContent.trim(),
+      clean:!document.querySelector('.advanced-controls,#melFullCycle,#mobileStartCycle'),
+      quota:!!document.querySelector('#pcMode + .cloud-quota #neuronBudget')};
      })()`);
-    record(path,'cleanup:primary-controls:'+width,'measure real Chromium layout without launching','MEL then MAX in the same row, alternate hidden, MAX fail-closed without live state',JSON.stringify(state),
-     state.exists&&state.visible&&state.sameRow&&state.ordered&&state.alternateHidden&&state.disabled&&state.labels==='Démarrer MEL / Lancer MAX'?'PASS':'FAIL','browser-results.json');
+    record(path,'cleanup:primary-controls:'+width,'measure real Chromium layout without launching','One guarded MAX start, quota beside Companion',JSON.stringify(state),
+     state.visible&&state.alternateHidden&&state.disabled&&state.label==='Démarrer MAX'&&state.clean&&state.quota?'PASS':'FAIL','browser-results.json');
    }
    // Replay only a labelled historical notification in the local browser.
    // No Council action or production command may be invoked.

@@ -4,7 +4,6 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { assertRoadmapCodeChanges } from '../src/roadmap/roadmap-code-contracts.js';
 import { cloudPlan, cloudCoverage } from '../src/max3/cloud-plan.js';
-import { validAuditReplacement } from '../src/max3/audit-edit-contracts.js';
 
 const env = process.env;
 const base = 'https://meliturgos.adrien-lopezcarreras.workers.dev/api/';
@@ -63,13 +62,18 @@ if (action === 'claim') {
   const api=(path,body)=>json('https://api.github.com/repos/'+env.GITHUB_REPOSITORY+path,{
     method:body?'POST':'GET',headers:{authorization:'Bearer '+env.GH_TOKEN,'content-type':'application/json'},
     body:body?JSON.stringify(body):undefined});
-  console.log(await publishProposal({task,env,verify,api,read:path=>readFileSync(path,'utf8')}));
+  const graphql=(query,variables)=>json('https://api.github.com/graphql',{
+    method:'POST',headers:{authorization:'Bearer '+env.GH_TOKEN,'content-type':'application/json'},
+    body:JSON.stringify({query,variables})});
+  const proposal=await publishProposal({task,env,verify,api,graphql,read:path=>readFileSync(path,'utf8')});
+  console.log(proposal);
+  if(proposal.status==='PR_WAITING_REQUIRED_CHECKS_CONFIGURATION')
+    console.log('::warning::MAX3 PR pending: required CI configuration not confirmed');
 } else if (action === 'run') {
   const task = plan.find(t=>t.id===env.TASK);
   if (!task || execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==env.GITHUB_SHA)
     throw Error('INVALID_TASK_OR_REVISION');
   await check();
-  const c = task.edit;
   let patch = '';
   const change=missionChange(task,path=>readFileSync(path,'utf8'));
   const files=change?.files;
@@ -88,22 +92,27 @@ if (action === 'claim') {
     if(!reproduced)throw Error('DEFECT_NOT_REPRODUCED');
     await check();
   }
+  if(change?.requireRed){
+    const test=files[1], original=readFileSync(test.path,'utf8');
+    let reproduced=false;
+    try {
+      writeFileSync(test.path,test.content);
+      execFileSync(process.execPath,['--test','--test-reporter=tap',test.path],{
+        encoding:'utf8',stdio:'pipe',timeout:120000,env:testEnv});
+    } catch(error) {
+      const tap=String(error.stdout);
+      reproduced=error.status===1 && /^# fail 1\r?$/m.test(tap) &&
+        tap.split(/\r?\n/).some(line=>/^not ok \d+ - /.test(line)&&line.replace(/^not ok \d+ - /,'')===change.name) &&
+        /code: 'ERR_ASSERTION'/m.test(tap);
+    } finally { writeFileSync(test.path,original); }
+    if(!reproduced)throw Error('DEFECT_NOT_REPRODUCED');
+    await check();
+  }
   const diff=()=>execFileSync('git',['diff','--',...files.map(f=>f.path)],{encoding:'utf8'});
   if(files){
     for(const f of files) writeFileSync(f.path,f.content);
     patch=diff();
     if(!patch)throw Error('EMPTY_PATCH');
-  } else if (c) {
-    const source = readFileSync(c.path,'utf8');
-    const lines = source.split('\n');
-    const targets = lines.filter(l=>l.trim()===c.before);
-    if (targets.length===1 && !source.includes(c.expected) && await validAuditReplacement(c,c.expected)) {
-      const replacement = targets[0].replace(c.before,()=>c.expected);
-      lines[lines.indexOf(targets[0])] = replacement;
-      writeFileSync(c.path,lines.join('\n'));
-      patch = execFileSync('git',['diff','--',c.path],{encoding:'utf8'});
-      if (!patch) throw Error('EMPTY_PATCH');
-    }
   }
   await check();
   const tap=execFileSync(process.execPath,['--test','--test-reporter=tap',...task.tests],{

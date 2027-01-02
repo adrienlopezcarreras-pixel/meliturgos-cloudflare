@@ -83,7 +83,12 @@ test('activity panel isolates cloud receipts from old jobs and honors STOP',asyn
   const base={ok:true,control:owner,jobs:[],watchdog:{counters:{jobs_created:0,jobs_completed:0,blocked_ticks:0}},timeline:[]};
   const html=render({...base,max3_cloud:await read()});
   assert.match(html,/MAX3 Cloud · Aucune mission en cours/);
-  assert.doesNotMatch(html,/compteurs MAX|cycle MAX|garde-fou|Mentor|Supervision|Journal|WORK|Missions du superviseur|Companion/i);
+  // Roadmap titles can mention WORK and Companion. Inspect the panel headings separately.
+  const headings=[...html.matchAll(/<(?:strong|h4|summary)>([^<]*)</g)].map(m=>m[1]).join(' ');
+  assert.doesNotMatch(headings,/compteurs MAX|cycle MAX|garde-fou|Mentor|Supervision|Journal|WORK|Missions du superviseur|Companion/i);
+  assert.match(html,/Résultats reçus/);
+  assert.match(html,/Prochaine mission/);
+  assert.match(html,/Évolutions récentes/);
   assert.equal(html.split(sha.slice(0,12)).length,2);
   assert.match(html,/contrôles réussis : 1/);
   assert.match(html,/MEL-LIFE-01/);
@@ -101,7 +106,7 @@ test('activity panel isolates cloud receipts from old jobs and honors STOP',asyn
   assert.match(view({counts:{claim_stale:1}}),/Prise en charge expirée/);
   assert.match(view({counts:{failed:1}}),/échecs : 1/);
   assert.match(view({counts:{proposal_tested:1}}),/propositions testées : 1/);
-  assert.doesNotMatch(view({receipts:[{id:'MEL-X',status:'FAILED',run_id:'bad'}]}),/href=/);
+  assert.doesNotMatch(view({receipts:[{id:'MEL-X',status:'FAILED',run_id:'bad'}]}),/actions\/runs\//);
   assert.doesNotMatch(view({available:false}),/tests réussis|Aucune mission/);
   assert.match(page,/:root:not\(\.legacy-activity\).*#melFullNextMission.*#melFullDeleteMission.*#melClearActivity.*#mobileClearActivity/);
   const api=await readFile(new URL('../src/evolution/autonomy-activity.js',import.meta.url),'utf8');
@@ -124,4 +129,91 @@ test('receipt date survives truncation and equal timestamps have stable ordering
   assert.equal(report.last_receipt_at,now-100);
   assert.deepEqual(report.receipts.map(row=>row.id),
     Array.from({length:20},(_,i)=>'MEL-CHECK-'+String(i).padStart(2,'0')));
+});
+
+import {changeCloudQueue} from '../src/max3/cloud-queue.js';
+import {cloudPlan} from '../src/max3/cloud-plan.js';
+
+test('MAX3 queue follows the runner before any receipt, skip and removal are fenced',async t=>{
+  const {env,read}=fixture(t),plan=cloudPlan().map(t=>t.id);
+  const exec=(body,run_id,at)=>cloudStep(env.DB,{sha,run_id},{...body,version:4},snapshot,plan,at);
+  const report=await read();
+  assert.deepEqual(report.queue.waiting.map(t=>t.id),plan);
+  const change=(r,remove,at,overrides={})=>changeCloudQueue(env.DB,r,
+    {sha,...(r.queue.active||r.queue.waiting[0]),...overrides},remove,snapshot,now+at);
+  assert.equal(await change(report,true,1,{sha:'f'.repeat(40)}),null);
+  assert.equal((await change(report,false,2)).action,'DEFERRED');
+  assert.equal(await change(report,true,3),null);
+  const after=await read(owner,now+4);
+  assert.equal(after.queue.waiting.at(-1).id,plan[0]);
+  assert.equal((await exec({action:'claim'},101,now+5)).id,plan[1]);
+  assert.equal(await change(after,true,6),null);
+  const running=await read(owner,now+7);
+  assert.equal(running.queue.active.id,plan[1]);
+  assert.equal((await change(running,true,8)).action,'REMOVED');
+  assert.equal((await exec({action:'finish',id:plan[1],outcome:'TESTED'},101,now+9)).status,'DENIED');
+  assert.equal((await exec({action:'claim'},102,now+10)).id,plan[2]);
+  const final=await read(owner,now+11);
+  assert.equal(final.counts.tested,0);
+  assert.equal(final.queue.waiting.some(t=>t.id===plan[1]),false);
+  assert.equal(await change(await read({...owner,paused:true},now+12),true,13),null);
+});
+
+test('authenticated Activity API skips old jobs and targets exactly the rendered queue head',async t=>{
+  const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+  const {env}=fixture(t);
+  Object.assign(env,{MELITURGOS_USER:'test',MELITURGOS_PASSWORD:'pw'});
+  const api=(path,body,auth=true)=>maybeHandleAutonomyApi(new Request('https://mel.example/api/gen2/autonomy/'+path,{
+    headers:{...(auth?{authorization:'Basic '+btoa('test:pw')}:{}),'content-type':'application/json'},
+    ...(body?{method:'POST',body:JSON.stringify(body)}:{})
+  }),env,{repository:{list(){throw Error('Legacy queue')}}});
+  const first=await (await api('activity')).json();
+  assert.equal(first.jobs,undefined);
+  const target=first.max3_cloud.queue.waiting[0];
+  const body={id:target.id,at:0,run_id:0,sha};
+  assert.equal((await api('delete-mission',body,false)).status,401);
+  assert.equal((await api('delete-mission',{})).status,409);
+  assert.equal((await api('next-mission',body)).status,200);
+  assert.equal((await api('delete-mission',body)).status,409);
+  const current=await (await api('activity')).json();
+  assert.equal(current.max3_cloud.queue.waiting.at(-1).id,target.id);
+  assert.equal((await api('delete-mission',{...body,id:current.max3_cloud.queue.waiting[0].id})).status,200);
+});
+
+test('GitHub execution details require the exact MAX3 run, repository, version and attempt',async()=>{
+  const {cloudRunView}=await import('../src/max3/cloud-run-view.js');
+  const repo={full_name:'adrienlopezcarreras-pixel/meliturgos-cloudflare'};
+  const run={id:7,run_attempt:1,event:'schedule',head_branch:'main',head_sha:sha,
+    repository:repo,head_repository:repo,path:'.github/workflows/max3-cloud.yml'};
+  const job={run_id:7,run_attempt:1,head_sha:sha,name:'test',status:'completed',conclusion:'failure',
+    steps:[{name:'private log output',conclusion:'failure'}]};
+  const read=()=>cloudRunView({available:true,sha,receipts:[{run_id:7,id:'MEL-LIFE-01',status:'FAILED'}]},
+    {MEL_GITHUB_TOKEN:'test-only'},async url=>Response.json(url.endsWith('/7')?run:{total_count:1,jobs:[job]}));
+  const result=await read();
+  assert.equal(result.steps[0].state,'failure');
+  assert.doesNotMatch(JSON.stringify(result),/private log output|test-only/);
+  job.run_attempt=2;
+  assert.equal(await read(),null);
+  job.run_attempt=1;
+  run.head_sha='c'.repeat(40);
+  assert.equal(await read(),null);
+});
+
+test('active mission presents the observed step, goal, test paths and returned result separately',async t=>{
+  const {env,read}=fixture(t),plan=cloudPlan();
+  await cloudStep(env.DB,{sha,run_id:301},{action:'claim',version:4},snapshot,plan.map(x=>x.id),now-50);
+  const cloud=await read();
+  cloud.run={run_id:301,branch:'main',attempt:1,steps:[
+    {name:'claim',state:'success'},{name:'test',state:'in_progress',detail:'Exécution des tests'}]};
+  const page=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const source=page.slice(page.indexOf('function activityTime('),page.indexOf('let activityTimer'));
+  const render=runInNewContext(source+';max3CloudActivityMarkup',{esc:v=>String(v??'')});
+  const html=render(cloud,owner);
+  assert.ok(html.includes(plan[0].tests[0]));
+  assert.ok(html.includes(cloud.queue.active.title));
+  assert.match(html,/Prise en charge<\/span><b>réussi/);
+  assert.match(html,/Préparation et tests<\/span><b>en cours/);
+  assert.match(html,/Exécution des tests/);
+  assert.match(html,/Enregistrement du résultat<\/span><b>non observé/);
+  assert.doesNotMatch(html,/PR #|Dernier résultat · MEL-/);
 });
